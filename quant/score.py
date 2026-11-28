@@ -134,9 +134,12 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=No
         raise ValueError("Unknown factor evaluation mode")
     # A saved run without a mode keeps its original event-time cross-sections.
     sample = frame if evaluation_mode is None else frame.dropna(subset=["instrument", "target"])
-    absent = float(sample.factor.isna().mean()) if len(sample) else None
+    missing = sample.factor.isna()
+    absent = float(missing.mean()) if len(sample) else None
     if (absent is None and evaluation_mode is None) or (absent is not None and absent > max_nan):
-        return {"failure": "MISSING_VALUES", "coverage": {"missing": absent}}
+        detail = (f"The factor returned {missing.sum()} missing values in {len(sample)} rows "
+                  f"({absent:.2%}). The allowed fraction is {max_nan:.2%}." if len(sample) else "There are no factor observations.")
+        return {"failure": "MISSING_VALUES", "detail": detail, "coverage": {"missing": absent}}
     eligible = sample.dropna(subset=["instrument", "factor", "target"])
     if evaluation_mode == "time_series":
         return _time_series(eligible, absent)

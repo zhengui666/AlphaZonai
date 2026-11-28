@@ -4,12 +4,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"quant"))
-from bridge import make_labels
+from bridge import make_labels, sandbox_available, score
 from score import decision_frames, evaluate
 
 class Metrics(unittest.TestCase):
@@ -30,7 +31,17 @@ class Metrics(unittest.TestCase):
         self.assertTrue(np.isfinite(small["scores"]["rank_ic"]))
         self.assertIsNone(small["scores"]["mi"])
         sample.loc[sample.index[:200],"factor"]=None
-        self.assertEqual(evaluate(sample)["failure"],"MISSING_VALUES")
+        missing = evaluate(sample)
+        self.assertEqual(missing["failure"],"MISSING_VALUES")
+        self.assertIn("200 missing values in 480 rows", missing["detail"])
+        self.assertIn("30.00%", missing["detail"])
+        sample.loc[sample.index[:100], "target"] = None
+        for mode in ("time_series", "cross_sectional"):
+            with self.subTest(mode=mode):
+                missing = evaluate(sample, max_nan=0.2, evaluation_mode=mode)
+                self.assertEqual(missing["failure"], "MISSING_VALUES")
+                self.assertIn("100 missing values in 380 rows", missing["detail"])
+                self.assertIn("20.00%", missing["detail"])
 
     def test_future_label_cannot_bridge_a_gap_or_cross_instrument(self):
         m=60_000_000_000
@@ -113,6 +124,49 @@ class Metrics(unittest.TestCase):
         self.assertTrue(np.isnan(returns["B"]))
 
 class CandidateRunner(unittest.TestCase):
+    def test_static_code_failures_identify_the_required_change(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for source, code, cause in [
+                ("def factor(df)\n    pass", "FACTOR_INPUT", "line 1"),
+                ("def signal(df): pass", "FACTOR_ENTRY", "factor(df)"),
+                ("def factor(df):\n    return df.close.shift(-1)", "LOOKAHEAD", "Line 2: shift()"),
+            ]:
+                with self.subTest(code=code):
+                    failure = score(Path(tmp), source, 0.3)
+                    self.assertEqual(failure["failure"], code)
+                    self.assertIn(cause, failure["detail"])
+
+    def test_timeout_is_returned_to_the_factor_author(self):
+        timeout = subprocess.TimeoutExpired("bwrap", 120, stderr=b"ALPHA_FACTOR_READY\n")
+        with tempfile.TemporaryDirectory() as tmp, patch("bridge._run_factor", side_effect=timeout):
+            result = score(Path(tmp), "def factor(df): pass", 0.3)
+            self.assertEqual(result["failure"], "FACTOR_RUNTIME")
+            self.assertIn("120-second limit", result["detail"])
+
+    @unittest.skipUnless(sandbox_available(), "the local Bubblewrap factor worker is unavailable")
+    def test_isolated_runtime_returns_repair_evidence_without_raw_feature_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            frame = pd.DataFrame({"ts":[1, 2, 3], "instrument":["A"] * 3, "close":[2., 3., 4.],
+                                  "field":["private feature value"] * 3})
+            frame.to_parquet(path / "features.parquet", index=False)
+            for body, code, cause in [
+                ("return df[df.field.iloc[0]]", "FACTOR_RUNTIME", "KeyError at factor line 2"),
+                ("return df.close.reset_index(drop=True)", "OUTPUT_ALIGNMENT", "MultiIndex"),
+                ("return df.close * df.close.mean()", "LOOKAHEAD", "later observations are removed"),
+                ("print('extra output')\n    return df.close", "FACTOR_RUNTIME", "without printing"),
+                ("import os, sys\n    print('bwrap: candidate log', file=sys.stderr, flush=True)\n    os._exit(1)",
+                 "FACTOR_RUNTIME", "exited with status 1"),
+            ]:
+                with self.subTest(body=body):
+                    result = score(path, "def factor(df):\n    " + body, 0.3)
+                    self.assertEqual(result["failure"], code)
+                    self.assertIn(cause, result["detail"])
+                    self.assertNotIn("private feature value", result["detail"])
+            (path / "features.parquet").write_bytes(b"damaged snapshot")
+            with self.assertRaisesRegex(RuntimeError, "QUANT_WORKER_FAILED"):
+                score(path, "def factor(df): return df.close", 0.3)
+
     def test_trusted_causal_and_noncausal_source(self):
         with tempfile.TemporaryDirectory() as tmp:
             path=Path(tmp)
