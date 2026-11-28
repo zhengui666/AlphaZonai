@@ -78,7 +78,7 @@ accepts a SQL predicate in `where`. For Arrow reads, use a native
 `--start` and `--end` (exclusive), using
 UTC dates or precise timestamps such as `2026-10-01T09:30:00.000000001Z`.
 The prediction horizon is measured in minutes. Use `--target-field FIELD`
-to calculate forward returns from a numeric field in the selected records.
+to calculate time-series returns from a numeric field in the selected records.
 For custom data that identifies instruments with its own column (for example,
 `series_id`), pass `--instrument-field series_id` to score within each series.
 
@@ -102,8 +102,17 @@ alphazonai strategies export --id "$RUN_ID" --strategy "$STRATEGY_ID" --output s
 The run report records the query, observed timestamps, available feature
 columns and number of rows with forward returns. An empty result and a result
 with no usable forward returns each stop the run before factor generation.
-A failed Nautilus query reports the underlying error. Cross-sectional metrics
-require multiple instruments observed at the same timestamp.
+A failed Nautilus query reports the underlying error. Each candidate declares
+`time_series` for an instrument's own signal or `cross_sectional` for relative
+ranking. To apply one mode throughout a run, pass
+`--evaluation-mode time_series` or `--evaluation-mode cross_sectional`.
+Time-series runs read only the requested native event stream. Cross-sectional factors use
+each instrument's last received quote at shared UTC decision times, including
+when the source events arrive at different times. Use
+`--decision-interval-seconds 5 --max-quote-age-seconds 2` for five-second
+decisions with quotes up to two seconds old. The default interval is 60 seconds
+and the default maximum quote age is one interval. Both the decision and its
+horizon need fresh quotes.
 
 After a separate request to stage the validated version:
 

@@ -14,7 +14,7 @@ import tempfile
 
 import numpy as np
 import pandas as pd
-from score import evaluate
+from score import decision_frames, evaluate
 
 HERE = Path(__file__).resolve().parent
 RUNTIME = Path(sys.prefix).resolve()
@@ -31,9 +31,8 @@ def make_labels(frame, horizon):
     return pd.DataFrame({"ts": frame.ts, "instrument": frame.instrument,
                          "target": target.where(available & np.isfinite(target))})
 
-def _run_factor(script, features, timeout):
-    # Bind the Python environment and two input files only. No ambient environment,
-    # Catalog directory, labels, host home, sockets, or network are available.
+def _run_factor(script, features, timeout, decisions=None):
+    # Bind only the runtime, candidate code and feature inputs.
     cmd=["bwrap","--unshare-all","--die-with-parent","--new-session","--clearenv",
          "--ro-bind","/usr","/usr","--ro-bind-try","/lib","/lib","--ro-bind-try","/lib64","/lib64",
          "--dev","/dev","--tmpfs","/tmp","--dir","/work",
@@ -46,7 +45,11 @@ def _run_factor(script, features, timeout):
          "--setenv","OPENBLAS_NUM_THREADS","1","--setenv","OMP_NUM_THREADS","1"]
     if not str(RUNTIME).startswith("/usr/") and RUNTIME != Path("/usr"):
         cmd += ["--ro-bind",str(RUNTIME),str(RUNTIME)]
+    if decisions is not None:
+        cmd += ["--ro-bind",str(decisions),"/work/decisions.parquet"]
     cmd += ["--chdir","/work",sys.executable,"-I","/work/factor.py","/work/source.py","/work/features.parquet"]
+    if decisions is not None:
+        cmd.append("/work/decisions.parquet")
     return subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,env={"PATH":os.defpath})
 
 
@@ -207,15 +210,14 @@ def write_features(frame, path):
 
 
 def return_labels(frame, horizon, target_field, bar_streams):
-    labels = frame[["ts", "instrument"]].copy()
+    # Separate bar streams may publish different prices for the same instrument.
+    keys = ["instrument", "bar_type"] if bar_streams and "bar_type" in frame else ["instrument"]
+    labels = frame[["ts", *keys]].copy()
     labels["target"] = np.nan
     if target_field is None or frame.empty:
         return labels
     prices = pd.to_numeric(frame[target_field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     timestamps = frame.ts.to_numpy()
-    # A query may select several bar streams of one instrument. Their prices
-    # define distinct time series even if availability timestamps coincide.
-    keys = ["instrument", "bar_type"] if bar_streams else ["instrument"]
     horizon_ns = horizon * 60_000_000_000
     for indices in frame.groupby(keys, sort=False).indices.values():
         times = timestamps[indices]
@@ -236,7 +238,22 @@ def return_labels(frame, horizon, target_field, bar_streams):
     return labels
 
 
-def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None):
+def decision_quotes(catalog, frame, data_cls, start, end):
+    from nautilus_trader.model.data import QuoteTick
+
+    columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price"]
+    if issubclass(data_cls, QuoteTick) and not frame.empty:
+        return frame[["ts", "instrument_id", "ts_event", "bid_price", "ask_price"]].set_axis(columns, axis=1)
+    instruments = frame.instrument.dropna().unique().tolist()
+    ticks = catalog.query(QuoteTick, identifiers=instruments, start=start, end=end) if len(instruments) > 1 else ()
+    return pd.DataFrame.from_records(
+        ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price))
+         for tick in ticks), columns=columns,
+    )
+
+
+def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
+            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None):
     from nautilus_trader.core.datetime import time_object_to_dt
     from nautilus_trader.model.data import Bar, QuoteTick
     from nautilus_trader.model.enums import AggregationSource
@@ -295,9 +312,22 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         labels = make_labels(frame, horizon)
     else:
         labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar))
+    snapshots = [("features",frame), ("labels",labels)]
+    decision_coverage = {}
+    if decision_interval_seconds is not None and evaluation_mode != "time_series":
+        age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
+        quotes = decision_quotes(catalog, frame, data_cls, max(0, lo.value - age * 1_000_000_000), hi)
+        decisions, decision_labels = decision_frames(
+            frame, quotes, lo.value, hi.value + 1, horizon, decision_interval_seconds, age,
+        )
+        decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),
+                             "decisionLabelRows":int(decision_labels.target.count())}
+        decision_labels.attrs["quoteRows"] = len(quotes)
+        snapshots.extend([("decisions",decisions), ("decision_labels",decision_labels)])
+        del quotes
     ts = pd.to_datetime(frame.ts, unit="ns", utc=True)
     out.mkdir(parents=True,exist_ok=True)
-    for name,df in [("features",frame),("labels",labels)]:
+    for name,df in snapshots:
         tmp = out / (name + ".tmp")
         if name == "features":
             write_features(df, tmp)
@@ -311,9 +341,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field,
-            "labelRows":int(labels.target.count()), "endExclusiveNs":str(last_ns + 1)}
+            "labelRows":int(labels.target.count()), **decision_coverage, "endExclusiveNs":str(last_ns + 1)}
 
-def score(data, source, max_nan):
+def score(data, source, max_nan, evaluation_mode=None):
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -326,10 +356,20 @@ def score(data, source, max_nan):
                 return {"failure":"LOOKAHEAD"}
             if node.func.attr in {"shift","diff","pct_change"} and any(isinstance(a,ast.UnaryOp) and isinstance(a.op,ast.USub) for a in [*node.args,*[k.value for k in node.keywords if k.arg=="periods"]]):
                 return {"failure":"LOOKAHEAD"}
+    decisions = None
+    decision_coverage = {}
+    if evaluation_mode == "cross_sectional":
+        decisions = data / "decisions.parquet"
+        labels = pd.read_parquet(data / "decision_labels.parquet")
+        decision_coverage = {"decisionRows":len(labels), "decisionLabelRows":int(labels.target.count()),
+                             **labels.attrs}
+        if not decision_coverage["decisionLabelRows"]:
+            return {"failure":"INSUFFICIENT_CROSS_SECTIONS",
+                    "coverage":{"periods":0,"miPeriods":0,"missing":None,**decision_coverage}}
     with tempfile.TemporaryDirectory(dir=data) as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")
-        p = _run_factor(script, data / "features.parquet", timeout=120)
+        p = _run_factor(script, data / "features.parquet", timeout=120, decisions=decisions)
         if p.returncode:
             log=p.stderr.decode(errors="replace")
             if "bwrap:" in log:
@@ -340,12 +380,16 @@ def score(data, source, max_nan):
         values=json.loads(p.stdout)
     # The isolated entry point returns values in its sorted (ts, instrument)
     # index order, not physical parquet row order. Align labels to that order.
-    frame=(pd.read_parquet(data/"labels.parquet").set_index(["ts","instrument"])
-           .sort_index().reset_index())
+    if decisions is None:
+        labels = pd.read_parquet(data / "labels.parquet")
+    frame = labels.set_index(["ts","instrument"]).sort_index().reset_index()
     if not isinstance(values,list) or len(values)!=len(frame):
         return {"failure":"OUTPUT_ALIGNMENT"}
     frame["factor"]=pd.to_numeric(pd.Series(values),errors="coerce")
-    return evaluate(frame,max_nan=max_nan)
+    result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode)
+    if decision_coverage:
+        result["coverage"].update(decision_coverage)
+    return result
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
@@ -357,7 +401,8 @@ if __name__=="__main__":
         try:
             with redirect_stdout(sys.stderr):
                 result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
-                               cfg.get("data", cfg.get("barSpec")),args.path,cfg.get("targetField"),cfg.get("instrumentField"))
+                               cfg.get("data", cfg.get("barSpec")),args.path,cfg.get("targetField"),cfg.get("instrumentField"),
+                               cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"))
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.
@@ -368,8 +413,9 @@ if __name__=="__main__":
             message = re.sub(r"(\w[\w+.-]*://[^?#\s]*)[?#][^\s]*", r"\1?[redacted]", message)
             print(json.dumps({"error":message[:1000]}))
             sys.exit(1)
-        if result["labelRows"] and not sandbox_available():
+        usable_labels = result.get("decisionLabelRows") or (cfg.get("evaluationMode") != "cross_sectional" and result["labelRows"])
+        if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
     else:
-        result=score(args.path,cfg["code"],cfg["nanLimit"])
+        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"))
     print(json.dumps(result, allow_nan=False))

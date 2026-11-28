@@ -117,7 +117,10 @@ async function input(raw:any){
       rules[key]=n;
     }
   }
+  const decisionIntervalSeconds=raw.decisionIntervalSeconds??60;
   const researchInput={start:raw.start,end:raw.end,horizon,seed,direction:researchDirection(raw.direction),
+    decisionIntervalSeconds,maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds??decisionIntervalSeconds,
+    ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
     ...(raw.targetField===undefined?{}:{targetField:raw.targetField})};
@@ -304,7 +307,7 @@ const server=createServer(async (req,res)=>{
             if(existing)return existing.target===raw.target&&existing.start===start&&existing.end===end&&existing.brief===brief;
             const conversation=await modelConversation(tx,tracked);
             const task=await tx.createTask(StrategyBuild,{docId:root.id,runId:id,id:raw.id,target:raw.target,start,end,researchEnd,evidence,brief,marketContext:selectedTarget.marketContext??'',
-              researchContext:{...r.input,...(r.coverage?.columns&&{featureColumns:r.coverage.columns}),
+              researchContext:{...r.input,instruments:r.coverage?.instruments??null,...(r.coverage?.columns&&{featureColumns:r.coverage.columns}),
                 ...(r.coverage?.targetField&&{targetField:r.coverage.targetField})},modelSettings:tracked},
               {ownership:{kind:'conversation'},conversationId:conversation.id});
             r.strategies[raw.id]={task,id:raw.id,status:'generating',target:raw.target,start,end,brief,modelSettings:tracked,deployments:{}};

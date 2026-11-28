@@ -9,7 +9,7 @@ The implementation is independent; paper figures and upstream prompts are not ve
 | Five paraphrasing styles | Candidate guidance stage | Select a style with a seeded PRNG; get an actual rewritten instruction before generating code. |
 | Four reviewer / repair roles | Candidate phases | Two retries by default; revisions re-enter both reviewers. Candidate programs never get trading tools. |
 | Numerical and leakage checks | `quant/bridge.py` and `quant/factor.py` | Static negative-lag/backfill check plus prefix and future-perturbation checks at three time cutoffs. Numerical overflow, divide-by-zero and invalid operations fail; benign floating-point underflow to zero is not rejected in isolation. |
-| IC, RankIC, ICIR, RankICIR, MI | `quant/score.py` | Midranks; sample SD for IRs. MI uses timestamp-wise equal-frequency rank bins with bias correction and natural logarithms; require sufficient cross-sectional support. The authors do not specify this estimator. |
+| IC, RankIC, ICIR, RankICIR, MI | `quant/score.py` | Pearson IC, midrank Spearman IC and equal-frequency rank bins for bias-corrected MI in nats. Series or decision times supply the observations according to the candidate's declared evaluation mode. The authors do not specify this MI estimator. |
 | Qualified and elite pools | `select` in `src/method.ts` | Linear-interpolated per-metric quantiles over valid scored candidates; strict percentile and inclusive floors; ties ordered by metric vector then candidate ID. |
 | Adaptive generation | Run settlement | Two seeded valid examples and up to two failures. Failures without a meaningful vector precede below-threshold scored examples. Notes and original evidence are retained. |
 | Evolution | Candidate planning and checks | Mutation, crossover, crossover-then-mutation, with independent checks; sample second parent without replacement. A one-parent pool runs mutations; an empty pool starts a new seed batch rather than silently weakening cutoffs. |
@@ -20,3 +20,16 @@ The implementation is independent; paper figures and upstream prompts are not ve
 
 The minute preset uses separate starting floors. They are hypotheses to validate,
 not estimated optimal thresholds or evidence of out-of-sample performance.
+
+Time-series IC and RankIC use at least five factor/return pairs from the same
+instrument and native series. Each valid native observation counts, including
+several at the same receipt time. MI needs 16 pairs. IRs use up to five
+consecutive, roughly equal-sized blocks per series. Observations received at
+the same instant stay together. Each block needs at least five pairs, with at least
+two valid blocks with a nonzero sample standard deviation of correlations.
+Scores average series equally within each instrument, then instruments equally.
+
+Cross-sectional ICs need at least five instruments at each of five decisions.
+MI needs at least 16 instruments at five decisions. The report retains computed
+metrics when others lack support. Selection uses candidates with all five
+finite metrics.

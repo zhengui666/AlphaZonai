@@ -76,11 +76,12 @@ export const planInstructions=`Return one JSON object with exactly {"title": str
 
 export function strategyEvidence(run:any){
   const kept=run.generations.flatMap((g:any)=>g.elites.map((id:string)=>g.rows.find((r:any)=>r.id===id))).filter(Boolean).slice(-8);
-  return kept.map((x:any)=>({
-    id:x.id, scores:x.scores, parents:x.parents,
-    name:x.revisions.at(-1)?.name?.slice(0,120), hypothesis:x.revisions.at(-1)?.hypothesis?.slice(0,500),
-    formula:x.revisions.at(-1)?.formula?.slice(0,1500),source:x.revisions.at(-1)?.code?.slice(0,12000)
-  }));
+  return kept.map((x:any)=>{
+    const r=x.revisions.at(-1);
+    return {id:x.id,scores:x.scores,parents:x.parents,...(r?.evaluationMode?{evaluationMode:r.evaluationMode}:{}),
+      name:r?.name?.slice(0,120),hypothesis:r?.hypothesis?.slice(0,500),
+      formula:r?.formula?.slice(0,1500),source:r?.code?.slice(0,12000)};
+  });
 }
 
 export async function callTarget(settings:ReceiverSettings,targetId:string, operation:'backtest'|'stage', request:any, taskSignal:AbortSignal){

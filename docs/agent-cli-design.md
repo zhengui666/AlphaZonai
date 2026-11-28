@@ -43,8 +43,9 @@ restart. The later strategy brief is separate from the original research
 direction. No prompt can change the underlying return-label calculation or the
 data available to the candidate. A prediction horizon is not a holding period.
 
-The native catalog query determines which observations and fields reach the
-factor. The run report records the query and available feature columns.
+The native catalog query determines the event observations and fields.
+Cross-instrument ranking also uses received quotes on the run's decision clock.
+The run report records the query, clock and available feature columns.
 Use those columns to assess a requested constraint such as historical market
 capitalization. If only price and volume are available, a trailing
 dollar-volume estimate can describe liquidity when its units are known.

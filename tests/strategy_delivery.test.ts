@@ -40,9 +40,10 @@ test('receiver settings accept local and SSH targets and restrict each target to
 });
 
 test('only shortlisted factor evidence is supplied as data for strategy generation',()=>{
-  const r={generations:[{elites:['1.2'],rows:[{id:'1.2',revisions:[{name:'One',formula:'some formula',code:'factor source'}]},{id:'1.3',revisions:[]}]}]};
+  const r={generations:[{elites:['1.2'],rows:[{id:'1.2',revisions:[{name:'One',formula:'some formula',code:'factor source',evaluationMode:'time_series'}]},{id:'1.3',revisions:[]}]}]};
   const e=strategyEvidence(r);
   assert.equal(e.length,1);
   assert.equal(e[0].id,'1.2');
   assert.equal(e[0].source,'factor source');
+  assert.equal(e[0].evaluationMode,'time_series');
 });

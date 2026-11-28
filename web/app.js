@@ -360,8 +360,13 @@ function sourcePanel(row){
   const latest=take(row.revisions).at(-1);
   const content=node('div',undefined,'candidate-content');
   content.append(properties([[t('candidate'),row.id],[t('researchRole'),row.role],[t('operator'),t(row.operation==='seed'?'seedOp':row.operation||'empty')]]));
-  if(latest)content.append(properties([[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
-  if(row.coverage)content.append(properties([[t('testedPeriods'),number(row.coverage.periods,0)],[t('miPeriods'),number(row.coverage.miPeriods,0)],[t('missingValues'),Number.isFinite(row.coverage.missing)?new Intl.NumberFormat(lang,{style:'percent',maximumFractionDigits:2}).format(row.coverage.missing):'—']]));
+  if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
+  if(row.coverage){
+    const c=row.coverage, rows=latest?.evaluationMode==='time_series'
+      ?[[t('assetCount'),number(c.instruments,0)],[t('scoredSeries'),number(c.series,0)],[t('scoredSamples'),number(c.samples,0)],[t('irWindows'),number(c.irWindows,0)]]
+      :[[t('testedPeriods'),number(c.periods,0)],[t('miPeriods'),number(c.miPeriods,0)]];
+    content.append(properties([...rows,[t('missingValues'),Number.isFinite(c.missing)?new Intl.NumberFormat(lang,{style:'percent',maximumFractionDigits:2}).format(c.missing):'—']]));
+  }
   const parentLinks=node('div',undefined,'actions');
   for(const id of take(row.parents)){
     const parentGen=take(active.generations).find(g=>take(g.rows).some(x=>x.id===id));
@@ -440,6 +445,9 @@ function render(){
   const input=r.input||{};
   const settings=properties([[t('model'),r.model],[t('thinking'),r.thinking],[t('speed'),r.speed==='priority'?'Fast':r.speed==='default'?'Standard':t('providerDefault')],
     [t('horizon'),number(input.horizon,0)],[t('startDate'),input.start],[t('endExclusive'),input.end],
+    ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
+    ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
+    ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
     ...(input.data?[[t('catalogQuery'),JSON.stringify(input.data,null,2)]]:input.barSpec?[[t('sourceBars'),input.barSpec]]:[]),
     ...(input.instrumentField?[[t('instrumentField'),input.instrumentField]]:[]),
     ...(input.targetField||cov?.targetField?[[t('targetField'),cov?.targetField??input.targetField]]:[]),

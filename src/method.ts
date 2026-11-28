@@ -20,16 +20,19 @@ export const modes = [
 export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.imul(1664525,state)+1013904223)>>>0;return state/4294967296;};}
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
 export function quantile(xs:number[], q:number) {if(!xs.length)return null;const a=[...xs].sort((x,y)=>x-y), p=q*(a.length-1), i=Math.floor(p);return a[i]+(a[Math.ceil(p)]-a[i])*(p-i);}
-export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; coverage?:unknown};
+export type EvaluationMode = 'time_series'|'cross_sectional';
+export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; coverage?:unknown};
 export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics) {
-  const eligible=rows.filter(a=>!a.failure && keys.every(k=>Number.isFinite(a.scores?.[k])));
+  const scored=(a:Candidate)=>!a.failure && keys.every(k=>Number.isFinite(a.scores?.[k]));
+  const eligible=rows.filter(scored);
   const bands=(q:number)=>keys.map(k=>quantile(eligible.map(a=>a.scores![k]!),q));
   const qualified=bands(config.qualified), elite=bands(config.elite);
   const pass=(a:Candidate,b:(number|null)[],floors:number[])=>keys.every((k,i)=>b[i]!==null && a.scores![k]!>b[i]! && a.scores![k]!>=floors[i]);
-  const compare=(a:Candidate,b:Candidate)=>keys.map(k=>(b.scores![k]??0)-(a.scores![k]??0)).find(n=>n!==0) || a.id.localeCompare(b.id);
+  const compare=(a:Candidate,b:Candidate)=>keys.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
   const elites=eligible.filter(a=>pass(a,elite,config.eliteFloors)).sort(compare);
-  const carry=[...prior].sort(compare).slice(0,2);
+  const carry=prior.filter(scored).sort(compare).slice(0,2);
   const parents=[...new Map([...carry,...eligible.filter(a=>pass(a,qualified,config.floors)).sort(compare)].map(a=>[a.id,a])).values()].slice(0,config.parents);
-  const negative=rows.filter(a=>!a.scores || a.failure || !pass(a,qualified,config.floors)).sort((a,b)=>Number(!a.failure)-Number(!b.failure) || (a.scores&&b.scores?compare(b,a):a.id.localeCompare(b.id)));
+  const incomplete=rows.filter(a=>!scored(a)).sort((a,b)=>Number(!a.failure)-Number(!b.failure) || a.id.localeCompare(b.id));
+  const negative=incomplete.concat(eligible.filter(a=>!pass(a,qualified,config.floors)).sort((a,b)=>compare(b,a)));
   return {qualified,elite,elites,parents,negative:negative.slice(0,2),eligible};
 }

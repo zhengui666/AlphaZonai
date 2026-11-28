@@ -49,7 +49,7 @@ Supply tokens from a private file or stdin. Omit a token field to keep its value
 
 ## Start and verify
 
-Generate a run UUID once with `alphazonai id` and keep the value from `data.id`. Pass the requested time window, prediction horizon in minutes and research direction. The end instant is exclusive. Use `--data-file FILE` for a Nautilus catalog query, or omit it to request bars. For another forward-return field, set `--target-field FIELD`. [Catalog query example](cli/WORKFLOWS.md#from-research-to-staging)
+Generate a run UUID once with `alphazonai id` and keep the value from `data.id`. Pass the requested time window, prediction horizon in minutes and research direction. The end instant is exclusive. Use `--data-file FILE` for a Nautilus catalog query, or omit it to request bars. Each factor declares its scoring mode unless the run sets `--evaluation-mode time_series` or `--evaluation-mode cross_sectional`. For time series, `--target-field FIELD` selects the return field. For cross-instrument ranking, `--decision-interval-seconds` and `--max-quote-age-seconds` set the decision clock and quote freshness. [Catalog query example](cli/WORKFLOWS.md#from-research-to-staging)
 
 ```sh
 alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \

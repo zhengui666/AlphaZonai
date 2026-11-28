@@ -18,7 +18,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from bridge import prepare
+from bridge import prepare, score
 
 
 MINUTE = 60_000_000_000
@@ -56,6 +56,13 @@ def tick(instrument, minute, value, trade_id):
     ts = START.value + minute * MINUTE
     return TradeTick(InstrumentId.from_str(instrument), Price.from_str(str(value)), Quantity.from_int(2),
                      AggressorSide.BUYER, TradeId(trade_id), ts - 1, ts)
+
+
+def quote(instrument, second, bid, ask, event_second=None):
+    size = Quantity.from_int(3)
+    event = second if event_second is None else event_second
+    return QuoteTick(InstrumentId.from_str(instrument), Price.from_str(bid), Price.from_str(ask), size, size,
+                     START.value + event * 1_000_000_000, START.value + second * 1_000_000_000)
 
 
 class ResearchCatalog(unittest.TestCase):
@@ -100,25 +107,33 @@ class ResearchCatalog(unittest.TestCase):
         self.assertAlmostEqual(first.loc[MID, "target"], 0.10)
         self.assertAlmostEqual(first.loc[LAST, "target"], -0.20)
         self.assertTrue(result[result.ts == START.value + 5 * MINUTE].target.isna().all())
+        self.assertEqual(pd.read_parquet(self.output / "labels.parquet").bar_type.tolist(), result.bar_type.tolist())
 
     def test_legacy_bar_spec_resumes_its_original_selection_schema_and_labels(self):
         external = f"{ASSET}-1-MINUTE-LAST-EXTERNAL"
         internal = f"{ASSET}-1-MINUTE-LAST-INTERNAL"
         self.catalog.write_data([bar(external, minute, 100 + minute) for minute in (0, 1, 2, 4, 5)]
                                 + [bar(internal, 3, 1000), bar(MID, 0, 2000)])
-        self.prepare("1-MINUTE-LAST", 2, 6)
+        coverage = self.prepare("1-MINUTE-LAST", 2, 6, decision_interval_seconds=None)
         result = self.snapshot()
         self.assertEqual(list(result), ["ts", "instrument", "open", "high", "low", "close", "volume", "target"])
         self.assertEqual(result.close.tolist(), [100, 101, 102, 104, 105])
         self.assertAlmostEqual(result.target.iloc[0], 0.02)
         self.assertTrue(result.target.iloc[1:].isna().all())
+        self.assertNotIn("decisionLabelRows", coverage)
+        self.assertFalse((self.output / "decisions.parquet").exists())
 
     def test_trade_tick_query_preserves_native_fields_and_simultaneous_trades(self):
         self.catalog.write_data([tick(ASSET, 0, 100, "a"), tick(ASSET, 0, 125, "b"),
                                  tick(ASSET, 1, 150, "c"), tick(ASSET, 2, 160, "d"),
                                  tick("ETH.SIM", 0, 300, "e")])
-        data = {"data_cls": "nautilus_trader.model.data:TradeTick", "identifiers": [ASSET]}
-        coverage = self.prepare(data, 1, 2)
+        self.catalog.write_data([quote(ASSET, 0, "99", "101"), quote(ASSET, 60, "109", "111"),
+                                 quote("ETH.SIM", 0, "299", "301"), quote("ETH.SIM", 60, "329", "331")])
+        data = {"data_cls": "nautilus_trader.model.data:TradeTick"}
+        native = self.prepare(data, 1, 2, evaluation_mode="time_series")
+        self.assertEqual((native["rows"], native["labelRows"]), (4, 2))
+        self.assertEqual({p.name for p in self.output.iterdir()}, {"features.parquet", "labels.parquet"})
+        coverage = self.prepare({**data, "identifiers": [ASSET]}, 1, 2)
         result = self.snapshot().set_index("trade_id")
         self.assertEqual(coverage["rows"], 3)
         self.assertEqual(set(result.index), {"a", "b", "c"})
@@ -128,6 +143,10 @@ class ResearchCatalog(unittest.TestCase):
         self.assertAlmostEqual(result.loc["a", "target"], 0.5)
         self.assertAlmostEqual(result.loc["b", "target"], 0.2)
         self.assertTrue(np.isnan(result.loc["c", "target"]))
+        self.assertEqual((coverage["quoteRows"], coverage["decisionLabelRows"]), (0, 0))
+        ranked = score(self.output, "def factor(df):\n    return df.price", 0.3, "cross_sectional")
+        self.assertEqual(ranked["failure"], "INSUFFICIENT_CROSS_SECTIONS")
+        self.assertEqual(ranked["coverage"]["quoteRows"], 0)
 
     def test_irregular_stream_uses_the_last_update_by_the_horizon_and_requires_followup(self):
         self.catalog.write_data([tick(ASSET, 0, 100, "first"), tick(ASSET, 4, 110, "before"),
@@ -138,17 +157,40 @@ class ResearchCatalog(unittest.TestCase):
         self.assertTrue(result.loc[["before", "after"], "target"].isna().all())
 
     def test_quote_labels_use_the_observed_bid_and_ask(self):
-        instrument = InstrumentId.from_str(ASSET)
-        size = Quantity.from_int(3)
-        self.catalog.write_data([
-            QuoteTick(instrument, Price.from_str(bid), Price.from_str(ask), size, size, ts, ts)
-            for ts, bid, ask in [(START.value, "99", "101"), (START.value + MINUTE, "106", "114")]
-        ])
-        self.prepare({"data_cls": "nautilus_trader.model.data:QuoteTick"}, 1, 2)
+        self.catalog.write_data([quote(ASSET, 0, "99", "101"), quote(ASSET, 60, "106", "114")])
+        coverage = self.prepare({"data_cls": "nautilus_trader.model.data:QuoteTick"}, 1, 2)
+        self.assertEqual((coverage["quoteRows"], coverage["decisionLabelRows"]), (2, 1))
         result = self.snapshot()
         self.assertEqual(result.bid_price.tolist(), [99, 106])
         self.assertEqual(result.ask_price.tolist(), [101, 114])
         self.assertAlmostEqual(result.target.iloc[0], 0.10)
+
+    def test_cross_section_uses_selected_instruments_received_quotes_and_keeps_raw_events(self):
+        self.catalog.write_data([
+            ResearchObservation(instrument_id=InstrumentId.from_str(instrument), reference=value, venue_note="at_open",
+                                ts_event=START.value, ts_init=START.value)
+            for instrument, value in [(ASSET, 700.0), (ASSET, 900.0), ("ETH.SIM", 20.0)]
+        ])
+        self.catalog.write_data([
+            quote(ASSET, -4, "99", "101"), quote("ETH.SIM", -3, "299", "301", event_second=-20),
+            quote("OTHER.SIM", 0, "10", "12"), quote(ASSET, 1, "499", "501", event_second=-1),
+            quote(ASSET, 59, "109", "111"), quote("ETH.SIM", 59, "329", "331"), quote(ASSET, 61, "199", "201"),
+        ])
+        coverage = self.prepare({"data_cls":ResearchObservation.fully_qualified_name()}, 1, 2,
+                                max_quote_age_seconds=10)
+        self.assertEqual((coverage["rows"], coverage["quoteRows"], coverage["labelRows"]), (3, 6, 0))
+        self.assertGreater(coverage["decisionLabelRows"], 0)
+        raw = self.snapshot()
+        self.assertCountEqual(raw.reference, [700, 900, 20])
+        decisions = pd.read_parquet(self.output / "decisions.parquet")
+        first = decisions[decisions.ts == START.value]
+        self.assertEqual(first.instrument.tolist(), [ASSET])
+        row = first.iloc[0]
+        self.assertEqual((row.quote_bid, row.quote_ask, row.quote_mid, row.quote_ts),
+                         (99, 101, 100, START.value - 4_000_000_000))
+        self.assertEqual(row.source_row, raw.index[raw.instrument == ASSET][-1])
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertAlmostEqual(labels.loc[labels.ts == START.value, "target"].item(), 0.10)
 
     def test_catalog_registered_custom_data_can_supply_its_own_target_field(self):
         observations = [

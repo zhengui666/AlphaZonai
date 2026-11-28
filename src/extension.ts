@@ -4,11 +4,11 @@ import {spawn} from 'node:child_process';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {metrics, modes, roles, rng, select, shuffle, type Candidate, paper} from './method.ts';
+import {metrics, modes, roles, rng, select, shuffle, type Candidate, type EvaluationMode, paper} from './method.ts';
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {callTarget,planInstructions,validateStrategyPlan,type ReceiverSettings} from './strategy.ts';
-import {researchDataSource,researchPromptContext} from './research-context.ts';
+import {isEvaluationMode,researchDataSource,researchPromptContext} from './research-context.ts';
 import {createPerformanceReview} from './review.ts';
 import {reviewInstructions} from './review-analysis.ts';
 
@@ -27,8 +27,8 @@ const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{stat
 export type Driver = {
   keys:readonly string[];
   contract:string;
-  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;labelRows?:number;columns?:string[];targetField?:string|null}>;
-  score:(code:string,config:any,signal:AbortSignal)=>Promise<any>;
+  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null}>;
+  score:(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode)=>Promise<any>;
   release?:(id:string)=>Promise<void>;
 };
 const internalSkill=new URL('../skills/cogalpha/SKILL.md', import.meta.url);
@@ -59,12 +59,12 @@ async function python(workers:Workers,phase:string,id:string,body:unknown,signal
 }
 function nautilusDriver(workers:Workers):Driver {
   return {
-    keys:metrics,contract:'Return a complete Python function factor(df) -> pandas Series aligned to the input MultiIndex (ts, instrument), including repeated observations. ts is UTC availability in integer nanoseconds. Use the feature columns in the run research context and only current or prior observations. Respect time gaps. Do not hardcode instruments, assume an OHLCV schema, use BTC movement as a market-wide signal, access files or the network, place orders or use future returns.',
+    keys:metrics,contract:'Return a complete Python function factor(df) -> pandas Series aligned to every input row of MultiIndex (ts, instrument). ts is UTC in integer nanoseconds, giving receipt time on native events and decision time on aligned data. Use the supplied feature columns and only current or prior observations. Respect time gaps. Do not hardcode instruments, assume an OHLCV schema, use BTC movement as a market-wide signal, access files or the network, place orders or use future returns.',
     prepare:(c,s)=>python(workers,'prepare',c.id,c,s),
-    score:(code,c,s)=>python(workers,'score',c.id,{code,nanLimit:c.rules.nanLimit},s),
+    score:(code,c,s,evaluationMode)=>python(workers,'score',c.id,{code,nanLimit:c.rules.nanLimit,evaluationMode},s),
     release:async id=>{
       // Only the isolated evaluator uses these per-run inputs. Reports and exports live in Pi.
-      for(const name of ['features.parquet','labels.parquet','features.tmp','labels.tmp']){
+      for(const name of ['features.parquet','labels.parquet','decisions.parquet','decision_labels.parquet','features.tmp','labels.tmp','decisions.tmp','decision_labels.tmp']){
         await rm(join(workers.stateDir,id,name),{force:true});
       }
     }
@@ -101,9 +101,11 @@ function json(text:string) {
   try{return JSON.parse(text.replace(/^\s*```(?:json)?\s*/i,'').replace(/\s*```\s*$/,''));}
   catch {throw new WorkflowError('MODEL_FORMAT');}
 }
-const revision=(v:any,stage:string)=>{
+const revision=(v:any,stage:string,withMode:boolean,requested?:EvaluationMode)=>{
   if(!v||!['name','hypothesis','formula','code'].every(k=>typeof v[k]==='string'&&v[k].trim()))throw new WorkflowError('MODEL_FORMAT');
-  return {stage,name:v.name,hypothesis:v.hypothesis,formula:v.formula,code:v.code};
+  const mode=v.evaluationMode===undefined?requested:v.evaluationMode;
+  if(withMode&&(!isEvaluationMode(mode)||(requested&&requested!==mode)))throw new WorkflowError('MODEL_FORMAT');
+  return {stage,name:v.name,hypothesis:v.hypothesis,formula:v.formula,code:v.code,...(withMode?{evaluationMode:mode}:{})};
 };
 const revSchema='Return JSON with nonempty string fields name, hypothesis, formula, code.';
 function generationPlan(c:any,g:number,parents:Candidate[],feedback:any) {
@@ -128,11 +130,14 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
     phases:{evaluate:async (task,api,ctx)=>{
       const {id,role,mode,operation,ancestors,feedback,config,sampling}=task.input;
       const row:Candidate={id,parents:ancestors.map((x:Candidate)=>x.id),role:role.name,mode,operation,reviews:[],revisions:[]};
-      const base=`${driver.contract}\n${revSchema}`;
+      // Runs admitted before decision clocks retain their stored scoring contract.
+      const withMode=config.decisionIntervalSeconds!==undefined;
+      const base=`${driver.contract}\n${revSchema}`+(withMode?
+        ' Set evaluationMode to '+(config.evaluationMode?JSON.stringify(config.evaluationMode):'"time_series" or "cross_sectional" according to the hypothesis')+'. Preserve it during repairs.':'');
       const askCandidate=(key:string,prompt:string,temperature?:number)=>
         ask(api,ctx,`${id}:${key}`,researchPromptContext(config)+'\n'+prompt,temperature);
       const draft=async (stage:string,text:string)=>{
-        const result=revision(json(await askCandidate(stage,`${base}\n${text}`,stage.includes("repair")||stage.includes("improvement")?0.8:sampling)),stage);
+        const result=revision(json(await askCandidate(stage,`${base}\n${text}`,stage.includes("repair")||stage.includes("improvement")?0.8:sampling)),stage,withMode,config.evaluationMode);
         row.revisions.push(result);
         return result;
       };
@@ -150,16 +155,16 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
             r=await draft(`${tag}:code_repair:${n}`,`Code Repair: fix this defect, preserving the hypothesis. ${JSON.stringify({r,quality})}`);
             continue;
           }
-          const logic=await review(`${tag}:judge:${n}`,r,'Judge: verify alignment between code, hypothesis and formula; reject circular or unjustified mechanisms.');
+          const logic=await review(`${tag}:judge:${n}`,r,'Judge: verify that the code, hypothesis, formula and any declared evaluation mode agree. Reject circular or unjustified mechanisms.');
           if(!logic.pass){
             if(n===config.rules.repairs) return {failure:'LOGIC'};
             r=await draft(`${tag}:logic_improvement:${n}`,`Logic Improvement: address the research flaw. ${JSON.stringify({r,logic})}`);
             continue;
           }
           let result;
-          try{result=await driver.score(r.code,config,api.signal);}
+          try{result=await driver.score(r.code,config,api.signal,r.evaluationMode);}
           catch(e:any){if(api.signal.aborted)throw e; return {failure:e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'};}
-          if(!result.failure || ['SANDBOX_UNAVAILABLE','INSUFFICIENT_CROSS_SECTIONS'].includes(result.failure) || n===config.rules.repairs)return result;
+          if(!result.failure || ['SANDBOX_UNAVAILABLE','INSUFFICIENT_CROSS_SECTIONS','INSUFFICIENT_TIME_SERIES'].includes(result.failure) || n===config.rules.repairs)return result;
           r=await draft(`${tag}:runtime_repair:${n}`,`Code Repair: fix the observed deterministic failure, preserving the hypothesis. ${JSON.stringify({r,result})}`);
         }
         return {failure:'EVALUATION_FAILED'};
@@ -229,13 +234,18 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         let coverage, error;
         try {coverage=await driver.prepare(task.input,api.signal);}
         catch(e:any) {if(api.signal.aborted)throw e; error=e.message;}
-        if(coverage?.labelRows===0)error=coverage.rows===0?'NO_RESEARCH_OBSERVATIONS':'NO_RESEARCH_LABELS';
+        const mode=task.input.evaluationMode;
+        const noNativeLabels=mode==='cross_sectional'||coverage?.labelRows===0;
+        const noDecisionLabels=mode==='time_series'||!coverage?.decisionLabelRows;
+        if(coverage&&noNativeLabels&&noDecisionLabels)error=coverage.rows===0?'NO_RESEARCH_OBSERVATIONS':'NO_RESEARCH_LABELS';
         if(error)await release(task.input.id,api);
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
           r.coverage=coverage??null;
           if(error){r.status='failed';r.error=error;return done(null);}
           const dataContext=coverage?.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
+            ...(task.input.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
+              labelRows:coverage.labelRows??null,decisionLabelRows:coverage.decisionLabelRows??null}:{}),
             ...(task.input.data?{dataSource:researchDataSource(task.input.data)}:{})}:{};
           return next({phase:'boundary',g:0,parents:[],elite:[],feedback:null,history:[],dataContext});
         },ctx);
@@ -269,7 +279,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           try{notes=await ask(api,ctx,`feedback:${st.g}`,`${researchPromptContext(c)}\nSummarize evidenced candidate successes and failures for future generation. Do not invent metrics. Return JSON {"summary":string}. ${JSON.stringify(sample)}`);}
           catch(e){if(api.signal.aborted)throw e;}
         }
-        const history=[...st.history,sel.elites.length?sel.elites.reduce((v,a)=>v+(a.scores?.[driver.keys[0]]??0),0)/sel.elites.length:null];
+        const history=[...st.history,sel.elites.length?sel.elites.reduce((v,a)=>v+a.scores![driver.keys[0]]!,0)/sel.elites.length:null];
         const w=c.rules.plateauWindow;
         const prev=history.slice(-2*w,-w),cur=history.slice(-w);
         const avg=(xs:number[])=>xs.reduce((s,v)=>s+v,0)/xs.length;

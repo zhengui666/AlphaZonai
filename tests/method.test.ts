@@ -12,4 +12,10 @@ test('selects per metric; invalid and tied candidates do not silently enter',()=
   assert.deepEqual(select([b,a],[],paper).elites,second.elites);
   assert.deepEqual(select([a],[],paper).parents,[]);
   assert.deepEqual(select([b],second.elites,paper).parents.map(x=>x.id),['a']);
+  const partial=row('partial',[10,10,10,10,10]);
+  partial.scores!.mi=null;
+  const mixed=select([a,b,partial],[partial],paper);
+  assert.deepEqual(mixed.eligible,[a,b]);
+  assert.deepEqual(mixed.parents,[a]);
+  assert.deepEqual(mixed.negative,[partial,b]);
 });

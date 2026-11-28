@@ -28,20 +28,38 @@ to that runtime.
 The evaluator snapshots returned features for the isolated factor worker,
 using `ts_init` as the time each observation became available. The report
 includes the observed columns, counts of rows and distinct timestamps, and
-the number of rows with a forward-return label. Labels use the bar close,
+the number of rows with a forward-return label. Native labels use the bar close,
 trade price, quote midpoint, or a numeric field selected by `targetField`.
 For a custom series, `instrumentField` selects the source field that identifies
 the instrument. Native fields that collide with the evaluator index names
 `ts` and `instrument` keep their values under a `native.` prefix.
-The horizon is elapsed time in minutes. A label uses a later observation from
-the same series at or before the horizon and requires that the series reaches
-that horizon. The snapshot keeps repeated observations. At a given timestamp,
-scoring averages the paired factor and forward-return values within each
-instrument so each instrument contributes once to the cross-section. Scores
-require enough instruments and shared timestamps.
 
-The worker keeps the feature and label files while the run is active or
-paused so retries use the same observations. It removes both files when the
+Each candidate revision declares how it predicts returns. The optional run
+input `evaluationMode` fixes the mode for every candidate. A `time_series`
+factor sees every native observation, including repetitions. Its return label
+uses the same series' latest observation by the prediction horizon in minutes
+and requires data through that horizon. The evaluator scores each instrument's
+history separately, including each bar type separately within an instrument.
+A run fixed to this mode reads only its requested event stream.
+
+A `cross_sectional` factor compares instruments on a UTC clock. At each
+decision it receives the latest native features available for each instrument
+and the bid, ask, midpoint and receipt time from its latest received Nautilus
+`QuoteTick` as `quote_bid`, `quote_ask`, `quote_mid` and `quote_ts`.
+Decisions default to 60 seconds apart. When quotes share a receipt timestamp,
+the last source record wins. Both its exchange and receipt timestamps must be within the maximum
+quote age, which defaults to one interval. The factor can process every raw
+event in an optional `event_signal(events)` function. Its
+aligned Series supplies the `event_signal` column in the decision frame.
+Returns use fresh quote midpoints at the decision and horizon, with at least
+one new quote between them. When the native selection is trades or bars,
+the evaluator reads quotes for the selected instruments from the same catalog.
+Run coverage records the native labels, quote count, decision rows and
+decision rows with returns. Runs created before decision clocks use their
+recorded exact-timestamp scoring contract.
+
+The worker keeps the event, decision and label files while the run is active or
+paused so retries use the same observations. It removes them when the
 run ends. Pi retains the research report, including the native query, coverage
 and factor evidence. NautilusTrader retains the source data. The report
 preserves Nautilus query errors and distinguishes an empty result from a
@@ -49,8 +67,8 @@ successful read with no usable return labels.
 
 The Python process that loads the Catalog and labels never imports model
 output. Only the candidate worker executes generated code, using Bubblewrap
-with a clean environment, dedicated process/network namespaces, a read-only
-feature file and a temporary directory. It does not receive labels, the live
+with a clean environment, dedicated process/network namespaces, read-only
+feature snapshots and a temporary directory. It does not receive labels, the live
 catalog, or keys. The pinned runtime is NautilusTrader 1.231.0. Data and
 execution belong to Nautilus throughout; the candidate export is a research
 handoff, not a Nautilus strategy ready to trade without integration.
@@ -62,7 +80,7 @@ handoff, not a Nautilus strategy ready to trade without integration.
 | GET `/api/models` | Pi provider catalog and supported reasoning levels |
 | GET `/api/settings` | Current settings and credential connection status for the local dashboard and CLI |
 | POST `/api/settings/:section` | Apply a model action or update fields in the `nautilus`, `review` or `data` section |
-| POST `/api/runs` | `id` (UUID request key), `preset` (minute or paper), `model`, `thinking`, `start`, exclusive `end`, `horizon` in minutes and `seed`. Optional `data` carries the catalog query, e.g. `{"data_cls":"nautilus_trader.model.data:TradeTick","identifiers":["ETHUSDT.BINANCE"]}`. Optional `targetField` selects the forward-return field. The minute preset also accepts `parallel`, `generations` and `plateauWindow`. |
+| POST `/api/runs` | `id` (UUID request key), `preset` (minute or paper), `model`, `thinking`, `start`, exclusive `end`, `horizon` in minutes and `seed`. Optional `data` carries the catalog query, e.g. `{"data_cls":"nautilus_trader.model.data:TradeTick","identifiers":["ETHUSDT.BINANCE"]}`. Optional `evaluationMode` selects `time_series` or `cross_sectional` for the whole run. `targetField` selects the time-series return field. `decisionIntervalSeconds` and `maxQuoteAgeSeconds` accept positive integers for cross-sectional evaluation. The minute preset also accepts `parallel`, `generations` and `plateauWindow`. |
 | GET `/api/runs` | Run summaries |
 | GET `/api/runs/:id` | Current snapshot with already settled generations |
 | GET `/api/runs/:id/events` | Snapshot stream; reconnect reads latest state |

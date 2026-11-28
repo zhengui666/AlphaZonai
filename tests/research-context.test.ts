@@ -37,3 +37,14 @@ test('a retry preserves the native catalog query and the return price field',()=
   assert.equal(sameRunAdmission(runAdmission({}),first),false);
   assert.throws(()=>runAdmission({data:[]}),/BAD_REQUEST/);
 });
+
+test('cross-sectional clock settings are positive integer seconds and part of a retry',()=>{
+  const clock={evaluationMode:'cross_sectional',decisionIntervalSeconds:10,maxQuoteAgeSeconds:2};
+  const admitted=runAdmission(clock);
+  assert.deepEqual(admitted,{direction:'',...clock});
+  assert.equal(sameRunAdmission(admitted,runAdmission({...clock,maxQuoteAgeSeconds:3})),false);
+  assert.equal(sameRunAdmission(admitted,runAdmission({...clock,evaluationMode:'time_series'})),false);
+  assert.throws(()=>runAdmission({evaluationMode:'guess'}),/BAD_REQUEST/);
+  assert.throws(()=>runAdmission({decisionIntervalSeconds:0}),/BAD_REQUEST/);
+  assert.throws(()=>runAdmission({maxQuoteAgeSeconds:1.5}),/BAD_REQUEST/);
+});
