@@ -4,7 +4,7 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {join} from 'node:path';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
 import {Harness,createRegistry} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
@@ -32,6 +32,7 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
     prompts.push(text);
     if(id.includes('feedback:'))return '{"summary":"Recorded outcomes"}';
     if(id.includes('guidance'))return '{"guidance":"Improve evidence selection."}';
+    if(id.startsWith('0.3:final:judge:'))return '{"pass":false,"reason":"The formula contradicts the hypothesis"}';
     if(id.includes('code_quality:')||id.includes('judge:'))return '{"pass":true,"reason":"Valid text"}';
     const code=id.split(':')[0];
     return JSON.stringify({name:id,hypothesis:'Evidence ranking',formula:'example',code,evaluationMode:code==='0.1'?'time_series':'cross_sectional'});
@@ -43,7 +44,7 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
   let h=await open();
   try {
     const root=await h.root(ctx);
-    const id='run',rules={...paper,initial:3,children:3,generations:0,parallel:1,repairs:1};
+    const id='run',rules={...paper,initial:4,children:3,generations:0,parallel:1,repairs:1};
     const task=await root.commit(async tx=>{
       const doc=await tx.doc(Runs,root.id);
       doc.runs[id]={id,status:'queued',generations:[],current:0,limit:0,pause:true};
@@ -74,6 +75,9 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
     assert.equal(run.generations[0].rows[1].failure,'INSUFFICIENT_TIME_SERIES');
     assert.equal(run.generations[0].rows[1].revisions.length,1);
     assert.equal(run.generations[0].rows[2].revisions.at(-1).evaluationMode,'cross_sectional');
+    assert.equal(run.generations[0].rows[3].failure,'LOGIC');
+    assert.equal(run.generations[0].rows[3].revisions.length,2);
+    assert.equal(counts.has('0.3'),false);
     assert.deepEqual(run.generations[0].elites,['0.2']);
     assert.deepEqual(released,[id]);
     assert.ok(prompts.length>=5);
@@ -93,20 +97,113 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
   }
 });
 
-test('Pi native conversations return JSON to generation and review tasks',async()=>{
+test('code defects stay with the same candidate through repairs and a Pi restart',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-repair-'));
+  const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
+  const codes=[
+    'def factor(df) return df.price',
+    'def factor(df): return df.unknown',
+    'def factor(df): return df.price.reset_index(drop=True)',
+    'def factor(df): return -df.price',
+    'def factor(df): return df.price'
+  ];
+  const reasons=['SyntaxError on line 1, missing colon','unknown is absent from the feature columns'];
+  const detail='The returned RangeIndex differs from the input MultiIndex (ts, instrument).';
+  const logicReason='Negating price reverses the direction specified by the formula.';
+  const hypothesis='The latest price ranks instruments by observed price level.';
+  const draft=(code:string)=>JSON.stringify({name:'Price level',hypothesis,formula:'price',code,evaluationMode:'cross_sectional'});
+  const prompts=new Map<string,string>();
+  const scored:string[]=[];
+  const repairing=Promise.withResolvers<void>();
+  let interruptRepair=true;
+  const {extension,Run}=createCogAlpha(workers,{
+    keys:['quality'],contract:'Return a factor aligned to the input index.',
+    prepare:async()=>({rows:30,instruments:6,columns:['price'],labelRows:0,decisionLabelRows:20}),
+    score:async(code,_config,_signal,mode)=>{
+      assert.equal(mode,'cross_sectional');
+      scored.push(code);
+      return code===codes[2]?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
+    }
+  },async(api,_ctx,id,prompt)=>{
+    prompts.set(id,prompt);
+    if(id.endsWith(':guidance'))return '{"guidance":"Rank observed prices"}';
+    if(id.endsWith(':generation'))return draft(codes[0]);
+    if(id.startsWith('feedback:'))return '{"summary":"Price level evaluated"}';
+    const attempt=Number(id.split(':').at(-1));
+    if(id.includes(':code_quality:'))return JSON.stringify({pass:attempt>=reasons.length,reason:reasons[attempt]??'OK'});
+    if(id.includes(':judge:'))return JSON.stringify({pass:attempt!==3,reason:attempt===3?logicReason:'Formula matches code'});
+    if(id.includes(':runtime_repair:')&&interruptRepair){
+      repairing.resolve();
+      await delay(30_000,undefined,{signal:api.signal});
+    }
+    assert.ok(codes[attempt+1],`Unexpected repair ${id}`);
+    return draft(codes[attempt+1]);
+  });
+  const open=async()=>{
+    const registry=createRegistry();registry.install(extension);
+    return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models:createModels(),registry},ctx);
+  };
+  let h=await open();
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs.repair={id:'repair',status:'queued',generations:[],current:0,limit:0};
+      return tx.createTask(Run,{id:'repair',seed:1,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,
+        rules:{...paper,initial:1,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
+    await Promise.race([repairing.promise,h.waitForTask(task,waitCtx).then(()=>assert.fail('Run settled before requesting the evaluator repair'))]);
+    const pending=(await h.snapshot(Runs,root.id,ctx))!.runs.repair;
+    assert.deepEqual(pending.progress,{completed:0,total:1});
+    assert.equal(pending.generations.length,0);
+    await h.close(ctx);
+    interruptRepair=false;
+    h=await open();h.resume();
+    await h.waitForTask(task,waitCtx);
+    const run=(await h.snapshot(Runs,root.id,ctx))!.runs.repair;
+    assert.equal(run.status,'completed');
+    const rows=run.generations[0].rows;
+    assert.deepEqual(rows.map(row=>row.id),['0.0']);
+    const [row]=rows;
+    assert.equal(row.failure,undefined);
+    assert.deepEqual(row.scores,{quality:0.9});
+    assert.deepEqual(row.revisions.map(r=>r.code),codes);
+    assert.ok(row.revisions.every(r=>r.evaluationMode==='cross_sectional'));
+    assert.deepEqual(scored,[codes[2],codes[4]]);
+    assert.ok(row.reviews.some(r=>r.pass===false&&r.reason.includes(detail)));
+    for(const [attempt,reason] of [...reasons,detail].entries()){
+      const stage=attempt<reasons.length?'code_repair':'runtime_repair';
+      const prompt=prompts.get(`0.0:final:${stage}:${attempt}`)!;
+      assert.ok(prompt.includes(reason),prompt);
+      assert.ok(prompt.includes(codes[attempt]),prompt);
+      assert.ok(prompt.includes(hypothesis),prompt);
+    }
+    for(const [attempt,code] of codes.entries()){
+      assert.ok(prompts.get(`0.0:final:code_quality:${attempt}`)?.includes(code));
+    }
+    assert.ok(prompts.get('0.0:final:logic_improvement:3')?.includes(logicReason));
+    assert.ok(prompts.get('0.0:final:judge:4')?.includes(codes[4]));
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('Pi native conversations return generation, review, and repair responses',async()=>{
   const {openaiProvider}=await import('@earendil-works/pi-ai/providers/openai');
   const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
   const provider=openaiProvider();
   const model=provider.getModels().find(x=>x.id==='gpt-5.4')!;
   const seen:string[]=[], speed:unknown[]=[];
+  let repairCalls=0;
   const stream=(m:any,transcript:any,opts:any)=>{
     const last=transcript.messages.filter((x:any)=>x.role==='user').at(-1);
     const prompt=typeof last.content==='string'?last.content:last.content.map((x:any)=>x.text).join('');
     seen.push(prompt);
-    const text=prompt.includes('Rewrite the role')?'{"guidance":"Independent signals."}':
+    const text=prompt.includes('Code Repair:')&&++repairCalls===1?'{"code":"actual-code"}':
+      prompt.includes('Rewrite the role')?'{"guidance":"Independent signals."}':
+      prompt.includes('Code Quality:')&&prompt.includes('incomplete-code')?'{"pass":false,"reason":"The generated function is missing its body."}':
       prompt.includes('Code Quality:')||prompt.includes('Judge:')?'{"pass":true,"reason":"Evidence reviewed"}':
       prompt.includes('Summarize evidenced')?'{"summary":"Validation complete"}':
-      JSON.stringify({name:'Candidate',hypothesis:'Effect',formula:'x',code:'actual-code',
+      JSON.stringify({name:'Candidate',hypothesis:'Effect',formula:'x',code:prompt.includes('Code Repair:')?'actual-code':'incomplete-code',
         ...(prompt.includes('"researchDirection":"conflict"')?{evaluationMode:'cross_sectional'}:{})});
     const r={role:'assistant',content:[{type:'text',text}],api:m.api,provider:m.provider,model:m.id,usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp:Date.now()};
     const channel=createAssistantMessageEventStream();
@@ -138,17 +235,25 @@ test('Pi native conversations return JSON to generation and review tasks',async(
         return tx.createTask(Run,{id,seed:1,rules:{...paper,initial:1,generations:0},...config},{ownership:{kind:'conversation'}});
       },ctx);
       h.resume();
-      const settled=await h.waitForTask(task,ctx);
+      const settled=await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
       assert.equal(settled.state.outcome.status,'completed');
       return (await h.snapshot(Runs,root.id,ctx))!.runs[id];
     };
     const run=await exercise('native');
     assert.deepEqual(run.generations[0].rows[0].scores,{quality:1},JSON.stringify({row:run.generations[0].rows[0],seen}));
-    assert.equal(seen.length,5);
-    assert.deepEqual(speed,Array(5).fill('priority'));
+    const repairs=seen.filter(prompt=>prompt.includes('Code Repair:'));
+    assert.equal(repairs.length,2);
+    for(const prompt of repairs){
+      assert.ok(prompt.includes('The generated function is missing its body.'));
+      assert.ok(prompt.includes('incomplete-code'));
+    }
+    assert.ok(repairs[1].includes('required field'));
+    assert.equal(run.generations[0].rows[0].revisions.length,2);
+    assert.equal(seen.length,8);
+    assert.deepEqual(speed,Array(8).fill('priority'));
     const clock={decisionIntervalSeconds:60,maxQuoteAgeSeconds:60};
     const series=await exercise('single',{...clock,evaluationMode:'time_series'});
-    assert.equal(series.generations[0].rows[0].revisions[0].evaluationMode,'time_series');
+    assert.deepEqual(series.generations[0].rows[0].revisions.map(r=>r.evaluationMode),['time_series','time_series']);
     const conflict=await exercise('mismatch',{...clock,evaluationMode:'time_series',direction:'conflict'});
     assert.equal(conflict.generations[0].rows[0].failure,'MODEL_FORMAT');
     const cross=await exercise('cross',{...clock,evaluationMode:'cross_sectional'});

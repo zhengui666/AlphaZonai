@@ -7,8 +7,20 @@ import pyarrow.parquet as pq
 
 source, data, *decision_file = sys.argv[1:]
 scope = {}
-with open(source, encoding="utf8") as f:
-    exec(compile(f.read(), "<factor>", "exec"), scope)
+
+
+def candidate_error(exc):
+    # Return the location in the submitted code. Exception messages and logs
+    # can contain feature values and are not part of the repair protocol.
+    line = 0
+    tb = exc.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename == "<factor>":
+            line = tb.tb_lineno
+        tb = tb.tb_next
+    raise SystemExit(f"FACTOR_RUNTIME {type(exc).__name__} {line}")
+
+
 table = pq.read_table(data)
 frame = table.to_pandas()
 packed = json.loads((table.schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
@@ -22,12 +34,20 @@ frame = frame.set_index(["ts", "instrument"])
 
 def run(fn, df):
     with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
-        output = fn(df.copy(deep=True))
-    if not isinstance(output, pd.Series) or not output.index.equals(df.index):
-        raise ValueError("OUTPUT_ALIGNMENT")
-    output = output.astype(float).to_numpy()
+        try:
+            output = fn(df.copy(deep=True))
+        except (Exception, SystemExit) as exc:
+            candidate_error(exc)
+    if not isinstance(output, pd.Series):
+        raise SystemExit("OUTPUT_ALIGNMENT_TYPE")
+    if not output.index.equals(df.index):
+        raise SystemExit("OUTPUT_ALIGNMENT_INDEX")
+    try:
+        output = output.astype(float).to_numpy()
+    except (TypeError, ValueError, OverflowError):
+        raise SystemExit("FACTOR_NONNUMERIC")
     if np.isinf(output).any():
-        raise ValueError("NON_FINITE")
+        raise SystemExit("NON_FINITE")
     return output
 
 
@@ -41,7 +61,7 @@ def checked(fn, df):
     for i in idx:
         keep = ts <= cutoffs[i]
         if not np.allclose(base[keep], run(fn, df[keep]), rtol=1e-8, atol=1e-10, equal_nan=True):
-            raise ValueError("LOOKAHEAD")
+            raise SystemExit("LOOKAHEAD_PREFIX")
         changed = df.copy()
         future = ~keep
         for name, values in df.items():
@@ -50,8 +70,18 @@ def checked(fn, df):
             perturbed = later * 1.11 if pd.api.types.is_float_dtype(values) else later.iloc[::-1]
             changed.loc[future, name] = perturbed.array
         if not np.allclose(base[keep], run(fn, changed)[keep], rtol=1e-8, atol=1e-10, equal_nan=True):
-            raise ValueError("LOOKAHEAD")
+            raise SystemExit("LOOKAHEAD_PERTURBATION")
     return base
+
+
+def checked_entry(entry, df):
+    try:
+        fn = scope.get(entry)
+        if not callable(fn):
+            raise SystemExit("FACTOR_ENTRY")
+        return checked(fn, df)
+    except SystemExit as exc:
+        raise SystemExit(f"{entry}: {exc}") from None
 
 
 if decision_file:
@@ -60,15 +90,26 @@ if decision_file:
     # Source positions refer to the full, stably ordered native snapshot.
     panel = frame.iloc[rows].copy()
     panel.index = quotes.index
+else:
+    frame = frame.sort_index()
+
+with open(source, encoding="utf8") as f:
+    program = f.read()
+# At this point the trusted worker has loaded its dependencies and snapshot.
+print("ALPHA_FACTOR_READY", file=sys.stderr, flush=True)
+try:
+    exec(compile(program, "<factor>", "exec"), scope)
+except (Exception, SystemExit) as exc:
+    candidate_error(exc)
+
+if decision_file:
     if "event_signal" in scope:
-        quotes["event_signal"] = checked(scope["event_signal"], frame)[rows]
+        quotes["event_signal"] = checked_entry("event_signal", frame)[rows]
     for name in quotes.columns.intersection(panel.columns):
         alias = "native." + name
         while alias in panel.columns:
             alias = "native." + alias
         panel.rename(columns={name: alias}, inplace=True)
     frame = pd.concat([panel, quotes], axis=1)
-else:
-    frame = frame.sort_index()
-values = checked(scope["factor"], frame)
+values = checked_entry("factor", frame)
 print(json.dumps([float(x) if np.isfinite(x) else None for x in values], allow_nan=False))

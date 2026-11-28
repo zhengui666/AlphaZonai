@@ -117,83 +117,134 @@ function generationPlan(c:any,g:number,parents:Candidate[],feedback:any) {
     const p=parents[i%parents.length];
     const second=parents.length>1?parents[(i%parents.length+1+Math.floor(random()*(parents.length-1)))%parents.length]:undefined;
     const operation=(!p||i>=count)?(g===0?'seed':'inject'):second?['mutation','crossover','crossover_mutation'][i%3]:'mutation';
-    const ancestors=operation==='mutation'?[p]:operation.startsWith('crossover')?[p,second]:[];
+    const sources=operation==='mutation'?[p]:operation.startsWith('crossover')?[p,second!]:[];
+    const ancestors=sources.map(({id,revisions})=>({id,revisions:revisions.slice(-1)}));
     return {id:`${g}.${i}`,sampling:(7+Math.floor(random()*6))/10,role:active[i%active.length],mode:modes[Math.floor(random()*modes.length)],operation,ancestors,feedback,config:c};
+  });
+}
+type CandidateTurn={
+  row:Candidate;
+  askCandidate:(stage:string,prompt:string,sampling?:number)=>Promise<string>;
+  draft:(stage:string,prompt:string,sampling:number)=>Promise<void>;
+  review:(stage:string,prompt:string)=>Promise<Candidate['reviews'][number]>;
+};
+type CandidateInput=ReturnType<typeof generationPlan>[number];
+type CandidateStep=(turn:CandidateTurn,input:CandidateInput,state:any,signal:AbortSignal)=>
+  Promise<ReturnType<typeof next>|ReturnType<typeof done>>;
+const factorCodeFailures=new Set(['FACTOR_INPUT','FACTOR_ENTRY','FACTOR_RUNTIME','OUTPUT_ALIGNMENT','LOOKAHEAD','NON_FINITE','MISSING_VALUES']);
+
+function createCandidateTask(driver:Driver,ask:Ask){
+  // Keep the original phase and request keys so in-flight v1 tasks can resume.
+  const phase=(advance:CandidateStep)=>
+    async (task:any,api:any,ctx:any)=>{
+      const state=task.state.checkpoint;
+      const input:CandidateInput=task.input;
+      const {id,role,mode,operation,ancestors,config}=input;
+      const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:{
+        id,parents:ancestors.map(x=>x.id),role:role.name,mode,operation,reviews:[],revisions:[]
+      };
+      let stage='';
+      const askCandidate=(key:string,prompt:string,sampling?:number)=>{
+        stage=key;
+        const retry=state.invalidReplies?.[key]??0;
+        const correction=retry?'\nYour previous response did not match the requested JSON. Supply every required field and a concrete reason for any rejection.':'';
+        return ask(api,ctx,`${id}:${key}${retry?`:format:${retry}`:''}`,researchPromptContext(config)+'\n'+prompt+correction,sampling);
+      };
+      const draft:CandidateTurn['draft']=async(key,prompt,sampling)=>{
+        // Older durable runs use the original evaluation contract.
+        const withMode=config.decisionIntervalSeconds!==undefined;
+        const requested=config.evaluationMode??(state.phase==='repair'?row.revisions.at(-1)?.evaluationMode:undefined);
+        const modeSchema=withMode?' Set evaluationMode to '+(requested?JSON.stringify(requested):'"time_series" or "cross_sectional" according to the hypothesis')+'. Preserve it during repairs.':'';
+        const reply=await askCandidate(key,`${driver.contract}\n${revSchema}${modeSchema}\n${prompt}`,sampling);
+        row.revisions.push(revision(json(reply),key,withMode,requested));
+      };
+      const review:CandidateTurn['review']=async(key,prompt)=>{
+        const reply=json(await askCandidate(key,`${driver.contract}\n${prompt}\nReturn JSON { "pass": boolean, "reason": string }. For a rejection, identify the defect and where it occurs.\nCandidate: ${JSON.stringify(row.revisions.at(-1))}`,0.8));
+        if(typeof reply?.pass!=='boolean'||typeof reply.reason!=='string'||(!reply.pass&&!reply.reason.trim()))throw new WorkflowError('MODEL_FORMAT');
+        const record={stage:key,pass:reply.pass,reason:reply.reason};
+        row.reviews.push(record);
+        return record;
+      };
+      let transition;
+      try{
+        transition=await advance({row,askCandidate,draft,review},input,state,api.signal);
+      }catch(e){
+        if(api.signal.aborted)throw e;
+        if((state.phase==='check'||state.phase==='repair')&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message)){
+          // A new request key lets Pi correct a malformed answer without replaying it forever.
+          transition=next({...state,invalidReplies:{...state.invalidReplies,[stage]:(state.invalidReplies?.[stage]??0)+1}});
+        }else{
+          if(!(e instanceof WorkflowError))api.report(e);
+          transition=done({...row,failure:e instanceof WorkflowError?e.message:'CANDIDATE_FAILED'});
+        }
+      }
+      await api.commit(()=>transition,ctx);
+    };
+  const check=(row:Candidate,tag:string,attempt=0,logicRepairs=0)=>next({phase:'check',row,tag,attempt,logicRepairs});
+  return defineTask<any,any,any>({
+    name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),abort,
+    phases:{
+      evaluate:phase(async({row,draft,askCandidate},input)=>{
+        const {operation,ancestors,feedback,role,mode,sampling}=input;
+        const last=ancestors.map(x=>x.revisions.at(-1));
+        if(operation.startsWith('crossover')){
+          await draft('crossover',`Cross over complementary mechanisms from these two programs: ${JSON.stringify(last)}. Feedback: ${JSON.stringify(feedback)}`,sampling);
+          return check(row,'crossover');
+        }
+        if(operation==='mutation'){
+          await draft('mutation',`Mutate this parent. Make a specific meaningful change. ${JSON.stringify({parent:last[0],feedback})}`,sampling);
+        }else{
+          const guide=await askCandidate('guidance',`Rewrite the role guidance in the requested style for this task. Return JSON {"guidance":string}. ${role.guide} ${mode}\n${driver.contract}`,sampling);
+          const guidance=json(guide)?.guidance;
+          if(typeof guidance!=='string')throw new WorkflowError('MODEL_FORMAT');
+          await draft('generation',`Research role ${role.name} (tier ${role.tier}). ${guidance}. Use development feedback, when available: ${JSON.stringify(feedback)}`,sampling);
+        }
+        return check(row,'final');
+      }),
+      check:phase(async({row,review},input,state,signal)=>{
+        const {tag,attempt,logicRepairs}=state;
+        const repair=(kind:string,reason:string)=>next({phase:'repair',row,tag,attempt,logicRepairs,kind,reason});
+        const quality=await review(`${tag}:code_quality:${attempt}`,'Code Quality: review syntax, input contract, indexing, and runtime behavior.');
+        if(!quality.pass)return repair('code_repair',quality.reason);
+        const logic=await review(`${tag}:judge:${attempt}`,'Judge: verify that the code, hypothesis, formula and any declared evaluation mode agree. Reject circular or unjustified mechanisms.');
+        if(!logic.pass){
+          if(logicRepairs>=input.config.rules.repairs)return done({...row,failure:'LOGIC'});
+          return repair('logic_improvement',logic.reason);
+        }
+        let result;
+        const current=row.revisions.at(-1)!;
+        try{result=await driver.score(current.code,input.config,signal,current.evaluationMode);}
+        catch(e){
+          if(signal.aborted)throw e;
+          return done({...row,failure:e instanceof Error&&e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'});
+        }
+        if(result.failure){
+          if(!factorCodeFailures.has(result.failure))return done({...row,...result});
+          const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
+          row.reviews.push({stage:`${tag}:evaluation:${attempt}`,pass:false,reason});
+          return repair('runtime_repair',reason);
+        }
+        if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row});
+        return done({...row,...result});
+      }),
+      repair:phase(async({row,draft},_input,state)=>{
+        const {tag,attempt,logicRepairs,kind,reason}=state;
+        const instruction=kind==='logic_improvement'?'Logic Improvement: address the research flaw.':'Code Repair: fix the reported defect, preserving the hypothesis.';
+        await draft(`${tag}:${kind}:${attempt}`,`${instruction} ${JSON.stringify({candidate:row.revisions.at(-1),reason})}`,0.8);
+        return check(row,tag,attempt+1,logicRepairs+Number(kind==='logic_improvement'));
+      }),
+      mutate:phase(async({row,draft},input)=>{
+        await draft('mutation',`Mutate the checked crossover without discarding both inherited mechanisms. ${JSON.stringify(row.revisions.at(-1))}`,input.sampling);
+        return check(row,'final');
+      })
+    }
   });
 }
 export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(workers),ask:Ask=piAsk){
   const release=async(id:string,api:any)=>{
     try{await driver.release?.(id);}catch(e){api.report(e);}
   };
-  const CandidateTask=defineTask<any,any,any>({
-    name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),
-    phases:{evaluate:async (task,api,ctx)=>{
-      const {id,role,mode,operation,ancestors,feedback,config,sampling}=task.input;
-      const row:Candidate={id,parents:ancestors.map((x:Candidate)=>x.id),role:role.name,mode,operation,reviews:[],revisions:[]};
-      // Runs admitted before decision clocks retain their stored scoring contract.
-      const withMode=config.decisionIntervalSeconds!==undefined;
-      const base=`${driver.contract}\n${revSchema}`+(withMode?
-        ' Set evaluationMode to '+(config.evaluationMode?JSON.stringify(config.evaluationMode):'"time_series" or "cross_sectional" according to the hypothesis')+'. Preserve it during repairs.':'');
-      const askCandidate=(key:string,prompt:string,temperature?:number)=>
-        ask(api,ctx,`${id}:${key}`,researchPromptContext(config)+'\n'+prompt,temperature);
-      const draft=async (stage:string,text:string)=>{
-        const result=revision(json(await askCandidate(stage,`${base}\n${text}`,stage.includes("repair")||stage.includes("improvement")?0.8:sampling)),stage,withMode,config.evaluationMode);
-        row.revisions.push(result);
-        return result;
-      };
-      const review=async (stage:string,r:any,prompt:string)=>{
-        const v=json(await askCandidate(stage,`${driver.contract}\n${prompt}\nReturn JSON { "pass": boolean, "reason": string }.\nCandidate: ${JSON.stringify(r)}`,0.8));
-        if(typeof v?.pass!=='boolean'||typeof v?.reason!=='string')throw new WorkflowError('MODEL_FORMAT');
-        row.reviews.push({stage,pass:v.pass,reason:v.reason});
-        return v;
-      };
-      const check=async (r:any,tag:string)=>{
-        for(let n=0;n<=config.rules.repairs;n++){
-          const quality=await review(`${tag}:code_quality:${n}`,r,'Code Quality: review syntax, input contract, indexing, and runtime behavior.');
-          if(!quality.pass){
-            if(n===config.rules.repairs) return {failure:'CODE_QUALITY'};
-            r=await draft(`${tag}:code_repair:${n}`,`Code Repair: fix this defect, preserving the hypothesis. ${JSON.stringify({r,quality})}`);
-            continue;
-          }
-          const logic=await review(`${tag}:judge:${n}`,r,'Judge: verify that the code, hypothesis, formula and any declared evaluation mode agree. Reject circular or unjustified mechanisms.');
-          if(!logic.pass){
-            if(n===config.rules.repairs) return {failure:'LOGIC'};
-            r=await draft(`${tag}:logic_improvement:${n}`,`Logic Improvement: address the research flaw. ${JSON.stringify({r,logic})}`);
-            continue;
-          }
-          let result;
-          try{result=await driver.score(r.code,config,api.signal,r.evaluationMode);}
-          catch(e:any){if(api.signal.aborted)throw e; return {failure:e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'};}
-          if(!result.failure || ['SANDBOX_UNAVAILABLE','INSUFFICIENT_CROSS_SECTIONS','INSUFFICIENT_TIME_SERIES'].includes(result.failure) || n===config.rules.repairs)return result;
-          r=await draft(`${tag}:runtime_repair:${n}`,`Code Repair: fix the observed deterministic failure, preserving the hypothesis. ${JSON.stringify({r,result})}`);
-        }
-        return {failure:'EVALUATION_FAILED'};
-      };
-      try {
-        const last=ancestors.map((x:Candidate)=>x.revisions.at(-1));
-        let r;
-        if(operation.startsWith('crossover')){
-          r=await draft('crossover',`Cross over complementary mechanisms from these two programs: ${JSON.stringify(last)}. Feedback: ${JSON.stringify(feedback)}`);
-          const checked=await check(r,'crossover');
-          if(operation==='crossover'||checked.failure){Object.assign(row,checked);return await api.commit(()=>done(row),ctx);}
-          r=await draft('mutation',`Mutate the checked crossover without discarding both inherited mechanisms. ${JSON.stringify(row.revisions.at(-1))}`);
-        } else if(operation==='mutation'){
-          r=await draft('mutation',`Mutate this parent. Make a specific meaningful change. ${JSON.stringify({parent:last[0],feedback})}`);
-        } else {
-          const guide=await askCandidate('guidance',`Rewrite the role guidance in the requested style for this task. Return JSON {"guidance":string}. ${role.guide} ${mode}\n${driver.contract}`,sampling);
-          const guidance=json(guide)?.guidance;
-          if(typeof guidance!=='string')throw new WorkflowError('MODEL_FORMAT');
-          r=await draft('generation',`Research role ${role.name} (tier ${role.tier}). ${guidance}. Use development feedback, when available: ${JSON.stringify(feedback)}`);
-        }
-        Object.assign(row,await check(r,'final'));
-      } catch(e:any){
-        if(api.signal.aborted)throw e;
-        if(!(e instanceof WorkflowError))api.report(e);
-        row.failure=e instanceof WorkflowError?e.message:'CANDIDATE_FAILED';
-      }
-      await api.commit(()=>done(row),ctx);
-    }},abort
-  });
+  const CandidateTask=createCandidateTask(driver,ask);
   const Gen=defineTask<any,any,any>({
     name:'alphazonai.generation',version:1,
     initial:()=>({phase:'dispatch',offset:0,rows:[]}),abort,
@@ -272,7 +323,12 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         const rows:Candidate[]=out.result;
         const sel=select(rows,st.elite,c.rules,driver.keys);
         const rnd=rng(c.seed+st.g*65537);
-        const example=(a:Candidate)=>({id:a.id,revision:a.revisions.at(-1)??null,failure:a.failure??null,scores:a.scores??null,reviews:a.reviews});
+        const example=(a:Candidate)=>{
+          // Keep the full audit trail on the candidate and bounded evidence in model prompts.
+          const reviews=a.reviews.slice(-2), rejection=a.reviews.findLast(review=>!review.pass);
+          if(rejection&&!reviews.includes(rejection))reviews.unshift(rejection);
+          return {id:a.id,revision:a.revisions.at(-1)??null,failure:a.failure??null,scores:a.scores??null,reviews};
+        };
         const sample={positive:shuffle(sel.eligible,rnd).slice(0,2).map(example),negative:sel.negative.map(example)};
         let notes='';
         if(sample.positive.length||sample.negative.length){

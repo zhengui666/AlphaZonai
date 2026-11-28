@@ -1,6 +1,7 @@
 """Catalog adapter and trusted coordinator; never imports candidate code."""
 import argparse
 import ast
+import builtins
 from contextlib import redirect_stdout
 from decimal import Decimal
 import json
@@ -343,19 +344,60 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             "targetField":target_field, "instrumentField":instrument_field,
             "labelRows":int(labels.target.count()), **decision_coverage, "endExclusiveNs":str(last_ns + 1)}
 
+def factor_failure(process, source):
+    # Only decode recognized check/exception identifiers from the sandbox.
+    # Never send its stderr, raw feature values or a host traceback to Pi.
+    lines = process.stderr.splitlines()
+    if b"ALPHA_FACTOR_READY" not in lines:
+        if any(line.startswith(b"bwrap:") for line in lines):
+            raise RuntimeError("SANDBOX_UNAVAILABLE")
+        raise RuntimeError("QUANT_WORKER_FAILED")
+    last = lines[-1].decode(errors="replace")
+    entry = "factor"
+    if last.startswith("event_signal: "):
+        entry = "event_signal"
+    last = last.removeprefix(f"{entry}: ")
+    checks = {
+        "FACTOR_ENTRY": ("FACTOR_ENTRY", "Define a callable top-level function with this name."),
+        "OUTPUT_ALIGNMENT_TYPE": ("OUTPUT_ALIGNMENT", "Return a pandas Series."),
+        "OUTPUT_ALIGNMENT_INDEX": ("OUTPUT_ALIGNMENT", "Keep the input MultiIndex, order and repeated rows when returning the Series."),
+        "FACTOR_NONNUMERIC": ("FACTOR_RUNTIME", "The returned Series contains values that cannot be converted to floats."),
+        "NON_FINITE": ("NON_FINITE", "The returned Series contains positive or negative infinity."),
+        "LOOKAHEAD_PREFIX": ("LOOKAHEAD", "Earlier outputs change when later observations are removed."),
+        "LOOKAHEAD_PERTURBATION": ("LOOKAHEAD", "Earlier outputs change when future feature values are perturbed."),
+    }
+    if last in checks:
+        code, detail = checks[last]
+        return {"failure":code, "detail":f"{entry}(df): {detail}"}
+    match = re.fullmatch(r"FACTOR_RUNTIME ([A-Za-z_][A-Za-z_0-9]{0,79}) (\d{1,8})", last)
+    if match:
+        cls = getattr(builtins, match[1], None)
+        name = cls.__name__ if isinstance(cls, type) and issubclass(cls, BaseException) else "Exception"
+        line = int(match[2])
+        code_lines = source.splitlines()
+        detail = f"{name} while loading or calling {entry}(df)."
+        if 0 < line <= len(code_lines):
+            detail = f"{name} at {entry} line {line}: {code_lines[line-1].strip()[:200]}"
+        return {"failure":"FACTOR_RUNTIME", "detail":detail}
+    return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor process exited with status {process.returncode} before returning a Series."}
+
+
 def score(data, source, max_nan, evaluation_mode=None):
     try:
         tree = ast.parse(source)
-    except SyntaxError:
-        return {"failure":"FACTOR_INPUT"}
+    except SyntaxError as exc:
+        where = f" at line {exc.lineno}, column {exc.offset}" if exc.lineno is not None else ""
+        return {"failure":"FACTOR_INPUT", "detail":f"SyntaxError{where}: {exc.msg[:200]}"}
+    except UnicodeEncodeError:
+        return {"failure":"FACTOR_INPUT", "detail":"The submitted Python source contains invalid Unicode."}
     if not any(isinstance(n, ast.FunctionDef) and n.name=="factor" for n in tree.body):
-        return {"failure":"FACTOR_ENTRY"}
+        return {"failure":"FACTOR_ENTRY", "detail":"Define a top-level Python function named factor(df)."}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
             if node.func.attr in {"bfill","backfill"}:
-                return {"failure":"LOOKAHEAD"}
+                return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {node.func.attr}() fills earlier rows from future observations."}
             if node.func.attr in {"shift","diff","pct_change"} and any(isinstance(a,ast.UnaryOp) and isinstance(a.op,ast.USub) for a in [*node.args,*[k.value for k in node.keywords if k.arg=="periods"]]):
-                return {"failure":"LOOKAHEAD"}
+                return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {node.func.attr}() with a negative lag reads future observations."}
     decisions = None
     decision_coverage = {}
     if evaluation_mode == "cross_sectional":
@@ -369,22 +411,25 @@ def score(data, source, max_nan, evaluation_mode=None):
     with tempfile.TemporaryDirectory(dir=data) as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")
-        p = _run_factor(script, data / "features.parquet", timeout=120, decisions=decisions)
+        try:
+            p = _run_factor(script, data / "features.parquet", timeout=120, decisions=decisions)
+        except subprocess.TimeoutExpired as exc:
+            if b"ALPHA_FACTOR_READY" not in (exc.stderr or b"").splitlines():
+                raise RuntimeError("QUANT_WORKER_FAILED") from exc
+            return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor checks exceeded the {exc.timeout}-second limit."}
         if p.returncode:
-            log=p.stderr.decode(errors="replace")
-            if "bwrap:" in log:
-                raise RuntimeError("SANDBOX_UNAVAILABLE")
-            for code in ("LOOKAHEAD","OUTPUT_ALIGNMENT","NON_FINITE"):
-                if code in log: return {"failure":code}
-            return {"failure":"FACTOR_RUNTIME"}
-        values=json.loads(p.stdout)
+            return factor_failure(p, source)
+        try:
+            values = json.loads(p.stdout)
+        except (ValueError, UnicodeDecodeError):
+            return {"failure":"FACTOR_RUNTIME", "detail":"The factor worker produced invalid output. Return the Series without printing to stdout or exiting early."}
     # The isolated entry point returns values in its sorted (ts, instrument)
     # index order, not physical parquet row order. Align labels to that order.
     if decisions is None:
         labels = pd.read_parquet(data / "labels.parquet")
     frame = labels.set_index(["ts","instrument"]).sort_index().reset_index()
     if not isinstance(values,list) or len(values)!=len(frame):
-        return {"failure":"OUTPUT_ALIGNMENT"}
+        return {"failure":"OUTPUT_ALIGNMENT", "detail":f"Return one value per input observation ({len(frame)} values in order)."}
     frame["factor"]=pd.to_numeric(pd.Series(values),errors="coerce")
     result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode)
     if decision_coverage:
