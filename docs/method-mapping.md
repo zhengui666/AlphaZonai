@@ -18,6 +18,16 @@ The implementation is independent; paper figures and upstream prompts are not ve
 | Paper sampling | Native Pi provider hook | Output cap 4,096; generation and evolution temperatures from 0.7 to 1.2; reviews/repairs at 0.8. Providers or models that do not accept temperature use provider defaults. |
 | Stock experiments | Outside runtime | No market data recreation, model training, benchmark portfolio, or claimed performance reproduction. |
 
+The Lead now coordinates the discovery lenses using persistent Miner and
+Reviewer sessions. Seed, injection, crossover, mutation, repair and logic
+improvement each load a named Skill. Each new revision records the Skill and
+the exact revision IDs it derives from. A repaired crossover links to the
+crossover revision, which in turn links to both original parents. This keeps
+the causal mechanism inspectable through later generations. The original
+search method and an example of agent-based hypothesis review are described in
+[CogAlpha](https://aclanthology.org/2026.acl-long.538/) and
+[AlphaAgent](https://arxiv.org/abs/2502.16789).
+
 The minute preset uses separate starting floors. They are hypotheses to validate,
 not estimated optimal thresholds or evidence of out-of-sample performance.
 

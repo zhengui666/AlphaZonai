@@ -1,4 +1,4 @@
-import {candidateCoverage,duration,packs} from './locale.js';
+import {candidateCoverage,duration,foldReason,packs,utcNanos} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
 import {settingsPage} from './settings.js';
 import {aiReview,reviewPath,reviewRoute} from './reviews.js';
@@ -375,10 +375,45 @@ function distribution(g,k){
   if(ref.some(Number.isFinite))fig.append(properties([[t('qualifiedThreshold'),number(ref[0])],[t('eliteThreshold'),number(ref[1])]]));
   return fig;
 }
+function factorLink(reference){
+  const [id]=reference.split('@');
+  const gen=take(active.generations).find(g=>take(g.rows).some(row=>row.id===id));
+  if(!gen)return node('span',reference,'tag');
+  const b=node('button',reference,'tag');b.type='button';
+  b.onclick=()=>{
+    generation=gen.index;candidate=id;render();
+    const revision=$('revision-'+reference);
+    if(revision){revision.open=true;revision.querySelector('summary').focus();}
+    else $('candidate-result')?.focus();
+  };
+  return b;
+}
+function walkForwardReport(run){
+  const plan=run.coverage.walkForward.folds,report=run.walkForward;
+  const scores=values=>Object.entries(values||{}).filter(([,value])=>Number.isFinite(value))
+    .map(([key,value])=>lookup(key)+' '+number(value)).join(' · ');
+  const rows=plan.map((window,i)=>{
+    const fold=report?.folds[i];
+    const result=[foldReason(fold,lang),scores(fold?.test?.scores)].filter(Boolean).join(' · ')||t('noScores');
+    const selected=fold?.train.find(row=>row.id===fold.selected);
+    return [number(i+1,0),utcNanos(window.trainStartNs),utcNanos(window.testStartNs),utcNanos(window.testEndNs),
+      fold?.selected?factorLink(fold.selectedRevisionId??fold.selected):null,selected?scores(selected.scores):null,result];
+  });
+  const body=node('div');
+  if(report)body.append(properties([[t('scoredFolds'),number(report.scoredFolds,0)+' / '+number(plan.length,0)],
+    ...(report.meanTestScores?[[t('meanTestScores'),scores(report.meanTestScores)]]:[])]));
+  body.append(table([t('fold'),t('trainStart'),t('testStart'),t('testEnd'),t('selectedFactor'),t('trainScores'),t('outOfSample')],rows));
+  return panel(t('walkForward'),body);
+}
 function sourcePanel(row){
   const latest=take(row.revisions).at(-1);
   const content=node('div',undefined,'candidate-content');
   content.append(properties([[t('candidate'),row.id],[t('researchRole'),row.role],[t('operator'),t(row.operation==='seed'?'seedOp':row.operation||'empty')]]));
+  if(row.brief)content.append(properties([[t('leadBrief'),row.brief]]));
+  if(row.sessions)content.append(properties([
+    ...(row.sessions.miner?[[t('minerSession'),row.sessions.miner]]:[]),
+    ...(row.sessions.reviewer?[[t('reviewerSession'),row.sessions.reviewer]]:[]),
+  ]));
   const timings=timingStages.filter(stage=>Number.isFinite(row.timingsMs?.[stage]));
   if(timings.length)content.append(properties(timings.map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)])));
   if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
@@ -388,18 +423,26 @@ function sourcePanel(row){
     if(rows.length)content.append(node('h3',t('coverage')),properties(rows));
   }
   const parentLinks=node('div',undefined,'actions');
-  for(const id of take(row.parents)){
-    const parentGen=take(active.generations).find(g=>take(g.rows).some(x=>x.id===id));
-    if(!parentGen){parentLinks.append(node('span',id,'tag'));continue;}
-    const b=node('button',id,'tag');b.type='button';b.onclick=()=>{generation=parentGen.index;candidate=id;render();$('candidate-result')?.focus();};parentLinks.append(b);
-  }
+  parentLinks.append(...take(row.parents).map(factorLink));
   if(parentLinks.childNodes.length)content.append(node('h3',t('lineage')),parentLinks);
   for(const [i,revision] of take(row.revisions).entries()){
     const pre=node('pre',revision.code);
+    if(revision.revisionId){
+      const body=node('div');
+      if(revision.parentRevisionIds?.length){
+        const parents=node('div',undefined,'actions');
+        parents.append(node('span',t('parentRevisions')),...revision.parentRevisionIds.map(factorLink));body.append(parents);
+      }
+      body.append(pre);
+      const entry=detailPanel(t('revision')+' '+revision.revisionId+' · '+revision.operator,body);
+      entry.id='revision-'+revision.revisionId;content.append(entry);continue;
+    }
     content.append(detailPanel(t('code')+' '+number(i+1,0)+(revision.stage?' · '+revision.stage:''),pre));
   }
   if(take(row.reviews).length){
-    const reports=table([t('stage'),t('status'),t('reason')],row.reviews.map(x=>[x.stage,state(x.pass?'passed':'failed',x.pass?'completed':'failed'),x.reason]));
+    const linked=row.reviews.some(r=>r.revisionId);
+    const reports=table([...(linked?[t('revision')]:[]),t('stage'),t('status'),t('reason')],row.reviews.map(x=>[
+      ...(linked?[x.revisionId?factorLink(x.revisionId):null]:[]),x.stage,state(x.pass?'passed':'failed',x.pass?'completed':'failed'),x.reason]));
     content.append(node('h3',t('reviews')),reports);
   }
   const result=panel(latest?.name||row.id,content,'candidate-result');
@@ -471,6 +514,7 @@ function render(){
   const input=r.input||{};
   const settings=properties([[t('model'),r.model],[t('thinking'),r.thinking],[t('speed'),r.speed==='priority'?'Fast':r.speed==='default'?'Standard':t('providerDefault')],
     [t('horizon'),number(input.horizon,0)],[t('startDate'),input.start],[t('endExclusive'),input.end],
+    ...(input.walkForwardFolds!=null?[[t('walkForwardFolds'),input.walkForwardFolds||t('discoveryOnly')]]:[]),
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
     ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
     ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
@@ -483,6 +527,7 @@ function render(){
     [t('runId'),r.id]]);
   if(input.direction)settings.append(properties([[t('direction'),input.direction]]));
   output.push(detailPanel(t('researchParameters'),settings));
+  if(cov?.walkForward?.folds.length)output.push(walkForwardReport(r));
   if(generations.length){
     output.push(panel(t('generationProgress'),generationChart(generations)));
     const current=generations.find(g=>g.index===generation)||generations.at(-1);
@@ -492,11 +537,17 @@ function render(){
     sel.onchange=()=>{generation=Number(sel.value);candidate=undefined;render();$('generationPicker')?.focus();};
     sel.id='generationPicker';
     const chartHeader=node('div',undefined,'section-heading');
-    chartHeader.append(node('h2',t('scores')),sel);
+    chartHeader.append(node('h2',cov?.walkForward?t('discoveryScores'):t('scores')),sel);
     const score=node('section',undefined,'panel');
     const plots=node('div',undefined,'distributions');
     plots.append(...take(current.keys).map(k=>distribution(current,k)));
     score.append(chartHeader,plots);output.push(score);
+    if(current.lead){
+      const plan=node('div');
+      if(current.lead.sessionId)plan.append(properties([[t('leadSession'),current.lead.sessionId]]));
+      plan.append(table([t('researchRole'),t('leadBrief')],Object.entries(current.lead.briefs)));
+      output.push(detailPanel(t('leadPlan'),plan));
+    }
     const feedback=feedbackParagraphs(current.feedback?.notes);
     if(feedback.length){
       const prose=node('div',undefined,'report-prose');

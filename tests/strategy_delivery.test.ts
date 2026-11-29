@@ -49,3 +49,15 @@ test('only shortlisted factor evidence is supplied as data for strategy generati
   assert.deepEqual(e[0].inputs,{minHistory:5});
   assert.equal(e[0].coverage.scoredRows,20);
 });
+
+test('a walk-forward selection from earlier discovery stays in the bounded strategy handoff',()=>{
+  const rows=Array.from({length:10},(_,i)=>({id:String(i),revisions:[{code:'c'+i,revisionId:i+'@1'}]}));
+  const testWindow={testStartNs:'100',testEndNs:'200',test:{scores:{ic:-0.1}}};
+  const result=strategyEvidence({generations:[{elites:rows.map(row=>row.id),rows}],
+    walkForward:{folds:[{selected:'0',...testWindow}]}});
+  assert.equal(result.length,8);
+  const winner=result.find(row=>row.id==='0');
+  assert.equal(winner?.revisionId,'0@1');
+  assert.deepEqual(winner?.walkForward,[testWindow]);
+  assert.deepEqual(result.find(row=>row.id==='9')?.walkForward,[]);
+});

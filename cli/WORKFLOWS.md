@@ -1,35 +1,25 @@
-# AlphaZonai external agent CLI
+# AlphaZonai CLI workflows
 
-Use the CLI from the same release as the service. The command examples assume
-`node cli/alphazonai.mjs` is installed as `alphazonai`. No dependency install is
-needed for this CLI. The default origin is `http://127.0.0.1:8787`.
-Pass `--url` for another instance. Use HTTPS for non-loopback addresses.
+The standalone CLI runs on Node.js 24+. The examples use `alphazonai` in place of `node cli/alphazonai.mjs`. Use the release that matches the service.
 
-## Output and discovery
+## Reading CLI output
 
-- `alphazonai schema` lists all commands with option types and documented access.
-  `alphazonai schema strategies push` scopes discovery to one command.
-- `doctor` reads advertised models and targets. It does not start a research
-  run, spend model quota, validate tokens, or prove a receiver is reachable.
-- Successful commands emit one `{ok:true,contract:1,data,meta}` object to stdout.
-  With `--pretty` the JSON is indented. Errors emit one
-  `{ok:false,contract:1,error:{code,message,...}}` object to stderr and exit
-  nonzero: 2 input/output, 3 API or missing evidence, 4 transport/response, 5
-  wait timeout, 1 unexpected. Check both exit code and the terminal state.
-- Add `--dry-run` to preview a write locally. A settings preview shows the
-  section URL and field names. Credentials for protected writes are read from
-  `--token-file FILE` on submission.
-- Watched terminal run states: completed, failed, stopped; paused also returns.
-  Strategy states: validated or failed. Staging states: staged or failed.
-  Timeout is local only. To resume observation use the same IDs.
-- `--output` on an export writes the raw artifact at an exclusively created
-  path. Without it, inspect `data` in the JSON envelope.
+- `schema` lists commands. `schema strategies push` and `strategies push --help` show options and access for that command. `doctor` reads advertised models, receiver roles and whether strategy writes are enabled.
+- Success writes `{ok:true,contract:1,data,meta}` to stdout. Errors write `{ok:false,contract:1,error:{code,message,...}}` to stderr. Exit codes are 1 for an unexpected CLI error, 2 for input or file errors, 3 for an API error or missing record, 4 for a transport or response error and 5 for a wait timeout.
+- HTTP 202 means the server accepted the request. Check `data.status` on the subsequent read or wait. A wait can return successfully with a failed operation. Runs return on `completed`, `failed`, `stopped` or `paused`. Strategy builds return on `validated` or `failed`, staging on `staged` or `failed`.
+- Use `--pretty` to indent JSON. `--output FILE` writes the raw export to a new file. `--dry-run` previews a POST locally. For settings, the preview shows the section URL and submitted field names.
+- If a write returns `outcome: "unknown"`, use `error.reconcile` to read the resource before retrying. Keep the original UUID and inputs for a run, build or manual review. After a wait timeout, resume polling with the same IDs.
 
 ## Settings
 
-Use the service's loopback address, an SSH tunnel or its Cloudflare Access HTTPS
-address. Each update changes one section. Include only the fields you want
-to change. A supplied `targets` array replaces the receiver list.
+The CLI defaults to `http://127.0.0.1:8787`. For initial setup, connect on the service host or through an SSH tunnel. Use `--url` with an HTTPS origin for remote access. Send a JSON object with the fields to change in one section.
+
+| Section | Fields and behavior |
+| --- | --- |
+| `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use `action: defaults` with `provider`, `model`, `thinking` and `speed` from `models list`. The schema lists cancellation and disconnect actions. |
+| `nautilus` | `python` selects the interpreter. A supplied `targets` array replaces the receiver list. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
+| `review` | `enabled` schedules daily reviews at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
+| `data` | `catalog` accepts a path or URI. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
 
 ```sh
 alphazonai settings get --pretty
@@ -40,11 +30,9 @@ printf '%s\n' '{"enabled":true,"time":"09:30"}' | alphazonai settings set --sect
 printf '%s\n' '{"catalog":"/mnt/market-data"}' | alphazonai settings set --section data --file -
 ```
 
-To enable Cloudflare Access, first use the local dashboard or CLI to set
-`accessTeam` to your team's slug and `accessAud` to the application's Audience
-(AUD) tag in **Data settings**. Clear both fields to disable remote settings.
-Sign in to the protected address, then pipe the application's JWT to the CLI.
-Use a file for the JSON update when the token comes from stdin.
+`settings get` shows credential connection and token configuration status. Omit a token field to keep its value, or set it to `""` to clear it. Read secrets from a private file or stdin. Only one input can use stdin per command.
+
+For remote settings, set `accessTeam` (team slug) and `accessAud` (application Audience tag) in local data settings. Clear both to disable remote settings. Use the signed-in user’s application JWT with `--token-file`.
 
 ```sh
 cloudflared access login "$APP_URL" >/dev/null
@@ -52,35 +40,17 @@ cloudflared access token --app "$APP_URL" | alphazonai settings get --url "$APP_
 cloudflared access token --app "$APP_URL" | alphazonai settings set --url "$APP_URL" --token-file - --section review --file review.json
 ```
 
-An OpenAI connection file contains `action` set to `connect` and a `key`.
-For ChatGPT, submit `{"action":"chatgpt-start"}` and open the device URL from
-`data.model.chatGPT` once its status is `waiting`. After connecting, select
-a model from `models list` with the `defaults` action. A receiver update
-contains `targets` using the local or SSH target format. [Strategy delivery](../docs/strategy-delivery.md)
-
 ## From research to staging
 
-The dates below are illustrative. Choose ranges known to be in the Catalog.
-Replace variables with the actual generated UUIDs and IDs returned by targets.
-
-Use `--data-file FILE` (or `-` for stdin) for the native NautilusTrader catalog
-query. For example, this `query.json` requests trade ticks across the catalog.
+Choose a period in the Nautilus catalog. Research uses an inclusive start and an exclusive end. Dates, ISO timestamps and nanosecond timestamps are accepted. The prediction horizon is in minutes. Use `--data-file FILE` or `--data-file -` for a native query. This `query.json` selects trade ticks.
 
 ```json
 {"data_cls":"nautilus_trader.model.data:TradeTick"}
 ```
 
-Supply native `identifiers` when the run calls for particular instruments or
-full bar type IDs. NautilusTrader selects the query backend. Its Rust backend
-accepts a SQL predicate in `where`. For Arrow reads, use a native
-`filter_expr` such as `field("ts_event") > 0`. Omitting the file queries
-`Bar` across instruments and bar types. Set the research window with
-`--start` and `--end` (exclusive), using
-UTC dates or precise timestamps such as `2026-10-01T09:30:00.000000001Z`.
-The prediction horizon is measured in minutes. Use `--target-field FIELD`
-to calculate time-series returns from a numeric field in the selected records.
-For custom data that identifies instruments with its own column (for example,
-`series_id`), pass `--instrument-field series_id` to score within each series.
+Omitting the query selects bars across instruments and bar types. Supply `identifiers` for specific instrument or bar type IDs. Nautilus’s Rust backend accepts a SQL predicate in `where`. Arrow reads accept a `filter_expr` such as `field("ts_event") > 0`. An ISO time such as `2026-10-01T09:30:00.000000001Z` preserves nanoseconds.
+
+Generate `RUN_ID` once from `data.id`. Supply the agent token for protected research writes.
 
 ```sh
 alphazonai doctor
@@ -91,6 +61,25 @@ alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
   --data-file query.json --direction-file direction.txt --token-file agent.token
 alphazonai runs wait --id "$RUN_ID" --wait-ms 30000
 alphazonai runs get --id "$RUN_ID"
+alphazonai runs export --id "$RUN_ID" --output factors.json
+```
+
+Each candidate chooses a scoring mode unless the request sets `--evaluation-mode`.
+
+- `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
+- `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
+
+`runs get` records the catalog query, columns, timestamps and rows with forward returns. An empty discovery window or one with no usable labels stops before candidate generation. Query failures include the Nautilus error.
+
+The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions. In the factor export, follow `parentRevisionIds` through `lineage` to the source of a mutation, crossover or repair.
+
+By default, discovery uses the first half of the requested interval. `--walk-forward-folds N` divides the second half into N successive test windows (default 3). Use 0 for full-interval discovery. In each fold, the evaluator ranks discovery elites using the expanding training window and tests the selected revision on the next window. Labels must mature within their scoring window. Read `walkForward.folds` for each selection, test scores and failures. Report the mean alongside `walkForward.scoredFolds` and the number of planned folds.
+
+### Strategy build and staging
+
+A strategy request uses a completed run with elite factors, a new strategy UUID and a target with the backtest role. Choose target IDs from `strategies targets`. Backtest start and exclusive end are UTC dates (`YYYY-MM-DD`), with start at or after the research end. Strategy writes use the strategy token.
+
+```sh
 alphazonai strategies targets
 alphazonai id
 alphazonai strategies build --id "$RUN_ID" --strategy "$STRATEGY_ID" \
@@ -99,22 +88,7 @@ alphazonai strategies wait --id "$RUN_ID" --strategy "$STRATEGY_ID"
 alphazonai strategies export --id "$RUN_ID" --strategy "$STRATEGY_ID" --output strategy.json
 ```
 
-The run report records the query, observed timestamps, available feature
-columns and number of rows with forward returns. An empty result and a result
-with no usable forward returns each stop the run before factor generation.
-A failed Nautilus query reports the underlying error. Each candidate declares
-`time_series` for an instrument's own signal or `cross_sectional` for relative
-ranking. To apply one mode throughout a run, pass
-`--evaluation-mode time_series` or `--evaluation-mode cross_sectional`.
-Time-series runs read only the requested native event stream. Cross-sectional factors use
-each instrument's last received quote at shared UTC decision times, including
-when the source events arrive at different times. Use
-`--decision-interval-seconds 5 --max-quote-age-seconds 2` for five-second
-decisions with quotes up to two seconds old. The default interval is 60 seconds
-and the default maximum quote age is one interval. Both the decision and its
-horizon need fresh quotes.
-
-After a separate request to stage the validated version:
+To stage a validated package on the deployment target the user requested, use its build UUID.
 
 ```sh
 alphazonai strategies push --id "$RUN_ID" --strategy "$STRATEGY_ID" \
@@ -124,14 +98,11 @@ alphazonai strategies push --id "$RUN_ID" --strategy "$STRATEGY_ID" \
 alphazonai strategies wait --id "$RUN_ID" --strategy "$STRATEGY_ID" --target "$DEPLOY_TARGET"
 ```
 
-Verify the returned receipt has `status: staged` and `activated: false`.
-Distinguish a failed or unknown outcome from a completed action.
+A successful staging record has `status: "staged"` and `receipt.activated: false`. Read the same record with `strategies get --target` if the write’s outcome is unknown.
 
 ## Paper and live performance
 
-Export a snapshot from an existing Nautilus node as described in
-[performance and trade review](../docs/performance.md). Import it using the
-strategy token and retain the report ID returned by the service.
+Import a snapshot from an existing Nautilus node with the strategy token. Retain its report ID. Retry an interrupted import with the same file. Each new capture has its own ID. [Snapshot capture](../docs/performance.md#capture-an-existing-session)
 
 ```sh
 alphazonai performance import --report-file report.json --token-file strategy.token
@@ -139,21 +110,14 @@ alphazonai performance list
 alphazonai performance show --id "$REPORT_ID"
 ```
 
-Retry an interrupted import with the same file. Each new capture gets its own
-report ID, so earlier snapshots remain available.
-
-The review list shows the daily schedule status and IDs for automatic and
-manual reviews. Use one of those IDs to read the findings.
+`review-list` shows the daily schedule and IDs for automatic and manual reviews.
 
 ```sh
 alphazonai performance review-list
 alphazonai performance review-show --review "$REVIEW_ID"
 ```
 
-For a manual review, choose a default model in Settings or through `settings set`.
-For the saved review language and objective, omit those options. Use a fresh review
-UUID and optionally add comparison reports and a question. Reuse the review UUID
-and identical inputs if the response is lost.
+For a manual review, configure a default model and generate a review UUID. Supply the main report and up to seven distinct comparison reports. Omit `--language` and `--objective` to use review settings.
 
 ```sh
 alphazonai performance review --id "$LIVE_REPORT" --with "$PAPER_REPORT" \
@@ -162,15 +126,4 @@ alphazonai performance review --id "$LIVE_REPORT" --with "$PAPER_REPORT" \
 alphazonai performance review-show --review "$REVIEW_ID"
 ```
 
-`diagnosing` and `deciding` are in progress. A completed review includes a
-judgment for the strategy, portfolio and parameters. A failed second stage
-preserves the first stage's diagnosis.
-
-## Design references
-
-The [official Lark CLI](https://github.com/larksuite/cli) informed the
-discoverable schema, write previews, and distinct JSON success/error streams.
-The [Agent Skills specification](https://agentskills.io/specification)
-informed the trigger description and the split between the concise skill
-and workflow detail. AlphaZonai keeps authenticated workflows explicit and
-does not expose a generic API passthrough or activation command.
+`diagnosing` and `deciding` are in progress. A completed review gives a judgment for the strategy, portfolio and parameters. If the decision step fails, the diagnosis remains available.

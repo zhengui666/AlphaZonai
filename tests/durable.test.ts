@@ -9,7 +9,7 @@ import {Harness,createRegistry} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
-import {paper} from '../src/method.ts';
+import {paper,roles} from '../src/method.ts';
 
 async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension']){
   const registry=createRegistry();registry.install(extension);
@@ -296,18 +296,27 @@ test('Pi native conversations return generation, review, and repair responses',a
   const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
   const provider=openaiProvider();
   const model=provider.getModels().find(x=>x.id==='gpt-5.4')!;
-  const seen:string[]=[], speed:unknown[]=[];
+  const seen:string[]=[], speed:unknown[]=[], histories:string[][]=[];
+  const isGuidance=(prompt:string)=>prompt.includes('{"guidance":"..."}');
+  const isReview=(prompt:string)=>prompt.includes('"pass" (boolean)')&&prompt.includes('"reason" (string)');
+  const isRepair=(prompt:string)=>prompt.includes('\n{"candidate":');
   let repairCalls=0;
   const stream=(m:any,transcript:any,opts:any)=>{
-    const last=transcript.messages.filter((x:any)=>x.role==='user').at(-1);
-    const prompt=typeof last.content==='string'?last.content:last.content.map((x:any)=>x.text).join('');
+    const users=transcript.messages.filter((x:any)=>x.role==='user').map((x:any)=>
+      typeof x.content==='string'?x.content:x.content.map((part:any)=>part.text).join(''));
+    const prompt=users.at(-1);
+    histories.push(users);
     seen.push(prompt);
-    const text=prompt.includes('Code Repair:')&&(++repairCalls===1||prompt.includes('"researchDirection":"malformed repairs"'))?'{"code":"actual-code"}':
-      prompt.includes('Rewrite the role')?'{"guidance":"Independent signals."}':
-      prompt.includes('Code Quality:')&&prompt.includes('incomplete-code')?'{"pass":false,"reason":"The generated function is missing its body."}':
-      prompt.includes('Code Quality:')||prompt.includes('Judge:')?'{"pass":true,"reason":"Evidence reviewed"}':
-      prompt.includes('Summarize evidenced')?'{"summary":"Validation complete"}':
-      JSON.stringify({name:'Candidate',hypothesis:'Effect',formula:'x',code:prompt.includes('Code Repair:')?'actual-code':'incomplete-code',
+    const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
+    const branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
+    const code=prompt.includes('Restore the last observation')?'aligned-code':isRepair(prompt)?'actual-code':'incomplete-code';
+    const text=plan?JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map((r:any)=>[r.name,'Examine '+r.name]))}):
+      isRepair(prompt)&&(++repairCalls===1||prompt.includes('"researchDirection":"malformed repairs"'))?'{"code":"actual-code"}':
+      isGuidance(prompt)?'{"guidance":"Independent signals."}':
+      isReview(prompt)&&prompt.includes('"code":"incomplete-code')?'{"pass":false,"reason":"The generated function is missing its body."}':
+      isReview(prompt)?'{"pass":true,"reason":"Evidence reviewed"}':
+      prompt.includes('{"summary":"..."}')?'{"summary":"Validation complete"}':
+      JSON.stringify({name:'Candidate',hypothesis:'Effect',formula:'x',code:code+(branch?':'+branch:''),
         ...(prompt.includes('"researchDirection":"conflict"')?{evaluationMode:'cross_sectional'}:{})});
     const r={role:'assistant',content:[{type:'text',text}],api:m.api,provider:m.provider,model:m.id,usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp:Date.now()};
     const channel=createAssistantMessageEventStream();
@@ -325,27 +334,44 @@ test('Pi native conversations return generation, review, and repair responses',a
   const dir=await mkdtemp(join(tmpdir(),'az-role-'));
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const scoredModes:(string|undefined)[]=[];
+  const scoreStarted=Promise.withResolvers<void>();
+  let interruptScore=true;
   const {extension,Run}=createCogAlpha(workers,{keys:['quality'],contract:'JSON-backed candidate',
     prepare:async()=>({rows:20,instruments:1,columns:['price'],labelRows:20,decisionLabelRows:0}),
-    score:async(code,c,s,mode)=>{scoredModes.push(mode);return {scores:{quality:code==='actual-code'?1:0}};}});
+    score:async(code,c,signal,mode)=>{
+      scoredModes.push(mode);
+      if(code==='actual-code:0.0'){
+        if(interruptScore){scoreStarted.resolve();await delay(30_000,undefined,{signal});}
+        return {failure:'OUTPUT_ALIGNMENT',detail:'Restore the last observation.'};
+      }
+      return {scores:{quality:c.id==='swarm'?Number(code.at(-1))+0.1:Number(code==='actual-code')}};
+    }});
   const registry=createRegistry();registry.install(extension);
-  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models,registry,onReport:r=>console.error(r)},ctx);
+  const open=async()=>Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models,registry,onReport:r=>console.error(r)},ctx);
+  let h=await open();
   try{
     const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
-    const exercise=async(id:string,config:Record<string,unknown>={})=>{
+    const exercise=async(id:string,config:Record<string,unknown>={},restartAt?:Promise<void>)=>{
       const task=await root.commit(async tx=>{
         (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[],current:0,limit:0};
         await setModelSpeed(tx,root.id,'priority');
         return tx.createTask(Run,{id,seed:1,rules:{...paper,initial:1,generations:0},...config},{ownership:{kind:'conversation'}});
       },ctx);
       h.resume();
-      const settled=await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+      const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
+      if(restartAt){
+        await Promise.race([restartAt,h.waitForTask(task,waitCtx).then(()=>assert.fail('Expected a scoring checkpoint'))]);
+        await h.close(ctx);
+        interruptScore=false;
+        h=await open();h.resume();
+      }
+      const settled=await h.waitForTask(task,waitCtx);
       assert.equal(settled.state.outcome.status,'completed');
       return (await h.snapshot(Runs,root.id,ctx))!.runs[id];
     };
     const run=await exercise('native');
     assert.deepEqual(run.generations[0].rows[0].scores,{quality:1},JSON.stringify({row:run.generations[0].rows[0],seen}));
-    const repairs=seen.filter(prompt=>prompt.includes('Code Repair:'));
+    const repairs=seen.filter(isRepair);
     assert.equal(repairs.length,2);
     for(const prompt of repairs){
       assert.ok(prompt.includes('The generated function is missing its body.'));
@@ -367,5 +393,106 @@ test('Pi native conversations return generation, review, and repair responses',a
     const cross=await exercise('cross',{...clock,evaluationMode:'cross_sectional'});
     assert.equal(cross.error,'NO_RESEARCH_LABELS');
     assert.deepEqual(scoredModes,[undefined,'time_series']);
+    const swarm=await exercise('swarm',{...clock,evaluationMode:'time_series',walkForwardFolds:0,
+      rules:{...paper,initial:2,children:2,parallel:2,generations:1}},scoreStarted.promise);
+    assert.equal(swarm.status,'completed',swarm.error);
+    const [first,second]=swarm.generations;
+    assert.ok(first.lead.sessionId);
+    assert.equal(second.lead.sessionId,first.lead.sessionId);
+    const sessions=[first.lead.sessionId];
+    for(const gen of [first,second])for(const row of gen.rows){
+      assert.equal(row.brief,gen.lead.briefs[row.role]);
+      assert.ok(row.sessions.miner&&row.sessions.reviewer);
+      sessions.push(row.sessions.miner,row.sessions.reviewer);
+      assert.equal(row.revisions[0].operator,gen===first?'factor-seed':'factor-mutate');
+      for(const [i,repair] of row.revisions.slice(1).entries()){
+        assert.equal(repair.operator,'factor-repair');
+        assert.deepEqual(repair.parentRevisionIds,[row.revisions[i].revisionId]);
+      }
+      assert.equal(row.reviews[0].revisionId,row.revisions[0].revisionId);
+    }
+    assert.equal(new Set(sessions).size,sessions.length);
+    assert.deepEqual(second.rows[0].revisions[0].parentRevisionIds,[first.rows[1].revisions[1].revisionId]);
+    const lead=histories.findLast(turns=>turns[0].includes('\n{"lenses":'));
+    assert.equal(lead?.length,4);
+    assert.ok(lead[2].includes('Validation complete')&&lead[2].includes('The generated function is missing its body.'));
+    const branchHistory=(stage:(prompt:string)=>boolean)=>histories.findLast(turns=>turns.at(-1)!.includes('Branch 0.0 ·')&&stage(turns.at(-1)!))!;
+    const miner=branchHistory(isRepair), reviewer=branchHistory(isReview);
+    assert.ok(miner.some(isGuidance)&&miner.some(p=>p.includes('name: factor-seed')));
+    assert.equal(miner.filter(p=>p.includes('name: factor-repair')).length,2);
+    assert.ok(miner.some(p=>p.includes('The generated function is missing its body.'))&&miner.at(-1)!.includes('Restore the last observation.'));
+    assert.ok(first.rows[0].reviews.some(r=>r.stage.includes(':code_quality:'))&&first.rows[0].reviews.some(r=>r.stage.includes(':judge:')));
+    assert.ok(reviewer.every(isReview)&&miner.every(p=>!isReview(p)));
+    assert.ok([...miner,...reviewer].every(p=>p.includes('Lead brief: '+first.rows[0].brief)&&!p.includes('Branch 0.1 ·')));
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('walk-forward resumes the expanding training window and tests only its selected factor',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-walk-forward-'));
+  const ns=(minutes:number)=>String(minutes*60_000_000_000);
+  const folds=[30,40,50].map(start=>({trainStartNs:ns(0),testStartNs:ns(start),testEndNs:ns(start+10)}));
+  const inputs={fields:['observed']};
+  const unsupported={failure:'MISSING_VALUES',detail:'Too few observed values in this window.'};
+  const interrupted=Promise.withResolvers<void>();
+  const calls:string[]=[],latePrompts:string[]=[],released:string[]=[];
+  let restart=true;
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'One score per observation',
+    prepare:async()=>({rows:30,labelRows:25,columns:['observed'],walkForward:{discoveryEndNs:ns(30),folds}}),
+    release:async id=>{released.push(id);},
+    score:async(code,_config,signal,mode,required,window)=>{
+      assert.equal(mode,'time_series');
+      assert.deepEqual(required,inputs);
+      if(!window)return {scores:{quality:Number(code.at(-1))+1}};
+      const train=window.startNs===ns(0);
+      const index=folds.findIndex(f=>train?f.testStartNs===window.endNs:
+        f.testStartNs===window.startNs&&f.testEndNs===window.endNs);
+      assert.ok(index>=0);
+      calls.push(`${train?'train':'test'}:${index}:${code}`);
+      if(!train)return index===0?{scores:{quality:-0.75}}:unsupported;
+      if(index===1&&code==='0.1'&&restart){
+        interrupted.resolve();
+        await delay(30_000,undefined,{signal});
+      }
+      return index===1?{scores:{quality:code==='0.1'?4:2}}:unsupported;
+    }
+  },async(_api,_ctx,id,prompt)=>{
+    if(calls.length)latePrompts.push(id);
+    assert.ok(prompt.includes(JSON.stringify({startNs:ns(0),endExclusiveNs:ns(30)})));
+    if(id.startsWith('lead:'))return JSON.stringify({briefs:Object.fromEntries(roles.map(r=>[r.name,'Test '+r.name]))});
+    if(id.startsWith('feedback:'))return '{"summary":"Discovery complete"}';
+    if(id.endsWith(':guidance'))return '{"guidance":"Use observed values"}';
+    if(id.includes(':code_quality:')||id.includes(':judge:'))return '{"pass":true,"reason":"Matches the hypothesis"}';
+    return JSON.stringify({name:id,hypothesis:'Observed values predict the target.',formula:'observed',
+      code:id.split(':')[0],evaluationMode:'time_series',inputs});
+  });
+  let h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx),id='walk';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
+      return tx.createTask(Run,{id,seed:1,horizon:5,decisionIntervalSeconds:60,walkForwardFolds:3,
+        rules:{...paper,initial:3,generations:0,elite:0,eliteFloors:[0]}},{ownership:{kind:'conversation'}});
+    },ctx);
+    const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
+    h.resume();
+    await Promise.race([interrupted.promise,h.waitForTask(task,waitCtx).then(()=>assert.fail('Expected the second training window'))]);
+    assert.equal((await h.snapshot(Runs,root.id,ctx))!.runs[id].walkForward.folds.length,1);
+    assert.deepEqual(released,[]);
+    await h.close(ctx);
+    restart=false;
+    h=await openHarness(dir,extension);h.resume();
+    await h.waitForTask(task,waitCtx);
+    const run=(await h.snapshot(Runs,root.id,ctx))!.runs[id],wf=run.walkForward;
+    assert.equal(run.status,'completed');
+    assert.deepEqual(run.generations[0].elites,['0.2','0.1']);
+    assert.deepEqual(wf.folds.map(f=>f.selected),['0.2','0.1',null]);
+    assert.deepEqual(wf.folds.map(f=>f.selectedRevisionId),['0.2@1','0.1@1',null]);
+    assert.deepEqual(wf.folds.map(f=>f.test),[{scores:{quality:-0.75}},unsupported,null]);
+    assert.equal(wf.scoredFolds,1);
+    assert.deepEqual(wf.meanTestScores,{quality:-0.75});
+    assert.deepEqual(calls,['test:0:0.2','train:1:0.2','train:1:0.1','train:1:0.1','test:1:0.1','train:2:0.2','train:2:0.1']);
+    assert.deepEqual(latePrompts,[]);
+    assert.deepEqual(released,[id]);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });

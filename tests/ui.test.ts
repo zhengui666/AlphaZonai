@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {candidateCoverage,duration,packs} from '../web/locale.js';
+import {candidateCoverage,duration,foldReason,packs,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
 import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
@@ -24,6 +24,24 @@ test('elapsed time preserves subsecond stages and hours across day boundaries',(
     assert.equal(duration(1_000,lang),'0:00:01');
     assert.equal(duration(100_923_000,lang),'28:02:03');
     for(const stage of ['queue','generation','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
+  }
+});
+
+test('UTC fold boundaries retain differences of one nanosecond',()=>{
+  assert.equal(utcNanos('1767225599999999999'),'2025-12-31 23:59:59.999999999');
+  assert.equal(utcNanos('1767225600000000000'),'2026-01-01 00:00:00');
+  assert.equal(utcNanos('1767225600000000001'),'2026-01-01 00:00:00.000000001');
+});
+
+test('walk-forward reports distinguish pending, empty discovery, and sparse train or test data',()=>{
+  for(const [locale,t] of Object.entries(packs)){
+    assert.equal(foldReason(undefined,locale),t.noFoldResult);
+    assert.equal(foldReason({train:[],test:null},locale),t.noDiscoveryElites);
+    const failure='INSUFFICIENT_CROSS_SECTIONS';
+    assert.equal(foldReason({train:[{failure},{failure}],test:null},locale),[t.noTrainingScores,t[failure]].join(' '));
+    assert.equal(foldReason({test:{failure,detail:'3 / 5'}},locale),t[failure]+' · 3 / 5');
+    assert.equal(foldReason({test:{scores:{ic:0}}},locale),'');
+    assert.equal(foldReason({test:{scores:{ic:0,mi:null}}},locale),t.partialTestScores);
   }
 });
 

@@ -7,7 +7,8 @@ import {Harness,createRegistry,configure,defineExtension,type Tx} from '@earendi
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from './extension.ts';
 import {paper,minute} from './method.ts';
-import {agentWriteError,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
+import {factorExport} from './evolution.ts';
+import {agentWriteError,defaultWalkForwardFolds,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
 import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {authorizedStrategyWrite,strategyEvidence,strategyId,strategyWindow} from './strategy.ts';
@@ -119,6 +120,7 @@ async function input(raw:any){
   }
   const decisionIntervalSeconds=raw.decisionIntervalSeconds??60;
   const researchInput={start:raw.start,end:raw.end,horizon,seed,direction:researchDirection(raw.direction),
+    walkForwardFolds:raw.walkForwardFolds??defaultWalkForwardFolds,
     decisionIntervalSeconds,maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds??decisionIntervalSeconds,
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
@@ -271,7 +273,7 @@ const server=createServer(async (req,res)=>{
         // are surfaced via the root Pi document using that address in the input.
         const {researchInput,...settings}=config;
         const task=await tx.createTask(Run,{...settings,...researchInput,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
-        runs[id]={id,task,admission,preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
+        runs[id]={id,task,admission:{...admission,walkForwardFolds:researchInput.walkForwardFolds},preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
         return true;
       },ctx);
       if(!admitted)return send(res,409,{error:'RUN_ID_CONFLICT'});
@@ -341,10 +343,8 @@ const server=createServer(async (req,res)=>{
         return send(res,200,item.bundle);
       }
       if(action==='export'&&method==='GET'){
-        const selected=new Set(run.generations.flatMap((g:any)=>g.elites));
-        const rows=run.generations.flatMap((g:any)=>g.rows).filter((x:any)=>selected.has(x.id)).map((x:any)=>({id:x.id,parents:x.parents,scores:x.scores,...(x.coverage&&{coverage:x.coverage}),...x.revisions.at(-1)}));
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
-        return send(res,200,{schemaVersion:1,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,input:run.input,coverage:run.coverage??null,factors:rows});
+        return send(res,200,{schemaVersion:2,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,input:run.input,coverage:run.coverage??null,...factorExport(run),...(run.walkForward&&{walkForward:run.walkForward})});
       }
       if(action==='events'&&method==='GET'){
         const watch=await harness.watchDoc(Runs,root.id,ctx);

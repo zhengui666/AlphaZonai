@@ -171,15 +171,15 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=No
                 "abstained": None, "outputMissing": None, "scoredRows": 0, "missing": None}
     unsupported = "INSUFFICIENT_TIME_SERIES" if evaluation_mode == "time_series" else "INSUFFICIENT_CROSS_SECTIONS"
     if total and unavailable / total > max_nan:
-        detail = (f"Only {available} of {total} scoring rows meet the native input requirements {inputs}. "
-                  f"At least {1-max_nan:.2%} must be observable. Select data that supply these inputs.")
+        detail = (f"{available} of {total} scoring rows meet the declared input requirements {inputs}. "
+                  f"Scoring needs at least {1-max_nan:.2%} coverage.")
         return {"failure": "INSUFFICIENT_INPUT_COVERAGE", "detail": detail, "coverage": coverage}
     if "factor" not in sample:
         gap = _support_gap(sample.loc[observable], evaluation_mode, min_assets, min_periods)
         if gap:
             if inputs:
                 return {"failure": "INSUFFICIENT_INPUT_COVERAGE",
-                        "detail": f"{gap} Select data that supply the declared inputs {inputs}.", "coverage": coverage}
+                        "detail": f"{gap} Only rows meeting the declared inputs {inputs} were counted.", "coverage": coverage}
             coverage.update({"instruments": 0, "series": 0, "samples": 0, "irWindows": 0}
                             if evaluation_mode == "time_series" else {"periods": 0, "miPeriods": 0, "samples": 0})
             return {"failure": unsupported, "detail": gap, "coverage": coverage}
@@ -192,9 +192,8 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=No
     coverage.update(abstained=abstained, outputMissing=available-abstained-produced,
                     scoredRows=int(paired.sum()), missing=absent)
     if total and (unavailable + abstained) / total > max_nan:
-        detail = (f"{abstained} of {available} eligible rows intentionally abstained. At most "
-                  f"{available-abstained} of {total} scoring rows can produce a signal. "
-                  f"Required coverage is {1-max_nan:.2%}.")
+        detail = (f"The factor abstained on {abstained} of {available} eligible rows. That leaves at most "
+                  f"{available-abstained} signals across {total} scoring rows. Scoring needs at least {1-max_nan:.2%} coverage.")
         return {"failure": "INSUFFICIENT_SIGNAL_COVERAGE", "detail": detail, "coverage": coverage}
     if absent is None and evaluation_mode is None:
         return {"failure": "MISSING_VALUES", "detail": "There are no factor observations.", "coverage": coverage}

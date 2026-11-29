@@ -3,13 +3,19 @@
 The host embeds Pi Durable with its supported Node SQLite store. A typed Pi
 document carries run summaries and outcomes; the work itself is represented as
 a Pi task tree. There is no separate task DB, queue, agent loop, or model gateway.
-Each agent role uses its own Pi conversation, with a stored request key and
-native submission deduplication. An interrupted provider request can be retried.
+The Lead uses one Pi conversation per run. At the beginning of each generation
+it assigns a brief to each research lens. Parallel candidate tasks each use
+their own Miner and Reviewer conversations. The Miner keeps its drafting and
+repair history. The Reviewer sees the brief, the revisions and its own prior
+judgments. Pi persists the conversation IDs and deduplicates submissions on
+retry. The Lead receives a sample of measured outcomes and reviewer notes,
+then uses this session memory to plan the next generation.
 
 A run owns a generation, which owns its candidate tasks. When a candidate
 finishes, the generation records progress and fills the free slot in one Pi
 commit. Selection uses the original plan order after the generation finishes.
-Pause takes effect at the next generation boundary. Stop aborts the task tree.
+Mining pauses at the next generation boundary. Walk-forward validation pauses
+between score calls. Stop aborts the task tree.
 On reconnect the browser reads the latest run snapshot from Pi.
 
 The run report shows each active candidate's stage and elapsed wall time.
@@ -98,6 +104,31 @@ catalog, or keys. The pinned runtime is NautilusTrader 1.231.0. Data and
 execution belong to Nautilus throughout; the candidate export is a research
 handoff, not a Nautilus strategy ready to trade without integration.
 
+## Walk-forward factor validation
+
+By default the first half of the requested time interval supplies the data for
+discovery, including every Miner repair and all Lead feedback. The remaining
+half is divided into three successive test windows. The `walkForwardFolds`
+input changes this count. Zero assigns the full interval to discovery. Tasks
+created before this option retain their original evaluation and conversations.
+
+Every discovery elite contributes its final revision to the shortlist. At each
+test origin, the evaluator ranks those revisions on the expanding interval
+from the research start to that origin. The first origin reuses the discovery
+scores. Ranking uses the existing metric order and breaks ties by candidate
+ID. The evaluator tests the selected revision once on the following window.
+Its factor function can use past observations for rolling calculations. Both
+the decision time and the maturity of its return label must fall inside the
+scored interval. Time windows are half-open with integer nanosecond boundaries.
+
+The report records the training scores, selected revision ID and test outcome
+for each fold. An empty shortlist or incomplete training metrics leave the
+fold without a selection. Partial test metrics and evaluation failures remain
+visible. The report gives the equal-weight mean of the fully scored test
+windows alongside their count. This measures the shortlist selection process,
+which can choose different factors at successive origins. The validation
+design follows the [rolling forecasting origin](https://otexts.com/fpp3/tscv.html).
+
 ## HTTP
 
 | Method and path | Payload / result |
@@ -111,7 +142,7 @@ handoff, not a Nautilus strategy ready to trade without integration.
 | GET `/api/runs/:id` | Current snapshot with already settled generations |
 | GET `/api/runs/:id/events` | Snapshot stream; reconnect reads latest state |
 | POST `/api/runs/:id/actions` | `{"action":"pause"}`, resume, or stop |
-| GET `/api/runs/:id/export` | Versioned JSON with elite candidates, scores, and lineage IDs |
+| GET `/api/runs/:id/export` | Schema v2 with discovery elites, reachable parent revisions, operator Skills and completed walk-forward fold results |
 
 ## Developer checks
 

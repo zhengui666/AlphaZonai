@@ -53,6 +53,23 @@ Object.assign(zh,{
 Object.assign(en,{"strategyDelivery":"Strategy delivery","strategyToken":"Strategy access token","strategyBacktestTarget":"Backtest target","strategyBacktestStart":"Backtest start (UTC)","strategyBacktestEnd":"Backtest end (UTC)","strategyDeployTarget":"Deployment target","strategyBuild":"Generate and backtest","strategyBrief":"Strategy brief (optional)","strategyPackage":"Strategy package","strategyFills":"Filled orders","strategyBacktestMetrics":"Native backtest metrics","strategyDownload":"Download package","strategyPush":"Push inactive package","strategy_generating":"Generating","strategy_backtesting":"Backtesting","strategy_validated":"Backtest completed","strategy_failed":"Failed","strategy_pushing":"Pushing","strategy_staged":"Staged, not running","STRATEGY_AUTH_REQUIRED":"A strategy access token is required.","STRATEGY_TARGET_MISSING":"Target unavailable.","STRATEGY_RUN_INCOMPLETE":"Finish factor research first.","STRATEGY_NO_ELITES":"This run has no eligible elite factors.","STRATEGY_BACKTEST_DATES":"Choose a later, non-overlapping backtest window.","STRATEGY_ID_CONFLICT":"This request ID already has different settings.","STRATEGY_NOT_VALIDATED":"Complete a qualifying backtest before pushing.","STRATEGY_PLAN_INVALID":"The model returned an invalid strategy plan.","STRATEGY_BUILD_FAILED":"Strategy generation stopped.","STRATEGY_BACKTEST_FAILED":"The backtest target could not complete this job.","STRATEGY_PUSH_FAILED":"The deployment target could not stage the package.","STRATEGY_CONFIG_MISMATCH":"The package differs from the source or configuration that was backtested.","STRATEGY_NO_FILLS":"The backtest produced no executed orders.","STRATEGY_RECEIPT_INVALID":"The target returned an invalid receipt."});
 Object.assign(zh,{"strategyDelivery":"策略交付","strategyToken":"策略访问令牌","strategyBacktestTarget":"回测实例","strategyBacktestStart":"回测开始日期（UTC）","strategyBacktestEnd":"回测结束日期（UTC）","strategyDeployTarget":"部署实例","strategyBuild":"生成并回测","strategyBrief":"策略要求（可选）","strategyPackage":"策略包","strategyFills":"有成交的订单数","strategyBacktestMetrics":"原生回测指标","strategyDownload":"下载策略包","strategyPush":"推送未启用策略","strategy_generating":"生成中","strategy_backtesting":"回测中","strategy_validated":"回测已完成","strategy_failed":"失败","strategy_pushing":"推送中","strategy_staged":"已就绪，未启动","STRATEGY_AUTH_REQUIRED":"需要策略访问令牌。","STRATEGY_TARGET_MISSING":"目标实例不可用。","STRATEGY_RUN_INCOMPLETE":"请先完成因子研究。","STRATEGY_NO_ELITES":"这次研究没有合格的精英因子。","STRATEGY_BACKTEST_DATES":"请选择更晚且不重叠的回测区间。","STRATEGY_ID_CONFLICT":"这个请求编号已用于不同的配置。","STRATEGY_NOT_VALIDATED":"请先完成符合条件的回测。","STRATEGY_PLAN_INVALID":"模型返回的策略不符合格式。","STRATEGY_BUILD_FAILED":"策略生成已中止。","STRATEGY_BACKTEST_FAILED":"回测实例未能完成本次任务。","STRATEGY_PUSH_FAILED":"部署实例未能接收策略包。","STRATEGY_CONFIG_MISMATCH":"策略源码或配置与回测记录不一致。","STRATEGY_NO_FILLS":"本次回测没有任何成交。","STRATEGY_RECEIPT_INVALID":"实例返回的凭据无效。"});
 export const packs={'en':en,'zh-CN':zh};
+export function utcNanos(ns){
+  const time=BigInt(ns),second=1_000_000_000n;
+  const fraction=(time%second+second)%second;
+  const stamp=new Date(Number((time-fraction)/1_000_000n)).toISOString().slice(0,-5).replace('T',' ');
+  return fraction?stamp+'.'+String(fraction).padStart(9,'0').replace(/0+$/,''):stamp;
+}
+export function foldReason(fold,locale){
+  const labels=packs[locale],reason=code=>labels[code]||code;
+  if(!fold)return labels.noFoldResult;
+  if(fold.test){
+    const {scores,failure,detail}=fold.test;
+    if(!failure&&scores&&Object.values(scores).some(value=>!Number.isFinite(value)))return labels.partialTestScores;
+    return [reason(failure),detail].filter(Boolean).join(' · ');
+  }
+  const failures=new Set(fold.train.filter(row=>row.failure).map(row=>reason(row.failure)));
+  return [fold.train.length?labels.noTrainingScores:labels.noDiscoveryElites,...failures].join(' ');
+}
 export function duration(ms,locale){
   if(ms<1000)return new Intl.NumberFormat(locale,{style:'unit',unit:'millisecond',maximumFractionDigits:0}).format(ms);
   const seconds=Math.floor(ms/1000),minutes=Math.floor(seconds/60);
@@ -157,6 +174,12 @@ Object.assign(zh,{
 });
 
 Object.assign(en,{
+  leadPlan:'Lead research plan',leadBrief:'Lead brief',leadSession:'Lead session',minerSession:'Miner session',reviewerSession:'Reviewer session',
+  revision:'Revision',parentRevisions:'Parent revisions',discoveryScores:'Discovery scores',walkForward:'Walk-forward validation',walkForwardFolds:'Walk-forward folds',discoveryOnly:'Discovery only',
+  fold:'Fold',trainStart:'Training start · UTC',testStart:'Test start · UTC',testEnd:'Test end (exclusive) · UTC',selectedFactor:'Selected factor',trainScores:'Training scores',outOfSample:'Out-of-sample results',
+  scoredFolds:'Scored folds',meanTestScores:'Mean out-of-sample scores',noTrainingScores:'No candidate had complete training scores.',noDiscoveryElites:'No elites from discovery.',noFoldResult:'Not evaluated',
+  partialTestScores:'Partial metrics (excluded from the mean)',
+  WALK_FORWARD_WINDOWS_MISSING:'Data preparation did not return the requested walk-forward windows.',WALK_FORWARD_EVALUATION_FAILED:'Walk-forward evaluation failed.',
   observedTimestamps:'Distinct timestamps',catalogQuery:'Nautilus catalog query',instrumentField:'Instrument field',targetField:'Forward-return field',labelRows:'Rows with forward returns',featureColumns:'Feature columns',
   activeCandidates:'Active candidates',timing_queue:'Queue wait',timing_generation:'Model generation',timing_reviewRepair:'Review and repair',timing_factorScoring:'Factor scoring',replayTime:'Nautilus replay time',
   scoringRows:'Rows assessed for coverage',inputUnavailable:'Required input unavailable',eligibleRows:'Rows with eligible input',
@@ -168,6 +191,12 @@ Object.assign(en,{
   skip:'Skip to content',overview:'Overview',research:'Research',reports:'Research reports',report:'Research report',loading:'Loading',noReports:'No research reports yet',noGenerations:'No completed generations yet',noScores:'No score',activeRuns:'Active runs',created:'Created',direction:'Research direction',researchParameters:'Research parameters',generationProgress:'Generation progress',retainedParents:'Retained parents',chartData:'Chart data',qualifiedThreshold:'Qualification threshold',eliteThreshold:'Elite threshold',minScore:'Min',maxScore:'Max',scores:'Factor scores',feedback:'Generation feedback',hypothesis:'Hypothesis',formula:'Formula',testedPeriods:'Tested periods',miPeriods:'MI periods',missingValues:'Overall missing rate',researchRole:'Research role',stage:'Stage',reason:'Reason',passed:'Passed',evaluated:'Evaluated',endExclusive:'Requested end (exclusive)',sourceBars:'Source bars',firstObservation:'First observation',lastObservation:'Last observation',runStopReason:'Stop reason',runId:'Run ID',orders:'Orders',positions:'Positions',simulatedEvents:'Simulated events',pnl:'Profit and loss statistics',returns:'Return statistics',statistic:'Statistic',value:'Value',sourceFactors:'Source factors',deploymentReceipts:'Deployment receipts',instance:'Instance',defaultModel:'Default model',metric_ic:'IC',metric_rank_ic:'Rank IC',metric_icir:'ICIR',metric_rank_icir:'Rank ICIR',metric_mi:'Mutual information',
 });
 Object.assign(zh,{
+  leadPlan:'Lead 研究计划',leadBrief:'Lead 研究指令',leadSession:'Lead 会话',minerSession:'Miner 会话',reviewerSession:'Reviewer 会话',
+  revision:'修订',parentRevisions:'父修订',discoveryScores:'发现期评分',walkForward:'滚动前推验证',walkForwardFolds:'滚动验证折数',discoveryOnly:'仅因子发现',
+  fold:'折次',trainStart:'训练起点 · UTC',testStart:'测试起点 · UTC',testEnd:'测试终点（不含）· UTC',selectedFactor:'入选因子',trainScores:'训练评分',outOfSample:'样本外结果',
+  scoredFolds:'可评分折数',meanTestScores:'样本外平均分',noTrainingScores:'本折没有训练指标完整的候选。',noDiscoveryElites:'发现期没有精英因子。',noFoldResult:'尚无评估结果',
+  partialTestScores:'仅部分指标可计算，本折未计入均值',
+  WALK_FORWARD_WINDOWS_MISSING:'数据准备阶段未能生成请求的滚动验证窗口。',WALK_FORWARD_EVALUATION_FAILED:'滚动验证执行失败。',
   observedTimestamps:'不同时间戳数',catalogQuery:'Nautilus 数据查询',instrumentField:'标的字段',targetField:'计算未来收益的字段',labelRows:'可计算未来收益的行数',featureColumns:'特征列',
   activeCandidates:'运行中的候选',timing_queue:'排队等待',timing_generation:'模型生成',timing_reviewRepair:'评审与修复',timing_factorScoring:'因子评分',replayTime:'Nautilus 回放耗时',
   scoringRows:'计算覆盖率的总行数',inputUnavailable:'所需输入不足的行数',eligibleRows:'输入满足条件的行数',

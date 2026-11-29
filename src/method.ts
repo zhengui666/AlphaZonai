@@ -4,20 +4,20 @@ export const metrics = ['ic','rank_ic','icir','rank_icir','mi'] as const;
 export const paper = {initial:80, parents:32, children:96, generations:24, subcycle:8, injectEvery:2, inject:8, parallel:8, repairs:2, plateauWindow:0, plateauDelta:0.001, nanLimit:0.3, qualified:0.65, elite:0.8, floors:[0.005,0.005,0.05,0.05,0.02], eliteFloors:[0.01,0.01,0.1,0.1,0.02]};
 export const minute = {...paper, initial:24, parents:12, children:36, generations:8, inject:4, floors:[0.002,0.002,0.025,0.025,0.005], eliteFloors:[0.004,0.004,0.05,0.05,0.01]};
 export const roles = [
-  [['MarketCycle','Identify transitions and recurring phases from multiscale returns.'],['VolatilityRegime','Compare current volatility with the instrument’s past regime.']],
-  [['TailRisk','Measure downside tails and stress accumulation.'],['CrashPredictor','Seek precursors of abrupt price deterioration.']],
-  [['Liquidity','Estimate liquidity and price impact with price and volume.'],['OrderImbalance','Use bar-based proxies; do not assume order book data.'],['PriceVolumeCoherence','Measure alignment between price changes and volume.'],['VolumeStructure','Find shifts in the distribution and persistence of traded volume.']],
-  [['DailyTrend','Extract persistent direction across rolling horizons.'],['Reversal','Identify temporary dislocations and reversal conditions.'],['RangeVol','Use high–low and open–close geometry to estimate volatility.'],['LagResponse','Measure delayed responses to past shocks.'],['VolAsymmetry','Contrast upside and downside variability.']],
-  [['Drawdown','Study drawdown depth and recovery shape.'],['Fractal','Study multiscale roughness and persistence.']],
-  [['RegimeGating','Condition signals on observable changes in market state.'],['Stability','Prefer signals whose behavior survives changing local conditions.']],
-  [['BarShape','Use candle-body and wick geometry.'],['Creative','Propose a distinct mechanism with an explicit falsifiable premise.'],['Composite','Combine complementary mechanisms without redundant variables.'],['Herding','Distinguish coordinated moves using contemporaneous observations.']]
+  [['MarketCycle','Compare returns over short and long windows to find recurring phases and turning points.'],['VolatilityRegime','Compare current volatility with this instrument’s own history.']],
+  [['TailRisk','Measure the size of large losses and how often they cluster.'],['CrashPredictor','Look for changes that tend to precede a sudden price drop.']],
+  [['Liquidity','Estimate price impact from how far the price moves for a given volume.'],['OrderImbalance','Estimate buying and selling pressure from the available bar fields.'],['PriceVolumeCoherence','Test how volume changes when prices rise or fall.'],['VolumeStructure','Track shifts in traded volume and how long high or low volume persists.']],
+  [['DailyTrend','Test whether prices keep moving in the same direction across rolling windows.'],['Reversal','Identify price moves that tend to reverse and the conditions under which they do.'],['RangeVol','Estimate volatility from the high–low range and the open-to-close move.'],['LagResponse','Measure how prices respond in the periods after a shock.'],['VolAsymmetry','Compare the variability of positive and negative returns.']],
+  [['Drawdown','Measure the decline from a prior peak and the path of the recovery.'],['Fractal','Compare price roughness and persistence across time scales.']],
+  [['RegimeGating','Use an observable change in market conditions to decide when the signal applies.'],['Stability','Test whether the same relationship holds as local market conditions change.']],
+  [['BarShape','Compare the candle body with its upper and lower wicks.'],['Creative','Propose an explanation the other hypotheses do not cover. Say which observation would contradict it.'],['Composite','Combine signals that measure different effects and identify what each adds.'],['Herding','Use observations from the same point in time to detect instruments moving together.']]
 ].flatMap((tier,i)=>tier.map(([name,guide])=>({name,guide,tier:i+1})));
 export const modes = [
-  'Light: preserve the hypothesis and adjust its wording.',
-  'Moderate: recast the hypothesis while preserving its focus.',
-  'Creative: add a defensible interpretation within the same theme.',
-  'Divergent: explore a related but distinct hypothesis.',
-  'Concrete: express the hypothesis as measurable operations.'
+  'Light rewrite. Change the wording and keep the prediction.',
+  'Moderate rewrite. Frame the same question from another angle.',
+  'Creative rewrite. Give another explanation for the same effect and say why it fits.',
+  'Divergent rewrite. Ask a different question about a related effect.',
+  'Concrete rewrite. Express the prediction as calculations on the available fields.'
 ];
 export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.imul(1664525,state)+1013904223)>>>0;return state/4294967296;};}
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
@@ -28,14 +28,30 @@ const inputsSchema=obj({fields:opt(arr(str({minLength:1}))),minHistory:opt(int({
 export const factorInputs=compile(inputsSchema);
 export type FactorInputs=Static<typeof inputsSchema>;
 export type CandidateTimings = Partial<Record<'queue'|'generation'|'reviewRepair'|'factorScoring',number>>;
-export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings};
+export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'factor-crossover'|'factor-repair'|'factor-improve';
+export type Revision = {
+  stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;
+  revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[];
+};
+export type Candidate = {
+  id:string; parents:string[]; operation:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'reviewer',string>>;
+  revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
+  scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;
+};
+type ScoreResult = Pick<Candidate,'scores'|'failure'>;
+export function hasScores(row:ScoreResult,keys:readonly string[]=metrics){
+  return !row.failure&&keys.every(k=>Number.isFinite(row.scores?.[k]));
+}
+export function scoringOrder(a:ScoreResult&{id:string},b:ScoreResult&{id:string},keys:readonly string[]=metrics){
+  return keys.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
+}
 export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics) {
-  const scored=(a:Candidate)=>!a.failure && keys.every(k=>Number.isFinite(a.scores?.[k]));
+  const scored=(a:Candidate)=>hasScores(a,keys);
   const eligible=rows.filter(scored);
   const bands=(q:number)=>keys.map(k=>quantile(eligible.map(a=>a.scores![k]!),q));
   const qualified=bands(config.qualified), elite=bands(config.elite);
   const pass=(a:Candidate,b:(number|null)[],floors:number[])=>keys.every((k,i)=>b[i]!==null && a.scores![k]!>b[i]! && a.scores![k]!>=floors[i]);
-  const compare=(a:Candidate,b:Candidate)=>keys.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
+  const compare=(a:Candidate,b:Candidate)=>scoringOrder(a,b,keys);
   const elites=eligible.filter(a=>pass(a,elite,config.eliteFloors)).sort(compare);
   const carry=prior.filter(scored).sort(compare).slice(0,2);
   const parents=[...new Map([...carry,...eligible.filter(a=>pass(a,qualified,config.floors)).sort(compare)].map(a=>[a.id,a])).values()].slice(0,config.parents);

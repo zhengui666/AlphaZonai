@@ -8,14 +8,14 @@ const defaults={url:'http://127.0.0.1:8787',timeout:10000};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const arg=(type,description,required=false)=>({type,description,required});
 const id=arg('uuid','Existing research run UUID.',true);
-const strategy=arg('uuid','Strategy UUID. Generate once with id and reuse.',true);
+const strategy=arg('uuid','Strategy build UUID.',true);
 const reportId=arg('uuid','Performance report UUID.',true);
-const review=arg('uuid','AI review UUID. Generate once with id and reuse.',true);
-const target=arg('string','Exact configured target ID.',true);
+const review=arg('uuid','AI review UUID.',true);
+const target=arg('string','Target ID from strategies targets.',true);
 const start=arg('date','UTC start date, inclusive (YYYY-MM-DD).',true);
 const end=arg('date','UTC end date, exclusive (YYYY-MM-DD).',true);
 const file=arg('file','Read UTF-8 from a file or use - for stdin.');
-const output=arg('file','Write the raw artifact to a new file, without overwriting.');
+const output=arg('file','New file for the raw JSON export.');
 const waiting={ 'wait-ms':arg('integer','Maximum wait in milliseconds (default 30000).'), 'interval-ms':arg('integer','Polling interval in milliseconds (default 1000).') };
 const settingsFields={
   model:['action','key','provider','model','thinking','speed'],
@@ -30,41 +30,42 @@ const commands={
   'settings set':{description:'Update one settings section locally or through Cloudflare Access.',method:'POST',path:'/api/settings/:section',auth:'cloudflare-access',
     fields:settingsFields,modelActions:['connect','disconnect','chatgpt-start','chatgpt-cancel','chatgpt-disconnect','defaults'],
     options:{section:arg('string','model, nautilus, review or data.',true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
-  'models list':{description:'List available provider model IDs and capabilities.',method:'GET',path:'/api/models',options:{}},
+  'models list':{description:'List model IDs, providers, thinking levels and speeds.',method:'GET',path:'/api/models',options:{}},
   'runs list':{description:'List research runs.',method:'GET',path:'/api/runs',options:{}},
-  'runs start':{description:'Submit a new research run, or reconcile a retry with the same UUID and input.',method:'POST',path:'/api/runs',auth:'agent',options:{
-    id:arg('uuid','Caller-generated UUID; keep it for retries.',true),
+  'runs start':{description:'Start factor research. Reuse the same UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
+    id:arg('uuid','New run UUID from alphazonai id.',true),
     start:arg('string','Inclusive research start as a Nautilus timestamp, e.g. a UTC date or ISO timestamp.',true),
     end:arg('string','Exclusive research end as a Nautilus timestamp.',true),
-    horizon:arg('integer','Prediction horizon in minutes (default 5; not hold time).'),
+    horizon:arg('integer','Forward-return horizon in minutes (default 5).'),
+    'walk-forward-folds':arg('integer','Walk-forward test windows in the second half of the interval (default 3, up to 1000). Use 0 for discovery only.'),
     'evaluation-mode':arg('string','time_series or cross_sectional. Omit to let each candidate declare its mode.'),
     'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
-    'max-quote-age-seconds':arg('integer','Maximum quote age in seconds at a cross-sectional decision or its horizon (default one decision interval).'),
+    'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
     'data-file':arg('file','Native Nautilus catalog query as a JSON object. Use - for stdin.'),
     'instrument-field':arg('string','Source field identifying the instrument for each observation.'),
     'target-field':arg('string','Numeric source field for time-series forward returns.'),
-    seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Optional research direction.'),
-    'direction-file':file,provider:arg('string','Provider ID from models list.'),model:arg('string','Model ID from models list or omit to use saved defaults.'),
-    thinking:arg('string','A supported thinking level from models list.'),speed:arg('string','A supported speed from models list; use default for Standard and priority for Fast.'),
-    parallel:arg('integer','Candidate concurrency.'),generations:arg('integer','Maximum research generations.'),'plateau-window':arg('integer','Plateau window in generations.'),
+    seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Research direction, up to 4000 characters. Omit for automatic search.'),
+    'direction-file':file,provider:arg('string','Provider for --model, from models list.'),model:arg('string','Model ID. Omit to use saved defaults.'),
+    thinking:arg('string','Thinking level from models list.'),speed:arg('string','Speed supported by the model. Use default for Standard or priority for Fast.'),
+    parallel:arg('integer','Concurrent candidates.'),generations:arg('integer','Maximum generations after the seed generation.'),'plateau-window':arg('integer','Plateau window in generations. Use 0 to disable.'),
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
-  'runs wait':{description:'Poll the run in the foreground until terminal; paused returns immediately.',method:'GET',path:'/api/runs/:id',options:{id,...waiting}},
-  'runs pause':{description:'Request pause at a generation boundary; verify via runs get.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs resume':{description:'Resume an existing run; verify via runs get.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs stop':{description:'Request stop for an existing run. This does not stop trading.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs export':{description:'Export selected factor artifacts, not a backtest.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
+  'runs wait':{description:'Wait until the run completes, fails, stops or pauses.',method:'GET',path:'/api/runs/:id',options:{id,...waiting}},
+  'runs pause':{description:'Pause before the next generation or walk-forward step.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
+  'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
+  'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
+  'runs export':{description:'Export elite factors, revision lineage and any walk-forward results.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
-  'strategies build':{description:'Generate and backtest from a completed run with selected factors. Keep the strategy UUID on retries.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,brief:arg('string','Optional strategy brief.'),'brief-file':file}},
-  'strategies get':{description:'Inspect a strategy build or one deployment receipt.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false}}},
-  'strategies wait':{description:'Poll a strategy build, or the deployment receipt for --target.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false},...waiting}},
+  'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
+  'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false}}},
+  'strategies wait':{description:'Wait for validation or failure. Add --target to wait for staging.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false},...waiting}},
   'strategies export':{description:'Export a validated strategy package.',method:'GET',path:'/api/runs/:id/strategies?download=:strategy',options:{id,strategy,output}},
-  'strategies push':{description:'Stage an inactive strategy package at the exact deployment target; never activates trading.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target}},
+  'strategies push':{description:'Stage the validated package on --target. The package stays inactive.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target}},
   'performance import':{description:'Import a Nautilus paper or live performance report.',method:'POST',path:'/api/performance',auth:'strategy',options:{'report-file':{...file,required:true}}},
   'performance list':{description:'List imported performance reports.',method:'GET',path:'/api/performance',options:{}},
   'performance show':{description:'Read a performance report and its trades.',method:'GET',path:'/api/performance/:id',options:{id:reportId}},
   'performance review':{description:'Request an AI review of up to eight distinct paper or live reports.',method:'POST',path:'/api/performance/reviews',auth:'strategy',options:{
-    id:reportId,with:arg('string','Additional report UUIDs, separated by commas.'),review,
+    id:reportId,with:arg('string','Up to seven other distinct report UUIDs, separated by commas.'),review,
     objective:arg('string','Review focus. Defaults to the objective in review settings.'),language:arg('string','zh-CN or en. Defaults to the language in review settings.'),
   }},
   'performance review-list':{description:'List AI performance review IDs and the daily schedule status.',method:'GET',path:'/api/performance/reviews',options:{}},
@@ -72,7 +73,7 @@ const commands={
 };
 const globalOptions={
   url:arg('url','Service origin (default '+defaults.url+').'),
-  'token-file':arg('file','Cloudflare Access application JWT for settings, or the agent/strategy bearer token for writes. Use - for stdin.'),
+  'token-file':arg('file','Cloudflare Access JWT for remote settings, agent token for research writes, strategy token for strategy and performance writes. Use - for stdin.'),
   'timeout-ms':arg('integer','Per-request HTTP timeout in milliseconds (default 10000).'),
   'dry-run':arg('boolean','Preview a POST without making a request or sending credentials.'),
   pretty:arg('boolean','Indent the JSON response.'),
@@ -87,7 +88,7 @@ const report=(json,pretty)=>JSON.stringify(json,null,pretty?2:0)+'\n';
 function discovery(name){
   if(name&&!Object.hasOwn(commands,name))throw usage('Unknown command; run alphazonai schema.');
   return {contract,globalOptions,
-    output:{success:'One JSON envelope on stdout; exit 0.',error:'One JSON envelope on stderr; stdout is empty.',admission:'HTTP 202 means accepted, not completed.'},
+    output:{success:'One JSON object on stdout. Exit 0.',error:'One JSON object on stderr and a nonzero exit code. Stdout stays empty.',admission:'HTTP 202 acknowledges submission. Use meta.reconcile to check status.'},
     ...(name?{command:name,...commands[name]}:{commands})};
 }
 function parse(argv){
@@ -128,7 +129,9 @@ function parse(argv){
     if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid UTC date.');
     if(type==='integer'){
       const n=Number(v);
-      if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<(k==='seed'?Number.MIN_SAFE_INTEGER:k==='plateau-window'?0:1))throw usage('--'+k+' must be a valid integer.');
+      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:['plateau-window','walk-forward-folds'].includes(k)?0:1;
+      if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<minimum)throw usage('--'+k+' must be a valid integer.');
+      if(k==='walk-forward-folds'&&n>1000)throw usage('--walk-forward-folds must be at most 1000.');
       Object.defineProperty(raw,k,{value:n});
     }
     if((type==='string'||type==='file'||type==='url')&&!v.trim())throw usage('--'+k+' cannot be empty.');
@@ -189,6 +192,7 @@ async function requestPlan(name,spec,raw){
     }
     for(const k of ['provider','model','thinking','speed','parallel','generations'])if(raw[k]!==undefined)body[k]=raw[k];
     if(raw['plateau-window']!==undefined)body.plateauWindow=raw['plateau-window'];
+    if(raw['walk-forward-folds']!==undefined)body.walkForwardFolds=raw['walk-forward-folds'];
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
     if(brief!==undefined&&brief.length>2000)throw usage('Strategy brief cannot exceed 2000 characters.');

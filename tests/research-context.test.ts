@@ -12,7 +12,9 @@ test('research direction is optional, immutable for retries, and not a holding-p
   assert.equal(sameRunAdmission(a,b),true);
   assert.equal(sameRunAdmission(a,runAdmission({horizon:5,direction:'New goal'})),false);
   assert.equal(sameRunAdmission(undefined,b),true);
-  assert.match(researchPromptContext({direction,horizon:5,barSpec:'1-MINUTE-LAST'}),/not a holding period/);
+  const context=researchPromptContext({direction,horizon:5,barSpec:'1-MINUTE-LAST'});
+  assert.match(context,/"predictionHorizonMinutes":5/);
+  assert.match(context,/entry and exit rules set its holding period/);
   assert.match(researchPromptContext({}),/"researchDirection":null/);
 });
 
@@ -47,4 +49,13 @@ test('cross-sectional clock settings are positive integer seconds and part of a 
   assert.throws(()=>runAdmission({evaluationMode:'guess'}),/BAD_REQUEST/);
   assert.throws(()=>runAdmission({decisionIntervalSeconds:0}),/BAD_REQUEST/);
   assert.throws(()=>runAdmission({maxQuoteAgeSeconds:1.5}),/BAD_REQUEST/);
+});
+
+test('run retries distinguish discovery-only, default folds and pre-walk-forward runs',()=>{
+  const legacy=runAdmission({}), three=runAdmission({walkForwardFolds:3}), none=runAdmission({walkForwardFolds:0});
+  assert.ok(sameRunAdmission(three,legacy));
+  assert.ok(sameRunAdmission(legacy,runAdmission({})));
+  assert.equal(sameRunAdmission(legacy,three),false);
+  assert.equal(sameRunAdmission(none,legacy),false);
+  for(const walkForwardFolds of [-1,0.5,'3',1e10])assert.throws(()=>runAdmission({walkForwardFolds}),/BAD_REQUEST/);
 });
