@@ -21,7 +21,8 @@ export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.im
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
 export function quantile(xs:number[], q:number) {if(!xs.length)return null;const a=[...xs].sort((x,y)=>x-y), p=q*(a.length-1), i=Math.floor(p);return a[i]+(a[Math.ceil(p)]-a[i])*(p-i);}
 export type EvaluationMode = 'time_series'|'cross_sectional';
-export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; coverage?:unknown};
+export type CandidateTimings = Partial<Record<'queue'|'generation'|'reviewRepair'|'factorScoring',number>>;
+export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; coverage?:unknown; timingsMs?:CandidateTimings};
 export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics) {
   const scored=(a:Candidate)=>!a.failure && keys.every(k=>Number.isFinite(a.scores?.[k]));
   const eligible=rows.filter(scored);
