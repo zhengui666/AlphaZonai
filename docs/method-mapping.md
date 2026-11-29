@@ -7,11 +7,11 @@ The implementation is independent; paper figures and upstream prompts are not ve
 |---|---|---|
 | Seven layers / 21 roles | `src/method.ts`, generation planning | Seeded 13-role selection per run and round-robin role allocation. Roles are discovery lenses, not a strategy allowlist. |
 | Five paraphrasing styles | Candidate guidance stage | Select a style with a seeded PRNG; get an actual rewritten instruction before generating code. |
-| Four reviewer / repair roles | Pi Durable candidate phases | A code rejection sends the current revision and the diagnostic back for repair. Each revision re-enters code review, logic review and isolated evaluation. Code repairs continue until the checks pass or the run is stopped. The separate research-logic budget defaults to two improvements. |
+| Four reviewer / repair roles | Pi Durable candidate phases | Code review and evaluator repairs share the configured repair budget per stage (default two). Logic improvements have a separate budget of the same size. Each repair returns to review and evaluation. Repeated diagnostics or insufficient coverage improvement end the candidate early. |
 | Numerical and leakage checks | `quant/bridge.py` and `quant/factor.py` | Static negative-lag/backfill check plus prefix and future-perturbation checks at three time cutoffs. Numerical overflow, divide-by-zero and invalid operations fail; benign floating-point underflow to zero is not rejected in isolation. |
 | IC, RankIC, ICIR, RankICIR, MI | `quant/score.py` | Pearson IC, midrank Spearman IC and equal-frequency rank bins for bias-corrected MI in nats. Series or decision times supply the observations according to the candidate's declared evaluation mode. The authors do not specify this MI estimator. |
 | Qualified and elite pools | `select` in `src/method.ts` | Linear-interpolated per-metric quantiles over valid scored candidates; strict percentile and inclusive floors; ties ordered by metric vector then candidate ID. |
-| Adaptive generation | Run settlement | Two seeded valid examples and up to two failures. Failures without a meaningful vector precede below-threshold scored examples. Notes and original evidence are retained. |
+| Adaptive generation | Run settlement | Two seeded valid examples and up to two diagnostic or below-threshold examples. Candidates without a complete metric vector appear under `unscored` with their available coverage. Only measured below-threshold results enter `negative`. |
 | Evolution | Candidate planning and checks | Mutation, crossover, crossover-then-mutation, with independent checks; sample second parent without replacement. A one-parent pool runs mutations; an empty pool starts a new seed batch rather than silently weakening cutoffs. |
 | Periodic injection and elite retention | Run settlement | Add eight fresh candidates on eligible paper generations; check against peers and carry two prior elites. Eight is an engineering choice. |
 | Stop conditions | Run settlement | Fixed generation limit, or optional plateau using the mean first fitness metric of elite candidates; default off. |
@@ -33,3 +33,13 @@ Cross-sectional ICs need at least five instruments at each of five decisions.
 MI needs at least 16 instruments at five decisions. The report retains computed
 metrics when others lack support. Selection uses candidates with all five
 finite metrics.
+
+The missing-rate denominator is the number of labeled instrument rows in
+the selected scoring mode. Legacy exact-timestamp runs retain their original
+denominator. The scorer first checks whether the declared inputs allow enough
+observations, then whether intentional abstentions leave enough possible scores.
+Unexpected missing output can be repaired. If the same failure recurs, the
+missing rate must have recovered at least 10% of the previous excess over
+the configured limit for another repair. When the rate already meets the
+limit but missing outputs leave too few pairs in each group, a further
+repair requires a lower missing rate.

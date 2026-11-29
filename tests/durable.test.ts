@@ -11,6 +11,11 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
 import {paper} from '../src/method.ts';
 
+async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension']){
+  const registry=createRegistry();registry.install(extension);
+  return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models:createModels(),registry},ctx);
+}
+
 test('Pi refills a free candidate slot and resumes the same generation in plan order',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-pi-'));
   const counts=new Map<string,number>();
@@ -19,10 +24,12 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
   const prompts:string[]=[];
   const released:string[]=[];
   const direction='Compare volume persistence with price reversals; never use BTC as a market proxy.';
+  const infeasible={failure:'INSUFFICIENT_INPUT_COVERAGE',detail:'No series supplies 40 observations.',
+    coverage:{scoringRows:20,inputUnavailable:20,eligibleRows:0,abstained:0,outputMissing:0,scoredRows:0,missing:1}};
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Text quality',
-    prepare:async()=>({rows:30,instruments:6,columns:['price','size'],targetField:'price',labelRows:0,decisionLabelRows:20}),
+    prepare:async()=>({rows:30,instruments:6,columns:['price','size'],targetField:'price',labelRows:20,decisionLabelRows:20}),
     release:async id=>{released.push(id);},
     score:async (code,c,signal,evaluationMode)=>{
       assert.equal(evaluationMode,code==='0.1'?'time_series':'cross_sectional');
@@ -31,7 +38,7 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
         if(code==='0.1')await finishSecond.promise;
         else await delay(30_000,undefined,{signal});
       }
-      return code==='0.1'?{failure:'INSUFFICIENT_TIME_SERIES'}:{scores:{quality:code==='0.0'?0.1:0.9}};
+      return code==='0.1'?infeasible:{scores:{quality:code==='0.0'?0.1:0.9}};
     }
   },async (_r,_c,id,text)=>{
     prompts.push(text);
@@ -42,11 +49,7 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
     const code=id.split(':')[0];
     return JSON.stringify({name:id,hypothesis:'Evidence ranking',formula:'example',code,evaluationMode:code==='0.1'?'time_series':'cross_sectional'});
   });
-  const open=async()=>{
-    const registry=createRegistry();registry.install(extension);
-    return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models:createModels(),registry},ctx);
-  };
-  let h=await open();
+  let h=await openHarness(dir,extension);
   try {
     const root=await h.root(ctx);
     const id='run',rules={...paper,initial:4,children:3,generations:0,parallel:2,repairs:1};
@@ -85,7 +88,7 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
     assert.equal(running.progress.active['0.0'].stage,'factorScoring');
     await h.close(ctx);
     holdScores=false;
-    h=await open();h.resume();
+    h=await openHarness(dir,extension);h.resume();
     const run=await wait(r=>r.status==='completed');
     assert.equal(run.generations.length,1);
     const planned=['0.0','0.1','0.2','0.3'];
@@ -103,10 +106,16 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
     assert.ok(rows[1].timingsMs.factorScoring>=heldMs);
     assert.ok(rows[2].timingsMs.queue>=heldMs);
     assert.equal(rows[3].timingsMs.factorScoring,undefined);
-    assert.equal(rows[1].failure,'INSUFFICIENT_TIME_SERIES');
+    assert.equal(rows[1].failure,infeasible.failure);
+    assert.equal(rows[1].detail,infeasible.detail);
+    assert.deepEqual(rows[1].coverage,infeasible.coverage);
+    const {sample}=run.generations[0].feedback;
+    assert.ok(sample.unscored.some(row=>row.id==='0.1'));
+    assert.ok(sample.negative.every(row=>row.id!=='0.1'));
     assert.equal(rows[1].revisions.length,1);
     assert.equal(rows[2].revisions.at(-1).evaluationMode,'cross_sectional');
     assert.equal(rows[3].failure,'LOGIC');
+    assert.match(rows[3].detail,/same failure persisted/);
     assert.equal(rows[3].revisions.length,2);
     assert.equal(counts.has('0.3'),false);
     assert.deepEqual(run.generations[0].elites,['0.2']);
@@ -143,7 +152,9 @@ test('code defects stay with the same candidate through repairs and a Pi restart
   const detail='The returned RangeIndex differs from the input MultiIndex (ts, instrument).';
   const logicReason='Negating price reverses the direction specified by the formula.';
   const hypothesis='The latest price ranks instruments by observed price level.';
-  const draft=(code:string)=>JSON.stringify({name:'Price level',hypothesis,formula:'price',code,evaluationMode:'cross_sectional'});
+  const inputs={fields:['price'],minHistory:5};
+  const draft=(code:string,relax=false)=>JSON.stringify({name:'Price level',hypothesis:relax?'Different effect':hypothesis,
+    formula:relax?'0':'price',inputs:relax?{minHistory:1}:inputs,code,evaluationMode:'cross_sectional'});
   const prompts=new Map<string,string>();
   const scored:string[]=[];
   const repairing=Promise.withResolvers<void>();
@@ -151,8 +162,9 @@ test('code defects stay with the same candidate through repairs and a Pi restart
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Return a factor aligned to the input index.',
     prepare:async()=>({rows:30,instruments:6,columns:['price'],labelRows:0,decisionLabelRows:20}),
-    score:async(code,_config,_signal,mode)=>{
+    score:async(code,_config,_signal,mode,requirements)=>{
       assert.equal(mode,'cross_sectional');
+      assert.deepEqual(requirements,inputs);
       scored.push(code);
       return code===codes[2]?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
     }
@@ -169,19 +181,15 @@ test('code defects stay with the same candidate through repairs and a Pi restart
       await delay(30_000,undefined,{signal:api.signal});
     }
     assert.ok(codes[attempt+1],`Unexpected repair ${id}`);
-    return draft(codes[attempt+1]);
+    return draft(codes[attempt+1],!id.includes(':logic_improvement:'));
   });
-  const open=async()=>{
-    const registry=createRegistry();registry.install(extension);
-    return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models:createModels(),registry},ctx);
-  };
-  let h=await open();
+  let h=await openHarness(dir,extension);
   try{
     const root=await h.root(ctx);
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs.repair={id:'repair',status:'queued',generations:[],current:0,limit:0};
       return tx.createTask(Run,{id:'repair',seed:1,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,
-        rules:{...paper,initial:1,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
+        rules:{...paper,initial:1,generations:0,repairs:3}},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();
     const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
@@ -193,7 +201,7 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     assert.equal(pending.generations.length,0);
     await h.close(ctx);
     interruptRepair=false;
-    h=await open();h.resume();
+    h=await openHarness(dir,extension);h.resume();
     await h.waitForTask(task,waitCtx);
     const run=(await h.snapshot(Runs,root.id,ctx))!.runs.repair;
     assert.equal(run.status,'completed');
@@ -204,6 +212,7 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     assert.deepEqual(row.scores,{quality:0.9});
     assert.deepEqual(row.revisions.map(r=>r.code),codes);
     assert.ok(row.revisions.every(r=>r.evaluationMode==='cross_sectional'));
+    assert.ok(row.revisions.every(r=>r.hypothesis===hypothesis&&r.formula==='price'));
     assert.deepEqual(scored,[codes[2],codes[4]]);
     assert.ok(row.reviews.some(r=>r.pass===false&&r.reason.includes(detail)));
     for(const [attempt,reason] of [...reasons,detail].entries()){
@@ -221,6 +230,67 @@ test('code defects stay with the same candidate through repairs and a Pi restart
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
+test('coverage repairs survive restart, stop on negligible progress, and respect the repair budget',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-coverage-'));
+  const counts:Record<string,number[]>={'0.0':[900,895],'0.1':[900,500,0],'0.2':[900,800,600],'0.3':[200,201]};
+  const rescoring=Promise.withResolvers<void>();
+  let interrupt=true;
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Return an aligned factor.',
+    prepare:async()=>({rows:1000,labelRows:1000,columns:['price']}),
+    score:async(code,_config,signal)=>{
+      const [id,attempt]=code.split(':');
+      if(code==='0.0:1'&&interrupt){
+        rescoring.resolve();
+        await delay(30_000,undefined,{signal});
+      }
+      const outputMissing=counts[id][Number(attempt)];
+      assert.ok(Number.isFinite(outputMissing),`Unexpected scoring attempt ${code}`);
+      const coverage={scoringRows:1000,inputUnavailable:0,eligibleRows:1000,abstained:0,scoredRows:1000-outputMissing,
+        outputMissing,missing:outputMissing/1000};
+      return outputMissing?{failure:'MISSING_VALUES',detail:`${outputMissing} eligible rows lack a score.`,coverage}:
+        {scores:{quality:0.9},coverage};
+    }
+  },async(_api,_ctx,id)=>{
+    const [candidate,stage,action,attempt]=id.split(':');
+    if(candidate==='feedback')return '{"summary":"Recorded outcomes"}';
+    if(stage==='guidance')return '{"guidance":"Score the price."}';
+    if(action==='code_quality'||action==='judge')return '{"pass":true,"reason":"Valid"}';
+    return JSON.stringify({name:candidate,hypothesis:'Price predicts returns.',formula:'price',
+      code:`${candidate}:${stage==='generation'?0:Number(attempt)+1}`,evaluationMode:'time_series'});
+  });
+  let h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs.coverage={id:'coverage',status:'queued',generations:[]};
+      return tx.createTask(Run,{id:'coverage',seed:1,decisionIntervalSeconds:10,evaluationMode:'time_series',
+        rules:{...paper,initial:4,parallel:1,generations:0,repairs:2}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
+    await Promise.race([rescoring.promise,h.waitForTask(task,waitCtx).then(()=>assert.fail('Expected a coverage repair'))]);
+    await h.close(ctx);
+    interrupt=false;
+    h=await openHarness(dir,extension);h.resume();
+    await h.waitForTask(task,waitCtx);
+    const [stalled,fixed,exhausted,unsupported]=(await h.snapshot(Runs,root.id,ctx))!.runs.coverage.generations[0].rows;
+    assert.equal(stalled.failure,'MISSING_VALUES');
+    assert.equal(stalled.revisions.length,2);
+    assert.match(stalled.detail,/895 eligible rows.*10%/);
+    assert.equal(stalled.coverage.outputMissing,895);
+    assert.deepEqual(fixed.scores,{quality:0.9});
+    assert.equal(fixed.revisions.length,3);
+    assert.equal(fixed.coverage.scoredRows,1000);
+    assert.equal(exhausted.failure,'MISSING_VALUES');
+    assert.match(exhausted.detail,/600 eligible rows.*repair limit \(2\)/);
+    assert.equal(exhausted.revisions.length,3);
+    assert.equal(unsupported.failure,'MISSING_VALUES');
+    assert.equal(unsupported.revisions.length,2);
+    assert.match(unsupported.detail,/201 eligible rows.*supported sample/);
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
 test('Pi native conversations return generation, review, and repair responses',async()=>{
   const {openaiProvider}=await import('@earendil-works/pi-ai/providers/openai');
   const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
@@ -232,7 +302,7 @@ test('Pi native conversations return generation, review, and repair responses',a
     const last=transcript.messages.filter((x:any)=>x.role==='user').at(-1);
     const prompt=typeof last.content==='string'?last.content:last.content.map((x:any)=>x.text).join('');
     seen.push(prompt);
-    const text=prompt.includes('Code Repair:')&&++repairCalls===1?'{"code":"actual-code"}':
+    const text=prompt.includes('Code Repair:')&&(++repairCalls===1||prompt.includes('"researchDirection":"malformed repairs"'))?'{"code":"actual-code"}':
       prompt.includes('Rewrite the role')?'{"guidance":"Independent signals."}':
       prompt.includes('Code Quality:')&&prompt.includes('incomplete-code')?'{"pass":false,"reason":"The generated function is missing its body."}':
       prompt.includes('Code Quality:')||prompt.includes('Judge:')?'{"pass":true,"reason":"Evidence reviewed"}':
@@ -290,6 +360,10 @@ test('Pi native conversations return generation, review, and repair responses',a
     assert.deepEqual(series.generations[0].rows[0].revisions.map(r=>r.evaluationMode),['time_series','time_series']);
     const conflict=await exercise('mismatch',{...clock,evaluationMode:'time_series',direction:'conflict'});
     assert.equal(conflict.generations[0].rows[0].failure,'MODEL_FORMAT');
+    const malformed=await exercise('malformed',{direction:'malformed repairs'});
+    const invalid=malformed.generations[0].rows[0];
+    assert.equal(invalid.failure,'MODEL_FORMAT');
+    assert.match(invalid.detail,/after 2 format corrections/);
     const cross=await exercise('cross',{...clock,evaluationMode:'cross_sectional'});
     assert.equal(cross.error,'NO_RESEARCH_LABELS');
     assert.deepEqual(scoredModes,[undefined,'time_series']);

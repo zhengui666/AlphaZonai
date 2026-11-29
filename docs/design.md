@@ -64,6 +64,25 @@ Run coverage records the native labels, quote count, decision rows and
 decision rows with returns. Runs created before decision clocks use their
 recorded exact-timestamp scoring contract.
 
+A revision can declare its native input requirements. For example,
+`"inputs": {"fields": ["price", "size"], "minHistory": 20, "windowSeconds": 60, "maxAgeSeconds": 0.5}`
+requires both fields on the current observation and 20 valid observations
+from the same series in the preceding 60 seconds, including the current one.
+The age limit applies to receipt and exchange time when exchange time is
+available. At a cross-sectional decision the evaluator counts native events
+as of the decision. It can end the candidate before executing its code when
+even perfect output on these inputs would exceed the missing-data limit.
+
+A factor with an explicit no-signal condition can return a DataFrame with
+the input index and two columns, numeric `factor` and boolean `abstain`.
+A true flag requires a missing factor value. A Series remains valid and
+leaves missing values unmarked. The report counts input-unavailable rows,
+intentional abstentions on eligible input, unexpected missing outputs on
+eligible input, and usable factor/return pairs. All three sources of missing
+scores count toward the same 30% limit. Statistical support is checked on
+the remaining pairs. The selection and generation report keep unscored
+candidates separate from below-threshold scored examples.
+
 The worker keeps the event, decision and label files while the run is active or
 paused so retries use the same observations. It removes them when the
 run ends. Pi retains the research report, including the native query, coverage

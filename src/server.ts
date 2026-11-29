@@ -342,7 +342,7 @@ const server=createServer(async (req,res)=>{
       }
       if(action==='export'&&method==='GET'){
         const selected=new Set(run.generations.flatMap((g:any)=>g.elites));
-        const rows=run.generations.flatMap((g:any)=>g.rows).filter((x:any)=>selected.has(x.id)).map((x:any)=>({id:x.id,parents:x.parents,scores:x.scores,...x.revisions.at(-1)}));
+        const rows=run.generations.flatMap((g:any)=>g.rows).filter((x:any)=>selected.has(x.id)).map((x:any)=>({id:x.id,parents:x.parents,scores:x.scores,...(x.coverage&&{coverage:x.coverage}),...x.revisions.at(-1)}));
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
         return send(res,200,{schemaVersion:1,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,input:run.input,coverage:run.coverage??null,factors:rows});
       }
