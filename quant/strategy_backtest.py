@@ -51,6 +51,8 @@ def main():
         metrics = {"orders": report.total_orders, "filledOrders": filled, "positions": report.total_positions,
                    "iterations": report.iterations, "first": start.isoformat(), "endExclusive": end.isoformat(),
                    "pnl": sanitize(report.stats_pnls), "returns": sanitize(report.stats_returns)}
+        if report.run_started is not None and report.run_finished is not None:
+            metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
         return metrics
     finally:
         node.dispose()

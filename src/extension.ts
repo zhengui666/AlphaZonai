@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {metrics, modes, roles, rng, select, shuffle, type Candidate, type EvaluationMode, paper} from './method.ts';
+import {metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, paper} from './method.ts';
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {callTarget,planInstructions,validateStrategyPlan,type ReceiverSettings} from './strategy.ts';
@@ -128,21 +128,40 @@ type CandidateTurn={
   draft:(stage:string,prompt:string,sampling:number)=>Promise<void>;
   review:(stage:string,prompt:string)=>Promise<Candidate['reviews'][number]>;
 };
-type CandidateInput=ReturnType<typeof generationPlan>[number];
+type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number};
+function initialCandidate({id,role,mode,operation,ancestors}:CandidateInput):Candidate {
+  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,reviews:[],revisions:[]};
+}
 type CandidateStep=(turn:CandidateTurn,input:CandidateInput,state:any,signal:AbortSignal)=>
   Promise<ReturnType<typeof next>|ReturnType<typeof done>>;
 const factorCodeFailures=new Set(['FACTOR_INPUT','FACTOR_ENTRY','FACTOR_RUNTIME','OUTPUT_ALIGNMENT','LOOKAHEAD','NON_FINITE','MISSING_VALUES']);
+type ActiveStage=Exclude<keyof CandidateTimings,'queue'>;
+function elapsedTimings(activity:{stage:ActiveStage;since:number;timingsMs:CandidateTimings},now:number):CandidateTimings {
+  const {stage,since,timingsMs}=activity;
+  return {...timingsMs,[stage]:(timingsMs[stage]??0)+Math.max(0,now-since)};
+}
 
 function createCandidateTask(driver:Driver,ask:Ask){
   // Keep the original phase and request keys so in-flight v1 tasks can resume.
-  const phase=(advance:CandidateStep)=>
+  const phase=(timingStage:ActiveStage,advance:CandidateStep)=>
     async (task:any,api:any,ctx:any)=>{
       const state=task.state.checkpoint;
       const input:CandidateInput=task.input;
-      const {id,role,mode,operation,ancestors,config}=input;
-      const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:{
-        id,parents:ancestors.map(x=>x.id),role:role.name,mode,operation,reviews:[],revisions:[]
+      const {id,config}=input;
+      const activeTimings=async(tx:any)=>{
+        const {progress}=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id];
+        progress.active??={};
+        return progress.active;
       };
+      await api.commit(async(tx:any)=>{
+        const active=await activeTimings(tx), previous=active[id];
+        if(previous?.stage===timingStage)return;
+        const since=api.now();
+        const timingsMs=previous?elapsedTimings(previous,since):
+          input.queuedAt===undefined?{}:{queue:Math.max(0,since-input.queuedAt)};
+        active[id]={stage:timingStage,since,timingsMs};
+      },ctx);
+      const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:initialCandidate(input);
       let stage='';
       const askCandidate=(key:string,prompt:string,sampling?:number)=>{
         stage=key;
@@ -178,13 +197,19 @@ function createCandidateTask(driver:Driver,ask:Ask){
           transition=done({...row,failure:e instanceof WorkflowError?e.message:'CANDIDATE_FAILED'});
         }
       }
-      await api.commit(()=>transition,ctx);
+      await api.commit(async(tx:any)=>{
+        if(transition.status==='terminal'){
+          const active=await activeTimings(tx);
+          transition.outcome.result.timingsMs=elapsedTimings(active[id],api.now());
+        }
+        return transition;
+      },ctx);
     };
   const check=(row:Candidate,tag:string,attempt=0,logicRepairs=0)=>next({phase:'check',row,tag,attempt,logicRepairs});
   return defineTask<any,any,any>({
     name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),abort,
     phases:{
-      evaluate:phase(async({row,draft,askCandidate},input)=>{
+      evaluate:phase('generation',async({row,draft,askCandidate},input)=>{
         const {operation,ancestors,feedback,role,mode,sampling}=input;
         const last=ancestors.map(x=>x.revisions.at(-1));
         if(operation.startsWith('crossover')){
@@ -201,7 +226,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         }
         return check(row,'final');
       }),
-      check:phase(async({row,review},input,state,signal)=>{
+      check:phase('reviewRepair',async({row,review},input,state)=>{
         const {tag,attempt,logicRepairs}=state;
         const repair=(kind:string,reason:string)=>next({phase:'repair',row,tag,attempt,logicRepairs,kind,reason});
         const quality=await review(`${tag}:code_quality:${attempt}`,'Code Quality: review syntax, input contract, indexing, and runtime behavior.');
@@ -211,6 +236,10 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(logicRepairs>=input.config.rules.repairs)return done({...row,failure:'LOGIC'});
           return repair('logic_improvement',logic.reason);
         }
+        return next({phase:'score',row,tag,attempt,logicRepairs});
+      }),
+      score:phase('factorScoring',async({row},input,state,signal)=>{
+        const {tag,attempt}=state;
         let result;
         const current=row.revisions.at(-1)!;
         try{result=await driver.score(current.code,input.config,signal,current.evaluationMode);}
@@ -222,18 +251,18 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(!factorCodeFailures.has(result.failure))return done({...row,...result});
           const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
           row.reviews.push({stage:`${tag}:evaluation:${attempt}`,pass:false,reason});
-          return repair('runtime_repair',reason);
+          return next({...state,phase:'repair',row,kind:'runtime_repair',reason});
         }
         if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row});
         return done({...row,...result});
       }),
-      repair:phase(async({row,draft},_input,state)=>{
+      repair:phase('reviewRepair',async({row,draft},_input,state)=>{
         const {tag,attempt,logicRepairs,kind,reason}=state;
         const instruction=kind==='logic_improvement'?'Logic Improvement: address the research flaw.':'Code Repair: fix the reported defect, preserving the hypothesis.';
         await draft(`${tag}:${kind}:${attempt}`,`${instruction} ${JSON.stringify({candidate:row.revisions.at(-1),reason})}`,0.8);
         return check(row,tag,attempt+1,logicRepairs+Number(kind==='logic_improvement'));
       }),
-      mutate:phase(async({row,draft},input)=>{
+      mutate:phase('generation',async({row,draft},input)=>{
         await draft('mutation',`Mutate the checked crossover without discarding both inherited mechanisms. ${JSON.stringify(row.revisions.at(-1))}`,input.sampling);
         return check(row,'final');
       })
@@ -247,28 +276,34 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
   const CandidateTask=createCandidateTask(driver,ask);
   const Gen=defineTask<any,any,any>({
     name:'alphazonai.generation',version:1,
-    initial:()=>({phase:'dispatch',offset:0,rows:[]}),abort,
+    initial:()=>({phase:'dispatch',rows:[],ids:[]}),abort,
     phases:{
+      // Older generations parked in read with a batch of already-created child IDs.
+      read:(task,api,ctx)=>api.commit(()=>next({...task.state.checkpoint,phase:'dispatch'}),ctx),
       dispatch:async (task,api,ctx)=>api.commit(async tx=>{
-        const {offset,rows}=task.state.checkpoint;
-        const batch=task.input.plan.slice(offset,offset+task.input.parallel);
-        if(!batch.length)return done(rows);
-        const ids=[];
-        for(const item of batch)ids.push(await tx.createTask(CandidateTask,item,owner(api)));
-        return {status:'waiting',checkpoint:{phase:'read',offset,rows,ids},on:ids,policy:'allSettled'};
-      },ctx),
-      read:async (task,api,ctx)=>{
-        const {offset,rows,ids}=task.state.checkpoint;
-        const outcomes=await api.outcomes(ids,ctx);
-        const items=outcomes.map((x:any,i:number)=>x.status==='completed'?x.result:{
-          id:task.input.plan[offset+i].id,parents:[],revisions:[],reviews:[],failure:'CANDIDATE_INTERRUPTED'
-        });
-        return api.commit(async tx=>{
-          const run=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
-          run.progress={completed:offset+items.length,total:task.input.plan.length};
-          return next({phase:'dispatch',offset:offset+items.length,rows:[...rows,...items]});
-        },ctx);
-      }
+        const {plan,parallel,docId,id}=task.input;
+        const progress=(await tx.doc(Runs,docId||api.conversationId)).runs[id].progress;
+        const rows:Candidate[]=[...task.state.checkpoint.rows], pending=[];
+        for(const childId of task.state.checkpoint.ids??[]){
+          const child=(await tx.task(childId))!;
+          if(child.state.status!=='terminal'){pending.push(childId);continue;}
+          const item=child.input as CandidateInput, outcome=child.state.outcome;
+          const activity=progress.active?.[item.id];
+          rows.push(outcome.status==='completed'?outcome.result as Candidate:{
+            ...initialCandidate(item),failure:'CANDIDATE_INTERRUPTED',
+            ...(activity&&child.endedAt!=null?{timingsMs:elapsedTimings(activity,child.endedAt)}:{})
+          });
+          if(activity)delete progress.active[item.id];
+        }
+        progress.completed=rows.length;
+        const queuedAt=task.input.queuedAt??task.startedAt;
+        for(let i=rows.length+pending.length;i<plan.length&&pending.length<parallel;i++){
+          pending.push(await tx.createTask(CandidateTask,{...plan[i],...(queuedAt!=null&&{queuedAt})},owner(api)));
+        }
+        if(pending.length)return {status:'waiting',checkpoint:{phase:'dispatch',rows,ids:pending},on:pending,policy:'any'};
+        const byId=new Map(rows.map(row=>[row.id,row]));
+        return done(plan.map((item:CandidateInput)=>byId.get(item.id)));
+      },ctx)
     }
   });
   const Run=defineTask<any,any,any>({
@@ -276,7 +311,9 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
     abort:async(task,api,ctx)=>{
       await release(task.input.id,api);
       return api.commit(async tx=>{
-        (await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id].status='stopped';
+        const run=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
+        run.status='stopped';
+        if(run.progress)delete run.progress.active;
         return {status:'terminal',outcome:{status:'aborted'}};
       },ctx);
     },
@@ -307,7 +344,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         const config={...task.input,...st.dataContext};
         if(st.dataContext?.dataSource){delete config.catalog;delete config.data;}
         const plan=generationPlan(config,st.g,st.parents,st.feedback);
-        const id=await tx.createTask(Gen,{id:task.input.id,docId:task.input.docId||api.conversationId,plan,parallel:task.input.rules.parallel},owner(api));
+        const id=await tx.createTask(Gen,{id:task.input.id,docId:task.input.docId||api.conversationId,plan,parallel:task.input.rules.parallel,queuedAt:api.now()},owner(api));
         r.status='running';r.current=st.g;r.progress={completed:0,total:plan.length};
         return {status:'waiting',checkpoint:{...st,phase:'settle',child:id},on:[id],policy:'allSettled'};
       },ctx),
@@ -317,7 +354,10 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         if(out.status!=='completed'){
           await release(c.id,api);
           return api.commit(async tx=>{
-            const r=(await tx.doc(Runs,(c.docId||api.conversationId))).runs[c.id];r.status='failed';r.error='GENERATION_FAILED';return done(null);
+            const r=(await tx.doc(Runs,(c.docId||api.conversationId))).runs[c.id];
+            r.status='failed';r.error='GENERATION_FAILED';
+            if(r.progress)delete r.progress.active;
+            return done(null);
           },ctx);
         }
         const rows:Candidate[]=out.result;

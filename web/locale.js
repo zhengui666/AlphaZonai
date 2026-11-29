@@ -45,6 +45,11 @@ Object.assign(zh,{
 Object.assign(en,{"strategyDelivery":"Strategy delivery","strategyToken":"Strategy access token","strategyBacktestTarget":"Backtest target","strategyBacktestStart":"Backtest start (UTC)","strategyBacktestEnd":"Backtest end (UTC)","strategyDeployTarget":"Deployment target","strategyBuild":"Generate and backtest","strategyBrief":"Strategy brief (optional)","strategyPackage":"Strategy package","strategyFills":"Filled orders","strategyBacktestMetrics":"Native backtest metrics","strategyDownload":"Download package","strategyPush":"Push inactive package","strategy_generating":"Generating","strategy_backtesting":"Backtesting","strategy_validated":"Backtest completed","strategy_failed":"Failed","strategy_pushing":"Pushing","strategy_staged":"Staged, not running","STRATEGY_AUTH_REQUIRED":"A strategy access token is required.","STRATEGY_TARGET_MISSING":"Target unavailable.","STRATEGY_RUN_INCOMPLETE":"Finish factor research first.","STRATEGY_NO_ELITES":"This run has no eligible elite factors.","STRATEGY_BACKTEST_DATES":"Choose a later, non-overlapping backtest window.","STRATEGY_ID_CONFLICT":"This request ID already has different settings.","STRATEGY_NOT_VALIDATED":"Complete a qualifying backtest before pushing.","STRATEGY_PLAN_INVALID":"The model returned an invalid strategy plan.","STRATEGY_BUILD_FAILED":"Strategy generation stopped.","STRATEGY_BACKTEST_FAILED":"The backtest target could not complete this job.","STRATEGY_PUSH_FAILED":"The deployment target could not stage the package.","STRATEGY_CONFIG_MISMATCH":"The package differs from the source or configuration that was backtested.","STRATEGY_NO_FILLS":"The backtest produced no executed orders.","STRATEGY_RECEIPT_INVALID":"The target returned an invalid receipt."});
 Object.assign(zh,{"strategyDelivery":"策略交付","strategyToken":"策略访问令牌","strategyBacktestTarget":"回测实例","strategyBacktestStart":"回测开始日期（UTC）","strategyBacktestEnd":"回测结束日期（UTC）","strategyDeployTarget":"部署实例","strategyBuild":"生成并回测","strategyBrief":"策略要求（可选）","strategyPackage":"策略包","strategyFills":"有成交的订单数","strategyBacktestMetrics":"原生回测指标","strategyDownload":"下载策略包","strategyPush":"推送未启用策略","strategy_generating":"生成中","strategy_backtesting":"回测中","strategy_validated":"回测已完成","strategy_failed":"失败","strategy_pushing":"推送中","strategy_staged":"已就绪，未启动","STRATEGY_AUTH_REQUIRED":"需要策略访问令牌。","STRATEGY_TARGET_MISSING":"目标实例不可用。","STRATEGY_RUN_INCOMPLETE":"请先完成因子研究。","STRATEGY_NO_ELITES":"这次研究没有合格的精英因子。","STRATEGY_BACKTEST_DATES":"请选择更晚且不重叠的回测区间。","STRATEGY_ID_CONFLICT":"这个请求编号已用于不同的配置。","STRATEGY_NOT_VALIDATED":"请先完成符合条件的回测。","STRATEGY_PLAN_INVALID":"模型返回的策略不符合格式。","STRATEGY_BUILD_FAILED":"策略生成已中止。","STRATEGY_BACKTEST_FAILED":"回测实例未能完成本次任务。","STRATEGY_PUSH_FAILED":"部署实例未能接收策略包。","STRATEGY_CONFIG_MISMATCH":"策略源码或配置与回测记录不一致。","STRATEGY_NO_FILLS":"本次回测没有任何成交。","STRATEGY_RECEIPT_INVALID":"实例返回的凭据无效。"});
 export const packs={'en':en,'zh-CN':zh};
+export function duration(ms,locale){
+  if(ms<1000)return new Intl.NumberFormat(locale,{style:'unit',unit:'millisecond',maximumFractionDigits:0}).format(ms);
+  const seconds=Math.floor(ms/1000),minutes=Math.floor(seconds/60);
+  return [Math.floor(minutes/60),String(minutes%60).padStart(2,'0'),String(seconds%60).padStart(2,'0')].join(':');
+}
 
 Object.assign(en,{
   aiReview:'AI performance review',reviewHistory:'Review history',comparisonSnapshots:'Compare with other snapshots (up to 7)',
@@ -130,6 +135,7 @@ Object.assign(zh,{
 
 Object.assign(en,{
   observedTimestamps:'Distinct timestamps',catalogQuery:'Nautilus catalog query',instrumentField:'Instrument field',targetField:'Forward-return field',labelRows:'Rows with forward returns',featureColumns:'Feature columns',
+  activeCandidates:'Active candidates',timing_queue:'Queue wait',timing_generation:'Model generation',timing_reviewRepair:'Review and repair',timing_factorScoring:'Factor scoring',replayTime:'Nautilus replay time',
   evaluationMode:'Evaluation mode',time_series:'Within-instrument time series',cross_sectional:'Cross-instrument ranking',decisionIntervalSeconds:'Decision interval · seconds',maxQuoteAgeSeconds:'Maximum quote age · seconds',quoteRows:'Source quotes',decisionRows:'Decision rows',decisionLabelRows:'Decision rows with forward quote returns',INSUFFICIENT_TIME_SERIES:'Insufficient time-series observations',scoredSeries:'Scored series',scoredSamples:'Scored observations',irWindows:'ICIR windows',
   NO_RESEARCH_OBSERVATIONS:'The catalog query returned no observations.',
   NO_RESEARCH_LABELS:'No forward returns were available for this evaluation. Check the selected period, prediction horizon and data coverage.',
@@ -137,6 +143,7 @@ Object.assign(en,{
 });
 Object.assign(zh,{
   observedTimestamps:'不同时间戳数',catalogQuery:'Nautilus 数据查询',instrumentField:'标的字段',targetField:'计算未来收益的字段',labelRows:'可计算未来收益的行数',featureColumns:'特征列',
+  activeCandidates:'运行中的候选',timing_queue:'排队等待',timing_generation:'模型生成',timing_reviewRepair:'评审与修复',timing_factorScoring:'因子评分',replayTime:'Nautilus 回放耗时',
   evaluationMode:'评分方式',time_series:'标的自身时间序列',cross_sectional:'跨标的排名',decisionIntervalSeconds:'决策间隔 · 秒',maxQuoteAgeSeconds:'报价最长有效时间 · 秒',quoteRows:'原始报价条数',decisionRows:'决策行数',decisionLabelRows:'有远期报价收益的决策行数',INSUFFICIENT_TIME_SERIES:'可用时序样本不足',scoredSeries:'参与评分的序列数',scoredSamples:'参与评分的观测数',irWindows:'ICIR 分段数',
   NO_RESEARCH_OBSERVATIONS:'目录查询未返回任何记录。',
   NO_RESEARCH_LABELS:'本次评分没有可用的未来收益。请核对查询时段、预测窗口和数据覆盖。',

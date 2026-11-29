@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {packs} from '../web/locale.js';
+import {duration,packs} from '../web/locale.js';
 import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {settingsPatch} from '../web/settings.js';
 
@@ -14,6 +14,15 @@ test('English and Simplified Chinese cover every static and runtime UI label',as
   }
   for(const match of scripts.join('\n').matchAll(/\bt\('([^']+)'\)/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
+  }
+});
+
+test('elapsed time preserves subsecond stages and hours across day boundaries',()=>{
+  for(const lang of Object.keys(packs)){
+    assert.match(duration(125,lang),/125/);
+    assert.equal(duration(1_000,lang),'0:00:01');
+    assert.equal(duration(100_923_000,lang),'28:02:03');
+    for(const stage of ['queue','generation','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
   }
 });
 

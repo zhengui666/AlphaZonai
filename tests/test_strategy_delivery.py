@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from time import monotonic
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -89,10 +90,13 @@ class StrategyDeliveryTest(unittest.TestCase):
             rejected = receiver(backtest, {**req, "research_end": "2025-03-02T01:00:00Z"})
             self.assertNotEqual(rejected.returncode, 0)
             self.assertIn("non-overlapping", rejected.stderr)
+            started = monotonic()
             completed = receiver(backtest, req)
             self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
             result = json.loads(completed.stdout)
             self.assertGreaterEqual(result["metrics"]["filledOrders"], 2)
+            self.assertGreaterEqual(result["metrics"]["replayMs"], 0)
+            self.assertLessEqual(result["metrics"]["replayMs"], (monotonic() - started) * 1000)
             self.assertEqual(result["source"], SOURCE)
             bundle = {"schema": 2, "id": ID, "nautilus": "1.231.0", "plan": plan,
                       "strategy": result["strategy"], "backtest": result}

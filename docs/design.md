@@ -6,11 +6,17 @@ a Pi task tree. There is no separate task DB, queue, agent loop, or model gatewa
 Each agent role uses its own Pi conversation, with a stored request key and
 native submission deduplication. An interrupted provider request can be retried.
 
-A run owns a generation, which owns candidate tasks. Candidates dispatch in
-bounded batches and settle under allSettled. The run commits selection once per
-generation. Pause is a durable wait at the next generation boundary. Stop
-aborts the task tree. After reconnect the browser gets the latest document
-snapshot; there is no browser-owned checkpoint.
+A run owns a generation, which owns its candidate tasks. When a candidate
+finishes, the generation records progress and fills the free slot in one Pi
+commit. Selection uses the original plan order after the generation finishes.
+Pause takes effect at the next generation boundary. Stop aborts the task tree.
+On reconnect the browser reads the latest run snapshot from Pi.
+
+The run report shows each active candidate's stage and elapsed wall time.
+Candidate timings separate the wait for a slot from model generation,
+review and repair, and factor scoring. A stage interrupted by a restart
+includes the time until it resumes. A strategy backtest reports Nautilus
+replay time from the engine's start and finish timestamps.
 
 The domain interface supplies the artifact contract, data preparation, metric
 keys and scoring. Its test implementation uses a non-financial candidate and

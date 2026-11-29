@@ -11,9 +11,11 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
 import {paper} from '../src/method.ts';
 
-test('native Pi tasks keep candidate failures and recover the same generation',async()=>{
+test('Pi refills a free candidate slot and resumes the same generation in plan order',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-pi-'));
   const counts=new Map<string,number>();
+  const finishSecond=Promise.withResolvers<void>();
+  let holdScores=true;
   const prompts:string[]=[];
   const released:string[]=[];
   const direction='Compare volume persistence with price reversals; never use BTC as a market proxy.';
@@ -25,7 +27,10 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
     score:async (code,c,signal,evaluationMode)=>{
       assert.equal(evaluationMode,code==='0.1'?'time_series':'cross_sectional');
       counts.set(code,(counts.get(code)||0)+1);
-      await delay(code==='0.0'?5:code==='0.1'?70:20,undefined,{signal});
+      if(holdScores){
+        if(code==='0.1')await finishSecond.promise;
+        else await delay(30_000,undefined,{signal});
+      }
       return code==='0.1'?{failure:'INSUFFICIENT_TIME_SERIES'}:{scores:{quality:code==='0.0'?0.1:0.9}};
     }
   },async (_r,_c,id,text)=>{
@@ -44,20 +49,22 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
   let h=await open();
   try {
     const root=await h.root(ctx);
-    const id='run',rules={...paper,initial:4,children:3,generations:0,parallel:1,repairs:1};
+    const id='run',rules={...paper,initial:4,children:3,generations:0,parallel:2,repairs:1};
     const task=await root.commit(async tx=>{
       const doc=await tx.doc(Runs,root.id);
       doc.runs[id]={id,status:'queued',generations:[],current:0,limit:0,pause:true};
       return tx.createTask(Run,{id,seed:1,rules,direction,horizon:5,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,data:{data_cls:'nautilus_trader.model.data:TradeTick'}},{ownership:{kind:'conversation'}});
     },ctx);
-    const wait=async (p:(r:any)=>boolean)=>{
+    const wait=async (p:(r:any)=>boolean,reason='Run did not reach the expected state')=>{
       for(let i=0;i<260;i++){
         const r=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
         if(p(r))return r;
         await delay(10);
       }
-      assert.fail(JSON.stringify({run:(await h.snapshot(Runs,root.id,ctx))?.runs[id],inspect:await h.inspect(ctx),tasks:await h.getTask(task,ctx)}));
+      const {status,progress}=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+      assert.fail(reason+' · '+JSON.stringify({status,progress}));
     };
+    const candidates=async()=>(await h.commit(tx=>tx.scanTasks({kind:'alphazonai.candidate'},10),ctx)).items;
     h.resume();
     await wait(r=>r.status==='paused');
     assert.deepEqual(released,[]);
@@ -66,17 +73,41 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
       await tx.signal(task,Resume,'generation:0',{action:'resume'});
     },ctx);
     h.resume();
-    await wait(r=>r.progress?.completed===1 && counts.has('0.1'));
+    await wait(()=>counts.has('0.0')&&counts.has('0.1'));
+    assert.deepEqual((await candidates()).map(t=>t.input.id),['0.0','0.1']);
+    const waitingSince=Date.now();
+    await delay(20);
+    const heldMs=Date.now()-waitingSince;
+    finishSecond.resolve();
+    const running=await wait(r=>r.progress?.completed===1&&counts.has('0.2'),'The third candidate must start and the second must count while the first is held');
+    assert.deepEqual((await candidates()).map(t=>t.input.id),['0.0','0.1','0.2']);
+    assert.deepEqual(Object.keys(running.progress.active).sort(),['0.0','0.2']);
+    assert.equal(running.progress.active['0.0'].stage,'factorScoring');
     await h.close(ctx);
+    holdScores=false;
     h=await open();h.resume();
     const run=await wait(r=>r.status==='completed');
     assert.equal(run.generations.length,1);
-    assert.equal(counts.get('0.0'),1);
-    assert.equal(run.generations[0].rows[1].failure,'INSUFFICIENT_TIME_SERIES');
-    assert.equal(run.generations[0].rows[1].revisions.length,1);
-    assert.equal(run.generations[0].rows[2].revisions.at(-1).evaluationMode,'cross_sectional');
-    assert.equal(run.generations[0].rows[3].failure,'LOGIC');
-    assert.equal(run.generations[0].rows[3].revisions.length,2);
+    const planned=['0.0','0.1','0.2','0.3'];
+    const tasks=await candidates();
+    assert.deepEqual(tasks.map(t=>t.input.id),planned);
+    for(const {startedAt} of tasks){
+      const concurrent=tasks.filter(t=>t.startedAt! <= startedAt! && t.endedAt! > startedAt!);
+      assert.ok(concurrent.length<=2,'More than two candidates ran concurrently');
+    }
+    const rows=run.generations[0].rows;
+    assert.deepEqual(rows.map(row=>row.id),planned);
+    assert.equal(counts.get('0.1'),1);
+    assert.deepEqual(Object.keys(rows[1].timingsMs).sort(),['factorScoring','generation','queue','reviewRepair']);
+    assert.ok(Object.values(rows[1].timingsMs).every(ms=>Number.isFinite(ms)&&ms>=0));
+    assert.ok(rows[1].timingsMs.factorScoring>=heldMs);
+    assert.ok(rows[2].timingsMs.queue>=heldMs);
+    assert.equal(rows[3].timingsMs.factorScoring,undefined);
+    assert.equal(rows[1].failure,'INSUFFICIENT_TIME_SERIES');
+    assert.equal(rows[1].revisions.length,1);
+    assert.equal(rows[2].revisions.at(-1).evaluationMode,'cross_sectional');
+    assert.equal(rows[3].failure,'LOGIC');
+    assert.equal(rows[3].revisions.length,2);
     assert.equal(counts.has('0.3'),false);
     assert.deepEqual(run.generations[0].elites,['0.2']);
     assert.deepEqual(released,[id]);
@@ -93,6 +124,7 @@ test('native Pi tasks keep candidate failures and recover the same generation',a
       assert.ok(p.includes('"decisionLabelRows":20'));
     }
   } finally{
+    finishSecond.resolve();
     await h.close(ctx);await rm(dir,{recursive:true,force:true});
   }
 });
@@ -155,7 +187,9 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
     await Promise.race([repairing.promise,h.waitForTask(task,waitCtx).then(()=>assert.fail('Run settled before requesting the evaluator repair'))]);
     const pending=(await h.snapshot(Runs,root.id,ctx))!.runs.repair;
-    assert.deepEqual(pending.progress,{completed:0,total:1});
+    assert.equal(pending.progress.completed,0);
+    assert.equal(pending.progress.total,1);
+    assert.equal(pending.progress.active['0.0'].stage,'reviewRepair');
     assert.equal(pending.generations.length,0);
     await h.close(ctx);
     interruptRepair=false;

@@ -1,4 +1,4 @@
-import {packs} from './locale.js';
+import {duration,packs} from './locale.js';
 import {settingsPage} from './settings.js';
 import {aiReview,reviewPath,reviewRoute} from './reviews.js';
 
@@ -39,6 +39,24 @@ const runTitle=r=>{
 const hashFor=id=>'#run/'+encodeURIComponent(id);
 const runUrl=id=>'/api/runs/'+encodeURIComponent(id);
 const onAir=new Set(['queued','running','pausing']);
+const timingStages=['queue','generation','reviewRepair','factorScoring'];
+const timingLabel=stage=>t('timing_'+stage);
+
+function activeTiming(activity,stage){
+  const elapsed=activity.timingsMs?.[stage];
+  if(stage!==activity.stage)return Number.isFinite(elapsed)?duration(elapsed,lang):null;
+  const timer=node('span');
+  timer.dataset.since=activity.since;
+  timer.dataset.elapsed=elapsed??0;
+  return timer;
+}
+function updateTimers(){
+  if(view!=='run'||document.hidden||!onAir.has(active?.status))return;
+  const now=Date.now();
+  for(const timer of $('detail').querySelectorAll('[data-since]')){
+    timer.textContent=duration(Number(timer.dataset.elapsed)+Math.max(0,now-Number(timer.dataset.since)),lang);
+  }
+}
 
 function stat(label,value,detail){
   const el=node('div',undefined,'stat');el.append(node('div',label,'label'),node('strong',value));
@@ -360,6 +378,8 @@ function sourcePanel(row){
   const latest=take(row.revisions).at(-1);
   const content=node('div',undefined,'candidate-content');
   content.append(properties([[t('candidate'),row.id],[t('researchRole'),row.role],[t('operator'),t(row.operation==='seed'?'seedOp':row.operation||'empty')]]));
+  const timings=timingStages.filter(stage=>Number.isFinite(row.timingsMs?.[stage]));
+  if(timings.length)content.append(properties(timings.map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)])));
   if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
   if(row.coverage){
     const c=row.coverage, rows=latest?.evaluationMode==='time_series'
@@ -398,6 +418,7 @@ function strategyReport(strategies,runId){
     if(metrics){
       const stats=node('div',undefined,'stat-grid');
       stats.append(stat(t('strategyFills'),number(metrics.filledOrders,0)),stat(t('orders'),number(metrics.orders,0)),stat(t('positions'),number(metrics.positions,0)),stat(t('simulatedEvents'),number(metrics.iterations,0)));
+      if(Number.isFinite(metrics.replayMs))stats.append(stat(t('replayTime'),duration(metrics.replayMs,lang)));
       sec.append(node('h4',t('strategyBacktestMetrics')),stats);
       for(const [key,label] of [['pnl','pnl'],['returns','returns']]){
         const section=metrics[key];
@@ -441,6 +462,11 @@ function render(){
     const info=node('div',undefined,'run-progress');
     info.append(node('span',t('generation')+' '+number(r.current,0)+' · '+number(r.progress.completed,0)+' / '+number(r.progress.total,0)),progress);
     output.push(info);
+    const working=Object.entries(r.progress.active||{});
+    if(working.length){
+      const rows=working.map(([id,activity])=>[id,timingLabel(activity.stage),...timingStages.map(stage=>activeTiming(activity,stage))]);
+      output.push(panel(t('activeCandidates'),table([t('candidate'),t('stage'),...timingStages.map(timingLabel)],rows),'table-panel'));
+    }
   }
   const input=r.input||{};
   const settings=properties([[t('model'),r.model],[t('thinking'),r.thinking],[t('speed'),r.speed==='priority'?'Fast':r.speed==='default'?'Standard':t('providerDefault')],
@@ -495,6 +521,7 @@ function render(){
   const focusIndex=priorControls.indexOf(previousFocus);
   const expanded=[...el.querySelectorAll('details[open] > summary')].map(s=>s.textContent);
   el.replaceChildren(...output);
+  updateTimers();
   for(const details of el.querySelectorAll('details'))details.open=expanded.includes(details.firstChild.textContent);
   if(focusIndex>=0){
     const nextControl=el.querySelectorAll('a,button,select,summary,[tabindex]')[focusIndex];
@@ -514,4 +541,5 @@ document.querySelector('.skip').onclick=e=>{e.preventDefault();$('main').focus()
 window.addEventListener('hashchange',route);
 localize();route();void refreshRuns();
 void api('/strategy-targets').then(data=>updateTargets(take(data.targets))).catch(()=>{});
+setInterval(updateTimers,1000);
 setInterval(()=>{if(!document.hidden)void refreshRuns();},25000);
