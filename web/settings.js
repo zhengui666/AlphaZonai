@@ -29,7 +29,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   const keyForm=$('modelKeyForm'),defaults=$('modelDefaultsForm');
   const forms={nautilus:$('nautilusForm'),review:$('reviewForm'),data:$('dataForm')};
   const initial={},nav=$('settingsNav').querySelectorAll('a');
-  let section,settings,poll,usage,visit=0,modelRequest=0,usageRequest=0;
+  let section,settings,poll,usage,usageController,visit=0,modelRequest=0;
 
   function message(id,code,isError=false){
     const el=$(id);
@@ -155,21 +155,23 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
 
   async function refreshUsage(){
     if(section!=='model'||!settings?.writable)return;
-    const request=++usageRequest,button=$('refreshUsage');
+    usageController?.abort();
+    const controller=new AbortController(),button=$('refreshUsage');
+    usageController=controller;
     usage=undefined;
     button.disabled=true;
     $('modelUsageSummary').hidden=$('modelUsageTable').hidden=true;
     message('modelUsageNotice','loading');
     try{
-      const result=await api('/settings/model/usage');
-      if(request!==usageRequest||section!=='model')return;
+      const result=await api('/settings/model/usage',undefined,controller.signal);
+      if(controller.signal.aborted)return;
       usage=result.models;
       showUsage();
     }catch(e){
-      if(request===usageRequest&&section==='model')
+      if(!controller.signal.aborted)
         message('modelUsageNotice',e.message==='SETTINGS_ACCESS'?'SETTINGS_ACCESS':'usageFailed',true);
     }finally{
-      if(request===usageRequest)button.disabled=false;
+      if(usageController===controller){button.disabled=false;usageController=undefined;}
     }
   }
 
@@ -216,6 +218,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     async open(name){
       const entering=!section;
       section=name;panels();message('settingsFeedback');clearTimeout(poll);
+      if(section!=='model')usageController?.abort();
       if(!entering&&settings){
         if(settings.writable&&section==='model'){showModel(false);void refreshUsage();}
         return;
@@ -236,7 +239,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     },
     close(){
       if(!section)return;
-      section=settings=usage=undefined;++visit;++modelRequest;++usageRequest;clearTimeout(poll);
+      section=settings=usage=undefined;++visit;++modelRequest;usageController?.abort();clearTimeout(poll);
     },
     localize(){
       if(!settings?.writable)return;
