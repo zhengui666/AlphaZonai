@@ -11,18 +11,28 @@ judgments. Pi persists the conversation IDs and deduplicates submissions on
 retry. The Lead receives a sample of measured outcomes and reviewer notes,
 then uses this session memory to plan the next generation.
 
-A run owns a generation, which owns its candidate tasks. When a candidate
-finishes, the generation records progress and fills the free slot in one Pi
-commit. Selection uses the original plan order after the generation finishes.
+A run owns a generation, which submits all planned candidate tasks together,
+including injections. Each candidate records its progress in Pi as it finishes.
+The minute preset accepts an explicit `parallel` limit. In that case the
+generation fills each open slot as soon as a candidate finishes. Once it has
+submitted the full plan, the generation waits for all results and selects in plan order.
+Runs saved with an earlier concurrency setting keep that setting on resume.
 Mining pauses at the next generation boundary. Walk-forward validation pauses
 between score calls. Stop aborts the task tree.
 On reconnect the browser reads the latest run snapshot from Pi.
 
+Local factor evaluations across runs share the CPU and memory available to the
+server process. Each evaluation reserves a CPU slot and an estimated working
+set for the Python runtimes and input snapshots. When a worker exits, queued
+scores can start immediately. Candidates can keep drafting and reviewing while
+other candidates are scoring.
+
 The run report shows each active candidate's stage and elapsed wall time.
-Candidate timings separate the wait for a slot from model generation,
-review and repair, and factor scoring. A stage interrupted by a restart
-includes the time until it resumes. A strategy backtest reports Nautilus
-replay time from the engine's start and finish timestamps.
+Candidate timings separate the wait to start from model generation,
+review and repair, and factor scoring (including the wait for local resources).
+A stage interrupted by a restart includes the time until it resumes. A
+strategy backtest reports Nautilus replay time from the engine's start and
+finish timestamps.
 
 The domain interface supplies the artifact contract, data preparation, metric
 keys and scoring. Its test implementation uses a non-financial candidate and
@@ -137,7 +147,7 @@ design follows the [rolling forecasting origin](https://otexts.com/fpp3/tscv.htm
 | GET `/api/settings` | Current settings and credential connection status for the local dashboard and CLI |
 | GET `/api/settings/model/usage` | Requires settings access. Returns Pi Durable's cumulative model usage for the active state directory, keyed by `provider/model` in `models`. |
 | POST `/api/settings/:section` | Apply a model action or update fields in the `nautilus`, `review` or `data` section |
-| POST `/api/runs` | `id` (UUID request key), `preset` (minute or paper), `model`, `thinking`, `start`, exclusive `end`, `horizon` in minutes and `seed`. Optional `data` carries the catalog query, e.g. `{"data_cls":"nautilus_trader.model.data:TradeTick","identifiers":["ETHUSDT.BINANCE"]}`. Optional `evaluationMode` selects `time_series` or `cross_sectional` for the whole run. `targetField` selects the time-series return field. `decisionIntervalSeconds` and `maxQuoteAgeSeconds` accept positive integers for cross-sectional evaluation. The minute preset also accepts `parallel`, `generations` and `plateauWindow`. |
+| POST `/api/runs` | `id` (UUID request key), `preset` (minute or paper), `model`, `thinking`, `start`, exclusive `end`, `horizon` in minutes and `seed`. Optional `data` carries the catalog query, e.g. `{"data_cls":"nautilus_trader.model.data:TradeTick","identifiers":["ETHUSDT.BINANCE"]}`. Optional `evaluationMode` selects `time_series` or `cross_sectional` for the whole run. `targetField` selects the time-series return field. `decisionIntervalSeconds` and `maxQuoteAgeSeconds` accept positive integers for cross-sectional evaluation. The minute preset accepts `generations`, `plateauWindow` and an optional `parallel` limit. Both presets default to the full generation. |
 | GET `/api/runs` | Run summaries |
 | GET `/api/runs/:id` | Current snapshot with already settled generations |
 | GET `/api/runs/:id/events` | Snapshot stream; reconnect reads latest state |
