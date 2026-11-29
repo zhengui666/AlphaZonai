@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {duration,packs} from '../web/locale.js';
+import {candidateCoverage,duration,packs} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
 import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
@@ -24,6 +24,23 @@ test('elapsed time preserves subsecond stages and hours across day boundaries',(
     assert.equal(duration(1_000,lang),'0:00:01');
     assert.equal(duration(100_923_000,lang),'28:02:03');
     for(const stage of ['queue','generation','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
+  }
+});
+
+test('candidate coverage shows the original and eligible denominators and only measured outputs',()=>{
+  const c={scoringRows:1000,inputUnavailable:100,eligibleRows:900,abstained:60,outputMissing:40,scoredRows:800,missing:0.2};
+  for(const [lang,t] of Object.entries(packs)){
+    assert.deepEqual(candidateCoverage(c,lang),[
+      [t.scoringRows,'1,000'],[t.inputUnavailable,'100 / 1,000'],[t.eligibleRows,'900 / 1,000'],
+      [t.abstained,'60 / 900'],[t.outputMissing,'40 / 900'],[t.scoredRows,'800'],[t.missingValues,'20%'],
+    ]);
+    const preflight={scoringRows:12,inputUnavailable:12,eligibleRows:0,abstained:null,outputMissing:null,scoredRows:0,missing:null};
+    assert.deepEqual(candidateCoverage(preflight,lang),[
+      [t.scoringRows,'12'],[t.inputUnavailable,'12 / 12'],[t.eligibleRows,'0 / 12'],[t.scoredRows,'0'],
+    ]);
+    assert.deepEqual(candidateCoverage({periods:8,miPeriods:0,missing:0},lang),[
+      [t.testedPeriods,'8'],[t.miPeriods,'0'],[t.missingValues,'0%'],
+    ]);
   }
 });
 

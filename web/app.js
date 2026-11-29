@@ -1,4 +1,4 @@
-import {duration,packs} from './locale.js';
+import {candidateCoverage,duration,packs} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
 import {settingsPage} from './settings.js';
 import {aiReview,reviewPath,reviewRoute} from './reviews.js';
@@ -382,11 +382,10 @@ function sourcePanel(row){
   const timings=timingStages.filter(stage=>Number.isFinite(row.timingsMs?.[stage]));
   if(timings.length)content.append(properties(timings.map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)])));
   if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
+  if(row.failure)content.append(properties([[t('runStopReason'),[t(row.failure),row.detail].filter(Boolean).join('\n')]]));
   if(row.coverage){
-    const c=row.coverage, rows=latest?.evaluationMode==='time_series'
-      ?[[t('assetCount'),number(c.instruments,0)],[t('scoredSeries'),number(c.series,0)],[t('scoredSamples'),number(c.samples,0)],[t('irWindows'),number(c.irWindows,0)]]
-      :[[t('testedPeriods'),number(c.periods,0)],[t('miPeriods'),number(c.miPeriods,0)]];
-    content.append(properties([...rows,[t('missingValues'),Number.isFinite(c.missing)?new Intl.NumberFormat(lang,{style:'percent',maximumFractionDigits:2}).format(c.missing):'—']]));
+    const rows=candidateCoverage(row.coverage,lang);
+    if(rows.length)content.append(node('h3',t('coverage')),properties(rows));
   }
   const parentLinks=node('div',undefined,'actions');
   for(const id of take(row.parents)){
@@ -509,7 +508,8 @@ function render(){
         const b=node('button',take(c.revisions).at(-1)?.name||c.id,'record');
         b.type='button';b.onclick=()=>{candidate=c.id;render();$('candidate-result')?.focus();};
         if(c.id===candidate)b.setAttribute('aria-pressed','true');
-        const status=c.failure?state(c.failure,'failed'):current.elites.includes(c.id)?state('elite'):current.parents.includes(c.id)?state('retainedParents','qualified'):Number.isFinite(c.scores?.ic)?state('evaluated','evaluated'):state('noScores','');
+        const failureStyle=c.failure?.startsWith('INSUFFICIENT_')||c.failure==='MISSING_VALUES'?'':'failed';
+        const status=c.failure?state(c.failure,failureStyle):current.elites.includes(c.id)?state('elite'):current.parents.includes(c.id)?state('retainedParents','qualified'):Number.isFinite(c.scores?.ic)?state('evaluated','evaluated'):state('noScores','');
         return [b,status,...take(current.keys).map(k=>number(c.scores?.[k]))];
       });
       output.push(panel(t('candidates'),table([t('candidate'),t('status'),...take(current.keys).map(lookup)],rows),'table-panel'));

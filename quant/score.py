@@ -2,6 +2,9 @@
 import numpy as np
 import pandas as pd
 
+MIN_PAIRS = 5
+MIN_MI_PAIRS = 16
+
 
 def _decision_clock(received, start, stop, interval, max_age):
     # Skip gaps with no fresh quote instead of building a grid over the entire catalog.
@@ -70,14 +73,14 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     return panel.drop(columns="target"), panel[["ts", "instrument", "target"]]
 
 
-def _statistics(group, minimum=5, min_distinct=3, with_mi=True):
+def _statistics(group, minimum=MIN_PAIRS, min_distinct=3, with_mi=True):
     x, y = group.factor, group.target
     size = len(group)
     if size < minimum or x.nunique() < min_distinct or y.nunique() < 2:
         return None
     rx, ry = x.rank(method="average"), y.rank(method="average")
     mi = None
-    if with_mi and size >= 16:
+    if with_mi and size >= MIN_MI_PAIRS:
         bins = min(8, int(np.sqrt(size)))
         ix = ((rx - 1) * bins / size).to_numpy(dtype=int)
         iy = ((ry - 1) * bins / size).to_numpy(dtype=int)
@@ -99,18 +102,43 @@ def _ir(values):
     return None
 
 
-def _time_series(frame, missing):
+def _series(frame):
     keys = ["instrument", "bar_type"] if "bar_type" in frame else ["instrument"]
+    return frame.groupby(keys, sort=False)
+
+
+def _support_gap(frame, mode, min_assets, min_periods):
+    paired = frame.dropna(subset=["instrument", "target"])
+    if paired.empty:
+        return "No eligible rows have an instrument and a forward return at the configured horizon."
+    if mode == "time_series":
+        streams = _series(paired)
+        sizes = streams.size()
+        longest = max(sizes, default=0)
+        if longest < MIN_PAIRS:
+            return f"The longest eligible native series has {longest} labeled rows and needs {MIN_PAIRS}."
+        if not ((sizes >= MIN_PAIRS) & (streams.target.nunique() >= 2)).any():
+            return "Every adequately populated native series has constant forward returns."
+    else:
+        minimum = min_assets if mode else max(min_assets, MIN_MI_PAIRS)
+        decisions = paired.groupby("ts", sort=False)
+        periods = int(((decisions.instrument.nunique() >= minimum) & (decisions.target.nunique() >= 2)).sum())
+        if periods < min_periods:
+            return f"Only {periods} decisions have {minimum} eligible instruments and varying returns. At least {min_periods} decisions are required."
+    return None
+
+
+def _time_series(frame, coverage):
     by_series = []
     samples = windows = 0
-    for _, group in frame.groupby(keys, sort=False):
+    for _, group in _series(frame):
         group = group.sort_values("ts", kind="stable")
         stats = _statistics(group, min_distinct=2)
         if stats is None:
             continue
         size = len(group)
         times = group.ts.to_numpy()
-        cuts = np.linspace(0, size, min(5, size // 5) + 1, dtype=int)[1:-1]
+        cuts = np.linspace(0, size, min(5, size // MIN_PAIRS) + 1, dtype=int)[1:-1]
         # Keep events received together in one chronological block.
         edges = np.unique(np.r_[0, times.searchsorted(times[cuts]), size])
         blocks = [_statistics(group.iloc[a:b], min_distinct=2, with_mi=False) for a, b in zip(edges, edges[1:])]
@@ -120,8 +148,8 @@ def _time_series(frame, missing):
                           "rank_icir": _ir([block[1] for block in valid]), "mi": stats[2]})
         samples += size
         windows += len(valid)
-    coverage = {"instruments": len({s["instrument"] for s in by_series}), "series": len(by_series),
-                "samples": samples, "irWindows": windows, "missing": missing}
+    coverage.update(instruments=len({s["instrument"] for s in by_series}), series=len(by_series),
+                    samples=samples, irWindows=windows)
     if not by_series:
         return {"failure": "INSUFFICIENT_TIME_SERIES", "coverage": coverage}
     # Equal weight per instrument, including when it has multiple native bar streams.
@@ -129,31 +157,84 @@ def _time_series(frame, missing):
     return {"scores": {k: float(v) if np.isfinite(v) else None for k, v in means.items()}, "coverage": coverage}
 
 
-def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=None):
+def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=None, inputs=None):
+    """A frame without factor output measures the best coverage its native inputs allow."""
     if evaluation_mode not in (None, "time_series", "cross_sectional"):
         raise ValueError("Unknown factor evaluation mode")
     # A saved run without a mode keeps its original event-time cross-sections.
     sample = frame if evaluation_mode is None else frame.dropna(subset=["instrument", "target"])
-    missing = sample.factor.isna()
-    absent = float(missing.mean()) if len(sample) else None
-    if (absent is None and evaluation_mode is None) or (absent is not None and absent > max_nan):
-        detail = (f"The factor returned {missing.sum()} missing values in {len(sample)} rows "
-                  f"({absent:.2%}). The allowed fraction is {max_nan:.2%}." if len(sample) else "There are no factor observations.")
-        return {"failure": "MISSING_VALUES", "detail": detail, "coverage": {"missing": absent}}
-    eligible = sample.dropna(subset=["instrument", "factor", "target"])
-    if evaluation_mode == "time_series":
-        return _time_series(eligible, absent)
+    total = len(sample)
+    observable = sample.get("inputEligible", pd.Series(True, index=sample.index))
+    available = int(observable.sum())
+    unavailable = total - available
+    coverage = {"scoringRows": total, "inputUnavailable": unavailable, "eligibleRows": available,
+                "abstained": None, "outputMissing": None, "scoredRows": 0, "missing": None}
+    unsupported = "INSUFFICIENT_TIME_SERIES" if evaluation_mode == "time_series" else "INSUFFICIENT_CROSS_SECTIONS"
+    if total and unavailable / total > max_nan:
+        detail = (f"Only {available} of {total} scoring rows meet the native input requirements {inputs}. "
+                  f"At least {1-max_nan:.2%} must be observable. Select data that supply these inputs.")
+        return {"failure": "INSUFFICIENT_INPUT_COVERAGE", "detail": detail, "coverage": coverage}
+    if "factor" not in sample:
+        gap = _support_gap(sample.loc[observable], evaluation_mode, min_assets, min_periods)
+        if gap:
+            if inputs:
+                return {"failure": "INSUFFICIENT_INPUT_COVERAGE",
+                        "detail": f"{gap} Select data that supply the declared inputs {inputs}.", "coverage": coverage}
+            coverage.update({"instruments": 0, "series": 0, "samples": 0, "irWindows": 0}
+                            if evaluation_mode == "time_series" else {"periods": 0, "miPeriods": 0, "samples": 0})
+            return {"failure": unsupported, "detail": gap, "coverage": coverage}
+        return {"coverage": coverage}
+    abstaining = observable & sample.get("abstain", False)
+    scored = observable & ~abstaining & sample.factor.notna()
+    abstained, produced = int(abstaining.sum()), int(scored.sum())
+    absent = (total - produced) / total if total else None
+    paired = scored & sample.instrument.notna() & sample.target.notna()
+    coverage.update(abstained=abstained, outputMissing=available-abstained-produced,
+                    scoredRows=int(paired.sum()), missing=absent)
+    if total and (unavailable + abstained) / total > max_nan:
+        detail = (f"{abstained} of {available} eligible rows intentionally abstained. At most "
+                  f"{available-abstained} of {total} scoring rows can produce a signal. "
+                  f"Required coverage is {1-max_nan:.2%}.")
+        return {"failure": "INSUFFICIENT_SIGNAL_COVERAGE", "detail": detail, "coverage": coverage}
+    if absent is None and evaluation_mode is None:
+        return {"failure": "MISSING_VALUES", "detail": "There are no factor observations.", "coverage": coverage}
+    if absent is None or absent <= max_nan:
+        eligible = sample.loc[paired]
+        result = (_time_series(eligible, coverage) if evaluation_mode == "time_series" else
+                  _cross_sectional(eligible, coverage, min_assets, min_periods, evaluation_mode))
+        if "failure" not in result or not (abstained or coverage["outputMissing"]):
+            return result
+        gap = _support_gap(eligible, evaluation_mode, min_assets, min_periods)
+        if not gap:
+            return result
+        detail = f"{coverage['outputMissing']} eligible rows lack an output. {gap}"
+    else:
+        detail = (f"{total-produced} missing values in {total} rows ({absent:.2%}). "
+                  f"The allowed fraction is {max_nan:.2%}. {coverage['outputMissing']} eligible rows lack an output.")
+    # Repair missing outputs only when filling those particular rows could support a score.
+    gap = _support_gap(sample.loc[observable & ~abstaining], evaluation_mode, min_assets, min_periods)
+    if gap:
+        if abstained and not _support_gap(sample.loc[observable], evaluation_mode, min_assets, min_periods):
+            return {"failure": "INSUFFICIENT_SIGNAL_COVERAGE",
+                    "detail": f"The factor abstained on {abstained} eligible rows. {gap}", "coverage": coverage}
+        return {"failure": unsupported, "detail": gap, "coverage": coverage}
+    return {"failure": "MISSING_VALUES", "detail": detail, "coverage": coverage}
+
+
+def _cross_sectional(eligible, coverage, min_assets, min_periods, evaluation_mode):
     if eligible.duplicated(["ts", "instrument"]).any():
         eligible = eligible.groupby(["ts", "instrument"], sort=False, as_index=False)[["factor", "target"]].mean()
     ic, rank_ic, mi = [], [], []
+    samples = 0
     for _, group in eligible.groupby("ts", sort=False):
         stats = _statistics(group, minimum=min_assets)
         if stats is not None:
+            samples += len(group)
             ic.append(stats[0])
             rank_ic.append(stats[1])
             if stats[2] is not None:
                 mi.append(stats[2])
-    coverage = {"periods": len(ic), "miPeriods": len(mi), "missing": absent}
+    coverage.update(periods=len(ic), miPeriods=len(mi), samples=samples)
     if len(ic) < min_periods or (evaluation_mode is None and len(mi) < min_periods):
         return {"failure": "INSUFFICIENT_CROSS_SECTIONS", "coverage": coverage}
     scores = {"ic": float(np.mean(ic)), "rank_ic": float(np.mean(rank_ic)), "icir": _ir(ic),

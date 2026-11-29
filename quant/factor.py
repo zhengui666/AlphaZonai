@@ -32,27 +32,46 @@ del table
 frame = frame.set_index(["ts", "instrument"])
 
 
-def run(fn, df):
+def run(fn, df, allow_abstain):
     with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
         try:
             output = fn(df.copy(deep=True))
         except (Exception, SystemExit) as exc:
             candidate_error(exc)
+    abstain = None
+    if allow_abstain and isinstance(output, pd.DataFrame):
+        if len(output.columns) != 2 or set(output.columns) != {"factor", "abstain"}:
+            raise SystemExit("OUTPUT_ALIGNMENT_TYPE")
+        flags = output["abstain"]
+        if not pd.api.types.is_bool_dtype(flags.dtype) or flags.isna().any():
+            raise SystemExit("ABSTAIN_TYPE")
+        abstain = flags.to_numpy(dtype=bool)
+        output = output["factor"]
     if not isinstance(output, pd.Series):
         raise SystemExit("OUTPUT_ALIGNMENT_TYPE")
     if not output.index.equals(df.index):
         raise SystemExit("OUTPUT_ALIGNMENT_INDEX")
     try:
+        if output.dtype == object:
+            output = output.mask(output.isna(), np.nan)
         output = output.astype(float).to_numpy()
     except (TypeError, ValueError, OverflowError):
         raise SystemExit("FACTOR_NONNUMERIC")
     if np.isinf(output).any():
         raise SystemExit("NON_FINITE")
+    if abstain is not None:
+        if np.isfinite(output[abstain]).any():
+            raise SystemExit("ABSTAIN_VALUE")
+        return np.column_stack((output, abstain))
     return output
 
 
-def checked(fn, df):
-    base = run(fn, df)
+def same_output(before, after):
+    return before.shape == after.shape and np.allclose(before, after, rtol=1e-8, atol=1e-10, equal_nan=True)
+
+
+def checked(fn, df, allow_abstain):
+    base = run(fn, df, allow_abstain)
     ts = df.index.get_level_values("ts")
     cutoffs = ts.unique().sort_values()
     if len(cutoffs) < 2:
@@ -60,7 +79,8 @@ def checked(fn, df):
     idx = sorted({int((len(cutoffs)-1)*x) for x in (.25, .5, .75)})
     for i in idx:
         keep = ts <= cutoffs[i]
-        if not np.allclose(base[keep], run(fn, df[keep]), rtol=1e-8, atol=1e-10, equal_nan=True):
+        prefix = base[keep]
+        if not same_output(prefix, run(fn, df[keep], allow_abstain)):
             raise SystemExit("LOOKAHEAD_PREFIX")
         changed = df.copy()
         future = ~keep
@@ -69,7 +89,7 @@ def checked(fn, df):
             # Preserve native types, including nested metadata and integer timestamps.
             perturbed = later * 1.11 if pd.api.types.is_float_dtype(values) else later.iloc[::-1]
             changed.loc[future, name] = perturbed.array
-        if not np.allclose(base[keep], run(fn, changed)[keep], rtol=1e-8, atol=1e-10, equal_nan=True):
+        if not same_output(prefix, run(fn, changed, allow_abstain)[keep]):
             raise SystemExit("LOOKAHEAD_PERTURBATION")
     return base
 
@@ -79,7 +99,7 @@ def checked_entry(entry, df):
         fn = scope.get(entry)
         if not callable(fn):
             raise SystemExit("FACTOR_ENTRY")
-        return checked(fn, df)
+        return checked(fn, df, allow_abstain=entry == "factor")
     except SystemExit as exc:
         raise SystemExit(f"{entry}: {exc}") from None
 
@@ -112,4 +132,9 @@ if decision_file:
         panel.rename(columns={name: alias}, inplace=True)
     frame = pd.concat([panel, quotes], axis=1)
 values = checked_entry("factor", frame)
-print(json.dumps([float(x) if np.isfinite(x) else None for x in values], allow_nan=False))
+abstain = None
+if values.ndim == 2:
+    abstain = values[:, 1].astype(bool).tolist()
+    values = values[:, 0]
+result = [float(x) if np.isfinite(x) else None for x in values]
+print(json.dumps(result if abstain is None else {"values": result, "abstain": abstain}, allow_nan=False))

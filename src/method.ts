@@ -1,3 +1,5 @@
+import {arr,compile,int,num,obj,opt,str,type Static} from '@earendil-works/pi-schema';
+
 export const metrics = ['ic','rank_ic','icir','rank_icir','mi'] as const;
 export const paper = {initial:80, parents:32, children:96, generations:24, subcycle:8, injectEvery:2, inject:8, parallel:8, repairs:2, plateauWindow:0, plateauDelta:0.001, nanLimit:0.3, qualified:0.65, elite:0.8, floors:[0.005,0.005,0.05,0.05,0.02], eliteFloors:[0.01,0.01,0.1,0.1,0.02]};
 export const minute = {...paper, initial:24, parents:12, children:36, generations:8, inject:4, floors:[0.002,0.002,0.025,0.025,0.005], eliteFloors:[0.004,0.004,0.05,0.05,0.01]};
@@ -21,8 +23,12 @@ export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.im
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
 export function quantile(xs:number[], q:number) {if(!xs.length)return null;const a=[...xs].sort((x,y)=>x-y), p=q*(a.length-1), i=Math.floor(p);return a[i]+(a[Math.ceil(p)]-a[i])*(p-i);}
 export type EvaluationMode = 'time_series'|'cross_sectional';
+const seconds=opt(num({exclusiveMinimum:0}));
+const inputsSchema=obj({fields:opt(arr(str({minLength:1}))),minHistory:opt(int({minimum:1,maximum:Number.MAX_SAFE_INTEGER})),windowSeconds:seconds,maxAgeSeconds:seconds});
+export const factorInputs=compile(inputsSchema);
+export type FactorInputs=Static<typeof inputsSchema>;
 export type CandidateTimings = Partial<Record<'queue'|'generation'|'reviewRepair'|'factorScoring',number>>;
-export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; coverage?:unknown; timingsMs?:CandidateTimings};
+export type Candidate = {id:string; parents:string[]; operation:string; role:string; mode:string; revisions: {stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs}[]; reviews:{stage:string; reason:string; pass:boolean}[]; scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings};
 export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics) {
   const scored=(a:Candidate)=>!a.failure && keys.every(k=>Number.isFinite(a.scores?.[k]));
   const eligible=rows.filter(scored);
@@ -33,7 +39,7 @@ export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:r
   const elites=eligible.filter(a=>pass(a,elite,config.eliteFloors)).sort(compare);
   const carry=prior.filter(scored).sort(compare).slice(0,2);
   const parents=[...new Map([...carry,...eligible.filter(a=>pass(a,qualified,config.floors)).sort(compare)].map(a=>[a.id,a])).values()].slice(0,config.parents);
-  const incomplete=rows.filter(a=>!scored(a)).sort((a,b)=>Number(!a.failure)-Number(!b.failure) || a.id.localeCompare(b.id));
-  const negative=incomplete.concat(eligible.filter(a=>!pass(a,qualified,config.floors)).sort((a,b)=>compare(b,a)));
-  return {qualified,elite,elites,parents,negative:negative.slice(0,2),eligible};
+  const unscored=rows.filter(a=>!scored(a)).sort((a,b)=>Number(!a.failure)-Number(!b.failure) || a.id.localeCompare(b.id)).slice(0,2);
+  const negative=eligible.filter(a=>!pass(a,qualified,config.floors)).sort((a,b)=>compare(b,a)).slice(0,2-unscored.length);
+  return {qualified,elite,elites,parents,unscored,negative,eligible};
 }

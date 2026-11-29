@@ -359,10 +359,13 @@ def factor_failure(process, source):
     last = last.removeprefix(f"{entry}: ")
     checks = {
         "FACTOR_ENTRY": ("FACTOR_ENTRY", "Define a callable top-level function with this name."),
-        "OUTPUT_ALIGNMENT_TYPE": ("OUTPUT_ALIGNMENT", "Return a pandas Series."),
-        "OUTPUT_ALIGNMENT_INDEX": ("OUTPUT_ALIGNMENT", "Keep the input MultiIndex, order and repeated rows when returning the Series."),
-        "FACTOR_NONNUMERIC": ("FACTOR_RUNTIME", "The returned Series contains values that cannot be converted to floats."),
-        "NON_FINITE": ("NON_FINITE", "The returned Series contains positive or negative infinity."),
+        "OUTPUT_ALIGNMENT_TYPE": ("OUTPUT_ALIGNMENT", "Return a pandas Series or a DataFrame with factor and abstain columns."
+                                  if entry == "factor" else "Return a pandas Series."),
+        "OUTPUT_ALIGNMENT_INDEX": ("OUTPUT_ALIGNMENT", "Keep the input MultiIndex, order and repeated rows in your output."),
+        "ABSTAIN_TYPE": ("OUTPUT_ALIGNMENT", "Every abstain flag must be a boolean with no missing flags."),
+        "ABSTAIN_VALUE": ("OUTPUT_ALIGNMENT", "Set the factor to NaN on rows marked abstain."),
+        "FACTOR_NONNUMERIC": ("FACTOR_RUNTIME", "The returned factor contains values that cannot be converted to floats."),
+        "NON_FINITE": ("NON_FINITE", "The returned factor contains positive or negative infinity."),
         "LOOKAHEAD_PREFIX": ("LOOKAHEAD", "Earlier outputs change when later observations are removed."),
         "LOOKAHEAD_PERTURBATION": ("LOOKAHEAD", "Earlier outputs change when future feature values are perturbed."),
     }
@@ -379,10 +382,75 @@ def factor_failure(process, source):
         if 0 < line <= len(code_lines):
             detail = f"{name} at {entry} line {line}: {code_lines[line-1].strip()[:200]}"
         return {"failure":"FACTOR_RUNTIME", "detail":detail}
-    return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor process exited with status {process.returncode} before returning a Series."}
+    return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor process exited with status {process.returncode} before returning its output."}
 
 
-def score(data, source, max_nan, evaluation_mode=None):
+def input_eligibility(features, inputs, labels, decisions):
+    import pyarrow.parquet as pq
+
+    schema = pq.read_schema(features)
+    fields = inputs.get("fields", [])
+    if any(name not in schema.names for name in fields):
+        return np.zeros(len(labels), dtype=bool)
+    keys = ["instrument", "bar_type"] if "bar_type" in schema.names else ["instrument"]
+    columns = {"ts", *keys, *fields}
+    age = inputs.get("maxAgeSeconds")
+    if age is not None and "ts_event" in schema.names:
+        columns.add("ts_event")
+    native = pd.read_parquet(features, columns=list(columns))
+    received = native.ts.to_numpy(dtype=np.int64)
+    valid = native.instrument.notna().to_numpy(copy=True)
+    packed = json.loads((schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
+    for name in fields:
+        values = native[name]
+        if name in packed:
+            import msgspec
+            values = values.map(msgspec.msgpack.decode)
+        valid &= (np.isfinite(values.to_numpy(dtype=float, na_value=np.nan)) if pd.api.types.is_numeric_dtype(values)
+                  else values.notna().to_numpy())
+    if age is not None:
+        event = native.get("ts_event", native.ts)
+        observed = event.to_numpy(dtype=np.int64, na_value=pd.NaT.value)
+        delay = received - observed
+        valid &= event.notna().to_numpy() & (delay >= 0) & (delay <= age * 1_000_000_000)
+
+    oldest = received
+    minimum = inputs.get("minHistory", 1)
+    if minimum > 1:
+        # The snapshot retains receipt order within each stream, including ties.
+        oldest = received.copy()
+        enough = np.zeros(len(native), dtype=bool)
+        for indices in native.groupby(keys, sort=False).indices.values():
+            history = indices[valid[indices]]
+            if len(history) >= minimum:
+                ready = history[minimum-1:]
+                enough[ready] = True
+                oldest[ready] = received[history[:len(ready)]]
+        valid = enough
+    rows = pd.read_parquet(decisions, columns=["source_row"]).source_row.to_numpy(dtype=int) if decisions else slice(None)
+    scoring_ts = labels.ts.to_numpy(dtype=np.int64)
+    eligible = valid[rows]
+    if age is not None:
+        eligible &= scoring_ts - observed[rows] <= age * 1_000_000_000
+    if "windowSeconds" in inputs:
+        eligible &= scoring_ts - oldest[rows] <= inputs["windowSeconds"] * 1_000_000_000
+    return eligible
+
+
+def score(data, source, max_nan, evaluation_mode=None, inputs=None):
+    decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
+    labels = None
+    decision_coverage = {}
+    if evaluation_mode or inputs:
+        labels = pd.read_parquet(data / ("decision_labels.parquet" if decisions else "labels.parquet"))
+        if decisions:
+            decision_coverage = {"decisionRows":len(labels), "decisionLabelRows":int(labels.target.count()), **labels.attrs}
+        if inputs and not labels.empty:
+            labels["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
+        estimate = evaluate(labels, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
+        if "failure" in estimate:
+            estimate["coverage"].update(decision_coverage)
+            return estimate
     try:
         tree = ast.parse(source)
     except SyntaxError as exc:
@@ -398,16 +466,6 @@ def score(data, source, max_nan, evaluation_mode=None):
                 return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {node.func.attr}() fills earlier rows from future observations."}
             if node.func.attr in {"shift","diff","pct_change"} and any(isinstance(a,ast.UnaryOp) and isinstance(a.op,ast.USub) for a in [*node.args,*[k.value for k in node.keywords if k.arg=="periods"]]):
                 return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {node.func.attr}() with a negative lag reads future observations."}
-    decisions = None
-    decision_coverage = {}
-    if evaluation_mode == "cross_sectional":
-        decisions = data / "decisions.parquet"
-        labels = pd.read_parquet(data / "decision_labels.parquet")
-        decision_coverage = {"decisionRows":len(labels), "decisionLabelRows":int(labels.target.count()),
-                             **labels.attrs}
-        if not decision_coverage["decisionLabelRows"]:
-            return {"failure":"INSUFFICIENT_CROSS_SECTIONS",
-                    "coverage":{"periods":0,"miPeriods":0,"missing":None,**decision_coverage}}
     with tempfile.TemporaryDirectory(dir=data) as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")
@@ -422,16 +480,24 @@ def score(data, source, max_nan, evaluation_mode=None):
         try:
             values = json.loads(p.stdout)
         except (ValueError, UnicodeDecodeError):
-            return {"failure":"FACTOR_RUNTIME", "detail":"The factor worker produced invalid output. Return the Series without printing to stdout or exiting early."}
+            return {"failure":"FACTOR_RUNTIME", "detail":"The factor worker produced invalid output. Return the factor without printing to stdout or exiting early."}
     # The isolated entry point returns values in its sorted (ts, instrument)
     # index order, not physical parquet row order. Align labels to that order.
-    if decisions is None:
+    if labels is None:
         labels = pd.read_parquet(data / "labels.parquet")
     frame = labels.set_index(["ts","instrument"]).sort_index().reset_index()
+    if isinstance(values, dict):
+        flags = values.get("abstain")
+        if not isinstance(flags, list) or len(flags) != len(frame) or not all(type(flag) is bool for flag in flags):
+            return {"failure":"OUTPUT_ALIGNMENT", "detail":"Return one boolean abstain flag for every input row."}
+        frame["abstain"] = flags
+        values = values.get("values")
     if not isinstance(values,list) or len(values)!=len(frame):
         return {"failure":"OUTPUT_ALIGNMENT", "detail":f"Return one value per input observation ({len(frame)} values in order)."}
+    if "abstain" in frame and any(flag and value is not None for flag, value in zip(flags, values)):
+        return {"failure":"OUTPUT_ALIGNMENT", "detail":"Set the factor to NaN on rows marked abstain."}
     frame["factor"]=pd.to_numeric(pd.Series(values),errors="coerce")
-    result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode)
+    result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
     if decision_coverage:
         result["coverage"].update(decision_coverage)
     return result
@@ -462,5 +528,5 @@ if __name__=="__main__":
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
     else:
-        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"))
+        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"))
     print(json.dumps(result, allow_nan=False))
