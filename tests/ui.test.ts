@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {duration,packs} from '../web/locale.js';
+import {feedbackParagraphs} from '../web/feedback.js';
 import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {settingsPatch} from '../web/settings.js';
 
@@ -23,6 +24,22 @@ test('elapsed time preserves subsecond stages and hours across day boundaries',(
     assert.equal(duration(1_000,lang),'0:00:01');
     assert.equal(duration(100_923_000,lang),'28:02:03');
     for(const stage of ['queue','generation','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
+  }
+});
+
+test('generation feedback displays the summary and preserves paragraph and line breaks in saved reports',()=>{
+  const first='候选 0.2 通过评估。\n保留「价格」因子。';
+  const second='Check the "size" field before retrying.';
+  const summary=first+'\r\n\r\n'+second;
+  const reply=JSON.stringify({summary});
+  for(const notes of [reply,'```json\n'+reply+'\n```',{summary},summary]){
+    assert.deepEqual(feedbackParagraphs(notes),[first,second]);
+  }
+});
+
+test('empty and unusable feedback never render a JSON fragment or an empty paragraph',()=>{
+  for(const notes of [undefined,null,'  ','{}','{"summary":"  "}','{"summary":{}','{"summary":["unexpected"]}']){
+    assert.deepEqual(feedbackParagraphs(notes),[]);
   }
 });
 
