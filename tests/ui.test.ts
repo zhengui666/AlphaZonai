@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {duration,packs} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
 import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
-import {settingsPatch} from '../web/settings.js';
+import {modelUsageSummary,settingsPatch} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
@@ -58,6 +58,17 @@ test('saving a section sends edited fields and preserves a token until explicitl
   assert.deepEqual(settingsPatch(saved,{...structuredClone(saved),python:'/bin/python'},token,false),{python:'/bin/python'});
   assert.deepEqual(settingsPatch(saved,saved,token,true),{strategyToken:''});
   assert.deepEqual(settingsPatch(saved,{...saved,targets:[]},{...token,value:'replacement'},false),{targets:[],strategyToken:'replacement'});
+});
+
+test('model usage keeps provider histories separate and formats recorded totals and API estimates',()=>{
+  const apiUsage={input:1000,output:40,reasoning:20,cacheRead:600,cacheWrite:10,totalTokens:1650,cost:{total:0.000000015}};
+  const subscription={input:35,output:10,cacheRead:5,cacheWrite:0,totalTokens:50,cost:{total:0.012}};
+  const models={'openai-codex/acme/model':subscription,'openai/acme/model':apiUsage};
+  assert.deepEqual(modelUsageSummary(models,'en'),{total:'1,700',rows:[
+    ['acme/model','OpenAI API','1,000','40','600','10','1,650','$0.000000015'],
+    ['acme/model','ChatGPT','35','10','5','0','50','—'],
+  ]});
+  assert.deepEqual(modelUsageSummary({},'zh-CN'),{total:'0',rows:[]});
 });
 
 test('history identifies daily reviews by trading day and existing manual reviews by submission',()=>{

@@ -32,7 +32,7 @@ function updateTargets(items){
   for(const target of items)targets.set(target.id,target.label);
   if(view==='run')render();
 }
-const settings=settingsPage({t,makeOption,api,updateTargets});
+const settings=settingsPage({t,makeOption,table,api,updateTargets});
 const runTitle=r=>{
   const dir=r.input?.direction?.trim()||r.direction?.trim();
   return dir?([...dir].length>150?[...dir].slice(0,150).join('')+'…':dir):t(r.preset);

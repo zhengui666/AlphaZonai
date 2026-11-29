@@ -217,11 +217,17 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/models'&&method==='GET')return send(res,200,{models:await availableModels()});
     const section=path.match(/^\/api\/settings\/(model|nautilus|review|data)$/)?.[1];
-    if((path==='/api/settings'&&method==='GET')||(section&&method==='POST')){
+    const usageRequest=path==='/api/settings/model/usage'&&method==='GET';
+    if((path==='/api/settings'&&method==='GET')||usageRequest||(section&&method==='POST')){
       const saved=await store.read();
       const writable=local||await cloudflareSettingsAccess(req.headers['cf-access-jwt-assertion'],saved.data);
-      if(!section)return send(res,200,writable?await settingsView(saved):{writable:false});
-      if(!writable||(!origin&&req.headers['sec-fetch-site'])||(!local&&origin&&origin!=='https://'+req.headers.host))
+      if(path==='/api/settings')return send(res,200,writable?await settingsView(saved):{writable:false});
+      if(!writable)return send(res,403,{error:'SETTINGS_ACCESS'});
+      if(usageRequest){
+        const {models}=await harness.usage(ctx);
+        return send(res,200,{models});
+      }
+      if((!origin&&req.headers['sec-fetch-site'])||(!local&&origin&&origin!=='https://'+req.headers.host))
         return send(res,403,{error:'SETTINGS_ACCESS'});
       const raw=await body(req,'settings');
       if(section!=='model'){
