@@ -47,7 +47,7 @@ const commands={
     seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Research direction, up to 4000 characters. Omit for automatic search.'),
     'direction-file':file,provider:arg('string','Provider for --model, from models list.'),model:arg('string','Model ID. Omit to use saved defaults.'),
     thinking:arg('string','Thinking level from models list.'),speed:arg('string','Speed supported by the model. Use default for Standard or priority for Fast.'),
-    parallel:arg('integer','Concurrent candidates.'),generations:arg('integer','Maximum generations after the seed generation.'),'plateau-window':arg('integer','Plateau window in generations. Use 0 to disable.'),
+    parallel:arg('integer','Optional candidate concurrency limit. Omit to start the whole generation together.'),generations:arg('integer','Maximum generations after the seed generation.'),'plateau-window':arg('integer','Plateau window in generations. Use 0 to disable.'),
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
   'runs wait':{description:'Wait until the run completes, fails, stops or pauses.',method:'GET',path:'/api/runs/:id',options:{id,...waiting}},

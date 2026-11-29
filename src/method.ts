@@ -1,7 +1,7 @@
 import {arr,compile,int,num,obj,opt,str,type Static} from '@earendil-works/pi-schema';
 
 export const metrics = ['ic','rank_ic','icir','rank_icir','mi'] as const;
-export const paper = {initial:80, parents:32, children:96, generations:24, subcycle:8, injectEvery:2, inject:8, parallel:8, repairs:2, plateauWindow:0, plateauDelta:0.001, nanLimit:0.3, qualified:0.65, elite:0.8, floors:[0.005,0.005,0.05,0.05,0.02], eliteFloors:[0.01,0.01,0.1,0.1,0.02]};
+export const paper = {initial:80, parents:32, children:96, generations:24, subcycle:8, injectEvery:2, inject:8, repairs:2, plateauWindow:0, plateauDelta:0.001, nanLimit:0.3, qualified:0.65, elite:0.8, floors:[0.005,0.005,0.05,0.05,0.02], eliteFloors:[0.01,0.01,0.1,0.1,0.02]};
 export const minute = {...paper, initial:24, parents:12, children:36, generations:8, inject:4, floors:[0.002,0.002,0.025,0.025,0.005], eliteFloors:[0.004,0.004,0.05,0.05,0.01]};
 export const roles = [
   [['MarketCycle','Compare returns over short and long windows to find recurring phases and turning points.'],['VolatilityRegime','Compare current volatility with this instrument’s own history.']],

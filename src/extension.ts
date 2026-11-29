@@ -1,6 +1,7 @@
-import {AssistantEntry, GenerationTask, hook, configure, defineDoc, defineExtension, defineSignal, defineTask} from '@earendil-works/pi-durable';
+import {AssistantEntry, GenerationTask, hook, configure, defineDoc, defineExtension, defineSignal, defineTask, type ConversationId, type Tx} from '@earendil-works/pi-durable';
 import {obj, str} from '@earendil-works/pi-schema';
 import {spawn} from 'node:child_process';
+import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -30,7 +31,7 @@ type ScoreWindow={startNs:string;endNs:string};
 export type Driver = {
   keys:readonly string[];
   contract:string;
-  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;walkForward?:{discoveryEndNs:string;folds:FoldWindow[]}}>;
+  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;walkForward?:{discoveryEndNs:string;folds:FoldWindow[]}}>;
   score:(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs,window?:ScoreWindow)=>Promise<any>;
   release?:(id:string)=>Promise<void>;
 };
@@ -38,17 +39,21 @@ const internalSkill=new URL('../skills/cogalpha/SKILL.md', import.meta.url);
 const strategySkill=new URL('../skills/strategy/SKILL.md',import.meta.url);
 const bridge=fileURLToPath(new URL('../quant/bridge.py',import.meta.url));
 type Workers={stateDir:string;nautilusSettings:()=>Promise<ReceiverSettings>};
-async function python(workers:Workers,phase:string,id:string,body:unknown,signal:AbortSignal) {
-  const {python:executable}=await workers.nautilusSettings();
+const localScores=new ScoreResources();
+function python(executable:string,phase:string,directory:string,body:unknown,signal:AbortSignal) {
+  signal.throwIfAborted();
   return new Promise<any>((resolve,reject)=>{
-    const proc=spawn(executable,[bridge,phase,join(workers.stateDir,id)],{
+    const proc=spawn(executable,[bridge,phase,directory],{
       signal,env:{...(phase==='prepare'?process.env:{PATH:process.env.PATH}),LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'},stdio:['pipe','pipe','pipe']});
     let out='', err='';
+    let processError:Error|undefined;
     proc.stdout.on('data',d=>{out+=d;});
     proc.stderr.on('data',d=>{err=(err+d).slice(-8192);});
     proc.stdin.on('error',()=>{});
-    proc.on('error',reject);
+    // Abort emits 'error' before the child exits. Return its reservation on close.
+    proc.on('error',e=>{processError=e;});
     proc.on('close',n=>{
+      if(processError){reject(processError);return;}
       let result;
       try{result=JSON.parse(out);}catch{}
       if(n===0&&result){resolve(result);return;}
@@ -60,14 +65,18 @@ async function python(workers:Workers,phase:string,id:string,body:unknown,signal
     proc.stdin.end(JSON.stringify(body));
   });
 }
-function nautilusDriver(workers:Workers):Driver {
+export function nautilusDriver(workers:Workers):Driver {
   return {
     keys:metrics,contract:`Write a complete Python function factor(df). Keep the input MultiIndex (ts, instrument), including its order and repeated rows. ts is UTC in integer nanoseconds. It marks receipt time for native events and decision time for aligned rows.
 Return a numeric Series. If the hypothesis sometimes calls for no signal on usable input, return a DataFrame with columns factor and abstain. On those rows set factor to NaN and abstain to True. Set abstain to False on all other rows, including unexpected missing values.
 List required native columns in inputs.fields. Use minHistory for the minimum number of valid observations per series, counting the current one. Use windowSeconds for the lookback in receipt time and maxAgeSeconds for the maximum age of an observation. Counts are positive integers and durations are positive seconds. Use inputs={} when nothing is required.
 Only use data available by ts. Account for gaps and read instrument IDs and fields from the supplied frame. Do not use BTC returns as a proxy for the whole market. Keep file access, network calls and orders out of the factor.`,
-    prepare:(c,s)=>python(workers,'prepare',c.id,c,s),
-    score:(code,c,s,evaluationMode,inputs,window)=>python(workers,'score',c.id,{code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,window},s),
+    prepare:async(c,s)=>python((await workers.nautilusSettings()).python,'prepare',join(workers.stateDir,c.id),c,s),
+    score:async(code,c,s,evaluationMode,inputs,window)=>{
+      const directory=join(workers.stateDir,c.id);
+      const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional',window?.endNs)]);
+      return localScores.run(bytes,s,()=>python(settings.python,'score',directory,{code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,window},s));
+    },
     release:async id=>{
       // Only the isolated evaluator uses these per-run inputs. Reports and exports live in Pi.
       for(const name of ['features.parquet','labels.parquet','decisions.parquet','decision_labels.parquet','features.tmp','labels.tmp','decisions.tmp','decision_labels.tmp']){
@@ -157,19 +166,25 @@ function elapsedTimings(activity:{stage:ActiveStage;since:number;timingsMs:Candi
 }
 
 function createCandidateTask(driver:Driver,ask:Ask){
+  const runProgress=async(tx:Tx,input:CandidateInput,conversationId:ConversationId)=>
+    (await tx.doc(Runs,input.config.docId||conversationId)).runs[input.config.id].progress;
+  function finishCandidate(progress:any,id:string,now:number){
+    const activity=progress.active?.[id];
+    const timingsMs=activity?elapsedTimings(activity,now):{};
+    if(activity)delete progress.active[id];
+    progress.completed++;
+    return timingsMs;
+  }
   // Keep the original phase and request keys so in-flight v1 tasks can resume.
   const phase=(timingStage:ActiveStage,advance:CandidateStep)=>
     async (task:any,api:any,ctx:any)=>{
       const state=task.state.checkpoint;
       const input:CandidateInput=task.input;
       const {id,config}=input;
-      const activeTimings=async(tx:any)=>{
-        const {progress}=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id];
-        progress.active??={};
-        return progress.active;
-      };
       await api.commit(async(tx:any)=>{
-        const active=await activeTimings(tx), previous=active[id];
+        const progress=await runProgress(tx,input,api.conversationId);
+        progress.active??={};
+        const active=progress.active, previous=active[id];
         if(previous?.stage===timingStage)return;
         const since=api.now();
         const timingsMs=previous?elapsedTimings(previous,since):
@@ -230,8 +245,8 @@ function createCandidateTask(driver:Driver,ask:Ask){
       }
       await api.commit(async(tx:any)=>{
         if(transition.status==='terminal'){
-          const active=await activeTimings(tx);
-          transition.outcome.result.timingsMs=elapsedTimings(active[id],api.now());
+          const progress=await runProgress(tx,input,api.conversationId);
+          transition.outcome.result.timingsMs=finishCandidate(progress,id,api.now());
           if(input.brief){
             const {miner,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
             transition.outcome.result.sessions={...(miner&&{miner}),...(reviewer&&{reviewer})};
@@ -243,7 +258,13 @@ function createCandidateTask(driver:Driver,ask:Ask){
   const check=(row:Candidate,tag:string,attempt=0,logicRepairs=0,previousMissing?:number)=>
     next({phase:'check',row,tag,attempt,logicRepairs,...(previousMissing!==undefined&&{previousMissing})});
   return defineTask<any,any,any>({
-    name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),abort,
+    name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),
+    abort:(task,api,ctx)=>api.commit(async tx=>{
+      const progress=await runProgress(tx,task.input,api.conversationId);
+      const row=task.state.checkpoint.row??initialCandidate(task.input);
+      return {status:'terminal',outcome:{status:'aborted',result:{...row,failure:'CANDIDATE_INTERRUPTED',
+        timingsMs:finishCandidate(progress,task.input.id,api.now())}}};
+    },ctx),
     phases:{
       evaluate:phase('generation',async({row,draft,askCandidate},input)=>{
         const {operation,ancestors,feedback,role,mode,sampling}=input;
@@ -339,7 +360,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           if(child.state.status!=='terminal'){pending.push(childId);continue;}
           const item=child.input as CandidateInput, outcome=child.state.outcome;
           const activity=progress.active?.[item.id];
-          rows.push(outcome.status==='completed'?outcome.result as Candidate:{
+          rows.push((outcome.result as Candidate|undefined)??{
             ...initialCandidate(item),failure:'CANDIDATE_INTERRUPTED',
             ...(activity&&child.endedAt!=null?{timingsMs:elapsedTimings(activity,child.endedAt)}:{})
           });
@@ -350,7 +371,11 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         for(let i=rows.length+pending.length;i<plan.length&&pending.length<parallel;i++){
           pending.push(await tx.createTask(CandidateTask,{...plan[i],...(queuedAt!=null&&{queuedAt})},owner(api)));
         }
-        if(pending.length)return {status:'waiting',checkpoint:{phase:'dispatch',rows,ids:pending},on:pending,policy:'any'};
+        if(pending.length){
+          // Only wake on an individual completion when another candidate still needs a slot.
+          const allDispatched=rows.length+pending.length===plan.length;
+          return {status:'waiting',checkpoint:{phase:'dispatch',rows,ids:pending},on:pending,policy:allDispatched?'allSettled':'any'};
+        }
         const byId=new Map(rows.map(row=>[row.id,row]));
         return done(plan.map((item:CandidateInput)=>byId.get(item.id)));
       },ctx)
@@ -383,6 +408,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           r.coverage=coverage??null;
           if(error){r.status='failed';r.error=error;return done(null);}
           const dataContext=coverage?.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
+            rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
             ...(coverage.walkForward&&{discoveryWindow:{startNs:coverage.walkForward.folds[0].trainStartNs,endExclusiveNs:coverage.walkForward.discoveryEndNs}}),
             ...(task.input.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
               labelRows:coverage.labelRows??null,decisionLabelRows:coverage.decisionLabelRows??null}:{}),
@@ -402,7 +428,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           return next({...st,phase:'lead',lenses});
         }
         const branches=st.lead?plan.map(item=>({...item,brief:st.lead.briefs[item.role.name]})):plan;
-        const id=await tx.createTask(Gen,{id:config.id,docId:config.docId||api.conversationId,plan:branches,parallel:config.rules.parallel,queuedAt:api.now()},owner(api));
+        const id=await tx.createTask(Gen,{id:config.id,docId:config.docId||api.conversationId,plan:branches,parallel:config.rules.parallel??branches.length,queuedAt:api.now()},owner(api));
         return {status:'waiting',checkpoint:{...st,phase:'settle',child:id},on:[id],policy:'allSettled'};
       },ctx),
       lead:async(task,api,ctx)=>{
@@ -500,7 +526,8 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         const candidates=eliteCandidates(run);
         const measure=(candidate:Candidate,startNs:string,endNs:string)=>{
           const rev=candidate.revisions.at(-1)!;
-          return driver.score(rev.code,c,api.signal,rev.evaluationMode,rev.inputs,{startNs,endNs});
+          const scoreConfig={...c,rows:run.coverage.rows,decisionRows:run.coverage.decisionRows,featureColumns:run.coverage.columns};
+          return driver.score(rev.code,scoreConfig,api.signal,rev.evaluationMode,rev.inputs,{startNs,endNs});
         };
         // The first training window is exactly the discovery interval.
         const train:Pick<Candidate,'id'|'scores'|'failure'>[]=index===0?candidates.map(({id,scores})=>({id,scores})):st.train;

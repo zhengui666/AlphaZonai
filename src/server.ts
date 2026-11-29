@@ -109,7 +109,7 @@ async function input(raw:any){
   if(!available.length)throw Error('MODEL_CREDENTIAL');
   const selected=choice({provider:raw.provider??(raw.model?'openai':defaults?.provider),model:raw.model||defaults?.model,thinking:raw.thinking??defaults?.thinking,
     speed:raw.speed===''?null:raw.speed??defaults?.speed},available);
-  const rules={...(raw.preset==='paper'?paper:minute)};
+  const rules:typeof paper & {parallel?:number}={...(raw.preset==='paper'?paper:minute)};
   for(const key of ['parallel','generations','plateauWindow'] as const){
     const num=raw[key];
     if(num!==undefined&&num!==''&&raw.preset==='minute'){

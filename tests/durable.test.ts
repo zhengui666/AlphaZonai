@@ -9,12 +9,80 @@ import {Harness,createRegistry} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
-import {paper,roles} from '../src/method.ts';
+import {minute,paper,roles} from '../src/method.ts';
 
 async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension']){
   const registry=createRegistry();registry.install(extension);
   return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models:createModels(),registry},ctx);
 }
+
+test('Pi starts the entire seed and injected generations by default and keeps plan order',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-full-generation-'));
+  const rules={...minute,initial:10,parents:1,children:9,inject:3,injectEvery:1,generations:1};
+  const planned=[rules.initial,rules.children+rules.inject].map((size,g)=>
+    Array.from({length:size},(_,i)=>`${g}.${i}`));
+  const gates=new Map(planned.flat().map(id=>[id,Promise.withResolvers<void>()]));
+  const scoring=new Set<string>();
+  const interrupted=planned[0].at(-1)!;
+  const failed=planned[1].at(-1)!;
+  const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
+  const {extension,Run}=createCogAlpha(workers,{
+    keys:['quality'],contract:'Return a factor.',
+    prepare:async()=>({rows:30,labelRows:20,columns:['price']}),
+    score:async(code,_config,signal)=>{
+      scoring.add(code);
+      if(code===interrupted)await delay(30_000,undefined,{signal});
+      else await gates.get(code)!.promise;
+      return code===failed?{failure:'INSUFFICIENT_INPUT_COVERAGE'}:{scores:{quality:Number(code.split('.')[1])}};
+    }
+  },async(_api,_ctx,id)=>{
+    const [candidate,stage,action]=id.split(':');
+    if(candidate==='feedback')return '{"summary":"Scoring finished"}';
+    if(stage==='guidance')return '{"guidance":"Rank by price."}';
+    if(action==='code_quality'||action==='judge')return '{"pass":true,"reason":"Valid"}';
+    return JSON.stringify({name:candidate,hypothesis:'Price rank',formula:'price',code:candidate});
+  });
+  const h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx), id='full-generation';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
+      return tx.createTask(Run,{id,seed:1,rules},{ownership:{kind:'conversation'}});
+    },ctx);
+    const snapshot=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    h.resume();
+    for(const ids of planned){
+      // Every driver call stays in flight until the test aborts or releases it.
+      await t.waitFor(()=>assert.deepEqual(new Set(ids.filter(id=>scoring.has(id))),new Set(ids)),{timeout:5_000,interval:10});
+      const progress=(await snapshot()).progress;
+      assert.equal(progress.total,ids.length);
+      assert.equal(progress.completed,0);
+      assert.deepEqual(new Set(Object.keys(progress.active)),new Set(ids));
+      const last=ids.at(-1)!;
+      if(last===interrupted){
+        const tasks=await h.commit(tx=>tx.scanTasks({kind:'alphazonai.candidate'},ids.length),ctx);
+        const child=tasks.items.find(task=>task.input.id===last)!;
+        await h.abortTask(child.id,ctx);
+      }else gates.get(last)!.resolve();
+      await t.waitFor(async()=>assert.equal((await snapshot()).progress.completed,1),{timeout:5_000,interval:10});
+      assert.ok(!(last in (await snapshot()).progress.active));
+      for(const id of ids)gates.get(id)!.resolve();
+    }
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(5_000),ctx));
+    const run=await snapshot();
+    assert.equal(run.status,'completed');
+    assert.deepEqual(run.generations.map(g=>g.rows.map(row=>row.id)),planned);
+    const interruptedRow=run.generations[0].rows.at(-1);
+    assert.equal(interruptedRow.failure,'CANDIDATE_INTERRUPTED');
+    assert.ok(Number.isFinite(interruptedRow.timingsMs.factorScoring));
+    const offspring=run.generations[1].rows;
+    assert.deepEqual(offspring.filter(row=>row.operation==='inject').map(row=>row.id),planned[1].slice(rules.children));
+    assert.deepEqual(offspring.filter(row=>row.failure).map(row=>[row.id,row.failure]),[[failed,'INSUFFICIENT_INPUT_COVERAGE']]);
+  }finally{
+    for(const gate of gates.values())gate.resolve();
+    await h.close(ctx);await rm(dir,{recursive:true,force:true});
+  }
+});
 
 test('Pi refills a free candidate slot and resumes the same generation in plan order',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-pi-'));
