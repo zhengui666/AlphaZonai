@@ -1,4 +1,5 @@
 import {duration,packs} from './locale.js';
+import {feedbackParagraphs} from './feedback.js';
 import {settingsPage} from './settings.js';
 import {aiReview,reviewPath,reviewRoute} from './reviews.js';
 
@@ -497,7 +498,12 @@ function render(){
     const plots=node('div',undefined,'distributions');
     plots.append(...take(current.keys).map(k=>distribution(current,k)));
     score.append(chartHeader,plots);output.push(score);
-    if(current.feedback?.notes)output.push(panel(t('feedback'),node('p',current.feedback.notes,'report-prose')));
+    const feedback=feedbackParagraphs(current.feedback?.notes);
+    if(feedback.length){
+      const prose=node('div',undefined,'report-prose');
+      prose.append(...feedback.map(paragraph=>node('p',paragraph)));
+      output.push(panel(t('feedback'),prose));
+    }
     if(take(current.rows).length){
       const rows=current.rows.map(c=>{
         const b=node('button',take(c.revisions).at(-1)?.name||c.id,'record');
