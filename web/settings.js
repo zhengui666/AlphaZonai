@@ -1,5 +1,20 @@
 const $=id=>document.getElementById(id);
 const modelKey=m=>m.provider+':'+(m.id||m.model);
+const providerName=provider=>provider==='openai-codex'?'ChatGPT':provider==='openai'?'OpenAI API':provider;
+
+export function modelUsageSummary(models,locale){
+  const count=new Intl.NumberFormat(locale);
+  const usd=new Intl.NumberFormat(locale,{style:'currency',currency:'USD',maximumSignificantDigits:6});
+  const entries=Object.entries(models).sort(([a,left],[b,right])=>right.totalTokens-left.totalTokens||a.localeCompare(b));
+  const totalTokens=entries.reduce((total,[,usage])=>total+usage.totalTokens,0);
+  const rows=entries.map(([key,usage])=>{
+    const [provider,...model]=key.split('/');
+    const tokens=[usage.input,usage.output,usage.cacheRead,usage.cacheWrite,usage.totalTokens];
+    const estimate=provider==='openai'&&Number.isFinite(usage.cost?.total)?usd.format(usage.cost.total):'—';
+    return [model.join('/'),providerName(provider),...tokens.map(value=>count.format(value)),estimate];
+  });
+  return {total:count.format(totalTokens),rows};
+}
 
 export function settingsPatch(previous,values,token,clearToken){
   const patch={};
@@ -10,11 +25,11 @@ export function settingsPatch(previous,values,token,clearToken){
   return patch;
 }
 
-export function settingsPage({t,makeOption,api,updateTargets}){
+export function settingsPage({t,makeOption,table,api,updateTargets}){
   const keyForm=$('modelKeyForm'),defaults=$('modelDefaultsForm');
   const forms={nautilus:$('nautilusForm'),review:$('reviewForm'),data:$('dataForm')};
   const initial={},nav=$('settingsNav').querySelectorAll('a');
-  let section,settings,poll,visit=0,modelRequest=0;
+  let section,settings,poll,usage,visit=0,modelRequest=0,usageRequest=0;
 
   function message(id,code,isError=false){
     const el=$(id);
@@ -100,7 +115,7 @@ export function settingsPage({t,makeOption,api,updateTargets}){
   function showModel(preferSaved){
     const model=settings.model,{models,chatGPT:login}=model,select=defaults.elements.model;
     const saved=model.defaults&&modelKey(model.defaults),old=select.value;
-    select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+(m.provider==='openai-codex'?'ChatGPT':'OpenAI API'))));
+    select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+providerName(m.provider))));
     const preferred=preferSaved?saved:old||saved;
     if(models.some(m=>modelKey(m)===preferred))select.value=preferred;
     modelOptions(preferSaved&&select.value===saved?model.defaults:undefined);
@@ -123,6 +138,39 @@ export function settingsPage({t,makeOption,api,updateTargets}){
       if(request!==modelRequest||section!=='model')return;
       settings.model=result.model;showModel(preferSaved);
     }catch(e){if(request===modelRequest)message('settingsFeedback',e.message,true);}
+  }
+
+  function showUsage(){
+    const {total,rows}=modelUsageSummary(usage,document.documentElement.lang);
+    $('modelUsageTokens').textContent=total;
+    $('modelUsageSummary').hidden=false;
+    const detail=$('modelUsageTable');
+    detail.hidden=!rows.length;
+    if(rows.length){
+      const headers=['model','usageProvider','usageInput','usageOutput','usageCacheRead','usageCacheWrite','usageTotal','usageCost'].map(t);
+      detail.replaceChildren(table(headers,rows));
+    }else detail.replaceChildren();
+    message('modelUsageNotice',rows.length?null:'usageEmpty');
+  }
+
+  async function refreshUsage(){
+    if(section!=='model'||!settings?.writable)return;
+    const request=++usageRequest,button=$('refreshUsage');
+    usage=undefined;
+    button.disabled=true;
+    $('modelUsageSummary').hidden=$('modelUsageTable').hidden=true;
+    message('modelUsageNotice','loading');
+    try{
+      const result=await api('/settings/model/usage');
+      if(request!==usageRequest||section!=='model')return;
+      usage=result.models;
+      showUsage();
+    }catch(e){
+      if(request===usageRequest&&section==='model')
+        message('modelUsageNotice',e.message==='SETTINGS_ACCESS'?'SETTINGS_ACCESS':'usageFailed',true);
+    }finally{
+      if(request===usageRequest)button.disabled=false;
+    }
   }
 
   async function save(name,body){
@@ -148,6 +196,7 @@ export function settingsPage({t,makeOption,api,updateTargets}){
     $(id).onclick=()=>save('model',{action});
   }
   $('refreshModels').onclick=()=>refreshModel(true);
+  $('refreshUsage').onclick=refreshUsage;
   defaults.elements.model.onchange=()=>modelOptions();
   defaults.onsubmit=e=>{
     e.preventDefault();
@@ -167,7 +216,10 @@ export function settingsPage({t,makeOption,api,updateTargets}){
     async open(name){
       const entering=!section;
       section=name;panels();message('settingsFeedback');clearTimeout(poll);
-      if(!entering&&settings){if(settings.writable&&section==='model')showModel(false);return;}
+      if(!entering&&settings){
+        if(settings.writable&&section==='model'){showModel(false);void refreshUsage();}
+        return;
+      }
       const current=++visit;message('settingsNotice','loading');
       try{
         const result=await api('/settings');
@@ -179,15 +231,17 @@ export function settingsPage({t,makeOption,api,updateTargets}){
           for(const group of Object.keys(forms))fillForm(group);
         }
         panels();
+        if(settings.writable&&section==='model')void refreshUsage();
       }catch(e){if(current===visit)message('settingsNotice',e.message,true);}
     },
     close(){
       if(!section)return;
-      section=settings=undefined;++visit;++modelRequest;clearTimeout(poll);
+      section=settings=usage=undefined;++visit;++modelRequest;++usageRequest;clearTimeout(poll);
     },
     localize(){
       if(!settings?.writable)return;
       showModel(false);tokenLabel('nautilus');tokenLabel('data');
+      if(section==='model'&&usage)showUsage();
     },
   };
 }

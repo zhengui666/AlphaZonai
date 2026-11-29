@@ -35,9 +35,9 @@ access, enter the Cloudflare Access team name and application Audience (AUD)
 tag in **Data settings**, then sign in at the protected HTTPS address. The CLI
 reads and updates the same settings. [Open local settings](http://127.0.0.1:8787/#settings)
 
-| Section | What you can change |
+| Section | What you can do |
 | --- | --- |
-| Model settings | Connect an OpenAI API key or sign in to ChatGPT with Pi's device flow. Choose the default model, reasoning effort and speed. |
+| Model settings | Connect an OpenAI API key or sign in to ChatGPT with Pi's device flow. Choose the default model, reasoning effort and speed. View this instance's cumulative token usage by provider and model. |
 | NautilusTrader settings | Select the Python interpreter, configure local and SSH strategy targets, and set the strategy token for delivery and performance uploads. |
 | Performance review settings | Enable daily reviews, set the Shanghai time (default 08:00) and choose the review language and objective. |
 | Data settings | Set the Nautilus catalog path or URI, Pi state directory, server address and port, research agent token and Cloudflare Access application. |

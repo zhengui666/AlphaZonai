@@ -166,7 +166,13 @@ progress::-webkit-progress-bar { background: var(--secondary) }
 progress::-webkit-progress-value { background: var(--accent) }
 progress::-moz-progress-bar { background: var(--accent) }
 .settings-grid { display: grid; gap: 1rem; grid-template-columns: repeat(2,minmax(0,1fr)) }
-.settings-grid > :last-child { grid-column: 1/-1 }
+.settings-grid > :last-child,#modelUsage { grid-column: 1/-1 }
+#refreshUsage { margin-inline-start: auto }
+#modelUsageSummary { color: var(--muted); font-size: .92rem }
+#modelUsageTokens { color: var(--ink); font-size: 1.35rem; font-variant-numeric: tabular-nums }
+#modelUsageTable { min-width: 0 }
+#modelUsageTable table { white-space: nowrap }
+#modelUsageTable tr > :nth-child(n+3) { text-align: right }
 #settingsNav { flex-wrap: wrap; margin-bottom: 1.2rem }
 #settingsFeedback { margin-top: .8rem }
 .settings-card { align-content: start }

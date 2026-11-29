@@ -85,6 +85,7 @@ handoff, not a Nautilus strategy ready to trade without integration.
 |---|---|
 | GET `/api/models` | Pi provider catalog and supported reasoning levels |
 | GET `/api/settings` | Current settings and credential connection status for the local dashboard and CLI |
+| GET `/api/settings/model/usage` | Requires settings access. Returns Pi Durable's cumulative model usage for the active state directory, keyed by `provider/model` in `models`. |
 | POST `/api/settings/:section` | Apply a model action or update fields in the `nautilus`, `review` or `data` section |
 | POST `/api/runs` | `id` (UUID request key), `preset` (minute or paper), `model`, `thinking`, `start`, exclusive `end`, `horizon` in minutes and `seed`. Optional `data` carries the catalog query, e.g. `{"data_cls":"nautilus_trader.model.data:TradeTick","identifiers":["ETHUSDT.BINANCE"]}`. Optional `evaluationMode` selects `time_series` or `cross_sectional` for the whole run. `targetField` selects the time-series return field. `decisionIntervalSeconds` and `maxQuoteAgeSeconds` accept positive integers for cross-sectional evaluation. The minute preset also accepts `parallel`, `generations` and `plateauWindow`. |
 | GET `/api/runs` | Run summaries |

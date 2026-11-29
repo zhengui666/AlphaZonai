@@ -49,6 +49,15 @@
       </nav>
       <p id="settingsNotice" role="status"></p>
       <div id="settings-model" class="settings-grid" hidden>
+        <section id="modelUsage" class="panel settings-card" aria-labelledby="modelUsageTitle">
+          <div class="section-heading">
+            <h2 id="modelUsageTitle" data-i="modelUsage"></h2>
+            <button id="refreshUsage" type="button" data-i="refreshUsage"></button>
+          </div>
+          <p id="modelUsageSummary" hidden><span data-i="instanceTokens"></span> <strong id="modelUsageTokens"></strong></p>
+          <p id="modelUsageNotice" role="status" hidden></p>
+          <div id="modelUsageTable" hidden></div>
+        </section>
         <section class="panel settings-card">
           <h2>ChatGPT</h2>
           <div class="actions">
