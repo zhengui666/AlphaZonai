@@ -4,21 +4,24 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
 from nautilus_trader.core.data import Data
 from nautilus_trader.model.custom import customdataclass
-from nautilus_trader.model.data import Bar, BarType, QuoteTick, TradeTick
+from nautilus_trader.model.data import Bar, BarType, OrderBookDelta, QuoteTick, TradeTick
 from nautilus_trader.model.enums import AggressorSide
 from nautilus_trader.model.events import AccountState
 from nautilus_trader.model.identifiers import InstrumentId, TradeId
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
+from nautilus_trader.persistence.catalog.parquet import DataBackendSession
+from nautilus_trader.test_kit.stubs.data import TestDataStubs
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from bridge import feature_frame, prepare, score
+from bridge import feature_frame, prepare, return_labels, sandbox_available, score, score_frame
 
 
 MINUTE = 60_000_000_000
@@ -65,6 +68,15 @@ def quote(instrument, second, bid, ask, event_second=None):
                      START.value + event * 1_000_000_000, START.value + second * 1_000_000_000)
 
 
+def three_row_batches():
+    backend_session = ParquetDataCatalog.backend_session
+
+    def small_session(catalog, *args, **kwargs):
+        return backend_session(catalog, *args, **kwargs, session=DataBackendSession(chunk_size=3))
+
+    return patch.object(ParquetDataCatalog, "backend_session", small_session)
+
+
 class ResearchCatalog(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
@@ -83,6 +95,85 @@ class ResearchCatalog(unittest.TestCase):
         pd.testing.assert_frame_equal(features[["ts", "instrument"]], labels[["ts", "instrument"]])
         return features.assign(target=labels.target)
 
+    def split_bar_snapshots(self):
+        start = pd.Timestamp("2026-01-31T23:51Z").value
+        bars = []
+        for asset_index, asset in enumerate(("ETH.SIM", ASSET)):
+            stream = BarType.from_str(f"{asset}-1-MINUTE-LAST-EXTERNAL")
+            for minute in range(-1, 49):
+                ts = start + minute * MINUTE
+                base = 100 * (1 + asset_index) + minute + (minute % 7) ** 2
+                # Four distinguishable bars share a key, spanning a three-row batch.
+                for change in ((0, 8, -2, 11) if minute in (6, 30) else (0,)):
+                    price = base + change
+                    ohlc = [Price.from_str(f"{price + delta}.125") for delta in (1, 3, -2, 0)]
+                    bars.append(Bar(stream, *ohlc, Quantity.from_str(f"{minute + 2}.50"), ts - 1, ts))
+        self.catalog.write_data(bars)
+
+        for first_minute in (0, 24):
+            lo, stop = start + first_minute * MINUTE, start + (first_minute + 24) * MINUTE
+            eager, streamed = (self.output / str(first_minute) / name for name in ("eager", "streamed"))
+            eager.mkdir(parents=True)
+            records = self.catalog.query(Bar, start=lo, end=stop - 1)
+            features = feature_frame(records, None)
+            features.to_parquet(eager / "features.parquet", index=False)
+            return_labels(features, 5, "close", True).to_parquet(eager / "labels.parquet", index=False)
+
+            window = {"startNs": str(lo), "endExclusiveNs": str(stop)}
+            with three_row_batches(), patch.object(
+                ParquetDataCatalog, "query", side_effect=AssertionError("Bar query materialized all records")
+            ):
+                coverage = prepare(self.uri, start, start + 48 * MINUTE, 5, {}, streamed,
+                                   evaluation_mode="time_series", benchmark_window=window)
+            self.assertEqual(coverage["queryWindow"], window)
+            yield lo, stop, eager, streamed
+
+    def test_native_batches_match_eager_features_order_and_forward_labels_on_each_split(self):
+        for lo, stop, eager, streamed in self.split_bar_snapshots():
+            with self.subTest(start=lo):
+                for name in ("features.parquet", "labels.parquet"):
+                    pd.testing.assert_frame_equal(pd.read_parquet(streamed / name), pd.read_parquet(eager / name),
+                                                  check_exact=True)
+                features = pd.read_parquet(streamed / "features.parquet")
+                labels = pd.read_parquet(streamed / "labels.parquet")
+                self.assertEqual((len(features), features.ts.min(), features.ts.max()), (54, lo, stop - MINUTE))
+                self.assertEqual(features.ts_event.min(), lo - 1)
+                keys = ["ts", "instrument", "bar_type"]
+                pd.testing.assert_frame_equal(features[keys], labels[keys], check_exact=True)
+                # The first horizon ending at the tied timestamp uses its last close.
+                for _, group in features.groupby("instrument"):
+                    tied = group[group.ts == lo + 6 * MINUTE]
+                    self.assertEqual(tied.close.nunique(), 4)
+                    origin = group[group.ts == lo + MINUTE].iloc[0]
+                    self.assertEqual(labels.target[origin.name], tied.close.iloc[-1] / origin.close - 1)
+                self.assertEqual(labels.target.count(), 44)
+                self.assertTrue(labels.loc[labels.ts >= stop - 5 * MINUTE, "target"].isna().all())
+
+    @unittest.skipUnless(sandbox_available(), "the local Bubblewrap factor worker is unavailable")
+    def test_native_batches_keep_rolling_factor_outputs_scores_and_coverage_on_each_split(self):
+        source = ("def factor(df):\n"
+                  "    return df.close.groupby(level='instrument').transform(lambda s: s.rolling(5).mean())")
+        inputs = {"fields": ["close"], "minHistory": 5}
+        for lo, _, eager, streamed in self.split_bar_snapshots():
+            with self.subTest(start=lo):
+                expected, eager_rows = score_frame(eager, source, 0.3, "time_series", inputs)
+                actual, streamed_rows = score_frame(streamed, source, 0.3, "time_series", inputs)
+                self.assertIn("scores", expected, expected)
+                self.assertEqual(actual, expected)
+                self.assertEqual(actual["coverage"]["scoredRows"], 36)
+                pd.testing.assert_frame_equal(streamed_rows, eager_rows, check_exact=True)
+
+    def test_unsigned_native_sequences_keep_their_precision_across_batches(self):
+        sequences = [1, 2, 3, 2**63 + 1]
+        self.catalog.write_data([TestDataStubs.order_book_delta(sequence=sequence, ts_event=ts, ts_init=ts)
+                                 for ts, sequence in enumerate(sequences, START.value)])
+        expected = feature_frame(self.catalog.query(OrderBookDelta), None).sequence
+        with three_row_batches():
+            self.prepare({"data_cls": "OrderBookDelta"}, 1, 1, evaluation_mode="time_series")
+        sequence = pd.read_parquet(self.output / "features.parquet", columns=["sequence"]).sequence
+        self.assertEqual(sequence.tolist(), sequences)
+        pd.testing.assert_series_equal(sequence, expected, check_exact=True)
+
     def test_query_passes_identifiers_and_predicate_to_nautilus_and_excludes_end(self):
         bars = [bar(series, minute, value) for series in (MID, LAST)
                 for minute, value in [(0, 100), (5, 105), (10, 110)]]
@@ -96,6 +187,14 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual(result.ts.tolist(), [native[0].ts_init])
         self.assertEqual(result.close.tolist(), [float(native[0].close)])
         self.assertTrue(result.target.isna().all())
+
+    def test_explicit_bar_files_preserve_the_native_arrow_filter(self):
+        self.catalog.write_data([bar(MID, i, 100 + i) for i in range(-1, 4)])
+        files = self.catalog.get_file_list_from_data_cls(Bar)
+        data = {"data_cls": "Bar", "files": files, "filter_expr": f'field("ts_event") >= {START.value}'}
+        with patch.object(ParquetDataCatalog, "backend_session", side_effect=AssertionError("expected file query")):
+            self.prepare(data, 1, 3, evaluation_mode="time_series")
+        self.assertEqual(self.snapshot().close.tolist(), [101.0, 102.0])
 
     def test_default_read_keeps_overlapping_bar_types_and_labels_the_same_series(self):
         self.catalog.write_data([bar(MID, 0, 100), bar(MID, 5, 110), bar(LAST, 0, 200), bar(LAST, 5, 160)])

@@ -82,6 +82,13 @@ time range. For a custom data class, use the fully qualified name registered
 in the configured Nautilus Python runtime. Registration and decoding belong
 to that runtime.
 
+For bars, quotes, trades, individual book deltas, depth snapshots and mark
+prices, research consumes the native Rust catalog session one batch at a time.
+Explicit file selections and classes with other decoding or aggregation rules
+use the catalog's regular query. The evaluator orders all selected observations
+in each research window before computing labels and scoring factors, so history
+and forward returns can span batches within that window.
+
 The evaluator snapshots returned features for the isolated factor worker,
 using `ts_init` as the time each observation became available. The report
 includes the observed columns, counts of rows and distinct timestamps, and

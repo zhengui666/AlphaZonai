@@ -120,6 +120,32 @@ def catalog_files(catalog, files):
     return paths
 
 
+def catalog_batches(catalog, data_cls, **query):
+    from nautilus_trader.core.nautilus_pyo3 import drop_cvec_pycapsule
+    from nautilus_trader.model.data import (
+        Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick, capsule_to_list,
+    )
+
+    # In the pinned catalog these exact classes use the same Rust session and
+    # capsule decoder. Explicit files select PyArrow, even for an empty list.
+    # Other classes can require custom decoding or cross-batch aggregation.
+    if query.get("files") is not None or data_cls not in (
+        Bar, QuoteTick, TradeTick, OrderBookDelta, OrderBookDepth10, MarkPriceUpdate,
+    ):
+        yield iter(catalog.query(data_cls=data_cls, **query))
+        return
+
+    session = catalog.backend_session(data_cls=data_cls, **query)
+    for capsule in session.to_query_result():
+        try:
+            records = capsule_to_list(capsule)
+        finally:
+            # Nautilus transfers ownership of this vector to the consumer.
+            drop_cvec_pycapsule(capsule)
+        yield records
+        del records
+
+
 def native_field(name):
     # Reserve the index names and the aliases used for native decision fields.
     if name is None:
@@ -131,7 +157,7 @@ def native_field(name):
     return name
 
 
-def feature_frame(observations, instrument_field):
+def _feature_batch(observations, instrument_field):
     from nautilus_trader.model.data import CustomData
     from nautilus_trader.model.identifiers import Identifier, InstrumentId
     from nautilus_trader.model.objects import Price, Quantity
@@ -179,6 +205,46 @@ def feature_frame(observations, instrument_field):
         instruments = frame[source].map(series_key) if source in frame else None
     frame["ts"] = timestamps
     frame["instrument"] = instruments
+    return frame
+
+
+def feature_frame(observations, instrument_field):
+    return _feature_batch(observations, instrument_field).sort_values(
+        ["ts", "instrument"], kind="stable", ignore_index=True)
+
+
+def _concat_frames(parts):
+    if len(parts) == 1:
+        return parts[0]
+    # A uint64 native field can fit in int64 in some batches. Pandas would
+    # otherwise promote the concatenation to float64, losing integer precision.
+    unsigned = {name for part in parts for name in part.select_dtypes(include="uint64")}
+    for name in unsigned:
+        for part in parts:
+            if part[name].dtype == np.int64:
+                part[name] = part[name].astype(np.uint64)
+    return pd.concat(parts, ignore_index=True)
+
+
+def research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec):
+    from nautilus_trader.model.enums import AggregationSource
+
+    parts = []
+    for batch in batches:
+        # Explicit files can include observations outside the receipt window.
+        records = (record for record in batch if first_ns <= record.ts_init <= last_ns)
+        if legacy_bar_spec:
+            records = (bar for bar in records if str(bar.bar_type.spec) == legacy_bar_spec
+                       and bar.bar_type.aggregation_source == AggregationSource.EXTERNAL)
+        part = _feature_batch(records, instrument_field)
+        del batch
+        if not part.empty:
+            parts.append(part)
+    if not parts:
+        return _feature_batch((), instrument_field)
+    frame = _concat_frames(parts)
+    del parts
+    # Equal (receipt time, instrument) keys may straddle a native batch.
     return frame.sort_values(["ts", "instrument"], kind="stable", ignore_index=True)
 
 
@@ -250,11 +316,17 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     if issubclass(data_cls, QuoteTick) and not frame.empty:
         return frame[["ts", "instrument_id", "ts_event", "bid_price", "ask_price"]].set_axis(columns, axis=1)
     instruments = frame.instrument.dropna().unique().tolist()
-    ticks = catalog.query(QuoteTick, identifiers=instruments, start=start_ns, end=end_ns) if len(instruments) > 1 else ()
-    return pd.DataFrame.from_records(
-        ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price))
-         for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
-    )
+    parts = []
+    if len(instruments) > 1:
+        for ticks in catalog_batches(catalog, QuoteTick, identifiers=instruments, start=start_ns, end=end_ns):
+            part = pd.DataFrame.from_records(
+                ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price))
+                 for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
+            )
+            del ticks
+            if not part.empty:
+                parts.append(part)
+    return _concat_frames(parts) if parts else pd.DataFrame(columns=columns)
 
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
@@ -262,7 +334,6 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             fingerprint=False):
     from nautilus_trader.core.datetime import time_object_to_dt
     from nautilus_trader.model.data import Bar, QuoteTick
-    from nautilus_trader.model.enums import AggregationSource
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
     from nautilus_trader.persistence.funcs import parse_filters_expr
 
@@ -294,17 +365,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if query.get("where"):
         # Preserve precedence of predicates containing OR with native time bounds.
         query["where"] = f"({query['where']})"
-    records = catalog.query(data_cls=data_cls, **query) if lo <= hi else ()
-    # File selectors can return records outside the requested receipt-time range.
+    batches = catalog_batches(catalog, data_cls, **query) if lo <= hi else ()
     first_ns, last_ns = lo.value, hi.value
-    records = (record for record in records if first_ns <= record.ts_init <= last_ns)
-    if legacy_bar_spec:
-        # A durable task created before native queries had a different selection
-        # and fixed feature schema. Resume it with its recorded contract.
-        records = (bar for bar in records if str(bar.bar_type.spec) == legacy_bar_spec
-                   and bar.bar_type.aggregation_source == AggregationSource.EXTERNAL)
-    frame = feature_frame(records, instrument_field)
-    del records
+    frame = research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec)
     if legacy_bar_spec:
         frame = frame.reindex(columns=["ts","instrument","open","high","low","close","volume"])
     if issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame:
