@@ -57,6 +57,7 @@ async function exercise(arm:CacheArm) {
   const active = new Map<string,FullRequest>();
   const frames = new Map<string,any[]>();
   const familyKeys = new Map<Family,string>();
+  const firstPromptPrefixes = new Map<Family,string>();
   const continuations = new Set<string>();
   const reports:string[] = [];
   const answers = new Map<string,object>();
@@ -174,6 +175,21 @@ async function exercise(arm:CacheArm) {
       const branch = branchId(prompt);
       if (family !== 'lead') {
         assert.ok(branch);
+        const branchStart = prompt.indexOf(`\nBranch ${branch} · `);
+        const fixed = prompt.slice(0, branchStart), material = prompt.slice(branchStart);
+        assert.ok(fixed.includes('Use a native price or size.'), 'Shared factor contract must precede branch data');
+        assert.ok(!fixed.includes('Lead brief:') && material.includes('Lead brief:'));
+        if (family !== 'miner') {
+          assert.ok(fixed.includes('Assess both criteria independently') && fixed.includes('Return JSON {"codeQuality"'));
+          assert.ok(!fixed.includes('Candidate:') && material.includes('Candidate:'));
+        }
+        if (users.length === 1) {
+          const previous = firstPromptPrefixes.get(family);
+          assert.equal(fixed, previous ?? fixed, 'First calls in this workload share the same prompt text before branch data');
+          firstPromptPrefixes.set(family, fixed);
+        } else if (family === 'miner' && /\n\{"candidate":/.test(material)) {
+          assert.ok(material.includes('"reason":'));
+        }
         for (const previous of users) assert.equal(branchId(previous), branch, 'Candidate histories must stay private');
       }
       if (family === 'promotion') {
