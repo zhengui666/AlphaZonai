@@ -5,7 +5,7 @@ CogAlpha search and evolution on Pi Durable, with NautilusTrader market data.
 - Use the CLI to start, pause, stop and resume research runs.
 - Read charts and reports in the Web dashboard, configure the service in Settings and request AI performance reviews.
 - Follow the Lead’s research briefs, parallel Miner and Reviewer sessions, and each factor revision back to its parents and operator Skill.
-- Inspect discovery scores and see which factor each expanding training window selects for its next out-of-sample test.
+- Inspect each generation’s factor scores, coverage and selected elites.
 - Export research factors or generate a free-form native Nautilus strategy.
 - Backtest on one configured instance and stage an inactive package on another.
 - Schedule separate daily AI reviews of paper and live trading. Each reviews the previous day's strategy, portfolio and parameters down to native fills. See [performance and trade review](docs/performance.md).
@@ -76,10 +76,9 @@ docker exec alphazonai alphazonai runs list
 To select research inputs, pass a native NautilusTrader catalog query with
 `alphazonai runs start --data-file FILE`. The file selects a data class and
 optional identifiers, such as full bar type IDs. Omitting it queries bars
-across the configured catalog for the requested interval. New runs discover factors
-in the first half of the requested period and validate them over three successive
-test windows in the second half. Set `--walk-forward-folds 0` to use the whole
-interval for discovery. [Research workflow examples](cli/WORKFLOWS.md#from-research-to-staging)
+across the configured catalog for the requested interval. Factor discovery uses
+the full interval. Scores measure how well the factors predict forward returns
+in that sample. [Research workflow examples](cli/WORKFLOWS.md#from-research-to-staging)
 
 Use `--url` to select another instance. For settings behind Cloudflare Access,
 pass the application's user JWT with `--token-file FILE`. Research and strategy

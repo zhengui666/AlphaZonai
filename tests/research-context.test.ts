@@ -51,11 +51,18 @@ test('cross-sectional clock settings are positive integer seconds and part of a 
   assert.throws(()=>runAdmission({maxQuoteAgeSeconds:1.5}),/BAD_REQUEST/);
 });
 
-test('run retries distinguish discovery-only, default folds and pre-walk-forward runs',()=>{
-  const legacy=runAdmission({}), three=runAdmission({walkForwardFolds:3}), none=runAdmission({walkForwardFolds:0});
-  assert.ok(sameRunAdmission(three,legacy));
-  assert.ok(sameRunAdmission(legacy,runAdmission({})));
-  assert.equal(sameRunAdmission(legacy,three),false);
-  assert.equal(sameRunAdmission(none,legacy),false);
+test('new runs always use the full discovery interval and historical request IDs remain idempotent',()=>{
+  const discovery=runAdmission({});
+  assert.deepEqual(runAdmission({walkForwardFolds:0}),discovery);
+  assert.throws(()=>runAdmission({walkForwardFolds:3}),/WALK_FORWARD_REMOVED/);
   for(const walkForwardFolds of [-1,0.5,'3',1e10])assert.throws(()=>runAdmission({walkForwardFolds}),/BAD_REQUEST/);
+
+  const retry=(folds:number)=>runAdmission({walkForwardFolds:folds},true);
+  assert.ok(sameRunAdmission(discovery,retry(0)));
+  assert.ok(sameRunAdmission(retry(0),discovery));
+  assert.ok(sameRunAdmission(retry(3),discovery));
+  assert.ok(sameRunAdmission(retry(2),retry(2)));
+  assert.ok(!sameRunAdmission(retry(2),discovery));
+  assert.ok(!sameRunAdmission(retry(3),retry(0)));
+  assert.ok(!sameRunAdmission(discovery,retry(3)));
 });

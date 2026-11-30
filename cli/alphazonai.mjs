@@ -32,12 +32,11 @@ const commands={
     options:{section:arg('string','model, nautilus, review or data.',true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
   'models list':{description:'List model IDs, providers, thinking levels and speeds.',method:'GET',path:'/api/models',options:{}},
   'runs list':{description:'List research runs.',method:'GET',path:'/api/runs',options:{}},
-  'runs start':{description:'Start factor research. Reuse the same UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
+  'runs start':{description:'Discover and score factors over the full research interval. Reuse the same UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
     id:arg('uuid','New run UUID from alphazonai id.',true),
     start:arg('string','Inclusive research start as a Nautilus timestamp, e.g. a UTC date or ISO timestamp.',true),
     end:arg('string','Exclusive research end as a Nautilus timestamp.',true),
     horizon:arg('integer','Forward-return horizon in minutes (default 5).'),
-    'walk-forward-folds':arg('integer','Walk-forward test windows in the second half of the interval (default 3, up to 1000). Use 0 for discovery only.'),
     'evaluation-mode':arg('string','time_series or cross_sectional. Omit to let each candidate declare its mode.'),
     'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
     'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
@@ -51,10 +50,10 @@ const commands={
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
   'runs wait':{description:'Wait until the run completes, fails, stops or pauses.',method:'GET',path:'/api/runs/:id',options:{id,...waiting}},
-  'runs pause':{description:'Pause before the next generation or walk-forward step.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
+  'runs pause':{description:'Pause before the next generation.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs export':{description:'Export elite factors, revision lineage and any walk-forward results.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
+  'runs export':{description:'Export elite factors, their discovery scores and revision lineage.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
   'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
   'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false}}},
@@ -129,9 +128,8 @@ function parse(argv){
     if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid UTC date.');
     if(type==='integer'){
       const n=Number(v);
-      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:['plateau-window','walk-forward-folds'].includes(k)?0:1;
+      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:k==='plateau-window'?0:1;
       if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<minimum)throw usage('--'+k+' must be a valid integer.');
-      if(k==='walk-forward-folds'&&n>1000)throw usage('--walk-forward-folds must be at most 1000.');
       Object.defineProperty(raw,k,{value:n});
     }
     if((type==='string'||type==='file'||type==='url')&&!v.trim())throw usage('--'+k+' cannot be empty.');
@@ -192,7 +190,6 @@ async function requestPlan(name,spec,raw){
     }
     for(const k of ['provider','model','thinking','speed','parallel','generations'])if(raw[k]!==undefined)body[k]=raw[k];
     if(raw['plateau-window']!==undefined)body.plateauWindow=raw['plateau-window'];
-    if(raw['walk-forward-folds']!==undefined)body.walkForwardFolds=raw['walk-forward-folds'];
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
     if(brief!==undefined&&brief.length>2000)throw usage('Strategy brief cannot exceed 2000 characters.');

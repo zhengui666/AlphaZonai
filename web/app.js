@@ -389,18 +389,19 @@ function factorLink(reference){
   return b;
 }
 function walkForwardReport(run){
-  const plan=run.coverage.walkForward.folds,report=run.walkForward;
+  const report=run.walkForward;
+  const planned=run.coverage?.walkForward?.folds.length;
   const scores=values=>Object.entries(values||{}).filter(([,value])=>Number.isFinite(value))
     .map(([key,value])=>lookup(key)+' '+number(value)).join(' · ');
-  const rows=plan.map((window,i)=>{
-    const fold=report?.folds[i];
-    const result=[foldReason(fold,lang),scores(fold?.test?.scores)].filter(Boolean).join(' · ')||t('noScores');
-    const selected=fold?.train.find(row=>row.id===fold.selected);
-    return [number(i+1,0),utcNanos(window.trainStartNs),utcNanos(window.testStartNs),utcNanos(window.testEndNs),
-      fold?.selected?factorLink(fold.selectedRevisionId??fold.selected):null,selected?scores(selected.scores):null,result];
+  const rows=report.folds.map((fold,i)=>{
+    const result=[foldReason(fold,lang),scores(fold.test?.scores)].filter(Boolean).join(' · ')||t('noScores');
+    const selected=fold.train.find(row=>row.id===fold.selected);
+    return [number(i+1,0),utcNanos(fold.trainStartNs),utcNanos(fold.testStartNs),utcNanos(fold.testEndNs),
+      fold.selected?factorLink(fold.selectedRevisionId??fold.selected):null,selected?scores(selected.scores):null,result];
   });
   const body=node('div');
-  if(report)body.append(properties([[t('scoredFolds'),number(report.scoredFolds,0)+' / '+number(plan.length,0)],
+  body.append(properties([[t('scoredFolds'),number(report.scoredFolds,0)],
+    ...(planned?[[t('plannedFolds'),number(planned,0)]]:[]),
     ...(report.meanTestScores?[[t('meanTestScores'),scores(report.meanTestScores)]]:[])]));
   body.append(table([t('fold'),t('trainStart'),t('testStart'),t('testEnd'),t('selectedFactor'),t('trainScores'),t('outOfSample')],rows));
   return panel(t('walkForward'),body);
@@ -514,7 +515,7 @@ function render(){
   const input=r.input||{};
   const settings=properties([[t('model'),r.model],[t('thinking'),r.thinking],[t('speed'),r.speed==='priority'?'Fast':r.speed==='default'?'Standard':t('providerDefault')],
     [t('horizon'),number(input.horizon,0)],[t('startDate'),input.start],[t('endExclusive'),input.end],
-    ...(input.walkForwardFolds!=null?[[t('walkForwardFolds'),input.walkForwardFolds||t('discoveryOnly')]]:[]),
+    ...(cov?.walkForward?.discoveryEndNs!=null?[[t('discoveryEnd'),utcNanos(cov.walkForward.discoveryEndNs)]]:[]),
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
     ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
     ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
@@ -527,7 +528,7 @@ function render(){
     [t('runId'),r.id]]);
   if(input.direction)settings.append(properties([[t('direction'),input.direction]]));
   output.push(detailPanel(t('researchParameters'),settings));
-  if(cov?.walkForward?.folds.length)output.push(walkForwardReport(r));
+  if(r.walkForward?.folds.length)output.push(walkForwardReport(r));
   if(generations.length){
     output.push(panel(t('generationProgress'),generationChart(generations)));
     const current=generations.find(g=>g.index===generation)||generations.at(-1);

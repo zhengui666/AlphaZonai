@@ -4,7 +4,6 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -19,7 +18,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from bridge import feature_frame, prepare, sandbox_available, score
+from bridge import feature_frame, prepare, score
 
 
 MINUTE = 60_000_000_000
@@ -157,69 +156,38 @@ class ResearchCatalog(unittest.TestCase):
         self.assertAlmostEqual(result.loc["first", "target"], 0.1)
         self.assertTrue(result.loc[["before", "after"], "target"].isna().all())
 
-    def test_walk_forward_scores_only_mature_labels_with_prefix_warmup(self):
-        assets = [f"A{i}.SIM" for i in range(5)]
+    def test_full_interval_discovery_includes_later_trades_and_only_mature_labels(self):
+        instruments = [ASSET, "ETH.SIM"]
         trades, quotes = [], []
-        for minute in range(40):
-            for i, asset in enumerate(assets):
-                price = 100 + 10*i + minute*(i+1)
-                trades.append(tick(asset, minute, price, f"{i}-{minute}"))
-                quotes.append(quote(asset, minute*60, str(price-1), str(price+1)))
-        trades.append(tick(assets[0], 20, 175, "same-time"))
-        trades.append(tick("LATER.SIM", 32, 999, "later"))
-        self.catalog.write_data(sorted(trades, key=lambda t: t.ts_init))
+        for minute in range(9):
+            for asset in instruments:
+                price = 100 + minute
+                trades.append(tick(asset, minute, price, f"{asset}-{minute}"))
+                quotes.append(quote(asset, minute * 60, str(price - 1), str(price + 1)))
+        self.catalog.write_data(trades)
         self.catalog.write_data(quotes)
-        coverage = self.prepare({"data_cls":"TradeTick"}, 1, 40, walk_forward_folds=2)
-        stamp = lambda m: str(START.value + m*MINUTE)
-        plan = coverage["walkForward"]
-        self.assertEqual(plan["discoveryEndNs"], stamp(20))
-        self.assertEqual(plan["folds"], [{"trainStartNs":stamp(0), "testStartNs":stamp(a), "testEndNs":stamp(b)}
-                                        for a,b in [(20,30), (30,40)]])
-        self.assertEqual(coverage["endExclusiveNs"], stamp(40))
-        self.assertEqual((coverage["rows"], coverage["instruments"], coverage["quoteRows"]), (100, 5, 100))
-        self.assertEqual((coverage["labelRows"], coverage["decisionLabelRows"]), (95, 95))
-        self.assertLess(self.snapshot().ts.max(), int(stamp(20)))
 
-        def run(start, end, mode, expected):
-            def observed_inputs(script, features, timeout, decisions):
-                native = pd.read_parquet(features)
-                self.assertEqual(native.ts.min(), int(stamp(0)))
-                self.assertLess(native.ts.max(), int(stamp(end)))
-                visible = pd.read_parquet(decisions) if decisions else native
-                self.assertLess(visible.ts.max(), int(stamp(end)))
-                values = visible.quote_mid if decisions else visible.price
-                return subprocess.CompletedProcess([], 0, stdout=json.dumps(values.tolist()))
-            window = {"startNs":stamp(start), "endNs":stamp(end)}
-            inputs = {"minHistory":15} if start else {}
-            with patch("bridge._run_factor", side_effect=observed_inputs):
-                measured = score(self.output, "def factor(df): return df.price", 0.3, mode, inputs, window)
-                if end == 20:
-                    self.assertEqual(measured, score(self.output, "def factor(df): return df.price", 0.3, mode, inputs))
-            self.assertIn("scores", measured)
-            self.assertEqual(measured["coverage"]["scoredRows"], expected)
-            self.assertEqual(measured["coverage"]["inputUnavailable"], 0)
+        coverage = self.prepare({"data_cls":"TradeTick"}, 2, 8)
+        self.assertEqual(coverage["endExclusiveNs"], str(START.value + 8 * MINUTE))
+        self.assertEqual((coverage["rows"], coverage["quoteRows"], coverage["decisionRows"]), (16, 16, 16))
+        self.assertEqual((coverage["labelRows"], coverage["decisionLabelRows"]), (12, 12))
+        self.assertNotIn("walkForward", coverage)
+        self.assertEqual({p.name for p in self.output.iterdir()},
+                         {"features.parquet", "labels.parquet", "decisions.parquet", "decision_labels.parquet"})
+        decision_labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        for labeled in (self.snapshot(), decision_labels):
+            series = labeled[labeled.instrument == ASSET]
+            self.assertEqual(series.ts.tolist(), [START.value + m * MINUTE for m in range(8)])
+            np.testing.assert_allclose(series.target.iloc[:6], [2 / (100 + m) for m in range(6)])
+            self.assertTrue(series.target.iloc[6:].isna().all())
 
-        for mode in ["time_series", "cross_sectional"]:
-            extra = int(mode == "time_series")
-            run(0, 20, mode, 95)
-            run(20, 30, mode, 45 + extra)
-            run(0, 30, mode, 145 + extra)
-            run(30, 40, mode, 45)
+    def test_catalog_time_selector_keeps_holdout_after_requested_research_end(self):
+        self.catalog.write_data([tick(ASSET, m, 100 + m, str(m)) for m in range(5)])
+        coverage = self.prepare({"data_cls":"TradeTick", "end":str(START.value + 2 * MINUTE)}, 1, 8)
+        self.assertEqual(self.snapshot().ts.tolist(), [START.value + m * MINUTE for m in range(3)])
+        self.assertEqual(coverage["endExclusiveNs"], str(START.value + 8 * MINUTE))
 
-        with self.subTest(worker="Bubblewrap"):
-            if not sandbox_available():
-                self.skipTest("the local Bubblewrap factor worker is unavailable")
-            source = f"""def factor(df):
-    times = df.index.get_level_values("ts")
-    assert times.min() == {stamp(0)} and times.max() < {stamp(30)}
-    return df.price.groupby(level="instrument", sort=False).shift(10)
-"""
-            result = score(self.output, source, 0.3, "time_series", {"minHistory":11},
-                           {"startNs":stamp(20), "endNs":stamp(30)})
-            self.assertIn("scores", result)
-            self.assertEqual(result["coverage"]["scoredRows"], 46)
-
-    def test_walk_forward_keeps_native_field_names_stable_across_shards(self):
+    def test_native_field_aliases_preserve_index_and_decision_fields(self):
         class Reading(dict):
             ts_init = START.value
             to_dict = dict.copy
@@ -227,7 +195,7 @@ class ResearchCatalog(unittest.TestCase):
         first = Reading(ts=2, instrument="asset", quote_bid=3)
         second = Reading({**first, "native.ts":9, "native.instrument":"other", "native.quote_bid":8})
         def frame(record, source):
-            return feature_frame([record], source, stable_names=True)[0].iloc[0]
+            return feature_frame([record], source).iloc[0]
         for record in (first, second):
             row = frame(record, "instrument")
             self.assertEqual((row.ts, row["native.ts"], row.instrument, row.quote_bid), (START.value, 2, "asset", 3))

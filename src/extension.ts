@@ -5,9 +5,9 @@ import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {factorInputs, hasScores, metrics, modes, roles, rng, scoringOrder, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
+import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
-import {eliteCandidates,loadOperator,operatorFor,revisionLineage} from './evolution.ts';
+import {loadOperator,operatorFor,revisionLineage} from './evolution.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {callTarget,planInstructions,validateStrategyPlan,type ReceiverSettings} from './strategy.ts';
 import {isEvaluationMode,researchDataSource,researchPromptContext} from './research-context.ts';
@@ -26,13 +26,11 @@ const owner=(api:any)=>({ownership:{kind:'task' as const,taskId:api.taskId}});
 const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
 const done=(result:any)=>({status:'terminal' as const,outcome:{status:'completed' as const,result}});
 const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),c);
-type FoldWindow={trainStartNs:string;testStartNs:string;testEndNs:string};
-type ScoreWindow={startNs:string;endNs:string};
 export type Driver = {
   keys:readonly string[];
   contract:string;
-  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;walkForward?:{discoveryEndNs:string;folds:FoldWindow[]}}>;
-  score:(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs,window?:ScoreWindow)=>Promise<any>;
+  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null}>;
+  score:(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs)=>Promise<any>;
   release?:(id:string)=>Promise<void>;
 };
 const internalSkill=new URL('../skills/cogalpha/SKILL.md', import.meta.url);
@@ -72,16 +70,17 @@ Return a numeric Series. If the hypothesis sometimes calls for no signal on usab
 List required native columns in inputs.fields. Use minHistory for the minimum number of valid observations per series, counting the current one. Use windowSeconds for the lookback in receipt time and maxAgeSeconds for the maximum age of an observation. Counts are positive integers and durations are positive seconds. Use inputs={} when nothing is required.
 Only use data available by ts. Account for gaps and read instrument IDs and fields from the supplied frame. Do not use BTC returns as a proxy for the whole market. Keep file access, network calls and orders out of the factor.`,
     prepare:async(c,s)=>python((await workers.nautilusSettings()).python,'prepare',join(workers.stateDir,c.id),c,s),
-    score:async(code,c,s,evaluationMode,inputs,window)=>{
+    score:async(code,c,s,evaluationMode,inputs)=>{
       const directory=join(workers.stateDir,c.id);
-      const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional',window?.endNs)]);
-      return localScores.run(bytes,s,()=>python(settings.python,'score',directory,{code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,window},s));
+      const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
+      return localScores.run(bytes,s,()=>python(settings.python,'score',directory,{code,nanLimit:c.rules.nanLimit,evaluationMode,inputs},s));
     },
     release:async id=>{
       // Only the isolated evaluator uses these per-run inputs. Reports and exports live in Pi.
       for(const name of ['features.parquet','labels.parquet','decisions.parquet','decision_labels.parquet','features.tmp','labels.tmp','decisions.tmp','decision_labels.tmp']){
         await rm(join(workers.stateDir,id,name),{force:true});
       }
+      // Runs prepared by older versions can also have archived test windows.
       await rm(join(workers.stateDir,id,'walk-forward'),{recursive:true,force:true});
     }
   };
@@ -382,7 +381,14 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
     }
   });
   const Run=defineTask<any,any,any>({
-    name:'alphazonai.run',version:1,initial:()=>({phase:'prepare'}),
+    name:'alphazonai.run',version:2,initial:()=>({phase:'prepare'}),
+    migrate(input,checkpoint){
+      // In v1 the presence of the fold count also enabled Lead planning.
+      const {walkForwardFolds,...config}=input as Record<string,unknown>;
+      const state=checkpoint as {phase:string;stopReason?:string};
+      return {input:{...config,leadPlanning:walkForwardFolds!==undefined},
+        checkpoint:state.phase==='walkForward'?{phase:'finish',stopReason:state.stopReason}:state};
+    },
     abort:async(task,api,ctx)=>{
       await release(task.input.id,api);
       return api.commit(async tx=>{
@@ -401,7 +407,6 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         const noNativeLabels=mode==='cross_sectional'||coverage?.labelRows===0;
         const noDecisionLabels=mode==='time_series'||!coverage?.decisionLabelRows;
         if(coverage&&noNativeLabels&&noDecisionLabels)error=coverage.rows===0?'NO_RESEARCH_OBSERVATIONS':'NO_RESEARCH_LABELS';
-        if(!error&&task.input.walkForwardFolds>0&&coverage?.walkForward?.folds.length!==task.input.walkForwardFolds)error='WALK_FORWARD_WINDOWS_MISSING';
         if(error)await release(task.input.id,api);
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
@@ -409,7 +414,6 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           if(error){r.status='failed';r.error=error;return done(null);}
           const dataContext=coverage?.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
             rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
-            ...(coverage.walkForward&&{discoveryWindow:{startNs:coverage.walkForward.folds[0].trainStartNs,endExclusiveNs:coverage.walkForward.discoveryEndNs}}),
             ...(task.input.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
               labelRows:coverage.labelRows??null,decisionLabelRows:coverage.decisionLabelRows??null}:{}),
             ...(task.input.data?{dataSource:researchDataSource(task.input.data)}:{})}:{};
@@ -423,7 +427,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         if(st.dataContext?.dataSource){delete config.catalog;delete config.data;}
         const plan=generationPlan(config,st.g,st.parents,st.feedback);
         r.status='running';r.current=st.g;r.progress={completed:0,total:plan.length};
-        if(config.walkForwardFolds!==undefined&&!st.lead){
+        if(config.leadPlanning&&!st.lead){
           const lenses=[...new Map(plan.map(({role})=>[role.name,role])).values()];
           return next({...st,phase:'lead',lenses});
         }
@@ -502,58 +506,8 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           const r=(await tx.doc(Runs,(c.docId||api.conversationId))).runs[c.id];
           r.generations.push({index:st.g,subcycle:Math.floor(Math.max(0,st.g-1)/c.rules.subcycle),...(st.lead&&{lead:st.lead}),keys:driver.keys,rows,qualified:sel.qualified,elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:sel.elites.map(x=>x.id),feedback:{sample,notes}});
           if(fatal)return next({phase:'finish',error:fatal});
-          if(finished){
-            const stopReason=plateau?'plateau':'limit';
-            if(!c.walkForwardFolds)return next({phase:'finish',stopReason});
-            r.walkForward={folds:[],scoredFolds:0,meanTestScores:null};
-            delete r.progress;
-            return next({phase:'walkForward',train:[],stopReason});
-          }
+          if(finished)return next({phase:'finish',stopReason:plateau?'plateau':'limit'});
           return next({phase:'boundary',g:st.g+1,parents:sel.parents,elite:sel.elites,feedback:{sample,notes},history,dataContext:st.dataContext??{}});
-        },ctx);
-      },
-      walkForward:async(task,api,ctx)=>{
-        const c=task.input, st=task.state.checkpoint, docId=c.docId||api.conversationId;
-        const run=(await api.snapshot(Runs,docId,ctx))!.runs[c.id];
-        const index=run.walkForward.folds.length;
-        const windows:FoldWindow[]=run.coverage.walkForward.folds, fold=windows[index];
-        if(run.pause)return api.commit(async tx=>{
-          const r=(await tx.doc(Runs,docId)).runs[c.id];
-          if(!r.pause)return next(st);
-          r.status='paused';r.waitingFor='fold-'+index;
-          return {status:'sleeping',checkpoint:st,signals:[Resume.key(`generation:${r.waitingFor}`)]};
-        },ctx);
-        const candidates=eliteCandidates(run);
-        const measure=(candidate:Candidate,startNs:string,endNs:string)=>{
-          const rev=candidate.revisions.at(-1)!;
-          const scoreConfig={...c,rows:run.coverage.rows,decisionRows:run.coverage.decisionRows,featureColumns:run.coverage.columns};
-          return driver.score(rev.code,scoreConfig,api.signal,rev.evaluationMode,rev.inputs,{startNs,endNs});
-        };
-        // The first training window is exactly the discovery interval.
-        const train:Pick<Candidate,'id'|'scores'|'failure'>[]=index===0?candidates.map(({id,scores})=>({id,scores})):st.train;
-        let test=null,winner:Candidate|undefined;
-        try{
-          if(train.length<candidates.length){
-            const candidate=candidates[train.length];
-            const result=await measure(candidate,fold.trainStartNs,fold.testStartNs);
-            return api.commit(()=>next({...st,train:[...train,{id:candidate.id,...result}]}),ctx);
-          }
-          const best=train.filter(item=>hasScores(item,driver.keys)).sort((a,b)=>scoringOrder(a,b,driver.keys))[0];
-          winner=best&&candidates.find(x=>x.id===best.id);
-          if(winner)test=await measure(winner,fold.testStartNs,fold.testEndNs);
-        }catch(e){
-          if(api.signal.aborted)throw e;
-          api.report(e);
-          return api.commit(()=>next({phase:'finish',error:e instanceof Error&&e.message==='SANDBOX_UNAVAILABLE'?e.message:'WALK_FORWARD_EVALUATION_FAILED'}),ctx);
-        }
-        return api.commit(async tx=>{
-          const wf=(await tx.doc(Runs,docId)).runs[c.id].walkForward;
-          wf.folds.push({...fold,train,selected:winner?.id??null,selectedRevisionId:winner?.revisions.at(-1)?.revisionId??null,test});
-          if(test&&hasScores(test,driver.keys)){
-            const n=++wf.scoredFolds;
-            wf.meanTestScores=Object.fromEntries(driver.keys.map(key=>[key,((n-1)/n)*(wf.meanTestScores?.[key]??0)+test.scores[key]/n]));
-          }
-          return next(index+1===windows.length?{phase:'finish',stopReason:st.stopReason}:{...st,train:[]});
         },ctx);
       },
       finish:async(task,api,ctx)=>{
@@ -562,6 +516,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,task.input.docId||api.conversationId)).runs[task.input.id];
           const {error,stopReason}=task.state.checkpoint;
+          delete r.waitingFor;
           if(error){r.status='failed';r.error=error;}
           else{r.status='completed';r.stopReason=stopReason;}
           return done(null);

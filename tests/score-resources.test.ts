@@ -75,18 +75,14 @@ test('oversize scores still progress, queued cancellation is immediate, and fail
   await Promise.all([first.result, error, next.result]);
 });
 
-test('memory estimates use decoded shapes for compressed inputs and the files needed by old snapshots and folds', async () => {
+test('memory estimates account for compressed inputs and the files each scoring mode reads', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'az-score-size-'));
   try {
     const base = await scoreWorkingSet(dir, {}, false);
-    await mkdir(join(dir, 'walk-forward'));
     for (const [name, size] of Object.entries({
       'features.parquet': 100, 'labels.parquet': 40, 'decisions.parquet': 500, 'decision_labels.parquet': 80,
-      'walk-forward/100.parquet': 60, 'walk-forward/200.parquet': 2000,
     })) await writeFile(join(dir, name), Buffer.alloc(size));
-    const legacy = await scoreWorkingSet(dir, {}, false);
-    assert.equal(legacy, base + 140 * 8);
-    assert.equal(await scoreWorkingSet(dir, {}, false, '100'), legacy + 60 * 8);
+    assert.equal(await scoreWorkingSet(dir, {}, false), base + 140 * 8);
     assert.equal(await scoreWorkingSet(dir, {}, true), base + 680 * 8);
     const shape = {rows: 1_500_000, decisionRows: 3_000_000, featureColumns: ['level','observed','min','max','flag']};
     const native = await scoreWorkingSet(dir, shape, false);

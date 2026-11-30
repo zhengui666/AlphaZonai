@@ -33,9 +33,8 @@ test('UTC fold boundaries retain differences of one nanosecond',()=>{
   assert.equal(utcNanos('1767225600000000001'),'2026-01-01 00:00:00.000000001');
 });
 
-test('walk-forward reports distinguish pending, empty discovery, and sparse train or test data',()=>{
+test('recorded walk-forward results distinguish empty discovery and sparse train or test data',()=>{
   for(const [locale,t] of Object.entries(packs)){
-    assert.equal(foldReason(undefined,locale),t.noFoldResult);
     assert.equal(foldReason({train:[],test:null},locale),t.noDiscoveryElites);
     const failure='INSUFFICIENT_CROSS_SECTIONS';
     assert.equal(foldReason({train:[{failure},{failure}],test:null},locale),[t.noTrainingScores,t[failure]].join(' '));

@@ -8,7 +8,7 @@ import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/n
 import {createCogAlpha,Runs,Resume,setModelSpeed} from './extension.ts';
 import {paper,minute} from './method.ts';
 import {factorExport} from './evolution.ts';
-import {agentWriteError,defaultWalkForwardFolds,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
+import {agentWriteError,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
 import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {authorizedStrategyWrite,strategyEvidence,strategyId,strategyWindow} from './strategy.ts';
@@ -120,7 +120,6 @@ async function input(raw:any){
   }
   const decisionIntervalSeconds=raw.decisionIntervalSeconds??60;
   const researchInput={start:raw.start,end:raw.end,horizon,seed,direction:researchDirection(raw.direction),
-    walkForwardFolds:raw.walkForwardFolds??defaultWalkForwardFolds,
     decisionIntervalSeconds,maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds??decisionIntervalSeconds,
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
@@ -261,8 +260,8 @@ const server=createServer(async (req,res)=>{
       const raw=await body(req,'run');
       const id=raw?.id;
       if(typeof id!=='string'||!strategyId.test(id))throw new Error('BAD_REQUEST');
-      const admission=runAdmission(raw);
       const prior=(await snapshot())[id];
+      const admission=runAdmission(raw,Boolean(prior));
       if(prior)return sameRunAdmission(prior.admission,admission)?send(res,202,{id}):send(res,409,{error:'RUN_ID_CONFLICT'});
       const config=await input(admission);
       const admitted=await root.commit(async tx=>{
@@ -272,8 +271,8 @@ const server=createServer(async (req,res)=>{
         // The run owns Agent work in a separate configured conversation; records
         // are surfaced via the root Pi document using that address in the input.
         const {researchInput,...settings}=config;
-        const task=await tx.createTask(Run,{...settings,...researchInput,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
-        runs[id]={id,task,admission:{...admission,walkForwardFolds:researchInput.walkForwardFolds},preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
+        const task=await tx.createTask(Run,{...settings,...researchInput,leadPlanning:true,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
+        runs[id]={id,task,admission,preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
         return true;
       },ctx);
       if(!admitted)return send(res,409,{error:'RUN_ID_CONFLICT'});
@@ -374,7 +373,7 @@ const server=createServer(async (req,res)=>{
     return send(res,404,{error:'NOT_FOUND'});
   } catch(e:any){
     if(['PERFORMANCE_REPORT_TOO_LARGE','RESEARCH_REQUEST_TOO_LARGE'].includes(e.message))return send(res,413,{error:e.message});
-    const known=['BAD_REQUEST','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','THINKING_UNSUPPORTED','SPEED_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG','INVALID_RESEARCH_DIRECTION','INVALID_PERFORMANCE_REPORT'];
+    const known=['BAD_REQUEST','WALK_FORWARD_REMOVED','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','THINKING_UNSUPPORTED','SPEED_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG','INVALID_RESEARCH_DIRECTION','INVALID_PERFORMANCE_REPORT'];
     if(!known.includes(e.message))console.error(e);
     if(!res.headersSent)send(res,known.includes(e.message)?400:500,{error:known.includes(e.message)?e.message:'SERVER_ERROR'});
     else res.end();

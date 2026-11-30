@@ -1,15 +1,15 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,mkdtemp,readdir,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {join} from 'node:path';
 import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
-import {Harness,createRegistry} from '@earendil-works/pi-durable';
+import {Harness,createRegistry,defineTask} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
-import {minute,paper,roles} from '../src/method.ts';
+import {minute,paper} from '../src/method.ts';
 
 async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension']){
   const registry=createRegistry();registry.install(extension);
@@ -461,9 +461,11 @@ test('Pi native conversations return generation, review, and repair responses',a
     const cross=await exercise('cross',{...clock,evaluationMode:'cross_sectional'});
     assert.equal(cross.error,'NO_RESEARCH_LABELS');
     assert.deepEqual(scoredModes,[undefined,'time_series']);
-    const swarm=await exercise('swarm',{...clock,evaluationMode:'time_series',walkForwardFolds:0,
+    const swarm=await exercise('swarm',{...clock,evaluationMode:'time_series',leadPlanning:true,
       rules:{...paper,initial:2,children:2,parallel:2,generations:1}},scoreStarted.promise);
     assert.equal(swarm.status,'completed',swarm.error);
+    assert.equal(swarm.stopReason,'limit');
+    assert.equal(swarm.walkForward,undefined);
     const [first,second]=swarm.generations;
     assert.ok(first.lead.sessionId);
     assert.equal(second.lead.sessionId,first.lead.sessionId);
@@ -495,72 +497,46 @@ test('Pi native conversations return generation, review, and repair responses',a
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
-test('walk-forward resumes the expanding training window and tests only its selected factor',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-walk-forward-'));
-  const ns=(minutes:number)=>String(minutes*60_000_000_000);
-  const folds=[30,40,50].map(start=>({trainStartNs:ns(0),testStartNs:ns(start),testEndNs:ns(start+10)}));
-  const inputs={fields:['observed']};
-  const unsupported={failure:'MISSING_VALUES',detail:'Too few observed values in this window.'};
-  const interrupted=Promise.withResolvers<void>();
-  const calls:string[]=[],latePrompts:string[]=[],released:string[]=[];
-  let restart=true;
-  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'One score per observation',
-    prepare:async()=>({rows:30,labelRows:25,columns:['observed'],walkForward:{discoveryEndNs:ns(30),folds}}),
-    release:async id=>{released.push(id);},
-    score:async(code,_config,signal,mode,required,window)=>{
-      assert.equal(mode,'time_series');
-      assert.deepEqual(required,inputs);
-      if(!window)return {scores:{quality:Number(code.at(-1))+1}};
-      const train=window.startNs===ns(0);
-      const index=folds.findIndex(f=>train?f.testStartNs===window.endNs:
-        f.testStartNs===window.startNs&&f.testEndNs===window.endNs);
-      assert.ok(index>=0);
-      calls.push(`${train?'train':'test'}:${index}:${code}`);
-      if(!train)return index===0?{scores:{quality:-0.75}}:unsupported;
-      if(index===1&&code==='0.1'&&restart){
-        interrupted.resolve();
-        await delay(30_000,undefined,{signal});
-      }
-      return index===1?{scores:{quality:code==='0.1'?4:2}}:unsupported;
-    }
-  },async(_api,_ctx,id,prompt)=>{
-    if(calls.length)latePrompts.push(id);
-    assert.ok(prompt.includes(JSON.stringify({startNs:ns(0),endExclusiveNs:ns(30)})));
-    if(id.startsWith('lead:'))return JSON.stringify({briefs:Object.fromEntries(roles.map(r=>[r.name,'Test '+r.name]))});
-    if(id.startsWith('feedback:'))return '{"summary":"Discovery complete"}';
-    if(id.endsWith(':guidance'))return '{"guidance":"Use observed values"}';
-    if(id.includes(':code_quality:')||id.includes(':judge:'))return '{"pass":true,"reason":"Matches the hypothesis"}';
-    return JSON.stringify({name:id,hypothesis:'Observed values predict the target.',formula:'observed',
-      code:id.split(':')[0],evaluationMode:'time_series',inputs});
+test('a saved run in a paused validation fold finishes on resume and preserves scored folds',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-legacy-fold-'));
+  const id='legacy',runDir=join(dir,id);
+  await mkdir(join(runDir,'walk-forward'),{recursive:true});
+  await writeFile(join(runDir,'walk-forward','manifest.json'),'{}');
+  await writeFile(join(runDir,'features.parquet'),'snapshot');
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>assert.fail('Unexpected preparation or score')});
+  const legacy=defineTask<any,any,any>({
+    ...Run.definition,version:1,initial:()=>({phase:'walkForward',stopReason:'plateau',train:[]}),
+    phases:{walkForward:async(task,api,ctx)=>api.commit(()=>({status:'sleeping',checkpoint:task.state.checkpoint,
+      signals:[Resume.key('generation:fold-1')]}),ctx)},
   });
-  let h=await openHarness(dir,extension);
+  const report={folds:[{selected:'0.1',test:{scores:{quality:0.5}}}],scoredFolds:1,meanTestScores:{quality:0.5}};
+  let h=await openHarness(dir,{...extension,tasks:[legacy]});
   try{
-    const root=await h.root(ctx),id='walk';
+    const root=await h.root(ctx);
     const task=await root.commit(async tx=>{
-      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
-      return tx.createTask(Run,{id,seed:1,horizon:5,decisionIntervalSeconds:60,walkForwardFolds:3,
-        rules:{...paper,initial:3,generations:0,elite:0,eliteFloors:[0]}},{ownership:{kind:'conversation'}});
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'paused',pause:true,waitingFor:'fold-1',generations:[],walkForward:report};
+      return tx.createTask(legacy,{id,walkForwardFolds:3},{ownership:{kind:'conversation'}});
     },ctx);
-    const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
     h.resume();
-    await Promise.race([interrupted.promise,h.waitForTask(task,waitCtx).then(()=>assert.fail('Expected the second training window'))]);
-    assert.equal((await h.snapshot(Runs,root.id,ctx))!.runs[id].walkForward.folds.length,1);
-    assert.deepEqual(released,[]);
+    await t.waitFor(async()=>assert.equal((await h.commit(tx=>tx.task(task),ctx))?.state.status,'sleeping'),{timeout:5_000});
     await h.close(ctx);
-    restart=false;
-    h=await openHarness(dir,extension);h.resume();
-    await h.waitForTask(task,waitCtx);
-    const run=(await h.snapshot(Runs,root.id,ctx))!.runs[id],wf=run.walkForward;
+    h=await openHarness(dir,extension);
+    const reopened=await h.root(ctx);
+    await reopened.commit(async tx=>{
+      const run=(await tx.doc(Runs,reopened.id)).runs[id];
+      await tx.signal(task,Resume,`generation:${run.waitingFor}`,{action:'resume'});
+      run.pause=false;run.status='running';
+    },ctx);
+    h.resume();
+    const done=await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(5_000),ctx));
+    assert.equal(done.state.outcome.status,'completed');
+    assert.equal(done.input.leadPlanning,true);
+    assert.equal('walkForwardFolds' in done.input,false);
+    const run=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
     assert.equal(run.status,'completed');
-    assert.deepEqual(run.generations[0].elites,['0.2','0.1']);
-    assert.deepEqual(wf.folds.map(f=>f.selected),['0.2','0.1',null]);
-    assert.deepEqual(wf.folds.map(f=>f.selectedRevisionId),['0.2@1','0.1@1',null]);
-    assert.deepEqual(wf.folds.map(f=>f.test),[{scores:{quality:-0.75}},unsupported,null]);
-    assert.equal(wf.scoredFolds,1);
-    assert.deepEqual(wf.meanTestScores,{quality:-0.75});
-    assert.deepEqual(calls,['test:0:0.2','train:1:0.2','train:1:0.1','train:1:0.1','test:1:0.1','train:2:0.2','train:2:0.1']);
-    assert.deepEqual(latePrompts,[]);
-    assert.deepEqual(released,[id]);
+    assert.equal(run.stopReason,'plateau');
+    assert.equal(run.waitingFor,undefined);
+    assert.deepEqual(run.walkForward,report);
+    assert.deepEqual(await readdir(runDir),[]);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });

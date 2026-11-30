@@ -1,4 +1,4 @@
-import {readdir, stat} from 'node:fs/promises';
+import {stat} from 'node:fs/promises';
 import {availableParallelism} from 'node:os';
 import {join} from 'node:path';
 
@@ -7,19 +7,10 @@ const pythonRuntimeBytes = 256 * 1024 ** 2;
 
 type SnapshotShape = {rows?: number; decisionRows?: number; featureColumns?: string[]; labelRows?: number; decisionLabelRows?: number};
 
-export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape, crossSectional: boolean, endNs?: string) {
+export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape, crossSectional: boolean) {
   const files = crossSectional
     ? ['features.parquet', 'decisions.parquet', 'decision_labels.parquet']
     : ['features.parquet', 'labels.parquet'];
-  if (endNs !== undefined) {
-    const end = BigInt(endNs);
-    const shards = await readdir(join(directory, 'walk-forward')).catch(() => [] as string[]);
-    for (const name of shards) {
-      if (name === 'quotes.parquet' || (/^-?\d+\.parquet$/.test(name) && BigInt(name.split('.')[0]) <= end)) {
-        files.push(join('walk-forward', name));
-      }
-    }
-  }
   // The evaluator diagnoses incomplete snapshots. For highly compressible
   // columns the known row/column counts give a floor for the decoded data.
   const sizes = await Promise.all(files.map(file => stat(join(directory, file)).then(s => s.size, () => 0)));

@@ -42,15 +42,18 @@ async function fixture(handler:(req:IncomingMessage,res:ServerResponse)=>void|Pr
 test('CLI discovers commands and previews exact payload without credentials or network',async()=>{
   const s=await invoke(['schema','runs','start']);
   assert.equal(s.code,0);assert.equal(s.err,'');
-  assert.equal(JSON.parse(s.out).data.options['direction-file'].type,'file');
+  const options=JSON.parse(s.out).data.options;
+  assert.equal(options['direction-file'].type,'file');
+  assert.ok(!Object.hasOwn(options,'walk-forward-folds'));
   const p=await invoke(['runs','start','--id',run,...dates,'--horizon','7','--direction-file','-','--dry-run'],
     '动量与反转\n',{ALPHAZONAI_URL:'https://unused.invalid',ALPHA_AGENT_TOKEN:'never-print-this'});
   assert.equal(p.code,0);assert.equal(p.err,'');
   assert.ok(!p.out.includes('never-print-this'));
   assert.deepEqual(JSON.parse(p.out).data,{method:'POST',url:'http://127.0.0.1:8787/api/runs',
     body:{id:run,preset:'minute',start:'2026-10-01',end:'2026-10-08',horizon:7,seed:42,direction:'动量与反转\n'},auth:'agent'});
-  const bad=await invoke(['runs','start','--id',run,...dates,'--unexpected','x','--dry-run']);
+  const bad=await invoke(['runs','start','--id',run,...dates,'--walk-forward-folds','3','--dry-run']);
   assert.equal(bad.code,2);assert.equal(bad.out,'');assert.equal(JSON.parse(bad.err).error.code,'USAGE');
+  assert.match(JSON.parse(bad.err).error.message,/Unknown option --walk-forward-folds/);
 });
 
 test('research submits the same native query and timestamp precision shown in the preview',async t=>{
@@ -60,8 +63,8 @@ test('research submits the same native query and timestamp precision shown in th
   const file=join(dir,'query.json');
   await writeFile(file,JSON.stringify(data));
   const start='2026-10-01T10:00:00.123456789+09:00',end='2026-10-01T02:00:00Z';
-  const args=['runs','start','--id',run,'--start',start,'--end',end,'--target-field','price','--instrument-field','instrument_id','--evaluation-mode','cross_sectional','--decision-interval-seconds','5','--max-quote-age-seconds','2','--walk-forward-folds','0'];
-  const expected={id:run,preset:'minute',start,end,horizon:5,seed:42,data,targetField:'price',instrumentField:'instrument_id',evaluationMode:'cross_sectional',decisionIntervalSeconds:5,maxQuoteAgeSeconds:2,walkForwardFolds:0};
+  const args=['runs','start','--id',run,'--start',start,'--end',end,'--target-field','price','--instrument-field','instrument_id','--evaluation-mode','cross_sectional','--decision-interval-seconds','5','--max-quote-age-seconds','2'];
+  const expected={id:run,preset:'minute',start,end,horizon:5,seed:42,data,targetField:'price',instrumentField:'instrument_id',evaluationMode:'cross_sectional',decisionIntervalSeconds:5,maxQuoteAgeSeconds:2};
   const preview=await invoke([...args,'--data-file','-','--dry-run'],JSON.stringify(data));
   assert.equal(preview.code,0,preview.err);
   assert.deepEqual(JSON.parse(preview.out).data.body,expected);

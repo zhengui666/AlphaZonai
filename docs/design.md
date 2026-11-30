@@ -17,8 +17,7 @@ The minute preset accepts an explicit `parallel` limit. In that case the
 generation fills each open slot as soon as a candidate finishes. Once it has
 submitted the full plan, the generation waits for all results and selects in plan order.
 Runs saved with an earlier concurrency setting keep that setting on resume.
-Mining pauses at the next generation boundary. Walk-forward validation pauses
-between score calls. Stop aborts the task tree.
+Mining pauses at the next generation boundary. Stop aborts the task tree.
 On reconnect the browser reads the latest run snapshot from Pi.
 
 Local factor evaluations across runs share the CPU and memory available to the
@@ -114,30 +113,15 @@ catalog, or keys. The pinned runtime is NautilusTrader 1.231.0. Data and
 execution belong to Nautilus throughout; the candidate export is a research
 handoff, not a Nautilus strategy ready to trade without integration.
 
-## Walk-forward factor validation
+## Discovery scores
 
-By default the first half of the requested time interval supplies the data for
-discovery, including every Miner repair and all Lead feedback. The remaining
-half is divided into three successive test windows. The `walkForwardFolds`
-input changes this count. Zero assigns the full interval to discovery. Tasks
-created before this option retain their original evaluation and conversations.
-
-Every discovery elite contributes its final revision to the shortlist. At each
-test origin, the evaluator ranks those revisions on the expanding interval
-from the research start to that origin. The first origin reuses the discovery
-scores. Ranking uses the existing metric order and breaks ties by candidate
-ID. The evaluator tests the selected revision once on the following window.
-Its factor function can use past observations for rolling calculations. Both
-the decision time and the maturity of its return label must fall inside the
-scored interval. Time windows are half-open with integer nanosecond boundaries.
-
-The report records the training scores, selected revision ID and test outcome
-for each fold. An empty shortlist or incomplete training metrics leave the
-fold without a selection. Partial test metrics and evaluation failures remain
-visible. The report gives the equal-weight mean of the fully scored test
-windows alongside their count. This measures the shortlist selection process,
-which can choose different factors at successive origins. The validation
-design follows the [rolling forecasting origin](https://otexts.com/fpp3/tscv.html).
+New runs discover, score and select factors over the full requested interval.
+The run completes when discovery reaches its generation limit or plateau.
+On upgrade, an active run with a discovery snapshot keeps that snapshot.
+Resuming a saved walk-forward checkpoint finishes the run. Its report and
+export retain the folds that were already recorded.
+A separate strategy build can backtest a strategy on a later
+interval. [Strategy delivery](strategy-delivery.md)
 
 ## HTTP
 
@@ -152,7 +136,7 @@ design follows the [rolling forecasting origin](https://otexts.com/fpp3/tscv.htm
 | GET `/api/runs/:id` | Current snapshot with already settled generations |
 | GET `/api/runs/:id/events` | Snapshot stream; reconnect reads latest state |
 | POST `/api/runs/:id/actions` | `{"action":"pause"}`, resume, or stop |
-| GET `/api/runs/:id/export` | Schema v2 with discovery elites, reachable parent revisions, operator Skills and completed walk-forward fold results |
+| GET `/api/runs/:id/export` | Schema v2 with discovery elites, scores, reachable parent revisions and operator Skills |
 
 ## Developer checks
 

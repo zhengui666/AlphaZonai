@@ -71,7 +71,7 @@ Subclass nautilus_trader.trading.strategy.Strategy and accept the config in __in
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
 Put those class names in strategyClass and configClass, and the config values in config. The receiver supplies the module paths.
 
-For each factor, scores come from discovery. Each walkForward entry holds the result of testing that revision on a later window.`;
+For each factor, scores come from discovery.`;
 
 export function strategyEvidence(run:any){
   const folds=run.walkForward?.folds;

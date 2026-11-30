@@ -2,10 +2,8 @@
 import argparse
 import ast
 import builtins
-from bisect import bisect_right
 from contextlib import redirect_stdout
 from decimal import Decimal
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -120,7 +118,8 @@ def catalog_files(catalog, files):
     return paths
 
 
-def walk_forward_field(name):
+def native_field(name):
+    # Reserve the index names and the aliases used for native decision fields.
     if name is None:
         return None
     base = re.sub(r"^(?:native\.)+", "", name)
@@ -130,7 +129,7 @@ def walk_forward_field(name):
     return name
 
 
-def feature_frame(observations, instrument_field, stable_names=False):
+def feature_frame(observations, instrument_field):
     from nautilus_trader.model.data import CustomData
     from nautilus_trader.model.identifiers import Identifier, InstrumentId
     from nautilus_trader.model.objects import Price, Quantity
@@ -165,23 +164,7 @@ def feature_frame(observations, instrument_field, stable_names=False):
         timestamps.append(record.ts_init)
         instruments.append(str(instrument) if instrument is not None else None)
 
-    frame = pd.DataFrame.from_records(rows)
-    aliases = {}
-    if stable_names:
-        # Keep the same raw field behind an alias even when later periods add
-        # a field literally named native.ts or native.quote_mid.
-        frame = frame.rename(columns=walk_forward_field)
-        source = walk_forward_field(instrument_field)
-    else:
-        for key in ("ts", "instrument"):
-            if key in frame:
-                alias = "native." + key
-                while alias in frame:
-                    alias = "native." + alias
-                aliases[key] = alias
-        if aliases:
-            frame = frame.rename(columns=aliases)
-        source = aliases.get(instrument_field, instrument_field)
+    frame = pd.DataFrame.from_records(rows).rename(columns=native_field)
     if instrument_field is not None:
         def series_key(value):
             if not pd.api.types.is_scalar(value) or pd.isna(value):
@@ -190,10 +173,11 @@ def feature_frame(observations, instrument_field, stable_names=False):
                 return None
             return str(value) or None
 
+        source = native_field(instrument_field)
         instruments = frame[source].map(series_key) if source in frame else None
     frame["ts"] = timestamps
     frame["instrument"] = instruments
-    return frame.sort_values(["ts", "instrument"], kind="stable", ignore_index=True), aliases
+    return frame.sort_values(["ts", "instrument"], kind="stable", ignore_index=True)
 
 
 def write_features(frame, path):
@@ -257,27 +241,22 @@ def return_labels(frame, horizon, target_field, bar_streams):
     return labels
 
 
-QUOTE_COLUMNS = ["ts", "instrument", "ts_event", "bid_price", "ask_price"]
-
-
-def native_quotes(frame):
-    if frame.empty:
-        return pd.DataFrame(columns=QUOTE_COLUMNS)
-    return frame[["ts", "instrument_id", "ts_event", "bid_price", "ask_price"]].set_axis(QUOTE_COLUMNS, axis=1)
-
-
-def catalog_quotes(catalog, instruments, start, end):
+def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     from nautilus_trader.model.data import QuoteTick
 
-    ticks = catalog.query(QuoteTick, identifiers=sorted(instruments), start=start, end=end) if len(instruments) > 1 else ()
+    columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price"]
+    if issubclass(data_cls, QuoteTick) and not frame.empty:
+        return frame[["ts", "instrument_id", "ts_event", "bid_price", "ask_price"]].set_axis(columns, axis=1)
+    instruments = frame.instrument.dropna().unique().tolist()
+    ticks = catalog.query(QuoteTick, identifiers=instruments, start=start_ns, end=end_ns) if len(instruments) > 1 else ()
     return pd.DataFrame.from_records(
         ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price))
-         for tick in ticks), columns=QUOTE_COLUMNS,
+         for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
     )
 
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
-            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, walk_forward_folds=0):
+            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None):
     from nautilus_trader.core.datetime import time_object_to_dt
     from nautilus_trader.model.data import Bar, QuoteTick
     from nautilus_trader.model.enums import AggregationSource
@@ -294,18 +273,10 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             value = int(value)
         return time_object_to_dt(value)
 
-    lo, hi = timestamp(start), timestamp(end) - pd.Timedelta(1, unit="ns")
+    end_exclusive = timestamp(end)
+    lo, hi = timestamp(start), end_exclusive - pd.Timedelta(1, unit="ns")
     if lo > hi:
         raise ValueError("Research end must be later than start")
-    requested_start, requested_end = lo.value, hi.value + 1
-    if type(walk_forward_folds) is not int or not 0 <= walk_forward_folds <= 1000:
-        raise ValueError("walkForwardFolds must be an integer between 0 and 1000")
-    if walk_forward_folds:
-        discovery_end = (requested_start + requested_end) // 2
-        bounds = [discovery_end + i * (requested_end - discovery_end) // walk_forward_folds
-                  for i in range(walk_forward_folds + 1)]
-        if discovery_end <= requested_start or len(set(bounds)) != len(bounds):
-            raise ValueError("Research interval is too short for the requested walk-forward folds")
     if query.get("start") is not None:
         lo = max(lo, timestamp(query["start"]))
     if query.get("end") is not None:
@@ -318,100 +289,43 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if query.get("where"):
         # Preserve precedence of predicates containing OR with native time bounds.
         query["where"] = f"({query['where']})"
-    records = () if walk_forward_folds and lo > hi else catalog.query(data_cls=data_cls, **query)
+    records = catalog.query(data_cls=data_cls, **query) if lo <= hi else ()
+    # File selectors can return records outside the requested receipt-time range.
+    first_ns, last_ns = lo.value, hi.value
+    records = (record for record in records if first_ns <= record.ts_init <= last_ns)
     if legacy_bar_spec:
         # A durable task created before native queries had a different selection
         # and fixed feature schema. Resume it with its recorded contract.
-        records = [bar for bar in records if str(bar.bar_type.spec) == legacy_bar_spec
-                   and bar.bar_type.aggregation_source == AggregationSource.EXTERNAL]
-    is_quote = issubclass(data_cls, QuoteTick)
-    def native_batch(batch):
-        frame, aliases = feature_frame(batch, instrument_field, stable_names=bool(walk_forward_folds))
-        if legacy_bar_spec:
-            frame = frame.reindex(columns=["ts","instrument","open","high","low","close","volume"])
-        if is_quote and not frame.empty and "mid" not in frame:
-            frame["mid"] = (frame.bid_price + frame.ask_price) / 2
-        return frame, aliases
-
-    instruments = set()
-    if walk_forward_folds:
-        archive = out / "walk-forward"
-        archive.mkdir(parents=True, exist_ok=True)
-        (archive / "current" / "end").unlink(missing_ok=True)
-        buckets = [[] for _ in bounds]
-        for record in records:
-            if lo.value <= record.ts_init <= hi.value:
-                buckets[bisect_right(bounds, record.ts_init)].append(record)
-        del records
-        # Infer columns from each period independently. A late native field must
-        # never appear in an earlier miner's schema or sandbox.
-        frame, aliases = native_batch(buckets[0])
-        buckets[0].clear()
-        shards = []
-        for stop, batch in zip(bounds[1:], buckets[1:]):
-            if batch:
-                part, _ = native_batch(batch)
-                instruments.update(part.instrument.dropna().unique())
-                write_features(part, archive / f"{stop}.parquet")
-                shards.append(stop)
-                del part
-            batch.clear()
-        del buckets
-    else:
-        frame, aliases = native_batch(records)
-        del records
-    target_field = walk_forward_field(target_field) if walk_forward_folds else aliases.get(target_field, target_field)
+        records = (bar for bar in records if str(bar.bar_type.spec) == legacy_bar_spec
+                   and bar.bar_type.aggregation_source == AggregationSource.EXTERNAL)
+    frame = feature_frame(records, instrument_field)
+    del records
+    if legacy_bar_spec:
+        frame = frame.reindex(columns=["ts","instrument","open","high","low","close","volume"])
+    if issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame:
+        frame["mid"] = (frame.bid_price + frame.ask_price) / 2
+    target_field = native_field(target_field)
     if target_field is None:
         target_field = next((field for field in ("close", "price", "mid", "close_price") if field in frame), None)
         if target_field is None and data_cls.__name__ in ("MarkPriceUpdate", "IndexPriceUpdate"):
             target_field = "value"
     if target_field not in frame or frame.empty:
         target_field = None
-    instruments.update(frame.instrument.dropna().unique())
-    interval = decision_interval_seconds if evaluation_mode != "time_series" else None
-    age = interval if max_quote_age_seconds is None else max_quote_age_seconds
-    cfg = dict(start=lo.value, stop=hi.value+1, horizon=horizon, target_field=target_field,
-               instrument_field=instrument_field, bar_streams=issubclass(data_cls, Bar),
-               legacy=bool(legacy_bar_spec), is_quote=is_quote, interval=interval, age=age)
-    quotes = None
-    if interval is not None and not is_quote:
-        first = max(0, lo.value - age * 1_000_000_000)
-        quotes = catalog_quotes(catalog, instruments, first, hi)
-        if walk_forward_folds:
-            quotes = quotes.loc[(quotes.ts >= first) & (quotes.ts <= hi.value)].astype({"ts":"int64"})
-            quotes.to_parquet(archive / "quotes.parquet", index=False)
-            # A discovery panel uses quotes only for assets observed by then.
-            assets = frame.instrument.dropna().unique()
-            quotes = quotes.loc[(quotes.ts < discovery_end) & quotes.instrument.isin(assets)] if len(assets) > 1 else quotes.iloc[:0]
-    coverage = write_snapshot(out, frame, quotes, min(discovery_end, cfg["stop"]) if walk_forward_folds else cfg["stop"], cfg)
-    if walk_forward_folds:
-        manifest = dict(cfg=cfg, bounds=bounds, shards=shards)
-        (archive / "manifest.tmp").write_text(json.dumps(manifest), encoding="utf8")
-        (archive / "manifest.tmp").replace(archive / "manifest.json")
-        coverage["endExclusiveNs"] = str(requested_end)
-        coverage["walkForward"] = {"discoveryEndNs":str(discovery_end), "folds":[
-            {"trainStartNs":str(requested_start), "testStartNs":str(left), "testEndNs":str(right)}
-            for left, right in zip(bounds, bounds[1:])]}
-    return coverage
-
-
-def write_snapshot(out, frame, quotes, stop, cfg):
-    target_field = cfg["target_field"]
-    if target_field and target_field != "instrument" and pd.api.types.is_string_dtype(frame[target_field].dtype):
+    elif pd.api.types.is_string_dtype(frame[target_field].dtype) and target_field != "instrument":
         values = pd.to_numeric(frame[target_field], errors="coerce")
         if values.notna().equals(frame[target_field].notna()):
             frame[target_field] = values
-    if cfg["legacy"]:
-        labels = make_labels(frame, cfg["horizon"])
+    if legacy_bar_spec:
+        labels = make_labels(frame, horizon)
     else:
-        labels = return_labels(frame, cfg["horizon"], target_field, cfg["bar_streams"])
+        labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar))
     snapshots = [("features",frame), ("labels",labels)]
     decision_coverage = {}
-    if cfg["interval"] is not None:
-        if cfg["is_quote"]:
-            quotes = native_quotes(frame)
+    if decision_interval_seconds is not None and evaluation_mode != "time_series":
+        age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
+        quotes = decision_quotes(catalog, frame, data_cls, max(0, first_ns - age * 1_000_000_000), last_ns)
         decisions, decision_labels = decision_frames(
-            frame, quotes, cfg["start"], stop, cfg["horizon"], cfg["interval"], cfg["age"],
+            frame, quotes, first_ns, last_ns + 1, horizon, decision_interval_seconds, age,
         )
         decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),
                              "decisionLabelRows":int(decision_labels.target.count())}
@@ -427,14 +341,12 @@ def write_snapshot(out, frame, quotes, stop, cfg):
         else:
             df.to_parquet(tmp,index=False)
         tmp.replace(out / (name + ".parquet"))
-    # The subsequent holdout must begin after both the requested window and
-    # the latest availability timestamp actually used by the evaluator.
-    last_ns = max(stop-1, int(frame.ts.max())) if len(frame) else stop-1
+    # A narrower catalog selection still reserves the whole research interval for discovery.
     return {"rows":len(frame), "instruments":frame.instrument.nunique(),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
-            "targetField":target_field, "instrumentField":cfg["instrument_field"],
-            "labelRows":int(labels.target.count()), **decision_coverage, "endExclusiveNs":str(last_ns + 1)}
+            "targetField":target_field, "instrumentField":instrument_field,
+            "labelRows":int(labels.target.count()), **decision_coverage, "endExclusiveNs":str(end_exclusive.value)}
 
 def factor_failure(process, source):
     # Only decode recognized check/exception identifiers from the sandbox.
@@ -529,66 +441,17 @@ def input_eligibility(features, inputs, labels, decisions):
     return eligible
 
 
-def read_native(path):
-    import msgspec
-    import pyarrow.parquet as pq
-
-    table = pq.read_table(path)
-    frame = table.to_pandas()
-    for name in json.loads((table.schema.metadata or {}).get(b"alphazonai.msgpack", b"[]")):
-        frame[name] = frame[name].map(msgspec.msgpack.decode)
-    return frame
-
-
-def score(data, source, max_nan, evaluation_mode=None, inputs=None, window=None):
-    if window is None:
-        return score_snapshot(data, source, max_nan, evaluation_mode, inputs)
-    start, end = int(window["startNs"]), int(window["endNs"])
-    archive = data / "walk-forward"
-    manifest = json.loads((archive / "manifest.json").read_text(encoding="utf8"))
-    if end not in manifest["bounds"] or start >= end:
-        raise ValueError("Unknown walk-forward window")
-    cfg = manifest["cfg"]
-    sample_start = start if start > cfg["start"] else None
-    if end == manifest["bounds"][0]:
-        return score_snapshot(data, source, max_nan, evaluation_mode, inputs, sample_start)
-
-    # All candidates at an origin reuse one bounded prefix. The marker is
-    # installed last so an interrupted write can be retried from the shards.
-    current = archive / "current"
-    marker = current / "end"
-    with (archive / "current.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if not marker.exists() or marker.read_text() != str(end):
-            marker.unlink(missing_ok=True)
-            files = [data / "features.parquet", *(archive / f"{t}.parquet" for t in manifest["shards"] if t <= end)]
-            frame = pd.concat((read_native(path) for path in files), ignore_index=True)
-            stop = min(end, cfg["stop"])
-            quotes = None
-            if cfg["interval"] is not None and not cfg["is_quote"]:
-                assets = frame.instrument.dropna().unique()
-                quotes = pd.read_parquet(archive / "quotes.parquet", filters=[("ts", "<", stop)])
-                quotes = quotes.loc[quotes.instrument.isin(assets)] if len(assets) > 1 else quotes.iloc[:0]
-            write_snapshot(current, frame, quotes, stop, cfg)
-            del frame, quotes
-            marker.with_suffix(".tmp").write_text(str(end))
-            marker.with_suffix(".tmp").replace(marker)
-        return score_snapshot(current, source, max_nan, evaluation_mode, inputs, sample_start)
-
-
-def score_snapshot(data, source, max_nan, evaluation_mode, inputs, start=None):
+def score(data, source, max_nan, evaluation_mode=None, inputs=None):
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
     labels = None
     decision_coverage = {}
     if evaluation_mode or inputs:
         labels = pd.read_parquet(data / ("decision_labels.parquet" if decisions else "labels.parquet"))
+        if decisions:
+            decision_coverage = {"decisionRows":len(labels), "decisionLabelRows":int(labels.target.count()), **labels.attrs}
         if inputs and not labels.empty:
             labels["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
-        sample = labels if start is None else labels.loc[labels.ts >= start]
-        if decisions:
-            decision_coverage = {"decisionRows":len(sample), "decisionLabelRows":int(sample.target.count()),
-                                 **(labels.attrs if start is None else {})}
-        estimate = evaluate(sample, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
+        estimate = evaluate(labels, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
         if "failure" in estimate:
             estimate["coverage"].update(decision_coverage)
             return estimate
@@ -638,8 +501,6 @@ def score_snapshot(data, source, max_nan, evaluation_mode, inputs, start=None):
     if "abstain" in frame and any(flag and value is not None for flag, value in zip(flags, values)):
         return {"failure":"OUTPUT_ALIGNMENT", "detail":"Set the factor to NaN on rows marked abstain."}
     frame["factor"]=pd.to_numeric(pd.Series(values),errors="coerce")
-    if start is not None:
-        frame = frame.loc[frame.ts >= start]
     result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
     if decision_coverage:
         result["coverage"].update(decision_coverage)
@@ -656,8 +517,7 @@ if __name__=="__main__":
             with redirect_stdout(sys.stderr):
                 result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                cfg.get("data", cfg.get("barSpec")),args.path,cfg.get("targetField"),cfg.get("instrumentField"),
-                               cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
-                               cfg.get("walkForwardFolds", 0))
+                               cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"))
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.
@@ -672,5 +532,5 @@ if __name__=="__main__":
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
     else:
-        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"),cfg.get("window"))
+        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"))
     print(json.dumps(result, allow_nan=False))

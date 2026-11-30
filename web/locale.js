@@ -61,7 +61,6 @@ export function utcNanos(ns){
 }
 export function foldReason(fold,locale){
   const labels=packs[locale],reason=code=>labels[code]||code;
-  if(!fold)return labels.noFoldResult;
   if(fold.test){
     const {scores,failure,detail}=fold.test;
     if(!failure&&scores&&Object.values(scores).some(value=>!Number.isFinite(value)))return labels.partialTestScores;
@@ -175,9 +174,9 @@ Object.assign(zh,{
 
 Object.assign(en,{
   leadPlan:'Lead research plan',leadBrief:'Lead brief',leadSession:'Lead session',minerSession:'Miner session',reviewerSession:'Reviewer session',
-  revision:'Revision',parentRevisions:'Parent revisions',discoveryScores:'Discovery scores',walkForward:'Walk-forward validation',walkForwardFolds:'Walk-forward folds',discoveryOnly:'Discovery only',
+  revision:'Revision',parentRevisions:'Parent revisions',discoveryScores:'Discovery scores',discoveryEnd:'Discovery end (exclusive) · UTC',walkForward:'Recorded walk-forward results',plannedFolds:'Originally planned folds',
   fold:'Fold',trainStart:'Training start · UTC',testStart:'Test start · UTC',testEnd:'Test end (exclusive) · UTC',selectedFactor:'Selected factor',trainScores:'Training scores',outOfSample:'Out-of-sample results',
-  scoredFolds:'Scored folds',meanTestScores:'Mean out-of-sample scores',noTrainingScores:'No candidate had complete training scores.',noDiscoveryElites:'No elites from discovery.',noFoldResult:'Not evaluated',
+  scoredFolds:'Scored folds',meanTestScores:'Mean out-of-sample scores',noTrainingScores:'No candidate had complete training scores.',noDiscoveryElites:'No elites from discovery.',
   partialTestScores:'Partial metrics (excluded from the mean)',
   WALK_FORWARD_WINDOWS_MISSING:'Data preparation did not return the requested walk-forward windows.',WALK_FORWARD_EVALUATION_FAILED:'Walk-forward evaluation failed.',
   observedTimestamps:'Distinct timestamps',catalogQuery:'Nautilus catalog query',instrumentField:'Instrument field',targetField:'Forward-return field',labelRows:'Rows with forward returns',featureColumns:'Feature columns',
@@ -192,9 +191,9 @@ Object.assign(en,{
 });
 Object.assign(zh,{
   leadPlan:'Lead 研究计划',leadBrief:'Lead 研究指令',leadSession:'Lead 会话',minerSession:'Miner 会话',reviewerSession:'Reviewer 会话',
-  revision:'修订',parentRevisions:'父修订',discoveryScores:'发现期评分',walkForward:'滚动前推验证',walkForwardFolds:'滚动验证折数',discoveryOnly:'仅因子发现',
+  revision:'修订',parentRevisions:'父修订',discoveryScores:'发现期评分',discoveryEnd:'发现期终点（不含）· UTC',walkForward:'历史滚动前推验证结果',plannedFolds:'原计划折数',
   fold:'折次',trainStart:'训练起点 · UTC',testStart:'测试起点 · UTC',testEnd:'测试终点（不含）· UTC',selectedFactor:'入选因子',trainScores:'训练评分',outOfSample:'样本外结果',
-  scoredFolds:'可评分折数',meanTestScores:'样本外平均分',noTrainingScores:'本折没有训练指标完整的候选。',noDiscoveryElites:'发现期没有精英因子。',noFoldResult:'尚无评估结果',
+  scoredFolds:'已评分折数',meanTestScores:'样本外平均分',noTrainingScores:'本折没有训练指标完整的候选。',noDiscoveryElites:'发现期没有精英因子。',
   partialTestScores:'仅部分指标可计算，本折未计入均值',
   WALK_FORWARD_WINDOWS_MISSING:'数据准备阶段未能生成请求的滚动验证窗口。',WALK_FORWARD_EVALUATION_FAILED:'滚动验证执行失败。',
   observedTimestamps:'不同时间戳数',catalogQuery:'Nautilus 数据查询',instrumentField:'标的字段',targetField:'计算未来收益的字段',labelRows:'可计算未来收益的行数',featureColumns:'特征列',
