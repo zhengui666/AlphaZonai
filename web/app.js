@@ -1,5 +1,6 @@
 import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
+import {factorBenchmarks} from './factor-benchmarks.js';
 import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
 import {methodStage} from './method-stage.js';
 import {settingsPage} from './settings.js';
@@ -9,6 +10,7 @@ const $=id=>document.getElementById(id);
 const savedLang=localStorage.getItem('alpha.locale');
 let lang=Object.hasOwn(packs,savedLang)?savedLang:(navigator.language.startsWith('zh')?'zh-CN':'en');
 let runs=[],loaded=false,active,stream,selectedId,candidate,generation,errorCode,view,routeVersion=0;
+let benchmarkSelection={};
 let runListError=false;
 let reviewMode='paper',reviewId,reviewList,reviewData,reviewError,reviewRef=[],aiController;
 const targets=new Map();
@@ -558,7 +560,17 @@ function factorLink(reference){
   if(reference.startsWith('local:')||reference.startsWith('public:'))return libraryRef(reference,t,link);
   const [id]=reference.split('@');
   const gen=take(active.generations).find(g=>take(g.rows).some(row=>row.id===id));
-  if(!gen)return node('span',reference,'tag');
+  if(!gen){
+    const baseline=active.factorLibrary?.selected?.find(f=>f.id===reference);
+    if(!baseline)return node('span',reference,'tag');
+    const button=node('button',baseline.name,'tag');button.type='button';
+    button.onclick=()=>{
+      $('report-nav-factorBenchmarks').click();
+      const record=$('baseline-'+reference);
+      record.open=true;record.querySelector('summary').focus();
+    };
+    return button;
+  }
   const b=node('button',reference,'tag');b.type='button';
   b.onclick=()=>{
     inspectGeneration(gen.index,id);
@@ -606,6 +618,11 @@ function sourcePanel(row){
   const timings=candidateTimingStages([row]);
   if(timings.length)content.append(properties(timings.map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)])));
   if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
+  if(row.baselineId)content.append(properties([
+    [t(active.factorLibrary?.selected?.find(f=>f.id===row.baselineId)?.adaptation?'adaptedParent':'unchangedParent'),factorLink(row.baselineId)],
+    [t('factorChange'),latest?.change],[t('changeRationale'),latest?.rationale],
+    ...(row.benchmark?[[t('improvementEvidence'),t('derivative_'+row.benchmark.status)],...(row.benchmark.detail?[[t('reason'),row.benchmark.detail]]:[])]:[]),
+  ]));
   if(row.failure)content.append(properties([[t('runStopReason'),[t(row.failure),row.detail].filter(Boolean).join('\n')]]));
   if(row.coverage){
     const rows=candidateCoverage(row.coverage,lang);
@@ -693,7 +710,7 @@ function runLibraryParents(selection){
 function render(){
   if(!active)return;
   const r=active,el=$('detail');
-  if(el.dataset.run!==r.id)el.dataset.section='overview';
+  if(el.dataset.run!==r.id){el.dataset.section='overview';benchmarkSelection={};}
   const generations=take(r.generations);
   const output=[];
   const head=mast(t('report'),t(r.preset)||t('research'));
@@ -701,7 +718,7 @@ function render(){
   const meta=node('div',undefined,'mast-meta');
   meta.append(state(r.status),node('span',t('created')+' · '+date(r.created),'subtitle'));
   if(r.model)meta.append(node('span',r.model,'subtitle report-model'));
-  if(generations.length)meta.append(link(t('export'),runUrl(r.id)+'/export','button secondary'));
+  if(generations.length||r.factorLibrary)meta.append(link(t('export'),runUrl(r.id)+'/export','button secondary'));
   const direction=r.input?.direction?.trim()||r.direction?.trim();
   if(direction)head.append(node('p',direction,'report-direction'));
   head.append(meta);output.push(head);
@@ -801,6 +818,9 @@ function render(){
   const selection=r.parentSelection;
   if(selection&&(selection.requested.length||selection.eligible.length||selection.skipped.length))summary.append(runLibraryParents(selection));
   summary.append(detailPanel(t('researchParameters'),settings));
+  if(r.factorLibrary||generations.some(g=>g.benchmarks?.length)){
+    sections.push(['factorBenchmarks',factorBenchmarks(r,benchmarkSelection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table})]);
+  }
   if(r.walkForward?.folds?.length||cov?.walkForward?.folds?.length)sections.push(['foldAnalysis',walkForwardReport(r)]);
   if(Object.keys(r.strategies||{}).length){
     sections.push(['strategyDelivery',strategyReport(r.strategies,r.id)]);

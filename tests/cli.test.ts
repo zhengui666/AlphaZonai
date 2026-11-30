@@ -119,7 +119,7 @@ test('CLI reads settings and submits each section without printing secret input 
   const updates={
     model:{action:'connect',key:secret},nautilus:{targets:[],strategyToken:secret},
     review:{enabled:false,time:'09:30',language:'en',objective:'Review fees'},
-    data:{catalog:'/data/bars',agentToken:secret,accessTeam:'my-team',accessAud:'a'.repeat(64)},
+    data:{catalog:'/data/bars',factorSources:{local:['/data/factors.json'],public:[]},agentToken:secret,accessTeam:'my-team',accessAud:'a'.repeat(64)},
   };
   const schema=await invoke(['schema','settings','set']);
   assert.deepEqual(Object.keys(JSON.parse(schema.out).data.fields),Object.keys(updates));

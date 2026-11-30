@@ -5,6 +5,7 @@ import {join,resolve} from 'node:path';
 import {arr,bool,compile,int,obj,oneOf,opt,str,unknown} from '@earendil-works/pi-schema';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import type {ModelState} from './model-settings.ts';
+import {isPublicManifestUrl,MAX_FACTOR_SOURCES,MAX_SOURCE_LENGTH,type FactorSources} from './factor-discovery.ts';
 import {validateTargets,type ReceiverSettings} from './strategy.ts';
 
 export type ReviewSettings={enabled:boolean;time:string;language:'zh-CN'|'en';objective:string};
@@ -14,7 +15,7 @@ export type Settings={
   model:ModelState;
   nautilus:ReceiverSettings & {strategyToken:string};
   review:ReviewSettings;
-  data:{catalog:string;stateDir:string;host:string;port:number;agentToken:string} & AccessSettings;
+  data:{catalog:string;stateDir:string;host:string;port:number;agentToken:string;factorSources?:FactorSources} & AccessSettings;
 };
 
 export function localSettingsRequest(host:string|undefined,socket:Pick<Socket,'remoteAddress'|'localAddress'>,gateway?:string){
@@ -36,12 +37,15 @@ export async function cloudflareSettingsAccess(assertion:string|string[]|undefin
   }catch{return false;}
 }
 
-const pathValue=str({pattern:'^(?!\\s*$)[^\\u0000\\r\\n]+$'});
+const pathPattern='^(?!\\s*$)[^\\u0000\\r\\n]+$';
+const pathValue=str({pattern:pathPattern});
+const manifestList=arr(str({pattern:pathPattern,maxLength:MAX_SOURCE_LENGTH}),{maxItems:MAX_FACTOR_SOURCES});
 const token=str({pattern:'^[!-~]*$'});
 const nautilusPatch=compile(obj({python:opt(pathValue),targets:opt(arr(unknown())),strategyToken:opt(token)}));
 const reviewPatch=compile(obj({enabled:opt(bool()),time:opt(str({pattern:'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'})),
   language:opt(oneOf(['zh-CN','en'])),objective:opt(str({maxLength:2000}))}));
 const dataPatch=compile(obj({catalog:opt(pathValue),stateDir:opt(pathValue),host:opt(str({minLength:1,maxLength:253})),
+  factorSources:opt(obj({local:opt(manifestList),public:opt(manifestList)})),
   port:opt(int({minimum:1,maximum:65535})),agentToken:opt(token),
   accessTeam:opt(str({pattern:'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$'})),accessAud:opt(str({pattern:'^(?:[0-9a-f]{64})?$'}))}));
 
@@ -55,7 +59,14 @@ export function applySettings(s:Settings,section:string,patch:unknown){
   }else if(section==='data'&&dataPatch.check(patch)){
     if(patch.host&&!isIP(patch.host)&&!patch.host.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part)))
       throw Error('BAD_REQUEST');
-    s.data={...s.data,...patch};
+    const {factorSources,...data}=patch;
+    if(factorSources){
+      if(factorSources.public?.some(url=>!isPublicManifestUrl(url)))throw Error('BAD_REQUEST');
+      s.data.factorSources={...s.data.factorSources,...factorSources,
+        ...(factorSources.local&&{local:[...new Set(factorSources.local.map(path=>resolve(path)))]}),
+        ...(factorSources.public&&{public:[...new Set(factorSources.public)]})};
+    }
+    s.data={...s.data,...data};
     if(!/^[a-z][a-z\d+.-]*:\/\//i.test(s.data.catalog))s.data.catalog=resolve(s.data.catalog);
     s.data.stateDir=resolve(s.data.stateDir);
   }else throw Error('BAD_REQUEST');

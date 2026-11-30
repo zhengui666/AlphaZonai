@@ -144,10 +144,59 @@ catalog, or keys. The pinned runtime is NautilusTrader 1.231.0. Data and
 execution belong to Nautilus throughout; the candidate export is a research
 handoff, not a Nautilus strategy ready to trade without integration.
 
-## Discovery scores
+## Factor libraries and comparisons
 
-New runs discover, score and select factors over the full requested interval.
-The run completes when discovery reaches its generation limit or plateau.
+Research searches completed generations in prior local runs and reads the
+operator's configured JSON manifests. To use the public example on a bar
+catalog, apply this patch with `alphazonai settings set --section data --file sources.json`:
+
+```json
+{
+  "factorSources": {
+    "public": ["https://raw.githubusercontent.com/zhengui666/AlphaZonai/main/examples/bar-factors.json"]
+  }
+}
+```
+
+Use `local` for JSON files readable by the service. Mount local libraries
+read-only when using Docker. A public URL can point to a pinned commit.
+Each list accepts up to 16 manifests of at most 1 MiB each. Each manifest
+contains a `factors` array. Supply
+a name, original formula, complete Python implementation, scoring mode and
+native input requirements. Include an ID, version and optional source citation.
+The report keeps the source manifest or run, revision, original formula and
+code hash. It groups matching definitions with the same input and clock
+contract while retaining their individual sources. Citations alone appear as
+research leads. Mark an interpretation of a published formula with
+`"adapted": true`. [Example manifest](../examples/bar-factors.json)
+
+Automatic discovery fills up to four benchmark slots. Explicitly requested
+compatible library revisions are retained even when they exceed that limit.
+The report labels a pinned translation evaluated in a run-specific scoring
+mode as an adaptation. A run with a usable baseline reserves the last quarter
+of its effective query interval for confirmation. Discovery and confirmation prepare separate feature and label
+snapshots so a discovery return cannot cross into the later period.
+The final generation can modify each selected baseline and must record the
+change and rationale. Confirmation is used after the revisions are frozen.
+An overlapping recorded source-research interval leaves the derivative
+unconfirmed. The report records the window and hashes of its evaluation files.
+If no baseline can be selected, ordinary research uses the full interval.
+
+Each factor is scored independently first. The paired comparison recomputes
+scores for the candidate and reference on the same labeled observations and
+viable scoring groups. For a derivative, the unchanged parent and two controls
+(current price and one-step return) share the comparison. `delta` is the
+candidate's common-support score minus that reference's common-support score.
+An improvement requires a signed Rank IC gain above 0.000001 over each
+reference in both windows, sufficient coverage, and a distinct signal ranking.
+The usual elite thresholds and independent promotion review still apply.
+When the operator selects parent revisions for an exploratory generation,
+its discovery scores can qualify offspring for further mutation or crossover.
+The separate improvement verdict records whether the held-out comparison
+supports the change.
+These are factor statistics. A strategy comparison also needs matching
+NautilusTrader execution, fills and cost assumptions in a separate backtest.
+
 On upgrade, an active run with a discovery snapshot keeps that snapshot.
 Resuming a saved walk-forward checkpoint finishes the run. Its report and
 export retain the folds that were already recorded.
@@ -167,7 +216,7 @@ interval. [Strategy delivery](strategy-delivery.md)
 | GET `/api/runs/:id` | Current snapshot with already settled generations |
 | GET `/api/runs/:id/events` | Snapshot stream; reconnect reads latest state |
 | POST `/api/runs/:id/actions` | `{"action":"pause"}`, resume, or stop |
-| GET `/api/runs/:id/export` | Schema v2 with discovery elites, scores, reachable parent revisions and operator Skills |
+| GET `/api/runs/:id/export` | Schema v3 with discovery elites, scores, all settled revisions, external library ancestors, source decisions, and per-generation benchmark evidence |
 
 ## Developer checks
 

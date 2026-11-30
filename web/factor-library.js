@@ -109,7 +109,13 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     definition.append(heading);
     const facts=[[t('libraryId'),node('code',entry.id)],[t('factorOrigin'),t(entry.origin==='public'?'publicFactor':'localFactor')]];
     if(entry.runId)facts.push([t('sourceRun'),link(entry.runId,hashFor(entry.runId,entry.revisionId))]);
-    if(entry.source)facts.push([t('publicSource'),sourceLink(entry.source)],[t('sourceVersion'),entry.source.version]);
+    if(entry.source)facts.push([t(entry.origin==='public'?'publicSource':'sourceKind_local'),sourceLink(entry.source)],[t('sourceVersion'),entry.source.version]);
+    const provenance=entry.sourceProvenance;
+    if(provenance){
+      facts.push([t('sourceLocation'),provenance.location]);
+      if(provenance.reference)facts.push([t('sourceReference'),provenance.reference]);
+      if(provenance.codeSha256)facts.push([t('codeHash'),provenance.codeSha256]);
+    }
     if(entry.operator)facts.push([t('operator'),entry.operator]);
     if(entry.evaluationMode)facts.push([t('evaluationMode'),t(entry.evaluationMode)]);
     if(entry.validationDetail)facts.push([t('reason'),t(entry.validationDetail)]);
@@ -126,6 +132,8 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     }
     if(entry.hypothesis)definition.append(node('h3',t('hypothesis')),node('p',entry.hypothesis));
     if(entry.formula)definition.append(node('h3',t('formula')),node('pre',entry.formula,'library-formula'));
+    if(entry.change)definition.append(node('h3',t('factorChange')),node('p',entry.change));
+    if(entry.rationale)definition.append(node('h3',t('changeRationale')),node('p',entry.rationale));
     definition.append(node('h3',t('requiredInputs')),inputs(entry));
     if(entry.code){
       const pre=node('pre',entry.code);pre.tabIndex=0;pre.setAttribute('aria-label',t('code'));
@@ -140,7 +148,21 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
       lineage.append(parents);
     }else lineage.append(node('p',t('noRecordedParents'),'subtle'));
     if(entry.revisions?.length>1)lineage.append(node('h3',t('factorRevisions')),revisionList(entry.revisions));
-    results.replaceChildren(definition,lineage,evaluation(entry.evaluation));
+    const recorded=evaluation(entry.evaluation);
+    const benchmark=entry.benchmark;
+    if(benchmark){
+      recorded.append(node('h3',t('improvementEvidence')),properties([
+        [t('status'),t('derivative_'+benchmark.status)],[t('reason'),benchmark.detail],
+        [t('benchmarkParent'),benchmark.baselineId],[t('report'),link(benchmark.runId,hashFor(benchmark.runId,entry.revisionId))],
+      ]));
+      const pairs=['discovery','confirmation'].flatMap(phase=>(benchmark.evidence?.[phase]??[]).map(pair=>[
+        t('phase_'+phase),pair.referenceId,t('comparison_'+pair.status),
+        number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),number(pair.delta?.rank_ic,12),
+      ]));
+      if(pairs.length)recorded.append(table([t('evaluationScope'),t('referenceScore'),t('status'),t('scoredRows'),
+        lookup('rank_ic')+' · '+t('scoreDifference')],pairs));
+    }
+    results.replaceChildren(definition,lineage,recorded);
   }
   function ledger(page){
     if(!page.entries.length){

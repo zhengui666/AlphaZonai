@@ -1,0 +1,23 @@
+{
+  "version": "1",
+  "factors": [
+    {
+      "id": "intrabar-return",
+      "name": "Intrabar return",
+      "hypothesis": "A bar's open-to-close return predicts continuation in the same instrument.",
+      "formula": "close / open - 1, missing when open is zero",
+      "evaluationMode": "time_series",
+      "inputs": {"fields": ["open", "close"]},
+      "code": "def factor(df):\n    return df['close'] / df['open'].where(df['open'] != 0) - 1\n"
+    },
+    {
+      "id": "close-location",
+      "name": "Close location",
+      "hypothesis": "Closing near the high of a bar signals buying pressure into the next interval.",
+      "formula": "((close - low) - (high - close)) / (high - low), missing on a zero range",
+      "evaluationMode": "time_series",
+      "inputs": {"fields": ["high", "low", "close"]},
+      "code": "def factor(df):\n    spread = df['high'] - df['low']\n    return ((df['close'] - df['low']) - (df['high'] - df['close'])) / spread.where(spread != 0)\n"
+    }
+  ]
+}

@@ -47,6 +47,23 @@ test('settings require a local host name and a connection from the host',()=>{
   assert.equal(localSettingsRequest('[::1]:8787',{localAddress:'::1',remoteAddress:'::1'}),true);
 });
 
+test('operator factor sources merge by kind, survive restart and clear independently',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-factor-settings-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const store=settingsStore(dir);
+  const configure=(factorSources:unknown)=>store.edit(s=>applySettings(s,'data',{factorSources}));
+  const publicManifest='https://research.example.org/factors.json';
+  await configure({local:['library.json','library.json']});
+  await configure({public:[publicManifest]});
+  for(const invalid of [{public:['http://research.example.org']},{public:['https://user:secret@research.example.org']},
+    {local:['']},{local:Array(17).fill('library.json')},{urls:[publicManifest]}]){
+    await assert.rejects(configure(invalid),/BAD_REQUEST/);
+  }
+  assert.deepEqual((await settingsStore(dir).read()).data.factorSources,{local:[resolve('library.json')],public:[publicManifest]});
+  await configure({local:[]});
+  assert.deepEqual((await store.read()).data.factorSources,{local:[],public:[publicManifest]});
+});
+
 test('remote settings accept only a signed, unexpired token for the configured Access app',async t=>{
   const config={accessTeam:'test-team',accessAud:'a'.repeat(64)};
   const issuer='https://test-team.cloudflareaccess.com';

@@ -32,11 +32,14 @@ export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'fact
 export type Revision = {
   stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;
   revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[]; libraryId?:string; parentLibraryIds?:string[];
+  change?:string; rationale?:string;
 };
 export type Candidate = {
   id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
+  baselineId?:string;
+  benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
   scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;
 };
 type ScoreResult = Pick<Candidate,'scores'|'failure'>;
@@ -46,10 +49,13 @@ export function hasScores(row:ScoreResult,keys:readonly string[]=metrics){
 export function scoringOrder(a:ScoreResult&{id:string},b:ScoreResult&{id:string},keys:readonly string[]=metrics){
   return keys.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
 }
-export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics) {
+export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics,
+  allowExploratoryLibraryParents=false) {
   const scored=(a:Candidate)=>hasScores(a,keys);
   const measured=rows.filter(scored);
-  const promotable=(a:Candidate)=>!a.promotion||a.promotion.status==='confirmed';
+  // Explicit library searches can breed on discovery scores while the holdout is still sealed.
+  const promotable=(a:Candidate)=>(!a.baselineId||a.benchmark?.status==='supported'||allowExploratoryLibraryParents)&&
+    (!a.promotion||a.promotion.status==='confirmed');
   const eligible=measured.filter(promotable);
   // Confirmation can veto a measured revision without moving the generation's cutoffs.
   const bands=(q:number)=>keys.map(k=>quantile(measured.map(a=>a.scores![k]!),q));

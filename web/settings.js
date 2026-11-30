@@ -75,7 +75,9 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     const f=forms[name].elements;
     if(name==='nautilus')return {python:f.python.value,targets:Array.from($('targetList').children,targetValues)};
     if(name==='review')return {enabled:f.enabled.checked,time:f.time.value,language:f.language.value,objective:f.objective.value};
+    const sourceLines=field=>field.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
     return {catalog:f.catalog.value,stateDir:f.stateDir.value,host:f.host.value,port:f.port.valueAsNumber,
+      factorSources:{local:sourceLines(f.localManifests),public:sourceLines(f.publicManifests)},
       accessTeam:f.accessTeam.value.trim(),accessAud:f.accessAud.value.trim()};
   }
   function tokenLabel(name){
@@ -94,6 +96,10 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     }
     if(name==='nautilus'){
       $('targetList').replaceChildren();saved.targets.forEach(addTarget);updateTargets(saved.targets);
+    }
+    if(name==='data'){
+      form.elements.localManifests.value=(saved.factorSources?.local??[]).join('\n');
+      form.elements.publicManifests.value=(saved.factorSources?.public??[]).join('\n');
     }
     const token=form.querySelector('input[type=password]');
     if(token){

@@ -140,6 +140,9 @@
   }
 }
 #detail .candidate-result { border-inline-start: 3px solid var(--accent); scroll-margin-block: 20px }
+#detail .benchmark-details { display: grid; gap: 14px; min-width: 0 }
+#detail .benchmark-pickers label { display: grid; min-width: 0; max-width: 100%; gap: 4px; color: var(--muted); font-size: .82rem }
+#detail .benchmark-pickers select { max-width: 100% }
 #detail .candidate-content .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px }
 #detail .tag { display: inline-block; background: #eee8d8; padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; font: .8rem/1.4 var(--mono) }
 #detail .candidate-content :is(.properties,pre),#detail .strategy pre { min-width: 0 }

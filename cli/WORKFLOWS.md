@@ -19,7 +19,7 @@ The CLI defaults to `http://127.0.0.1:8787`. For initial setup, connect on the s
 | `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use `action: defaults` with `provider`, `model`, `thinking` and `speed` from `models list`. The schema lists cancellation and disconnect actions. |
 | `nautilus` | `python` selects the interpreter. A supplied `targets` array replaces the receiver list. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
 | `review` | `enabled` schedules daily reviews at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
-| `data` | `catalog` accepts a path or URI. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
+| `data` | `catalog` accepts a path or URI. `factorSources.local` lists JSON manifests on the service host and `factorSources.public` lists HTTPS manifest URLs. Supply an empty array to clear that list. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
 
 ```sh
 alphazonai settings get --pretty
@@ -69,7 +69,18 @@ Each candidate chooses a scoring mode unless the request sets `--evaluation-mode
 - `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
 - `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
 
-Factor discovery uses the full requested interval. `runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or no usable labels, the run stops before candidate generation. Query failures include the Nautilus error.
+New runs search prior local research and the configured factor sources. To include a local library and the public example, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)
+
+```json
+{
+  "factorSources": {
+    "local": ["/data/factors/library.json"],
+    "public": ["https://raw.githubusercontent.com/zhengui666/AlphaZonai/main/examples/bar-factors.json"]
+  }
+}
+```
+
+`runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. When a baseline is selected, the last quarter of the query interval is reserved for confirmation. The report records both windows and any confirmation failure.
 
 The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions.
 
@@ -88,6 +99,17 @@ alphazonai runs start --id "$NEXT_RUN_ID" --start 2026-10-08 --end 2026-10-15 \
 `PARENT_IDS_JSON` is a JSON array of exact library IDs. One compatible parent enables mutation. Two distinct compatible parents also enable crossover and crossover followed by mutation. Read `parentSelection.skipped` in the run report for requested revisions the run could not use. Offspring go through the run’s usual checks and scoring.
 
 In export schema 3, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
+
+In `factors.json`, match a derivative’s `baselineId` to the `id` in `factorLibrary.selected`. Use the selected definition’s `libraryId` with `factors show --revision` to open its pinned library record. The snapshot includes the formula, code, inputs and provenance for each source. Its `adaptation` field describes changes in interpretation, such as applying a published daily formula on the run’s clock. `factorLibrary.skipped` explains missing fields, unreadable sources and incomplete definitions.
+
+In each `benchmarks` generation, `candidates` links a derivative to its parent, measured revision and verdict, including derivatives that did not enter the elite pool. The revision records the change and rationale. For offspring of two parents, follow both `parentLibraryIds` in the lineage. The factor library detail shows the recorded improvement verdict separately from the revision’s validation state.
+
+Each entry in `evaluations` records one scoring mode. Its `discovery` and available `confirmation` results contain the evaluation scope, `standalone` scores and coverage, and `comparisons` on shared observations. A comparison’s `delta` subtracts the matched reference score from the matched candidate score. To inspect held-out differences and their denominators, run the following command. [Scoring and promotion criteria](../docs/design.md#factor-libraries-and-comparisons)
+
+```sh
+jq '.benchmarks[]?.evaluations[]?.confirmation.comparisons[]? |
+    {candidateId, referenceId, status, coverage, delta, reason}' factors.json
+```
 
 ### Strategy build and staging
 

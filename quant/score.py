@@ -73,8 +73,8 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     return panel.drop(columns="target"), panel[["ts", "instrument", "target"]]
 
 
-def _statistics(group, minimum=MIN_PAIRS, min_distinct=3, with_mi=True):
-    x, y = group.factor, group.target
+def _statistics(group, minimum=MIN_PAIRS, min_distinct=3, with_mi=True, column="factor"):
+    x, y = group[column], group.target
     size = len(group)
     if size < minimum or x.nunique() < min_distinct or y.nunique() < 2:
         return None
@@ -91,7 +91,13 @@ def _statistics(group, minimum=MIN_PAIRS, min_distinct=3, with_mi=True):
         raw = (p[mask] * np.log(p[mask] / indep[mask])).sum()
         dof = (np.count_nonzero(hist.sum(axis=1)) - 1) * (np.count_nonzero(hist.sum(axis=0)) - 1)
         mi = float(max(0, raw - dof / (2 * size)))
-    return float(x.corr(y)), float(rx.corr(ry)), mi
+    with np.errstate(over="ignore", invalid="ignore", divide="ignore", under="ignore"):
+        ic = x.corr(y)
+        if not np.isfinite(ic):
+            ic = (x / x.abs().max()).corr(y / y.abs().max())
+    if not np.isfinite(ic):
+        return None
+    return float(ic), float(rx.corr(ry)), mi
 
 
 def _ir(values):
@@ -128,33 +134,49 @@ def _support_gap(frame, mode, min_assets, min_periods):
     return None
 
 
-def _time_series(frame, coverage):
-    by_series = []
+def _time_series(frame, coverage, columns, on_group):
+    by_series = {column: [] for column in columns}
     samples = windows = 0
     for _, group in _series(frame):
         group = group.sort_values("ts", kind="stable")
-        stats = _statistics(group, min_distinct=2)
-        if stats is None:
+        stats = [_statistics(group, min_distinct=2, column=column) for column in columns]
+        if any(result is None for result in stats):
             continue
+        if on_group is not None:
+            on_group(group)
         size = len(group)
         times = group.ts.to_numpy()
         cuts = np.linspace(0, size, min(5, size // MIN_PAIRS) + 1, dtype=int)[1:-1]
         # Keep events received together in one chronological block.
         edges = np.unique(np.r_[0, times.searchsorted(times[cuts]), size])
-        blocks = [_statistics(group.iloc[a:b], min_distinct=2, with_mi=False) for a, b in zip(edges, edges[1:])]
-        valid = [block for block in blocks if block is not None]
-        by_series.append({"instrument": group.instrument.iloc[0], "ic": stats[0], "rank_ic": stats[1],
-                          "icir": _ir([block[0] for block in valid]),
-                          "rank_icir": _ir([block[1] for block in valid]), "mi": stats[2]})
+        valid = []
+        for a, b in zip(edges, edges[1:]):
+            block = group.iloc[a:b]
+            measures = [_statistics(block, min_distinct=2, with_mi=False, column=column) for column in columns]
+            if all(measure is not None for measure in measures):
+                valid.append(measures)
+        # Use identical blocks and series for each reported IR, including its
+        # finite-variance requirement. Otherwise a constant series on one side
+        # could silently change the instrument weights of a comparison.
+        irs = [[_ir([block[i][metric] for block in valid]) for i in range(len(columns))] for metric in (0, 1)]
+        for i, column in enumerate(columns):
+            by_series[column].append({"instrument": group.instrument.iloc[0], "ic": stats[i][0],
+                                      "rank_ic": stats[i][1], "mi": stats[i][2],
+                                      "icir": irs[0][i] if None not in irs[0] else None,
+                                      "rank_icir": irs[1][i] if None not in irs[1] else None})
         samples += size
         windows += len(valid)
-    coverage.update(instruments=len({s["instrument"] for s in by_series}), series=len(by_series),
+    first = by_series[columns[0]]
+    coverage.update(instruments=len({s["instrument"] for s in first}), series=len(first),
                     samples=samples, irWindows=windows)
-    if not by_series:
+    if not first:
         return {"failure": "INSUFFICIENT_TIME_SERIES", "coverage": coverage}
     # Equal weight per instrument, including when it has multiple native bar streams.
-    means = pd.DataFrame(by_series).set_index("instrument").astype(float).groupby(level=0).mean().mean()
-    return {"scores": {k: float(v) if np.isfinite(v) else None for k, v in means.items()}, "coverage": coverage}
+    scores = {}
+    for column, series in by_series.items():
+        means = pd.DataFrame(series).set_index("instrument").astype(float).groupby(level=0).mean().mean()
+        scores[column] = {k: float(v) if np.isfinite(v) else None for k, v in means.items()}
+    return {"scores": scores, "coverage": coverage}
 
 
 def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=None, inputs=None):
@@ -199,8 +221,9 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=No
         return {"failure": "MISSING_VALUES", "detail": "There are no factor observations.", "coverage": coverage}
     if absent is None or absent <= max_nan:
         eligible = sample.loc[paired]
-        result = (_time_series(eligible, coverage) if evaluation_mode == "time_series" else
-                  _cross_sectional(eligible, coverage, min_assets, min_periods, evaluation_mode))
+        result = grouped_scores(eligible, coverage, evaluation_mode, ["factor"], min_assets, min_periods)
+        if "scores" in result:
+            result["scores"] = result["scores"]["factor"]
         if "failure" not in result or not (abstained or coverage["outputMissing"]):
             return result
         gap = _support_gap(eligible, evaluation_mode, min_assets, min_periods)
@@ -220,22 +243,29 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=No
     return {"failure": "MISSING_VALUES", "detail": detail, "coverage": coverage}
 
 
-def _cross_sectional(eligible, coverage, min_assets, min_periods, evaluation_mode):
+def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, min_periods=5, on_group=None):
+    """Score every column over the same viable native streams/blocks or decisions."""
+    if evaluation_mode == "time_series":
+        return _time_series(eligible, coverage, columns, on_group)
     if eligible.duplicated(["ts", "instrument"]).any():
-        eligible = eligible.groupby(["ts", "instrument"], sort=False, as_index=False)[["factor", "target"]].mean()
-    ic, rank_ic, mi = [], [], []
+        eligible = eligible.groupby(["ts", "instrument"], sort=False, as_index=False)[[*columns, "target"]].mean()
+    periods = []
     samples = 0
     for _, group in eligible.groupby("ts", sort=False):
-        stats = _statistics(group, minimum=min_assets)
-        if stats is not None:
+        stats = [_statistics(group, minimum=min_assets, column=column) for column in columns]
+        if all(result is not None for result in stats):
+            if on_group is not None:
+                on_group(group)
             samples += len(group)
-            ic.append(stats[0])
-            rank_ic.append(stats[1])
-            if stats[2] is not None:
-                mi.append(stats[2])
-    coverage.update(periods=len(ic), miPeriods=len(mi), samples=samples)
-    if len(ic) < min_periods or (evaluation_mode is None and len(mi) < min_periods):
+            periods.append(stats)
+    mi_periods = sum(period[0][2] is not None for period in periods)
+    coverage.update(periods=len(periods), miPeriods=mi_periods, samples=samples)
+    if len(periods) < min_periods or (evaluation_mode is None and mi_periods < min_periods):
         return {"failure": "INSUFFICIENT_CROSS_SECTIONS", "coverage": coverage}
-    scores = {"ic": float(np.mean(ic)), "rank_ic": float(np.mean(rank_ic)), "icir": _ir(ic),
-              "rank_icir": _ir(rank_ic), "mi": float(np.mean(mi)) if len(mi) >= min_periods else None}
+    scores = {}
+    for i, column in enumerate(columns):
+        ic, rank_ic, mi = zip(*(period[i] for period in periods))
+        scores[column] = {"ic": float(np.mean(ic)), "rank_ic": float(np.mean(rank_ic)),
+                          "icir": _ir(ic), "rank_icir": _ir(rank_ic),
+                          "mi": float(np.mean([v for v in mi if v is not None])) if mi_periods >= min_periods else None}
     return {"scores": scores, "coverage": coverage}

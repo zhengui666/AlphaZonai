@@ -61,7 +61,7 @@ test('run admission keeps exact parent selections across retries and deduplicate
     assert.throws(()=>runAdmission({parentRevisionIds:invalid}),/BAD_REQUEST/);
 });
 
-test('new runs always use the full discovery interval and historical request IDs remain idempotent',()=>{
+test('walk-forward fold requests are retired and historical request IDs remain idempotent',()=>{
   const discovery=runAdmission({});
   assert.deepEqual(runAdmission({walkForwardFolds:0}),discovery);
   assert.throws(()=>runAdmission({walkForwardFolds:3}),/WALK_FORWARD_REMOVED/);

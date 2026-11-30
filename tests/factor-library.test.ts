@@ -8,7 +8,7 @@ import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import type {Candidate} from '../src/method.ts';
 import {backfillFactorLibrary,evaluationScope,FactorIndex,FactorRecord,localDefinition,relatedRevisions,
-  saveLibraryRevision,searchFactorLibrary,setLibraryEvaluation,type FactorEntry} from '../src/factor-library.ts';
+  saveLibraryBenchmark,saveLibraryRevision,searchFactorLibrary,setLibraryEvaluation,type FactorEntry} from '../src/factor-library.ts';
 
 const seed:Candidate={
   id:'0.0',parents:[],operation:'seed',role:'Liquidity',mode:'Concrete',reviews:[],
@@ -92,4 +92,32 @@ test('library queries filter canonical ids, origins and statuses with bounded ne
   for(const raw of ['origin=invalid','validation=invalid','limit=201','limit=1.2','limit=0','offset=-1','offset=9007199254740992'])assert.throws(()=>query(raw),/BAD_REQUEST/);
   assert.deepEqual(relatedRevisions([second,first,publicPin],second),[first,second]);
   assert.deepEqual(relatedRevisions(entries,nextPin),[publicPin,nextPin]);
+});
+
+test('benchmark derivatives retain their change, canonical parents and source-scoped incremental evidence',async()=>{
+  const session=createSession(new MemoryStorage());
+  const baselineId='baseline-comparison',parent='public:catalog:immutable';
+  const row={...seed,baselineId,revisions:[{...seed.revisions[0],parentLibraryIds:[parent],change:'Smooth volume',
+    rationale:'Averaging suppresses event noise.'}]};
+  const definition=localDefinition('research',row,0);
+  const verdict={status:'supported' as const,detail:'Positive common-support comparison in both windows.'};
+  const evidence={confirmation:[{parent,rank_ic:0.12}]};
+  try{
+    await session.commit(tx=>saveLibraryRevision(tx,definition),ctx);
+    await assert.rejects(session.commit(tx=>setLibraryEvaluation(tx,definition.id,'eligible'),ctx),/CONFIRMATION_REQUIRED/);
+    await assert.rejects(session.commit(tx=>saveLibraryBenchmark(tx,definition.id,'unrelated',baselineId,verdict),ctx),/SOURCE_MISMATCH/);
+    await session.commit(async tx=>{
+      await saveLibraryBenchmark(tx,definition.id,'research',baselineId,verdict);
+      await saveLibraryBenchmark(tx,definition.id,'research',baselineId,verdict,evidence);
+      await setLibraryEvaluation(tx,definition.id,'eligible',{runId:'research',scope:{start:'2022',end:'2023'},scores:{rank_ic:0.15}});
+      await saveLibraryRevision(tx,definition);
+    },ctx);
+    const stored=await session.snapshot(FactorRecord,definition.id,ctx);
+    assert.deepEqual(stored?.parentRevisionIds,[parent]);
+    assert.equal(stored?.change,row.revisions[0].change);
+    assert.equal(stored?.rationale,row.revisions[0].rationale);
+    assert.deepEqual(stored?.benchmark,{runId:'research',baselineId,...verdict,evidence});
+    assert.equal(stored?.validation,'eligible');
+    await assert.rejects(session.commit(tx=>saveLibraryBenchmark(tx,definition.id,'research',baselineId,verdict,{confirmation:[]}),ctx),/EVALUATION_CONFLICT/);
+  }finally{await session.close(ctx);}
 });
