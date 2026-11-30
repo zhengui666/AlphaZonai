@@ -373,7 +373,10 @@ function createCandidateTask(driver:Driver,ask:Ask){
         if(previous&&state.kind!=='logic_improvement'){
           revised.hypothesis=previous.hypothesis;
           revised.formula=previous.formula;
-          if(previous.inputs)revised.inputs=previous.inputs;
+          if(previous.inputs){
+            const fields=[...new Set([...(previous.inputs.fields??[]),...(revised.inputs?.fields??[])])];
+            revised.inputs={...previous.inputs,...(fields.length?{fields}:{})};
+          }
         }
         row.revisions.push(revised);
       };
@@ -533,7 +536,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(stop)return done({...row,...evaluation,failure:logic?'LOGIC':'MISSING_VALUES',detail:`${evaluation?.detail??reason} ${stop}`});
         }
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
-          'Fix the reported error. Keep the hypothesis, formula, required inputs and abstention rule. Leave unavailable values missing.';
+          'Fix the reported error. Keep the hypothesis, formula, input history and freshness limits, and abstention rule. Add any omitted field needed by the corrected code to inputs.fields. Leave unavailable values missing.';
         await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason}),0.8,instruction);
         return check(input,row,tag,attempt+1,logic?undefined:missing??previousMissing);
       }),

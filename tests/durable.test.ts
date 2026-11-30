@@ -307,51 +307,55 @@ test('repeated code quality rejections keep the same candidate active beyond the
     'def factor(df) return df.price',
     'def factor(df) return df.price.copy()',
     'def factor(df): return df.unknown',
-    'def factor(df): return df.unknown.copy()',
-    'def factor(df): return df.price.reset_index(drop=True)',
-    'def factor(df): return df.price.copy().reset_index(drop=True)',
-    'def factor(df): return -df.price',
-    'def factor(df): return df.price'
+    'def factor(df): return df.bar_type.copy()',
+    'def factor(df): return df.price.where(df.bar_type.notna()).reset_index(drop=True)',
+    'def factor(df): return df.price.copy().where(df.bar_type.notna()).reset_index(drop=True)',
+    'def factor(df): return -df.price.where(df.bar_type.notna())',
+    'def factor(df): return df.price.where(df.bar_type.notna())'
   ];
   const syntaxError='SyntaxError on line 1, missing colon';
   const unknownField='unknown is absent from the feature columns';
   const syntaxCodes=codes.slice(0,2);
-  const reasons=[syntaxError,syntaxError,unknownField,unknownField];
+  const reasons=[syntaxError,syntaxError,unknownField,'Use price as the signal; bar_type is only a required input.'];
   const detail='The returned RangeIndex differs from the input MultiIndex (ts, instrument).';
   const diagnostics=[...reasons,detail,detail], logicAttempt=diagnostics.length;
   const misalignedCodes=codes.slice(reasons.length,logicAttempt);
   const logicReason='Negating price reverses the direction specified by the formula.';
   const hypothesis='The latest price ranks instruments by observed price level.';
-  const inputs={fields:['price'],minHistory:5};
-  const draft=(code:string,relax=false)=>JSON.stringify({name:'Price level',hypothesis:relax?'Different effect':hypothesis,
-    formula:relax?'0':'price',inputs:relax?{minHistory:1}:inputs,code,evaluationMode:'cross_sectional'});
+  const inputs={fields:['price'],minHistory:5,windowSeconds:120,maxAgeSeconds:5};
+  const fixed={...inputs,fields:['price','bar_type']};
+  const draft=(code:string,relax=false,addField=false,initial=false)=>JSON.stringify({name:'Price level',hypothesis:relax?'Different effect':hypothesis,
+    formula:relax?'0':'price',inputs:relax?{minHistory:1,windowSeconds:240,maxAgeSeconds:10,...(addField?{fields:['bar_type','bar_type']}:{})}:initial?inputs:fixed,code,evaluationMode:'cross_sectional'});
   const prompts=new Map<string,string>();
   const scored:string[]=[];
   const repairing=Promise.withResolvers<void>();
   let interruptRepair=true;
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Return a factor aligned to the input index.',
-    prepare:async()=>({rows:30,instruments:6,columns:['price'],labelRows:0,decisionLabelRows:20}),
+    prepare:async()=>({rows:30,instruments:6,columns:['price','bar_type'],labelRows:0,decisionLabelRows:20}),
     preflight:async code=>syntaxCodes.includes(code)?{failure:'FACTOR_INPUT',detail:syntaxError}:{},
     score:async(code,_config,_signal,mode,requirements)=>{
       assert.equal(mode,'cross_sectional');
-      assert.deepEqual(requirements,inputs);
+      assert.deepEqual(requirements,fixed);
       scored.push(code);
       return misalignedCodes.includes(code)?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
     }
   },async(api,_ctx,id,prompt)=>{
     prompts.set(id,prompt);
     if(id.endsWith(':guidance'))return '{"guidance":"Rank observed prices"}';
-    if(id.endsWith(':generation'))return draft(codes[0]);
+    if(id.endsWith(':generation'))return draft(codes[0],false,false,true);
     if(id.startsWith('feedback:'))return '{"summary":"Price level evaluated"}';
     const attempt=Number(id.split(':').at(-1));
-    if(id.includes(':review:'))return reviewReply(reasons[attempt],attempt===logicAttempt?logicReason:undefined);
+    if(id.includes(':review:')){
+      if(attempt>=3)assert.ok(prompt.includes('"inputs":'+JSON.stringify(fixed)), 'Corrected declarations must reach the next review');
+      return reviewReply(reasons[attempt],attempt===logicAttempt?logicReason:undefined);
+    }
     if(id.includes(':runtime_repair:')&&attempt===logicAttempt-1&&interruptRepair){
       repairing.resolve();
       await delay(30_000,undefined,{signal:api.signal});
     }
     assert.ok(codes[attempt+1],`Unexpected repair ${id}`);
-    return draft(codes[attempt+1],!id.includes(':logic_improvement:'));
+    return draft(codes[attempt+1],!id.includes(':logic_improvement:'),attempt===2);
   });
   let h=await openHarness(dir,extension);
   try{
@@ -381,6 +385,7 @@ test('repeated code quality rejections keep the same candidate active beyond the
     assert.equal(row.failure,undefined);
     assert.deepEqual(row.scores,{quality:0.9});
     assert.deepEqual(row.revisions.map(r=>r.code),codes);
+    assert.deepEqual(row.revisions.map(r=>r.inputs),codes.map((_,i)=>i<3?inputs:fixed));
     assert.ok(row.revisions.every(r=>r.evaluationMode==='cross_sectional'));
     assert.ok(row.revisions.every(r=>r.hypothesis===hypothesis&&r.formula==='price'));
     assert.deepEqual(scored,[...misalignedCodes,codes.at(-1)]);
