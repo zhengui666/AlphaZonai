@@ -31,6 +31,14 @@ const commands={
     fields:settingsFields,modelActions:['connect','disconnect','chatgpt-start','chatgpt-cancel','chatgpt-disconnect','defaults'],
     options:{section:arg('string','model, nautilus, review or data.',true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
   'models list':{description:'List model IDs, providers, thinking levels and speeds.',method:'GET',path:'/api/models',options:{}},
+  'factors list':{description:'Search saved factor revisions and pinned public definitions.',method:'GET',path:'/api/factor-library',options:{
+    q:arg('string','Search names, formulas, sources or revision IDs.'),origin:arg('string','local or public.'),
+    validation:arg('string','draft, failed, evaluated or eligible.'),limit:arg('integer','Page size, up to 200 (default 50).'),
+    offset:arg('integer','Number of matching revisions to skip.'),
+  }},
+  'factors show':{description:'Read an exact factor definition, its parents, and recorded evaluation.',method:'GET',path:'/api/factor-library/:revision',options:{
+    revision:arg('string','Canonical revision ID from factors list.',true),
+  }},
   'runs list':{description:'List research runs.',method:'GET',path:'/api/runs',options:{}},
   'runs start':{description:'Discover and score factors over the full research interval. Reuse the same UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
     id:arg('uuid','New run UUID from alphazonai id.',true),
@@ -38,6 +46,7 @@ const commands={
     end:arg('string','Exclusive research end as a Nautilus timestamp.',true),
     horizon:arg('integer','Forward-return horizon in minutes (default 5).'),
     'evaluation-mode':arg('string','time_series or cross_sectional. Omit to let each candidate declare its mode.'),
+    'parent-revisions':arg('string','JSON array of up to 32 exact revision IDs from the Factor Library.'),
     'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
     'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
     'data-file':arg('file','Native Nautilus catalog query as a JSON object. Use - for stdin.'),
@@ -128,7 +137,7 @@ function parse(argv){
     if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid UTC date.');
     if(type==='integer'){
       const n=Number(v);
-      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:k==='plateau-window'?0:1;
+      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:['plateau-window','offset'].includes(k)?0:1;
       if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<minimum)throw usage('--'+k+' must be a valid integer.');
       Object.defineProperty(raw,k,{value:n});
     }
@@ -162,12 +171,23 @@ async function readText(raw,k){
 }
 async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
-  const path=spec.path.replace(/:(id|strategy|review|section)/g,(_,key)=>encodeURIComponent(raw[key]));
+  let path=spec.path.replace(/:(id|strategy|review|revision|section)/g,(_,key)=>encodeURIComponent(raw[key]));
   let body;
-  if(name==='runs start'){
+  if(name==='factors list'){
+    const params=new URLSearchParams();
+    for(const key of Object.keys(spec.options))if(raw[key]!==undefined)params.set(key,raw[key]);
+    if(params.size)path+='?'+params;
+  }else if(name==='runs start'){
     if(raw.provider&&!raw.model)throw usage('--provider requires --model.');
     const direction=raw.direction??await readText(raw,'direction-file');
     body={id:raw.id,preset:'minute',start:raw.start,end:raw.end,horizon:raw.horizon??5,seed:raw.seed??42};
+    if(raw['parent-revisions']!==undefined){
+      let ids;
+      try{ids=JSON.parse(raw['parent-revisions']);}catch{}
+      if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
+        throw usage('--parent-revisions must be a JSON array of up to 32 revision IDs.');
+      body.parentRevisionIds=ids;
+    }
     if(raw['evaluation-mode']!==undefined){
       if(!['time_series','cross_sectional'].includes(raw['evaluation-mode']))throw usage('--evaluation-mode must be time_series or cross_sectional.');
       body.evaluationMode=raw['evaluation-mode'];

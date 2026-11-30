@@ -90,6 +90,30 @@ test('research submits the same native query and timestamp precision shown in th
   assert.match(JSON.parse(conflict.err).error.message,/stdin/);
 });
 
+test('CLI searches, opens and submits exact factor revision IDs',async()=>{
+  const parents=[`local:${run}:0.1@2`,'public:alpha:version'];
+  await fixture((req,res)=>{
+    const url=new URL(req.url!,'http://localhost');
+    if(url.pathname==='/api/factor-library'){
+      assert.deepEqual(Object.fromEntries(url.searchParams),{q:'a+b',origin:'local',validation:'eligible',offset:'0'});
+      return json(res,200,{entries:[],total:0});
+    }
+    assert.equal(decodeURIComponent(url.pathname),'/api/factor-library/'+parents[0]);
+    json(res,200,{id:parents[0]});
+  },async origin=>{
+    const list=await invoke(['factors','list','--url',origin,'--q','a+b','--origin','local','--validation','eligible','--offset','0']);
+    assert.equal(list.code,0,list.err);
+    const detail=await invoke(['factors','show','--url',origin,'--revision',parents[0]]);
+    assert.equal(JSON.parse(detail.out).data.id,parents[0]);
+  });
+  const args=['runs','start','--id',run,...dates,'--dry-run','--parent-revisions'];
+  const preview=await invoke([...args,JSON.stringify(parents)]);
+  assert.deepEqual(JSON.parse(preview.out).data.body.parentRevisionIds,parents);
+  for(const value of ['invalid','"one"','[42]','[""]']){
+    assert.equal((await invoke([...args,value])).code,2);
+  }
+});
+
 test('CLI reads settings and submits each section without printing secret input values',async()=>{
   const secret='test-credential-value';
   const updates={

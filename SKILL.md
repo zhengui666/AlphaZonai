@@ -11,7 +11,7 @@ Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists command
 ## Factor research
 
 1. Get a run UUID from `alphazonai id` (`data.id`). Pass the requested direction, catalog query, inclusive start and exclusive end. The horizon measures forward returns in minutes. Omit the direction for automatic search or the model for saved defaults. Use `models list` for provider, model, thinking and speed options.
-2. Submit with `runs start`. Add `--dry-run` for a local preview.
+2. Submit with `runs start`. To reuse factors, find exact IDs with `factors list --validation eligible`, inspect them with `factors show --revision ID` and pass a JSON array of IDs in `--parent-revisions`. Add `--dry-run` for a local preview.
 
    ```sh
    alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \

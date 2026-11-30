@@ -31,10 +31,10 @@ export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflight'|'
 export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'factor-crossover'|'factor-repair'|'factor-improve';
 export type Revision = {
   stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;
-  revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[];
+  revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[]; libraryId?:string; parentLibraryIds?:string[];
 };
 export type Candidate = {
-  id:string; parents:string[]; operation:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'reviewer',string>>;
+  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;

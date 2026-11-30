@@ -48,7 +48,7 @@ test('draft stages dispatch the packaged factor skills',async()=>{
   }
 });
 
-test('elite exports resolve both parents, intermediate revisions, and historical rows without skill metadata',()=>{
+test('exports separate elites from the full run lineage and resolve historical aliases',()=>{
   const draft={stage:'generation',name:'factor',hypothesis:'effect',formula:'x',code:'x'};
   const old=row('0.0',[1,1,1,1,1]), other=row('0.1',[1,1,1,1,1]), unused=row('0.2',[0,0,0,0,0]);
   old.revisions.push(draft,{...draft,stage:'final:code_repair:0'});
@@ -59,14 +59,15 @@ test('elite exports resolve both parents, intermediate revisions, and historical
   child.reviews.push({revisionId:'1.0@1',stage:'crossover:code_quality:0',pass:false,reason:'Index mismatch.'});
   child.revisions.push({...draft,stage:'crossover:code_repair:0',...revisionLineage(child,'factor-repair',[old,other])});
   child.revisions.push({...draft,stage:'mutation',...revisionLineage(child,'factor-mutate',[old,other])});
-  const run={generations:[{elites:[other.id],rows:[old,other,unused]},{elites:[child.id],rows:[child]}]};
+  const run={id:'first-run',generations:[{elites:[other.id],rows:[old,other,unused]},{elites:[child.id],rows:[child]}]};
   assert.deepEqual(eliteCandidates(run).map(x=>x.id),['0.1','1.0']);
   const {factors,lineage}=factorExport(run);
   assert.deepEqual(factors.map(f=>[f.id,f.revisionId]),[['0.1','0.1@1'],['1.0','1.0@3']]);
   assert.deepEqual(lineage.map(r=>[r.revisionId,r.parentRevisionIds]),[
-    ['0.0@1',[]],['0.0@2',['0.0@1']],['0.1@1',[]],['1.0@1',['0.0@2','0.1@1']],['1.0@2',['1.0@1']],['1.0@3',['1.0@2']],
+    ['0.0@1',[]],['0.0@2',['0.0@1']],['0.1@1',[]],['0.2@1',[]],['1.0@1',['0.0@2','0.1@1']],['1.0@2',['1.0@1']],['1.0@3',['1.0@2']],
   ]);
   assert.equal(lineage[0].operator,undefined);
-  assert.equal(lineage[3].reviews?.[0].reason,'Index mismatch.');
+  assert.equal(lineage[4].reviews?.[0].reason,'Index mismatch.');
+  assert.deepEqual(lineage[4].parentLibraryIds,['local:first-run:0.0@2','local:first-run:0.1@1']);
   assert.equal(lineage.at(-1)?.operator,'factor-mutate');
 });
