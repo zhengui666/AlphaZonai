@@ -88,6 +88,14 @@ function table(headers,rows){
   for(const row of rows){const line=node('tr');for(const val of row){const cell=node('td');if(val instanceof Node)cell.append(val);else cell.textContent=val??'—';line.append(cell);}body.append(line);}
   el.append(body);const wrapper=node('div',undefined,'table-scroll');wrapper.tabIndex=0;wrapper.append(el);return wrapper;
 }
+function candidateTable(headers,rows){
+  const wrapper=table(headers,rows);
+  wrapper.classList.add('candidate-table');
+  for(const row of wrapper.querySelector('tbody').rows){
+    for(let i=2;i<row.cells.length;i++)row.cells[i].dataset.label=headers[i];
+  }
+  return wrapper;
+}
 function appendGenerationTiming(container,g,index,live=false){
   const wall=timingValue(g.timingsMs?.wall,live&&g.timingsMs?.wall==null?g.startedAt:undefined);
   const lead=timingValue(g.timingsMs?.leadPlanning,live?g.leadStartedAt:undefined);
@@ -688,7 +696,7 @@ function render(){
       const stages=candidateTimingStages(working.map(([,activity])=>activity));
       const rows=working.map(([id,activity])=>[id,timingLabel(activity.stage),
         ...stages.map(stage=>timingValue(activity.timingsMs?.[stage],stage===activity.stage?activity.since:undefined))]);
-      summary.append(panel(t('activeCandidates'),table([t('candidate'),t('stage'),...stages.map(timingLabel)],rows),'table-panel'));
+      summary.append(panel(t('activeCandidates'),candidateTable([t('candidate'),t('stage'),...stages.map(timingLabel)],rows),'table-panel'));
     }
   }
   const input=r.input||{};
@@ -737,7 +745,7 @@ function render(){
       });
       const focus=current.rows.find(c=>c.id===candidate);
       if(focus)analysis.append(sourcePanel(focus));
-      analysis.append(panel(t('candidates'),table([t('candidate'),t('status'),...take(current.keys).map(lookup)],rows),'table-panel candidates-panel'));
+      analysis.append(panel(t('candidates'),candidateTable([t('candidate'),t('status'),...take(current.keys).map(lookup)],rows),'table-panel candidates-panel'));
     }
     const feedback=feedbackParagraphs(current.feedback?.notes);
     if(feedback.length){
