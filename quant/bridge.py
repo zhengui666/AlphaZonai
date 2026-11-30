@@ -354,7 +354,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             with path.open("rb") as file:
                 hashes[path.name] = hashlib.file_digest(file, "sha256").hexdigest()
     # A narrower catalog selection still reserves the whole research interval for discovery.
-    return {"rows":len(frame), "instruments":frame.instrument.nunique(), "preflightFacts":snapshot_facts(frame, mode_labels),
+    instruments = frame.instrument.dropna().unique()
+    return {"rows":len(frame), "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":snapshot_facts(frame, mode_labels),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field,

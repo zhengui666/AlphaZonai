@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
-import {libraryPath,libraryRef,libraryRoute,parentArgument,runLibraryId} from '../web/factor-library.js';
+import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId} from '../web/factor-library.js';
 import {nativeStatValue} from '../web/portfolios.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
@@ -46,6 +46,20 @@ test('library links and CLI parent selection preserve the exact local and public
     }
   }
   assert.equal(parentArgument([local,publicId]),"--parent-revisions '"+JSON.stringify([local,publicId])+"'");
+});
+
+test('public research citations link to the publication and keep its own market and horizon',()=>{
+  const source={location:'https://example.org/library',reference:'https://example.org/publication',citation:'Authors (2020)',
+    fitReason:'Uses quoted spreads',mechanism:'Spread reversal',requiredInputs:['bid','ask'],originalMarket:'Equities',originalHorizon:'1 day'};
+  const link=(label:string,href:string)=>({label,href});
+  for(const labels of Object.values(packs)){
+    const t=(key:string)=>labels[key];
+    const rows=Object.fromEntries(researchSourceRows(source,t,link));
+    assert.deepEqual(rows,{[t('sourceCitation')]:link(source.citation,source.reference),[t('sourceFit')]:source.fitReason,
+      [t('sourceMechanism')]:source.mechanism,[t('sourceInputs')]:'bid, ask',[t('originalMarket')]:'Equities',[t('originalHorizon')]:'1 day'});
+    assert.equal(researchSourceRows({...source,reference:'javascript:void(0)'},t,link)[0][1],source.citation);
+    assert.deepEqual(researchSourceRows({location:'prior-run'},t,link),[]);
+  }
 });
 
 test('Nautilus P&L percentages, fractional statistics and missing values retain their units',()=>{

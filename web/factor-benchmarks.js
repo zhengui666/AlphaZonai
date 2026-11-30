@@ -1,7 +1,6 @@
 import {candidateCoverage,utcNanos} from './locale.js';
-import {libraryPath} from './factor-library.js';
+import {libraryPath,researchSourceRows,sourceLink} from './factor-library.js';
 
-// Keep source text, formulas and code as text nodes, including links supplied by a library.
 export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table}){
   const section=node('section',undefined,'report-section');
   const {selected=[],skipped=[]}=run.factorLibrary??{};
@@ -27,8 +26,10 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         [t('factorSource'),t('sourceKind_'+source.kind)],[t('sourceLocation'),source.location],
         ...(source.factorId?[[t('factorId'),source.factorId]]:[]),
         ...(source.libraryId&&source.libraryId!==factor.libraryId?[[t('libraryId'),link(source.libraryId,libraryPath(source.libraryId),'factor-ref')]]:[]),
-        ...(source.reference?[[t('sourceReference'),source.reference]]:[]),
-        ...(source.revision?[[t('revision'),source.revision]]:[]),
+        ...researchSourceRows(source,t,link),
+        ...(source.reference&&source.reference!==source.location?[[t('sourceReference'),source.reference]]:[]),
+        ...(source.revision&&source.revision!==source.citation?[[t('revision'),source.revision]]:[]),
+        ...(source.adaptation&&source.adaptation!==factor.adaptation?[[t('factorRole_adapted'),source.adaptation]]:[]),
         ...(source.formula&&source.formula!==factor.formula?[[t('formula'),source.formula]]:[]),
         ...(source.codeSha256?[[t('codeHash'),source.codeSha256]]:[]),
         ...(source.originRun?[[t('runId'),source.originRun]]:[]),
@@ -41,18 +42,37 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
     }
     if(factor.code)body.append(detailPanel(t('code'),node('pre',factor.code)));
     const name=factor.name||factor.provenance?.[0]?.location||factor.id;
-    const title=isSelected?[factor.adaptation&&t('factorRole_adapted'),name]:[t('sourceSkip_'+factor.status),name];
-    const item=detailPanel(title.filter(Boolean).join(' · '),body);
+    const role=isSelected?(factor.adaptation?'factorRole_adapted':'factorRole_baseline'):'sourceSkip_'+factor.status;
+    const item=detailPanel(t(role)+' · '+name,body);
     if(isSelected)item.id='baseline-'+factor.id;
     return item;
   }
   const library=stack();
-  if(selected.length)library.append(node('h3',t(selected.some(f=>f.adaptation)?'selectedBaselines':'unchangedBaselines')),...selected.map(f=>sourceRecord(f,true)));
-  if(skipped.length){
+  if(run.webSearches?.length){
+    library.append(node('h3',t('publicSearches')));
+    for(const search of run.webSearches){
+      const rows=[[t('searchQuery'),search.query],[t('sourcesFound'),number(search.found,0)]];
+      if(search.gap)rows.push([t('evidenceGap'),search.gap]);
+      if(search.error)rows.push([t('sourceSkip_unavailable'),search.error]);
+      if(search.urls.length){
+        const list=node('ul',undefined,'library-refs');
+        for(const url of search.urls){const li=node('li');li.append(sourceLink(url,link));list.append(li);}
+        rows.push([t('sourceLinks'),list]);
+      }
+      const title=[t(search.gap?'followupSearch':'initialSearch'),t('generation')+' '+number(search.generation,0)].join(' · ');
+      library.append(detailPanel(title,properties(rows)));
+    }
+  }
+  if(selected.length)library.append(node('h3',t('selectedBaselines')),...selected.map(f=>sourceRecord(f,true)));
+  for(const [heading,items] of [
+    ['researchLeads',skipped.filter(f=>f.status==='inspiration')],
+    ['skippedFactors',skipped.filter(f=>f.status!=='inspiration')],
+  ]){
+    if(!items.length)continue;
     const entries=stack();
-    const skippedPanel=detailPanel(t('skippedFactors')+' · '+number(skipped.length,0),entries);
+    const skippedPanel=detailPanel(t(heading)+' · '+number(items.length,0),entries);
     skippedPanel.ontoggle=()=>{
-      if(skippedPanel.open&&!entries.childElementCount)for(const item of skipped)entries.append(sourceRecord(item,false));
+      if(skippedPanel.open&&!entries.childElementCount)for(const item of items)entries.append(sourceRecord(item,false));
     };
     library.append(skippedPanel);
   }

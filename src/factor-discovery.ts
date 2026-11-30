@@ -9,6 +9,7 @@ import {isEvaluationMode} from './research-context.ts';
 import type {Tx} from '@earendil-works/pi-durable';
 import {FactorIndex,saveLibraryRevision,type FactorDefinition,type FactorEntry,type FactorSummary} from './factor-library.ts';
 import {localRevisionId} from './evolution.ts';
+import type {PublicFinding} from './public-research.ts';
 
 export const MAX_FACTOR_SOURCES=16;
 export const MAX_SOURCE_LENGTH=2048;
@@ -22,6 +23,7 @@ type SourceReference={kind:SourceKind;location:string;reference?:string;factorId
   start?:string|number;end?:string|number;endExclusiveNs?:string;invalidEnd?:true;originRun?:string};
 export type FactorSource=SourceReference & {
   formula?:string;codeSha256?:string;parentRevisionIds?:string[];adaptation?:string;change?:string;rationale?:string;
+  citation?:string;fitReason?:string;mechanism?:string;requiredInputs?:string[];originalMarket?:string;originalHorizon?:string;
   derivedFrom?:{id:string;sources?:SourceReference[]};
 };
 export type DiscoveredFactor={
@@ -109,19 +111,31 @@ function runScope(run:any){
   return scope(run.input?.start,run.input?.end,
     run.benchmarkWindows?.confirmation?.endExclusiveNs??run.coverage?.endExclusiveNs??run.benchmarkWindows?.discovery?.endExclusiveNs);
 }
+function publicSourceDetails(raw:Partial<FactorSource>){
+  const research:Partial<FactorSource>={};
+  for(const key of ['citation','fitReason','mechanism','originalMarket','originalHorizon'] as const)
+    if(nonempty(raw[key]))research[key]=raw[key];
+  if(Array.isArray(raw.requiredInputs))research.requiredInputs=raw.requiredInputs.filter(nonempty);
+  return research;
+}
 function sourceReference(raw:any):FactorSource|null {
   if(!raw||!['run','local','public'].includes(raw.kind)||!nonempty(raw.location))return null;
   const {kind,location,reference,factorId,revision,originRun,formula,codeSha256,libraryId,adaptation,change,rationale}=raw;
-  return {kind,location,...scope(raw.start,raw.end,raw.endExclusiveNs),...(raw.invalidEnd===true&&{invalidEnd:true}),
+  return {kind,location,...publicSourceDetails(raw),...scope(raw.start,raw.end,raw.endExclusiveNs),...(raw.invalidEnd===true&&{invalidEnd:true}),
     ...(nonempty(reference)&&{reference}),...(nonempty(factorId)&&{factorId}),...(nonempty(revision)&&{revision}),
     ...(nonempty(originRun)&&{originRun}),...(nonempty(formula)&&{formula}),...(nonempty(libraryId)&&{libraryId}),...(nonempty(adaptation)&&{adaptation}),
     ...(nonempty(change)&&{change}),...(nonempty(rationale)&&{rationale}),
     ...(typeof codeSha256==='string'&&/^[a-f0-9]{64}$/.test(codeSha256)&&{codeSha256})};
 }
 function parentSources(rows:any[]):SourceReference[]{
-  const sources=rows.flatMap(p=>[p,...(Array.isArray(p?.derivedFrom?.sources)?p.derivedFrom.sources:[])])
-    .map(sourceReference).filter((p):p is FactorSource=>p!==null);
-  return [...new Map(sources.map(p=>[JSON.stringify(p),p])).values()];
+  const sources=new Map<string,FactorSource>(),pending=rows.slice().reverse();
+  while(pending.length){
+    const raw=pending.pop(),source=sourceReference(raw);
+    if(source)sources.set(JSON.stringify(source),source);
+    const parents=raw?.derivedFrom?.sources;
+    if(Array.isArray(parents))for(let i=parents.length-1;i>=0;i--)pending.push(parents[i]);
+  }
+  return [...sources.values()];
 }
 function archivedSource(raw:any):FactorSource|null{
   const source=sourceReference(raw);
@@ -137,12 +151,41 @@ function priorParent(record:any,library:any):FactorSource['derivedFrom'] {
   const sources=Array.isArray(parent?.provenance)?parentSources(parent.provenance):[];
   return {id:record.baselineId,...(sources.length&&{sources})};
 }
+export function manifestOrigin(manifest:any,record:any,interval=runScope(manifest)){
+  const originRun=nonempty(manifest.run)?manifest.run:record?.runId;
+  const original=priorParent(record,manifest.factorLibrary);
+  const aliases:FactorSource[]=[...(Array.isArray(record?.provenance)?record.provenance:[]),...(record?.sourceProvenance?[record.sourceProvenance]:[])]
+    .map(archivedSource).filter((p:FactorSource|null)=>p!==null);
+  // The persistent pin holds one provenance record. Carry the history of a re-export into that record as well.
+  const derivedFrom=aliases.length?{id:original?.id??(nonempty(record?.id)?record.id:aliases[0].location),
+    sources:parentSources([...(original?.sources??[]),...aliases])}:original;
+  const parentRevisionIds=Array.isArray(record?.parentRevisionIds)?record.parentRevisionIds.filter(nonempty):[];
+  return {scope:{...interval,...(nonempty(originRun)&&{originRun}),...(derivedFrom&&{derivedFrom})},aliases,parentRevisionIds};
+}
 function entrySource(record:any,base:FactorSource):FactorSource{
   const reference=nonempty(record?.source)?record.source:base.reference;
   const parentRevisionIds=Array.isArray(record?.parentRevisionIds)?record.parentRevisionIds.filter(nonempty):[];
   return {...base,...(reference&&{reference}),...(nonempty(record?.formula)&&{formula:record.formula}),
     ...(nonempty(record?.change)&&{change:record.change}),...(nonempty(record?.rationale)&&{rationale:record.rationale}),
     ...(nonempty(record?.code)&&{codeSha256:digest(record.code)}),...(parentRevisionIds.length&&{parentRevisionIds})};
+}
+function publicInventory(findings:PublicFinding[],previous?:FactorLibrary):Inventory{
+  const entries:Entry[]=[],skipped:DiscoverySkip[]=[];
+  const key=(p:FactorSource,unavailable:boolean)=>JSON.stringify([p.location,p.factorId,p.factorId&&p.revision,unavailable]);
+  const seen=new Set([...(previous?.selected??[]),...(previous?.skipped??[])].flatMap(row=>
+    row.provenance.filter(p=>p.citation).map(p=>key(p,'status' in row&&row.status==='unavailable'))));
+  for(const finding of findings){
+    const {status,url,name,reason,definition,adaptation,manifestOrigin:origin}=finding;
+    const record={...definition,name,hypothesis:definition?.hypothesis??finding.mechanism,parentRevisionIds:origin?.parentRevisionIds};
+    const source=entrySource(record,{kind:'public',location:url,reference:url,revision:finding.version??finding.citation,
+      ...(status==='source'&&{factorId:definition?.id??name,fitReason:reason}),...origin?.scope,...(adaptation&&{adaptation}),...publicSourceDetails(finding)});
+    const id=key(source,status==='unavailable');
+    if(seen.has(id))continue;
+    seen.add(id);
+    if(status==='unavailable')skipped.push({name,status,reason,provenance:[source]});
+    else entries.push({record,source,adaptation,aliases:origin?.aliases});
+  }
+  return {entries,skipped};
 }
 function priorEntries(runs:Record<string,any>,runId:string,index?:Record<string,FactorSummary>){
   const entries:Entry[]=[];
@@ -179,11 +222,10 @@ async function loadSource(kind:'local'|'public',configured:string,signal?:AbortS
     const interval=runScope(manifest);
     const entries=[...manifest.factors,...cached].map((raw:any,i:number)=>{
       const record=typeof raw==='string'?{name:raw,source:raw}:raw;
-      const derivedFrom=priorParent(record,manifest.factorLibrary);
-      const aliases=i>=manifest.factors.length&&Array.isArray(record?.provenance)?record.provenance.map(archivedSource).filter(Boolean):[];
+      const {scope,aliases}=manifestOrigin(manifest,record,interval);
       const adaptation=i>=manifest.factors.length?(nonempty(record?.adaptation)?record.adaptation:aliases.find((p:FactorSource)=>p.adaptation)?.adaptation):undefined;
       const source=entrySource(record,{kind,location,revision:version(record?.revision)??version(record?.revisionId)??version(record?.version)??manifestRevision,
-        factorId:nonempty(record?.id)?record.id:`factors[${i}]`,...interval,...(nonempty(manifest.run)&&{originRun:manifest.run}),...(derivedFrom&&{derivedFrom})});
+        factorId:nonempty(record?.id)?record.id:`factors[${i}]`,...scope});
       return {record,source:{...source,...(adaptation&&{adaptation})},aliases,...(adaptation&&{adaptation})};
     });
     return {entries,skipped:entries.length?[]:[{status:'unavailable',reason:'Manifest contains no factors.',provenance:[{kind,location,revision:manifestRevision}]}]};
@@ -276,9 +318,11 @@ function requestedEntries(parents:RequestedParents|undefined,runs:Record<string,
 function manifestPin(factor:Ranked,source:FactorSource,benchmarkId:string):FactorDefinition{
   const {name,hypothesis,formula,code,inputs,evaluationMode}=factor;
   const origin=source.kind==='public'?'public':'local';
+  // Relevance belongs to the run. The same source revision can answer different questions.
+  const {fitReason,...sourceProvenance}=source;
   const definition={name,hypothesis,formula,code,inputs,evaluationMode,origin,benchmarkId,stage:'manifest',operator:'manifest-import',parentRevisionIds:[],
     ...(source.change&&{change:source.change}),...(source.rationale&&{rationale:source.rationale}),...(factor.adaptation&&{adaptation:factor.adaptation}),
-    source:{name:source.factorId??name,url:source.reference??source.location,version:source.revision!},sourceProvenance:{...source}};
+    source:{name:source.factorId??name,url:source.reference??source.location,version:source.revision!},sourceProvenance};
   const series=digest(JSON.stringify([source.location,source.factorId])).slice(0,24);
   const id=`${origin}:manifest-${series}:${digest(JSON.stringify(definition))}`;
   return {...definition,origin,id,revisionId:id};
@@ -294,14 +338,16 @@ function summaryOf({id,name,hypothesis,formula,evaluationMode,inputs,provenance}
 type DiscoveryInput={
   runId:string;runs:Record<string,any>;direction?:string;featureColumns:readonly string[];
   evaluationMode?:EvaluationMode;sources?:FactorSources;python?:string;signal?:AbortSignal;parents?:RequestedParents;indexEntries?:Record<string,FactorSummary>;
+  findings?:PublicFinding[];previous?:FactorLibrary;
 };
-export async function discoverFactors({runId,runs,direction='',featureColumns,evaluationMode,sources={},python='python3',signal,parents,indexEntries}:DiscoveryInput){
+export async function discoverFactors({runId,runs,direction='',featureColumns,evaluationMode,sources={},python='python3',signal,parents,indexEntries,findings=[],previous}:DiscoveryInput){
   signal?.throwIfAborted();
-  const entries=[...requestedEntries(parents,runs),...priorEntries(runs,runId,indexEntries)];
-  const skipped:DiscoverySkip[]=[];
-  const configured=(['local','public'] as const).flatMap(kind=>
+  const entries=previous?[]:[...requestedEntries(parents,runs),...priorEntries(runs,runId,indexEntries)];
+  const skipped:DiscoverySkip[]=[...(previous?.skipped??[])];
+  const configured=previous?[]:(['local','public'] as const).flatMap(kind=>
     [...new Set(sources[kind]??[])].map(location=>({kind,location})));
   const inventories=await Promise.all(configured.map(({kind,location})=>loadSource(kind,location,signal)));
+  inventories.push(publicInventory(findings,previous));
   for(const inventory of inventories){entries.push(...inventory.entries);skipped.push(...inventory.skipped);}
   const query=terms(direction),pending:Ranked[]=[];
   for(const entry of entries){
@@ -350,9 +396,15 @@ export async function discoverFactors({runId,runs,direction='',featureColumns,ev
 
   // Preparation lists data columns separately from the two native index columns.
   const available=new Set(['ts','instrument',...featureColumns]);
+  const retained=new Map(previous?.selected.map(f=>[f.id,f]));
   const ranked:{factor:DiscoveredFactor;relevance:number}[]=[];
   for(const [id,{matches,...metadata}] of groups){
     metadata.provenance=[...new Map(metadata.provenance.map(source=>[JSON.stringify(source),source])).values()];
+    const existing=retained.get(id);
+    if(existing){
+      retained.set(id,{...existing,provenance:[...existing.provenance,...metadata.provenance]});
+      continue;
+    }
     const missing=(metadata.inputs.fields??[]).filter(field=>!available.has(field));
     const reason=evaluationMode&&metadata.evaluationMode!==evaluationMode?
       `Source uses ${metadata.evaluationMode}. This run requires ${evaluationMode}.`:
@@ -374,19 +426,19 @@ export async function discoverFactors({runId,runs,direction='',featureColumns,ev
   for(const {factor} of ranked)if(selected.size<shortlistSize)selected.add(factor);
   for(const {factor} of ranked)if(!selected.has(factor))skipped.push({...summaryOf(factor),status:'lower_rank',
     reason:`Ranked below the ${shortlistSize} benchmark slots. `+factor.reason});
-  const selectedFactors=ranked.filter(item=>selected.has(item.factor)).map(item=>item.factor);
+  const selectedFactors=[...retained.values(),...ranked.filter(item=>selected.has(item.factor)).map(item=>item.factor)];
   const needed=new Set(selectedFactors.map(f=>f.id));
-  return {selected:selectedFactors,skipped,pins:[...pins.values()].filter(pin=>needed.has(pin.benchmarkId!))};
+  return {selected:selectedFactors,skipped,pins:[...pins.values()].filter(pin=>needed.has(pin.benchmarkId!)),retainedIds:[...retained.keys()]};
 }
 
 /** Pin exact manifest definitions without inheriting qualification or scores from another observation. */
-export async function pinDiscoveredFactors(tx:Tx,{selected,skipped,pins}:Awaited<ReturnType<typeof discoverFactors>>):Promise<FactorLibrary>{
+export async function pinDiscoveredFactors(tx:Tx,{selected,skipped,pins,retainedIds}:Awaited<ReturnType<typeof discoverFactors>>):Promise<FactorLibrary>{
   for(const definition of pins)await saveLibraryRevision(tx,definition);
   const index=await tx.doc(FactorIndex);
   const library:FactorLibrary={selected:[],skipped:[...skipped]};
   for(const factor of selected){
     const usable=(id?:string)=>id&&Object.hasOwn(index.entries,id)&&index.entries[id].validation!=='failed';
-    if(usable(factor.libraryId)){library.selected.push(factor);continue;}
+    if(retainedIds.includes(factor.id)||usable(factor.libraryId)){library.selected.push(factor);continue;}
     const reason='The exact source revision is unavailable or failed validation in the factor library.';
     library.skipped.push({...summaryOf(factor),status:'unavailable',reason});
     // Backfill or a concurrent review can reject one local origin after discovery. Fall back only
@@ -395,5 +447,11 @@ export async function pinDiscoveredFactors(tx:Tx,{selected,skipped,pins}:Awaited
     if(entry)library.selected.push({...factor,name:entry.name,hypothesis:entry.hypothesis,
       code:entry.code,formula:entry.formula,libraryId:entry.id,provenance:factor.provenance.filter(p=>p.libraryId!==factor.libraryId)});
   }
-  return library;
+  // A web result outside the shortlist can cite the source even when there is no local revision to link.
+  const savedSource=(source:FactorSource)=>{
+    if(!source.citation||!source.libraryId||Object.hasOwn(index.entries,source.libraryId))return source;
+    const {libraryId,...citation}=source;
+    return citation;
+  };
+  return {...library,skipped:library.skipped.map(f=>({...f,provenance:f.provenance.map(savedSource)}))};
 }

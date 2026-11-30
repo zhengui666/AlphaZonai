@@ -70,17 +70,22 @@ function independentSources(provenance:FactorSource[],startNs:string) {
   });
 }
 
-export function researchExamples(library:FactorLibrary|undefined,window:Window|undefined,config:any) {
+export function researchExamples(library:FactorLibrary|undefined,window:Window|undefined,config:any,preferredUrls:string[]=[]) {
   if(!library)return [];
   const compatible=library.skipped.filter(f=>f.status==='inspiration'&&(!f.evaluationMode||!config.evaluationMode||f.evaluationMode===config.evaluationMode)&&
     (f.inputs?.fields??[]).every(field=>config.featureColumns?.includes(field)));
   const examples=[...library.selected,...compatible].filter(f=>!window||independentSources(f.provenance,window.startNs));
+  const preferred=new Set(preferredUrls);
+  const recent=(f:typeof examples[number])=>f.provenance.find(source=>preferred.has(source.location));
+  if(preferred.size)examples.sort((a,b)=>Number(Boolean(recent(b)))-Number(Boolean(recent(a))));
   return examples.slice(0,8).map(f=>{
-    const source=f.provenance[0];
+    const source=recent(f)??f.provenance[0];
     const citation=isPublicManifestUrl(source.reference)?source.reference:source.kind==='public'?source.location:source.factorId;
     return {use:'status' in f?'inspiration only':f.adaptation?'run-specific adaptation':'unchanged baseline',id:f.id,
       ...('adaptation' in f&&{adaptation:f.adaptation}),name:f.name?.slice(0,120),formula:f.formula?.slice(0,300),
-      hypothesis:f.hypothesis?.slice(0,300),fields:f.inputs?.fields?.slice(0,20),citation:citation?.slice(0,200)};
+      hypothesis:f.hypothesis?.slice(0,300),fields:(f.inputs?.fields??source.requiredInputs)?.slice(0,20),citation:citation?.slice(0,2048),
+      ...(source.citation&&{sourceCitation:source.citation.slice(0,300),fit:source.fitReason?.slice(0,300),
+        mechanism:source.mechanism?.slice(0,500),originalMarket:source.originalMarket,originalHorizon:source.originalHorizon})};
   });
 }
 

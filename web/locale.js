@@ -328,8 +328,12 @@ Object.assign(zh,{
 });
 
 Object.assign(en,{
-  factorBenchmarks:'Factor benchmarks',factorSources:'Factor sources',unchangedBaselines:'Unchanged baselines',
-  skippedFactors:'Skipped factors and sources',noFactorSources:'No factors were found in the prior runs or configured sources.',
+  factorBenchmarks:'Factor benchmarks',factorSources:'Factor sources',
+  skippedFactors:'Skipped factors and sources',noFactorSources:'No factor sources were found for this run.',researchLeads:'Inspiration-only sources',
+  publicSearches:'Public web searches',initialSearch:'Initial search',followupSearch:'Follow-up search',searchQuery:'Search query',
+  evidenceGap:'Reason for follow-up',sourcesFound:'Sources found',sourceLinks:'Sources returned',
+  sourceCitation:'Citation',sourceFit:'Relevance to this run',sourceMechanism:'Published mechanism',sourceInputs:'Inputs in the source',
+  originalMarket:'Original market',originalHorizon:'Original prediction horizon',
   factorId:'Factor ID',factorSource:'Source type',sourceLocation:'Source location',sourceReference:'Original reference',codeHash:'Code SHA-256',
   sourceKind_run:'Prior run',sourceKind_local:'Local library',sourceKind_public:'Public source',
   sourceSkip_unavailable:'Unavailable',sourceSkip_inspiration:'Research inspiration',sourceSkip_incompatible:'Incompatible inputs or mode',sourceSkip_lower_rank:'Lower relevance',
@@ -338,7 +342,7 @@ Object.assign(en,{
   benchmarkEvidence:'Benchmark results',phase_discovery:'Discovery',phase_confirmation:'Held-out confirmation',
   windowStart:'Window start · UTC',windowEnd:'Window end (exclusive) · UTC',standaloneResults:'Standalone coverage and scores',
   factorRole:'Role',factorRole_candidate:'Candidate',factorRole_derivative:'Derivative',factorRole_baseline:'Unchanged baseline',factorRole_control:'Simple control',
-  selectedBaselines:'Selected baselines',factorRole_adapted:'Adapted baseline',adaptedParent:'Adapted parent',benchmarkParent:'Benchmark parent',factorRole_offspring:'Multi-parent offspring',
+  selectedBaselines:'Executable baselines',factorRole_adapted:'Adapted baseline',adaptedParent:'Adapted parent',benchmarkParent:'Benchmark parent',factorRole_offspring:'Multi-parent offspring',
   commonSupportResults:'Comparisons on shared observations',referenceScore:'Reference',scoreDifference:'Candidate − reference',
   comparison_better:'Higher score on shared observations',comparison_no_gain:'No measured gain',comparison_recycled:'Recycled signal',comparison_unavailable:'Unavailable',
   pairedRows:'Rows with output for every factor',factorIds:'Factors on shared observations',primaryMetric:'Primary metric',minimumGain:'Minimum measured gain',
@@ -346,8 +350,12 @@ Object.assign(en,{
   BASELINE_UNAVAILABLE:'The original baseline is unavailable.',COMPARISON_UNAVAILABLE:'The evaluator does not provide a comparison.',COMPARISON_FAILED:'The comparison failed.',
 });
 Object.assign(zh,{
-  factorBenchmarks:'因子基准比较',factorSources:'因子来源',unchangedBaselines:'原始基准因子',
-  skippedFactors:'跳过的因子和来源',noFactorSources:'历史运行和配置的来源中未发现因子。',
+  factorBenchmarks:'因子基准比较',factorSources:'因子来源',
+  skippedFactors:'跳过的因子和来源',noFactorSources:'本次运行未找到因子来源。',researchLeads:'仅供参考的研究来源',
+  publicSearches:'公开网络检索',initialSearch:'初次检索',followupSearch:'补充检索',searchQuery:'检索词',
+  evidenceGap:'补充检索原因',sourcesFound:'找到的来源数',sourceLinks:'检索返回的来源',
+  sourceCitation:'文献或版本引用',sourceFit:'与本次研究的关联',sourceMechanism:'来源描述的机制',sourceInputs:'来源所需输入',
+  originalMarket:'原始市场',originalHorizon:'原始预测期限',
   factorId:'因子 ID',factorSource:'来源类型',sourceLocation:'来源位置',sourceReference:'原始出处',codeHash:'代码 SHA-256',
   sourceKind_run:'历史运行',sourceKind_local:'本地因子库',sourceKind_public:'公开来源',
   sourceSkip_unavailable:'来源不可用',sourceSkip_inspiration:'仅供研究参考',sourceSkip_incompatible:'输入或评分方式不兼容',sourceSkip_lower_rank:'相关性较低',
@@ -356,7 +364,7 @@ Object.assign(zh,{
   benchmarkEvidence:'基准比较结果',phase_discovery:'发现期',phase_confirmation:'留出样本确认期',
   windowStart:'窗口起点 · UTC',windowEnd:'窗口终点（不含）· UTC',standaloneResults:'各因子的独立覆盖和评分',
   factorRole:'因子角色',factorRole_candidate:'候选因子',factorRole_derivative:'衍生因子',factorRole_baseline:'原始基准',factorRole_control:'简单对照',
-  selectedBaselines:'入选基准因子',factorRole_adapted:'适配后的基准',adaptedParent:'适配后的亲代',benchmarkParent:'基准亲代',factorRole_offspring:'多亲代衍生因子',
+  selectedBaselines:'可执行基准因子',factorRole_adapted:'适配后的基准',adaptedParent:'适配后的亲代',benchmarkParent:'基准亲代',factorRole_offspring:'多亲代衍生因子',
   commonSupportResults:'共同观测上的比较',referenceScore:'参照因子',scoreDifference:'候选减参照',
   comparison_better:'共同观测上的评分更高',comparison_no_gain:'未观察到增益',comparison_recycled:'重复信号',comparison_unavailable:'无法比较',
   pairedRows:'各因子均有输出的行数',factorIds:'共同观测上的因子',primaryMetric:'主要指标',minimumGain:'最小增益',

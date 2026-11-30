@@ -292,7 +292,7 @@ const server=createServer(async (req,res)=>{
         // The run owns Agent work in a separate configured conversation; records
         // are surfaced via the root Pi document using that address in the input.
         const {researchInput,...settings}=config;
-        const task=await tx.createTask(Run,{...settings,...researchInput,leadPlanning:true,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
+        const task=await tx.createTask(Run,{...settings,...researchInput,leadPlanning:true,webResearch:true,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
         runs[id]={id,task,admission,preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
         return true;
       },ctx);
