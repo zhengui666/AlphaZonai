@@ -4,6 +4,7 @@ import {factorBenchmarks} from './factor-benchmarks.js';
 import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
 import {methodStage} from './method-stage.js';
 import {settingsPage} from './settings.js';
+import {backtestActivity,nativeStatisticPanels,renderPortfolios} from './portfolios.js';
 import {aiReview,nearestCurvePoint,reviewPath,reviewRoute} from './reviews.js';
 
 const $=id=>document.getElementById(id);
@@ -12,6 +13,7 @@ let lang=Object.hasOwn(packs,savedLang)?savedLang:(navigator.language.startsWith
 let runs=[],loaded=false,active,stream,selectedId,candidate,generation,errorCode,view,routeVersion=0;
 let benchmarkSelection={};
 let runListError=false;
+let portfolioRun,portfolioId,portfolioItems,portfolioRequest,portfolioError=false;
 let reviewMode='paper',reviewId,reviewList,reviewData,reviewError,reviewRef=[],aiController;
 const targets=new Map();
 const t=k=>packs[lang][k]||packs.en[k]||k;
@@ -37,6 +39,7 @@ function updateTargets(items){
   targets.clear();
   for(const target of items)targets.set(target.id,target.label);
   if(view==='run')render();
+  else if(view==='portfolios'&&portfolioItems)drawPortfolios();
 }
 const settings=settingsPage({t,makeOption,table,api,updateTargets});
 const runTitle=r=>{
@@ -138,7 +141,7 @@ function drawRuns(){
     a.append(dot,node('span',runTitle(r),'rail-title'),node('small',r.id.slice(0,8)+' · '+date(r.created)));
     return a;
   }));
-  for(const [id,mode] of [['overviewLink','overview'],['libraryLink','library'],['performanceLink','performance'],['settingsLink','settings']]){
+  for(const [id,mode] of [['overviewLink','overview'],['libraryLink','library'],['portfoliosLink','portfolios'],['performanceLink','performance'],['settingsLink','settings']]){
     if(view===mode)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current');
   }
   $('overviewLink').classList.toggle('parent-link',view==='run');
@@ -249,25 +252,63 @@ function route(){
   const hash=location.hash.slice(1);
   const review=reviewRoute(hash);
   const factor=libraryRoute(hash);
+  const portfolio=hash.match(/^portfolios(?:\/([^/]+)(?:\/([^/]+))?)?$/);
   const settingsRoute=hash.match(/^settings(?:\/(model|nautilus|review|data))?$/);
   reviewRef=review?.parts||[];
   aiController?.abort();
   const [path,params]=hash.split('?');
   const id=path.replace(/^run\//,'');
-  const prior=selectedId;
+  const prior=selectedId,previousView=view;
   selectedId=/^[0-9a-f-]{36}$/i.test(id)?id:undefined;
-  view=selectedId?'run':factor?'library':review?'performance':settingsRoute?'settings':'overview';
+  view=selectedId?'run':factor?'library':portfolio?'portfolios':review?'performance':settingsRoute?'settings':'overview';
   stream?.close();stream=undefined;err();
   $('overview').hidden=view!=='overview';$('detail').hidden=view!=='run';$('settings').hidden=view!=='settings';$('performance').hidden=view!=='performance';
-  $('library').hidden=view!=='library';
+  $('library').hidden=view!=='library';$('portfolios').hidden=view!=='portfolios';
   if(view==='library')library.open(factor.id);else library.close();
+  if(!portfolio){portfolioRequest?.abort();portfolioRequest=undefined;}
   if(prior!==selectedId){active=undefined;candidate=undefined;generation=undefined;}
   drawRuns();
   if(view==='settings')settings.open(settingsRoute[1]||'model');else settings.close();
   if(view==='run')void open(selectedId,version,new URLSearchParams(params).get('revision'));
+  else if(portfolio){
+    [,portfolioRun,portfolioId]=portfolio;
+    if(previousView==='portfolios')drawPortfolios();else void loadPortfolios();
+  }
   else if(view==='performance')void openReview(review.mode,review.id,version);
   else if(view==='overview')overview();
 }
+
+function drawPortfolios(){
+  const content=$('portfolioContent');
+  $('portfolioProblem').hidden=!portfolioError;
+  $('portfolioRefresh').disabled=Boolean(portfolioRequest);
+  content.setAttribute('aria-busy',String(Boolean(portfolioRequest)));
+  if(portfolioItems){
+    const ui={t,node,link,icon,number,date,table,state,blank,makeOption,targets,lang,duration,detailPanel,properties};
+    const focused=content.contains(document.activeElement)?document.activeElement:null;
+    const href=focused?.getAttribute('href'),scroll=content.querySelector('.portfolio-list')?.scrollTop;
+    content.replaceChildren(renderPortfolios(portfolioItems,portfolioRun,portfolioId,ui));
+    const list=content.querySelector('.portfolio-list');
+    if(scroll&&list)list.scrollTop=scroll;
+    if(href)[...content.querySelectorAll('a')].find(a=>a.getAttribute('href')===href)?.focus({preventScroll:true});
+    else if(focused?.tagName==='SELECT')content.querySelector('select')?.focus({preventScroll:true});
+  }else if(portfolioError)content.replaceChildren();
+  else content.replaceChildren(blank(t('loading')));
+}
+async function loadPortfolios(){
+  const request=new AbortController();
+  portfolioRequest=request;portfolioError=false;drawPortfolios();
+  try{
+    const {portfolios}=await api('/portfolios',undefined,request.signal);
+    if(request.signal.aborted)return;
+    portfolioItems=portfolios;
+  }catch{
+    if(request.signal.aborted)return;
+    portfolioError=true;
+  }
+  portfolioRequest=undefined;drawPortfolios();
+}
+$('portfolioRefresh').onclick=loadPortfolios;
 
 function svg(tag,attrs={}){
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -663,22 +704,17 @@ function strategyReport(strategies,runId){
   for(const item of Object.values(strategies)){
     const sec=node('article',undefined,'panel strategy');
     const header=node('div',undefined,'section-heading');
-    header.append(node('h3',item.plan?.title||item.id),state('strategy_'+item.status,item.status));
+    const title=node('h3');title.append(link(item.plan?.title||item.id,'#portfolios/'+runId+'/'+item.id));
+    header.append(title,state('strategy_'+item.status,item.status));
     if(item.bundle)header.append(link(t('strategyDownload'),runUrl(runId)+'/strategies?download='+encodeURIComponent(item.id),'button secondary'));
     sec.append(header,properties([[t('strategyBacktestTarget'),targets.get(item.target)||item.target],[t('strategyBacktestStart'),date(item.start)],[t('strategyBacktestEnd'),date(item.end)],[t('strategyBrief'),item.brief||'—']]));
     if(item.error)sec.append(node('p',t(item.error),'problem'));
     const metrics=item.bundle?.backtest?.metrics;
     if(metrics){
       const stats=node('div',undefined,'stat-grid');
-      stats.append(stat(t('strategyFills'),number(metrics.filledOrders,0)),stat(t('orders'),number(metrics.orders,0)),stat(t('positions'),number(metrics.positions,0)),stat(t('simulatedEvents'),number(metrics.iterations,0)));
-      if(Number.isFinite(metrics.replayMs))stats.append(stat(t('replayTime'),duration(metrics.replayMs,lang)));
+      for(const [label,value] of backtestActivity(metrics,{t,number,duration,lang}))stats.append(stat(label,value));
       sec.append(node('h4',t('strategyBacktestMetrics')),stats);
-      for(const [key,label] of [['pnl','pnl'],['returns','returns']]){
-        const section=metrics[key];
-        if(!section||typeof section!=='object'||!Object.keys(section).length)continue;
-        const flat=Object.entries(section).flatMap(([k,v])=>v&&typeof v==='object'?Object.entries(v).map(([sub,value])=>[k+' · '+sub,number(value)]):[[k,number(v)]]);
-        sec.append(detailPanel(t(label),table([t('statistic'),t('value')],flat)));
-      }
+      sec.append(...nativeStatisticPanels(metrics,{t,number,detailPanel,table}));
       if(take(item.bundle.sourceCandidates).length)sec.append(properties([[t('sourceFactors'),item.bundle.sourceCandidates.join(' · ')]]));
       if(item.bundle.plan?.source)sec.append(detailPanel(t('code'),node('pre',item.bundle.plan.source)));
     }
@@ -865,7 +901,7 @@ function localize(){
   $('methodMount').replaceChildren();
   showToday();
   err(errorCode);drawRuns();
-  if(view==='overview')overview();else if(view==='run')render();else if(view==='library')library.render();else if(view==='performance')renderReview();else if(view==='settings')settings.localize();
+  if(view==='overview')overview();else if(view==='run')render();else if(view==='library')library.render();else if(view==='portfolios')drawPortfolios();else if(view==='performance')renderReview();else if(view==='settings')settings.localize();
 }
 $('lang').onchange=e=>{lang=e.target.value;localStorage.setItem('alpha.locale',lang);localize();};
 document.querySelector('.skip').onclick=e=>{e.preventDefault();$('main').focus();};

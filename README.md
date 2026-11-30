@@ -91,6 +91,10 @@ writes use the corresponding token set in the dashboard.
 
 ## Strategy delivery
 
+Open **Portfolios** in the dashboard to browse strategies by research run.
+Select a strategy to see its NautilusTrader backtest, including P&L by currency,
+return statistics and order activity.
+
 Configure separate local or SSH targets and complete a native backtest before pushing
 an inactive package. See [strategy delivery](docs/strategy-delivery.md) for the
 operator configuration, protocol and runtime requirements.

@@ -379,3 +379,25 @@ Object.assign(zh,{
   'Revision is unavailable.':'该修订不可用。',
   'No distinct second parent supports the same evaluation mode. Used mutation.':'没有支持相同评分方式的第二个亲代，已改用变异。',
 });
+Object.assign(en,{
+  portfolios:'Portfolios',portfoliosTitle:'Strategy portfolios',portfoliosUnavailable:'Could not load strategy portfolios.',
+  portfolioLibrary:'Strategy directory',portfolioGroupBy:'Grouped by research',portfolioChoose:'Select a strategy',
+  portfolioGroupCounts:'Strategies {total} · Backtests {tested}',
+  portfolioEmpty:'No strategies yet',portfolioEmptyHint:'Use the CLI to build strategies from completed research, then view their NautilusTrader backtests here.',
+  portfolioBrowseResearch:'Browse research reports',portfolioMissing:'This strategy selection is unavailable',portfolioAll:'All strategy portfolios',
+  portfolioBacktest:'Strategy backtest',portfolioNoResult:'No backtest result recorded',portfolioPnl:'Total P&L',portfolioReturn:'Total return',
+  portfolioOutcomes:'Results by currency',portfolioExecution:'Backtest activity',portfolioWindow:'Backtest window · UTC',portfolioEndExclusive:'End date excluded',
+  portfolioSharpe:'Sharpe ratio (252 days)',portfolioDrawdown:'Max drawdown',portfolioDetails:'Backtest details',
+  portfolioNoCurrency:'No currency statistics were recorded.',
+});
+Object.assign(zh,{
+  portfolios:'策略组合',portfoliosTitle:'策略组合',portfoliosUnavailable:'策略组合加载失败。',
+  portfolioLibrary:'策略目录',portfolioGroupBy:'按来源研究分组',portfolioChoose:'选择策略',
+  portfolioGroupCounts:'策略 {total} · 已回测 {tested}',
+  portfolioEmpty:'暂无策略组合',portfolioEmptyHint:'用 CLI 为已完成的研究生成策略后，即可在这里查看各策略的 NautilusTrader 回测。',
+  portfolioBrowseResearch:'查看研究报告',portfolioMissing:'找不到所选的策略记录',portfolioAll:'全部策略组合',
+  portfolioBacktest:'策略回测',portfolioNoResult:'暂无回测结果',portfolioPnl:'总盈亏',portfolioReturn:'总收益率',
+  portfolioOutcomes:'分币种回测结果',portfolioExecution:'回测执行',portfolioWindow:'回测区间 · UTC',portfolioEndExclusive:'不含结束日期',
+  portfolioSharpe:'夏普比率（252 天）',portfolioDrawdown:'最大回撤',portfolioDetails:'回测明细',
+  portfolioNoCurrency:'本次回测未记录分币种统计。',
+});

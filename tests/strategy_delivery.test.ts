@@ -1,8 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {authorizedStrategyWrite,callTarget,strategyEvidence,strategyWindow,validateStrategyPlan,validateTargets} from '../src/strategy.ts';
+import {authorizedStrategyWrite,callTarget,strategyEvidence,strategyPortfolios,strategyWindow,validateStrategyPlan,validateTargets} from '../src/strategy.ts';
 const plan={title:'Control',strategyClass:'MyStrategy',configClass:'MyConfig',
   source:'class MyStrategy(Strategy):\n  pass\nclass MyConfig(StrategyConfig):\n  pass',config:{unknownConfigChoice:42}};
+
+test('portfolio records retain native metrics and pending builds under their originating run',()=>{
+  const metrics={filledOrders:4,pnl:{USD:{'PnL (total)':0},BTC:{'PnL (total)':-0.05}},returns:{'Sharpe Ratio (252 days)':null}};
+  const legacy={status:'validated',bundle:{strategy:{strategy_path:'legacy:Signal',config:{plan:{title:'Prior signals'}}},backtest:{metrics}}};
+  const portfolios=strategyPortfolios({
+    first:{created:'2026-10-01',direction:'Original direction',strategies:{shared:legacy}},
+    unused:{created:'2026-11-20'},
+    recent:{created:'2026-11-01',preset:'minute',input:{direction:'Liquidity'},strategies:{
+      shared:{status:'backtesting',plan,end:'2026-11-15',target:'history'},
+      failed:{status:'failed',error:'STRATEGY_NO_FILLS',end:'2026-11-12'},
+    }},
+  });
+  assert.deepEqual(portfolios.map(p=>[p.runId,p.strategies.map(s=>s.id)]),[['recent',['shared','failed']],['first',['shared']]]);
+  const [recent,first]=portfolios;
+  assert.deepEqual([recent.runPreset,recent.runDirection,first.runDirection],['minute','Liquidity','Original direction']);
+  const [pending,failed]=recent.strategies;
+  const [previous]=first.strategies;
+  assert.deepEqual([pending.title,pending.strategyClass,pending.metrics],['Control','MyStrategy',null]);
+  assert.deepEqual([failed.error,failed.metrics],['STRATEGY_NO_FILLS',null]);
+  assert.deepEqual([previous.title,previous.strategyClass,previous.metrics],['Prior signals','Signal',metrics]);
+  assert.ok(!Object.hasOwn(pending,'plan'));
+});
 
 test('strategy holdout starts at or after the catalog query end, including sub-millisecond timestamps',()=>{
   const requested={start:'2026-10-08',end:'2026-10-09'};

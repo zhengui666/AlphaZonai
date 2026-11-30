@@ -4,12 +4,13 @@ import {readFile} from 'node:fs/promises';
 import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
 import {libraryPath,libraryRef,libraryRoute,parentArgument,runLibraryId} from '../web/factor-library.js';
+import {nativeStatValue} from '../web/portfolios.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
-  const scripts=await Promise.all(['app','factor-benchmarks','factor-library','method-stage','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
+  const scripts=await Promise.all(['app','factor-benchmarks','factor-library','method-stage','portfolios','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
   assert.deepEqual(Object.keys(packs.en).sort(),Object.keys(packs['zh-CN']).sort());
   for(const match of template.matchAll(/data-(?:i|placeholder)="([^"]+)"/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
@@ -33,6 +34,17 @@ test('library links and CLI parent selection preserve the exact local and public
     }
   }
   assert.equal(parentArgument([local,publicId]),"--parent-revisions '"+JSON.stringify([local,publicId])+"'");
+});
+
+test('Nautilus P&L percentages, fractional statistics and missing values retain their units',()=>{
+  const number=(value:number|null,digits:number)=>value==null?'—':new Intl.NumberFormat('en',{maximumFractionDigits:digits}).format(value);
+  assert.equal(nativeStatValue('PnL% (total)',2.5,number),'2.5%');
+  assert.equal(nativeStatValue('Win Rate',.55,number),'55%');
+  assert.equal(nativeStatValue('Max Drawdown',-.15,number),'-15%');
+  assert.equal(nativeStatValue('PnL (total)',-.00000001,number),'-0.00000001');
+  assert.equal(nativeStatValue('PnL% (total)',.0003,number),'0.0003%');
+  assert.equal(nativeStatValue('Win Rate',0,number),'0%');
+  assert.equal(nativeStatValue('Win Rate',null,number),'—');
 });
 
 test('elapsed time preserves subsecond stages and hours across day boundaries',()=>{

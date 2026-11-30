@@ -87,6 +87,26 @@ export function strategyEvidence(run:any){
   });
 }
 
+export function strategyPortfolios(runs:Record<string,any>){
+  const orderedRuns=Object.entries(runs).sort(([,a],[,b])=>(b.created??'').localeCompare(a.created??''));
+  return orderedRuns.flatMap(([runId,run])=>{
+    const entries=Object.entries<any>(run.strategies??{}).reverse();
+    if(!entries.length)return [];
+    const strategies=entries.map(([id,item])=>{
+      const {bundle}=item;
+      const plan=item.plan??bundle?.plan??bundle?.strategy?.config?.plan;
+      const metrics=bundle?.backtest?.metrics??null;
+      return {id,title:plan?.title??null,
+        strategyClass:plan?.strategyClass??bundle?.strategy?.strategy_path?.split(':').at(-1)??null,
+        status:item.status,target:bundle?.backtestTarget??item.target??null,
+        start:metrics?.first??item.start??null,end:metrics?.endExclusive??item.end??null,brief:item.brief??'',error:item.error??null,
+        nautilus:bundle?.nautilus??null,sourceCandidates:bundle?.sourceCandidates??[],metrics};
+    });
+    strategies.sort((a,b)=>(b.end??'').localeCompare(a.end??''));
+    return [{runId,runPreset:run.preset,runDirection:run.input?.direction||run.direction||'',strategies}];
+  });
+}
+
 export async function callTarget(settings:ReceiverSettings,targetId:string, operation:'backtest'|'stage', request:any, taskSignal:AbortSignal){
   const role=operation==='backtest'?'backtest':'deploy';
   const target=settings.targets.find(x=>x.id===targetId&&x.roles.includes(role));

@@ -1,0 +1,84 @@
+#portfolios { container-type: inline-size }
+#portfolios > .mast { margin-bottom: 1.25rem }
+#portfolioProblem { margin-bottom: 1rem }
+#portfolioRefresh .icon, .portfolio-source .icon { width: 15px; height: 15px }
+
+.portfolio-layout {
+  display: grid; grid-template-columns: minmax(12rem,.75fr) minmax(0,2.25fr);
+  align-items: start; gap: clamp(1rem,2.2cqw,2.2rem);
+}
+.portfolio-directory, .portfolio-sheet { min-width: 0 }
+.portfolio-list { max-height: 78vh; overflow-y: auto; padding: .45rem .2rem .4rem }
+.portfolio-list h2 { font-size: 1.15rem }
+.portfolio-list > p { margin: .2rem 0 1.1rem; font-size: .8rem }
+.portfolio-list section + section { margin-top: 1.05rem }
+.portfolio-list h3 {
+  padding-top: .7rem; border-top: 1px solid var(--line);
+  font-size: .8rem; font-weight: 600; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere;
+}
+.portfolio-list h3 a {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  color: inherit; text-decoration: none;
+}
+.portfolio-list h3 a:hover { color: var(--accent); text-decoration: underline }
+.portfolio-group-count { margin: .15rem 0 .45rem; color: var(--muted); font-size: .74rem }
+.portfolio-item {
+  display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: .2rem .4rem;
+  padding: .6rem .7rem; border-radius: 7px; color: var(--ink); text-decoration: none; overflow-wrap: anywhere;
+}
+.portfolio-item > span { font-size: .92rem; font-weight: 580; line-height: 1.35 }
+.portfolio-item small { grid-column: 1; font-size: .75rem; color: var(--muted) }
+.portfolio-item .icon { grid-area: 1/2/3; width: 16px; height: 16px; color: var(--accent) }
+.portfolio-item:hover { background: var(--surface) }
+.portfolio-item[aria-current] { background: var(--secondary) }
+.portfolio-item:focus-visible { outline-offset: -2px }
+.portfolio-picker { display: none }
+
+.portfolio-sheet {
+  display: grid; gap: 1rem; padding: clamp(1.15rem,2.5cqw,2.25rem);
+  border: 1px solid var(--line); border-radius: 11px; background: var(--card);
+}
+.portfolio-heading h2 { margin: .55rem 0 .2rem; font-size: clamp(1.5rem,2.8cqw,2.25rem); overflow-wrap: anywhere }
+.portfolio-sheet .properties { gap: .7rem 1.2rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)) }
+.portfolio-heading .properties { grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); margin-top: .9rem }
+.portfolio-results { display: grid; gap: 1rem; min-width: 0 }
+.portfolio-outcomes {
+  padding: clamp(.9rem,1.7cqw,1.45rem); background: var(--surface); border-radius: 8px;
+}
+.portfolio-results h3 { margin-bottom: .75rem; font-size: 1rem }
+.portfolio-outcomes .portfolio-currency {
+  grid-template-columns: minmax(0,1.5fr) repeat(2,minmax(0,1fr)); align-items: baseline;
+}
+.portfolio-currency + .portfolio-currency { margin-top: .8rem; padding-top: .8rem; border-top: 1px solid var(--line) }
+.portfolio-currency dd { font-weight: 600; font-size: 1.1rem }
+.portfolio-currency .pnl-amount strong { font-size: clamp(1.6rem,3.1cqw,2.75rem) }
+.portfolio-currency .gain { color: var(--green) }
+.portfolio-currency .loss { color: var(--accent) }
+.portfolio-activity { padding-top: 1rem; border-top: 1px solid var(--line-light) }
+.portfolio-activity dd { font-size: 1.06rem; font-weight: 580 }
+.portfolio-sheet .disclosure { padding: .65rem 0; border: 0; border-top: 1px solid var(--line-light); border-radius: 0 }
+.portfolio-sheet .disclosure + .disclosure, .portfolio-results:has(.disclosure) + .disclosure { margin-top: -1rem }
+.portfolio-source, .portfolio-empty a { display: inline-flex; justify-self: start; align-items: center; gap: .35rem; font-size: .86rem }
+.portfolio-source { max-width: 100% }
+.portfolio-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.portfolio-empty { gap: .5rem; justify-items: start }
+.portfolio-empty > .icon { margin: 0 0 .3rem }
+.portfolio-empty p { margin: 0 }
+.portfolio-empty code { max-width: 100%; padding: .5rem .7rem; border-radius: 6px; background: var(--surface); font-size: .8rem; overflow-wrap: anywhere }
+.portfolio-empty a { margin-top: .3rem }
+.portfolio-empty a .icon { width: 14px; height: 14px; margin: 0 }
+.portfolio-pending { padding: 1rem; border-radius: 7px; background: var(--surface); color: var(--muted); font-size: .92rem }
+
+@container (max-width: 46rem) {
+  .portfolio-layout { grid-template-columns: minmax(0,1fr); gap: .9rem }
+  .portfolio-list { display: none }
+  .portfolio-picker { display: grid; gap: .3rem; max-width: 100%; color: var(--muted); font-size: .82rem }
+  .portfolio-picker select { width: 100%; color: var(--ink); text-overflow: ellipsis }
+}
+@container (max-width: 30rem) {
+  .portfolio-heading .properties { grid-template-columns: minmax(0,1fr) }
+  .portfolio-outcomes .portfolio-currency { grid-template-columns: repeat(2,minmax(0,1fr)) }
+  .portfolio-currency > div:first-child { grid-column: 1/-1 }
+  .portfolio-currency .pnl-amount strong { font-size: 2rem }
+  .portfolio-activity .properties { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}

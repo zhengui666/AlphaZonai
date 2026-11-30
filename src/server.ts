@@ -13,7 +13,7 @@ import {installPublicFactors} from './factor-parents.ts';
 import {agentWriteError,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
 import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
-import {authorizedStrategyWrite,strategyEvidence,strategyId,strategyWindow} from './strategy.ts';
+import {authorizedStrategyWrite,strategyEvidence,strategyId,strategyPortfolios,strategyWindow} from './strategy.ts';
 import {importPerformance,performanceReport,PerformanceIndex,PerformanceReport} from './performance.ts';
 import {Reviews,ReviewInputs,reviewRequest,sameReviewRequest} from './review.ts';
 import {createDailySchedule,DailyScheduleState,ensureDailySchedule} from './daily-review.ts';
@@ -45,8 +45,8 @@ async function syncDailySchedule(){
 await syncDailySchedule();
 
 const site=fileURLToPath(new URL('../web/',import.meta.url));
-const assetFiles=['style.css','report.css','performance.css','settings.css','method-stage.css','factor-library.css','icons.svg',
-  'app.js','locale.js','feedback.js','reviews.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
+const assetFiles=['style.css','report.css','performance.css','portfolios.css','settings.css','method-stage.css','factor-library.css','icons.svg',
+  'app.js','locale.js','feedback.js','reviews.js','portfolios.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
 const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const snapshot=async()=>((await harness.snapshot(Runs,root.id,ctx))?.runs||{}) as Record<string,any>;
@@ -222,6 +222,7 @@ const server=createServer(async (req,res)=>{
       const report=strategyId.test(id)?await harness.snapshot(PerformanceReport,id,ctx):undefined;
       return report?send(res,200,report):send(res,404,{error:'NOT_FOUND'});
     }
+    if(path==='/api/portfolios'&&method==='GET')return send(res,200,{portfolios:strategyPortfolios(await snapshot())});
     if(path==='/api/strategy-targets'&&method==='GET'){
       const {targets,strategyToken}=await nautilusSettings();
       return send(res,200,{targets:targets.map(({id,label,roles})=>({id,label,roles})),enabled:Boolean(strategyToken)});
