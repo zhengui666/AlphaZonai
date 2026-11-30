@@ -107,18 +107,18 @@
 .method-floor { fill: none; stroke: var(--muted-light); stroke-width: .65; opacity: .46; }
 .method-face { fill: var(--paper); }
 .method-contour, .method-ribs, .method-trace, .method-leader { fill: none; stroke-linejoin: round; }
-.method-contour { stroke: #ae5d46; stroke-width: 1; transition: stroke 220ms; }
-.method-ribs { stroke: #c2a48a; stroke-width: .7; transition: stroke 220ms; }
+.method-contour { stroke: var(--chart-parent); stroke-width: 1; transition: stroke 220ms; }
+.method-ribs { stroke: var(--chart-candidate); stroke-width: .7; transition: stroke 220ms; }
 .method-slice, .method-inspect, .method-summit { opacity: 0; }
 .method-slice, .method-inspect, .method-summit, .method-foreground { transition: opacity 250ms; }
-.method-slice { fill: #c2a48a; fill-opacity: .46; }
+.method-slice { fill: var(--chart-candidate); fill-opacity: .46; }
 .method-trace { stroke: var(--accent); stroke-width: 2; }
 .method-leader { stroke: var(--green); stroke-width: 1; }
 .method-summit circle { stroke: var(--green); stroke-width: 1.5; fill: var(--paper); }
 .method-summit .method-point { fill: var(--green); stroke: none; }
 .method-summit text { fill: var(--green); font-size: 13px; font-weight: 550; }
 .method-stage[data-phase="review"] .method-foreground { opacity: .18; }
-.method-stage:is([data-phase="review"], [data-phase="select"]) .method-contour { stroke: #c2a48a; }
+.method-stage:is([data-phase="review"], [data-phase="select"]) .method-contour { stroke: var(--chart-candidate); }
 .method-stage:is([data-phase="review"], [data-phase="select"]) .method-ribs { stroke: var(--line); }
 .method-stage[data-phase="review"] :is(.method-slice, .method-inspect),
 .method-stage[data-phase="select"] .method-summit { opacity: 1; }

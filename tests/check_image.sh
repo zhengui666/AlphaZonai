@@ -21,6 +21,9 @@ case "$check" in
       if result=$(curl --noproxy '*' -fsS --connect-timeout 1 --max-time 2 "http://$address/api/runs") && [[ "$result" == '[]' ]]; then
         printf 'Ready after %d attempt(s): %s\n' "$attempt" "$result"
         curl --noproxy '*' -fsS --max-time 3 "http://$address/api/settings" >/dev/null
+        page=$(curl --noproxy '*' -fsS --max-time 3 "http://$address/")
+        [[ "$page" == *'/assets/theme.js'* ]]
+        curl --noproxy '*' -fsS --max-time 3 "http://$address/assets/theme.js" >/dev/null
         status=$(curl --noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}' \
           -H "Origin: http://$address" -H 'Content-Type: application/json' \
           -d '{}' "http://$address/api/runs")

@@ -46,7 +46,7 @@ await syncDailySchedule();
 
 const site=fileURLToPath(new URL('../web/',import.meta.url));
 const assetFiles=['style.css','report.css','performance.css','portfolios.css','settings.css','method-stage.css','factor-library.css','icons.svg',
-  'app.js','locale.js','feedback.js','reviews.js','portfolios.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
+  'app.js','theme.js','locale.js','feedback.js','reviews.js','portfolios.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
 const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const snapshot=async()=>((await harness.snapshot(Runs,root.id,ctx))?.runs||{}) as Record<string,any>;
