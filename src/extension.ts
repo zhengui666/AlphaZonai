@@ -9,7 +9,9 @@ import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidat
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
 import {routePromptCache,type CacheArm,type CacheFamily} from './prompt-cache.ts';
 import {interruptResearchCalls,recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCall,type ResearchCallTarget} from './provider-timings.ts';
-import {loadOperator,operatorFor,revisionLineage} from './evolution.ts';
+import {loadOperator,operatorFor,revisionId,revisionLineage} from './evolution.ts';
+import {backfillFactorLibrary,evaluationScope,FactorRecord,localDefinition,saveLibraryRevision,setLibraryEvaluation,type FactorEntry,type FactorEvaluation} from './factor-library.ts';
+import {resolveLibraryParents} from './factor-parents.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {callTarget,planInstructions,validateStrategyPlan,type ReceiverSettings} from './strategy.ts';
 import {isEvaluationMode,researchDataSource,researchPromptContext} from './research-context.ts';
@@ -173,25 +175,47 @@ const revision=(v:any,stage:string,withMode:boolean,requested?:EvaluationMode):C
   return {stage,name:v.name,hypothesis:v.hypothesis,formula:v.formula,code:v.code,...(withMode?{evaluationMode:mode}:{}),...(v.inputs&&{inputs:v.inputs})};
 };
 const revSchema='Return one JSON object with nonempty strings for name, hypothesis, formula and code.';
-function generationPlan(c:any,g:number,parents:Candidate[],feedback:any) {
+type ParentSource=Pick<Candidate,'id'|'revisions'>&{compatibleModes?:(EvaluationMode|null)[]};
+function libraryParent(entry:FactorEntry,compatibleModes:(EvaluationMode|null)[]):ParentSource {
+  const {id,name,stage,hypothesis,formula,code,inputs,evaluationMode}=entry;
+  return {id,compatibleModes,revisions:[{revisionId:id,libraryId:id,stage,name,hypothesis,formula,code,
+    ...(inputs&&{inputs}),...(evaluationMode&&{evaluationMode})}]};
+}
+function parentModes(parent:ParentSource):(EvaluationMode|null)[]{
+  return parent.compatibleModes??[parent.revisions.at(-1)?.evaluationMode??null];
+}
+function generationPlan(c:any,g:number,retained:ParentSource[],feedback:any,library:ParentSource[]=[]) {
+  const parents=[...retained,...library];
   const random=rng(c.seed+g*7919);
   const active=shuffle(roles,rng(c.seed)).slice(0,13);
   const count=g===0?c.rules.initial:parents.length?c.rules.children:c.rules.initial;
   const hasInjection=g>0&&parents.length>0&&g%c.rules.injectEvery===0;
   return Array.from({length:count+(hasInjection?c.rules.inject:0)},(_,i)=>{
-    const p=parents[i%parents.length];
-    const second=parents.length>1?parents[(i%parents.length+1+Math.floor(random()*(parents.length-1)))%parents.length]:undefined;
-    const operation=(!p||i>=count)?(g===0?'seed':'inject'):second?['mutation','crossover','crossover_mutation'][i%3]:'mutation';
+    const at=parents.length?i%parents.length:0, p=parents[at];
+    const availableModes=p&&library.length?parentModes(p):undefined;
+    // Preserve seeded sampling without replacement, including the order used by older runs.
+    const alternatives=[...parents.slice(at+1),...parents.slice(0,at)].filter(other=>
+      !availableModes||parentModes(other).some(mode=>availableModes.includes(mode)));
+    const second=alternatives.length?alternatives[Math.floor(random()*alternatives.length)]:undefined;
+    const desired=['mutation','crossover','crossover_mutation'][i%3];
+    const operation=(!p||i>=count)?(g===0?'seed':'inject'):second?desired:'mutation';
     const sources=operation==='mutation'?[p]:operation.startsWith('crossover')?[p,second!]:[];
-    const ancestors=sources.map(({id,revisions})=>({id,revisions:revisions.slice(-1)}));
-    return {id:`${g}.${i}`,sampling:(7+Math.floor(random()*6))/10,role:active[i%active.length],mode:modes[Math.floor(random()*modes.length)],operation,ancestors,feedback,config:c};
+    const ancestors=sources.map(source=>({id:source.id,revisions:[{...source.revisions.at(-1)!,revisionId:revisionId(source)}]}));
+    const compatible=sources.length===2?availableModes?.filter(mode=>parentModes(second!).includes(mode)):availableModes;
+    const inheritedMode=ancestors.length&&compatible?.length===1?compatible[0]:undefined;
+    const parentFallback=operation==='mutation'&&desired!=='mutation'&&parents.length>1&&!second?
+      'No distinct second parent supports the same evaluation mode. Used mutation.':undefined;
+    return {id:`${g}.${i}`,sampling:(7+Math.floor(random()*6))/10,role:active[i%active.length],mode:modes[Math.floor(random()*modes.length)],
+      operation,ancestors,feedback,config:c,...(inheritedMode&&{inheritedMode}),...(parentFallback&&{parentFallback})};
   });
 }
+type Assessment=Omit<FactorEvaluation,'scope'|'runId'>;
 type CandidateTurn={
   row:Candidate;
   askCandidate:(stage:string,prompt:string,sampling?:number)=>Promise<string>;
   draft:(stage:string,material:string,sampling:number,legacyInstruction?:string)=>Promise<void>;
   review:(tag:string,attempt:number)=>Promise<{kind:'code_repair'|'logic_improvement';reason:string}|undefined>;
+  recordAssessment:(result:Assessment)=>void;
 };
 type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number;brief?:string;structuredReview?:true};
 type Verdict=Pick<Candidate['reviews'][number],'pass'|'reason'>;
@@ -212,8 +236,9 @@ function researchReviewPrompt(contract:string,revision:Candidate['revisions'][nu
     'Return JSON {"codeQuality":{"pass":true,"reason":"..."},"logic":{"pass":true,"reason":"..."}}. For each rejection, identify the specific expression or assumption and explain the defect.',
     `Candidate: ${JSON.stringify(revision)}`].join('\n');
 }
-function initialCandidate({id,role,mode,operation,ancestors,brief}:CandidateInput):Candidate {
-  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(brief?.trim()&&{brief:brief.trim()}),reviews:[],revisions:[]};
+function initialCandidate({id,role,mode,operation,ancestors,brief,parentFallback}:CandidateInput):Candidate {
+  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(parentFallback&&{parentFallback}),
+    ...(brief?.trim()&&{brief:brief.trim()}),reviews:[],revisions:[]};
 }
 type CandidateStep=(turn:CandidateTurn,input:CandidateInput,state:any,signal:AbortSignal)=>
   Promise<ReturnType<typeof next>|ReturnType<typeof done>>;
@@ -222,6 +247,25 @@ type ActiveStage=Exclude<keyof CandidateTimings,'queue'>;
 function elapsedTimings(activity:{stage:ActiveStage;since:number;timingsMs:CandidateTimings},now:number):CandidateTimings {
   const {stage,since,timingsMs}=activity;
   return {...timingsMs,[stage]:(timingsMs[stage]??0)+Math.max(0,now-since)};
+}
+
+// Store a draft in the same Pi commit as its task checkpoint, so an interrupted
+// generation can be inspected even when no generation results have settled.
+async function archiveDrafts(tx:Tx,row:Candidate,input:CandidateInput,from:number,run:any){
+  if(from>=row.revisions.length)return row;
+  const revisions=[...row.revisions], archived={...row,revisions};
+  const fallbackParents=input.ancestors.map(parent=>{
+    const known=parent.revisions.at(-1)?.revisionId;
+    if(known)return known;
+    const original:Candidate|undefined=run.generations?.flatMap((g:any)=>g.rows).find((c:Candidate)=>c.id===parent.id);
+    return revisionId(original??parent);
+  });
+  for(let i=from;i<revisions.length;i++){
+    const definition=localDefinition(input.config.id,archived,i,fallbackParents);
+    await saveLibraryRevision(tx,definition);
+    revisions[i]={...revisions[i],revisionId:definition.revisionId,libraryId:definition.id,parentLibraryIds:definition.parentRevisionIds};
+  }
+  return archived;
 }
 
 function createCandidateTask(driver:Driver,ask:Ask){
@@ -252,6 +296,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
         active[id]={stage:timingStage,since,timingsMs};
       },ctx);
       const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:initialCandidate(input);
+      // Parked candidates from before the library may already have drafts.
+      const legacy=row.revisions.findIndex(revision=>!revision.libraryId);
+      const archiveFrom=legacy<0?row.revisions.length:legacy;
       const useAgentRoles=Boolean(input.structuredReview||row.brief);
       let stage='';
       const askCandidate=(key:string,prompt:string,sampling?:number,role:'miner'|'reviewer'='miner')=>{
@@ -267,7 +314,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         // Older durable runs use the original evaluation contract.
         const withMode=config.decisionIntervalSeconds!==undefined;
         const previous=state.phase==='repair'?row.revisions.at(-1):undefined;
-        const requested=config.evaluationMode??previous?.evaluationMode;
+        const requested=config.evaluationMode??previous?.evaluationMode??input.inheritedMode;
         const modeSchema=withMode?' Set evaluationMode to '+(requested?JSON.stringify(requested):'"time_series" or "cross_sectional" to match the prediction')+'. Keep that mode in repairs.':'';
         const operator=useAgentRoles?operatorFor(key,row.operation):undefined;
         const instruction=operator?await loadOperator(operator):legacyInstruction;
@@ -301,9 +348,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(!logic.pass)return {kind:'logic_improvement',reason:logic.reason};
         }
       };
-      let transition;
+      let transition,assessment:Assessment|undefined;
       try{
-        transition=await advance({row,askCandidate,draft,review},input,state,api.signal);
+        transition=await advance({row,askCandidate,draft,review,recordAssessment:result=>{assessment=result;}},input,state,api.signal);
       }catch(e){
         if(api.signal.aborted)throw e;
         const invalid=state.invalidReplies?.[stage]??0;
@@ -318,9 +365,27 @@ function createCandidateTask(driver:Driver,ask:Ask){
         }
       }
       await api.commit(async(tx:any)=>{
+        const run=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id];
+        const terminal=transition.status==='terminal';
+        let saved:Candidate|undefined=terminal?transition.outcome.result:transition.checkpoint.row;
+        if(saved?.revisions.length){
+          saved=await archiveDrafts(tx,saved,input,archiveFrom,run);
+          if(terminal)transition.outcome.result=saved;
+          else transition.checkpoint={...transition.checkpoint,row:saved};
+          // A failed attempt to draft a repair or a mutation has no new
+          // revision. The last completed revision keeps its own evidence.
+          if(terminal&&!assessment&&saved.failure&&['check','preflight','score'].includes(state.phase))
+            assessment={failure:saved.failure,...(saved.detail&&{detail:saved.detail})};
+          if(assessment){
+            const current=saved.revisions.at(-1)!;
+            const {scores,coverage,failure,detail}=assessment;
+            const validation=failure?'failed':'evaluated';
+            await setLibraryEvaluation(tx,current.libraryId!,validation,{runId:config.id,scope:evaluationScope({...run.input,...config},current),
+              ...(scores&&{scores}),...(coverage!=null&&{coverage}),...(failure&&{failure}),...(detail&&{detail})});
+          }
+        }
         if(transition.status==='terminal'){
-          const progress=await runProgress(tx,input,api.conversationId);
-          transition.outcome.result.timingsMs=finishCandidate(progress,id,api.now());
+          transition.outcome.result.timingsMs=finishCandidate(run.progress,id,api.now());
           if(useAgentRoles){
             const {miner,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
             transition.outcome.result.sessions={...(miner&&{miner}),...(reviewer&&{reviewer})};
@@ -331,7 +396,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
     };
   const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
     next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
-  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row},input,state,signal)=>{
+  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,recordAssessment},input,state,signal)=>{
     const {tag,attempt}=state;
     const current=row.revisions.at(-1)!;
     let result;
@@ -342,6 +407,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       if(signal.aborted)throw e;
       return done({...row,failure:e instanceof Error&&e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'});
     }
+    if(result.failure||stage==='evaluation')recordAssessment(result);
     if(result.failure){
       if(!factorCodeFailures.has(result.failure))return done({...row,...result});
       const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
@@ -383,9 +449,12 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return check(input,row,'final');
       }),
       preflight:phase('preflight',evaluateFactor('preflight')),
-      check:phase('review',async({row,review},_input,state)=>{
+      check:phase('review',async({row,review,recordAssessment},_input,state)=>{
         const rejection=await review(state.tag,state.attempt);
-        if(rejection)return next({...state,phase:'repair',row,...rejection});
+        if(rejection){
+          recordAssessment({failure:rejection.kind==='logic_improvement'?'LOGIC':'CODE_QUALITY',detail:rejection.reason});
+          return next({...state,phase:'repair',row,...rejection});
+        }
         return next({...state,phase:'score',row});
       }),
       score:phase('factorScoring',evaluateFactor('evaluation')),
@@ -551,18 +620,29 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         const noDecisionLabels=mode==='time_series'||!coverage?.decisionLabelRows;
         if(coverage&&noNativeLabels&&noDecisionLabels)error=coverage.rows===0?'NO_RESEARCH_OBSERVATIONS':'NO_RESEARCH_LABELS';
         if(error)await release(task.input.id,api);
+        const {preflightFacts,...observed}=coverage??{};
+        const dataContext=coverage?.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
+          rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
+          ...(preflightFacts&&{preflightFacts}),
+          ...(task.input.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
+            labelRows:coverage.labelRows??null,decisionLabelRows:coverage.decisionLabelRows??null}:{}),
+          ...(task.input.data?{dataSource:researchDataSource(task.input.data)}:{})}:{};
+        let library:ParentSource[]=[],parentSelection;
+        const requested:string[]|undefined=task.input.parentRevisionIds;
+        if(!error&&requested){
+          const config={...task.input,...dataContext};
+          const entries=await Promise.all(requested.map(id=>api.snapshot(FactorRecord,id,ctx)));
+          const {eligible,skipped,modesById}=await resolveLibraryParents(entries,requested,config,driver.preflight&&
+            ((entry,mode)=>driver.preflight!(entry.code,config,api.signal,mode,{fields:[],...entry.inputs})),api.signal);
+          library=eligible.map(entry=>libraryParent(entry,modesById[entry.id]));
+          parentSelection={requested,eligible:library.map(parent=>parent.id),skipped};
+        }
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
-          const {preflightFacts,...observed}=coverage??{};
           r.coverage=coverage?observed:null;
           if(error){r.status='failed';r.error=error;return done(null);}
-          const dataContext=coverage?.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
-            rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
-            ...(preflightFacts&&{preflightFacts}),
-            ...(task.input.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
-              labelRows:coverage.labelRows??null,decisionLabelRows:coverage.decisionLabelRows??null}:{}),
-            ...(task.input.data?{dataSource:researchDataSource(task.input.data)}:{})}:{};
-          return next({phase:'boundary',g:0,parents:[],elite:[],feedback:null,history:[],dataContext});
+          if(parentSelection)r.parentSelection=parentSelection;
+          return next({phase:'boundary',g:0,parents:[],elite:[],feedback:null,history:[],dataContext,...(library.length&&{library})});
         },ctx);
       },
       boundary:async(task,api,ctx)=>api.commit(async tx=>{
@@ -570,7 +650,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         if(r.pause){r.status='paused';r.waitingFor=st.g;return {status:'sleeping',checkpoint:st,signals:[Resume.key(`generation:${st.g}`)]};}
         const config={...task.input,...st.dataContext};
         if(st.dataContext?.dataSource){delete config.catalog;delete config.data;}
-        const plan=generationPlan(config,st.g,st.parents,st.feedback);
+        const plan=generationPlan(config,st.g,st.parents,st.feedback,st.library);
         r.status='running';r.current=st.g;
         if(!st.lead||!r.progress)r.progress={completed:0,total:plan.length,startedAt:api.now(),timingsMs:{}};
         if(config.leadPlanning&&!st.lead){
@@ -699,10 +779,22 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           r.generations.push({index:st.g,subcycle:Math.floor(Math.max(0,st.g-1)/c.rules.subcycle),...(st.lead&&{lead:st.lead}),
             ...(startedAt!=null&&{startedAt,timingsMs}),...(modelCalls&&{modelCalls}),keys:driver.keys,rows,qualified:sel.qualified,
             elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:sel.elites.map(x=>x.id),feedback:{sample,notes}});
+          // Already-completed children of a generation parked during an upgrade
+          // can arrive here without ever running the new candidate checkpoints.
+          if(rows.some(row=>row.revisions.some(revision=>!revision.libraryId)))
+            await backfillFactorLibrary(tx,{[c.id]:r});
+          const selected=new Set([...sel.parents,...sel.elites].map(row=>row.id));
+          for(const row of rows){
+            const id=row.revisions.at(-1)?.libraryId;
+            if(!id||!row.promotion)continue;
+            if(row.promotion.status==='confirmed'&&selected.has(row.id))await setLibraryEvaluation(tx,id,'eligible');
+            else if(row.promotion.status!=='confirmed')await setLibraryEvaluation(tx,id,'failed',undefined,row.promotion.detail);
+          }
           if(modelCalls)delete r.progress.modelCalls;
           if(fatal)return next({phase:'finish',error:fatal});
           if(finished)return next({phase:'finish',stopReason:plateau?'plateau':'limit'});
-          return next({phase:'boundary',g:st.g+1,parents:sel.parents,elite:sel.elites,feedback:{sample,notes},history,dataContext:st.dataContext??{}});
+          return next({phase:'boundary',g:st.g+1,parents:sel.parents,elite:sel.elites,feedback:{sample,notes},history,
+            dataContext:st.dataContext??{},...(st.library&&{library:st.library})});
         },ctx);
       },
       finish:async(task,api,ctx)=>{

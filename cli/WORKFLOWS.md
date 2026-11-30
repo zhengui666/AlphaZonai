@@ -71,7 +71,23 @@ Each candidate chooses a scoring mode unless the request sets `--evaluation-mode
 
 Factor discovery uses the full requested interval. `runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or no usable labels, the run stops before candidate generation. Query failures include the Nautilus error.
 
-The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions. In the factor export, follow `parentRevisionIds` through `lineage` to the source of a mutation, crossover or repair.
+The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions.
+
+### Reuse a saved factor
+
+Open **Factor Library** in the dashboard to search revisions, inspect their code and copy a parent selection for the CLI. A local revision shows its source run and evaluation scope. A public revision includes the pinned source version and executable definition. The same records are available from the CLI.
+
+```sh
+alphazonai factors list --validation eligible
+alphazonai factors list --origin public --q 'Alpha #101'
+alphazonai factors show --revision "$REVISION_ID"
+alphazonai runs start --id "$NEXT_RUN_ID" --start 2026-10-08 --end 2026-10-15 \
+  --parent-revisions "$PARENT_IDS_JSON"
+```
+
+`PARENT_IDS_JSON` is a JSON array of exact library IDs. One compatible parent enables mutation. Two distinct compatible parents also enable crossover and crossover followed by mutation. Read `parentSelection.skipped` in the run report for requested revisions the run could not use. Offspring go through the run’s usual checks and scoring.
+
+In export schema 3, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
 
 ### Strategy build and staging
 

@@ -1,0 +1,51 @@
+#library,#libraryResults,#librarySelection { min-width: 0 }
+#library { display: grid; gap: 18px }
+#library h2,#library p,#library li { overflow-wrap: anywhere }
+#library .overview-heading { margin: 0 }
+#libraryBody { min-width: 0; container-type: inline-size }
+#libraryBody:not(.register) #libraryResults { display: grid; gap: 16px; align-items: start }
+#library .section-heading { justify-content: space-between }
+#library .panel { gap: 12px }
+#library .register-tools { flex-wrap: wrap }
+#library .report-search input { width: clamp(180px, 22vw, 300px); min-height: 35px }
+.library-table table { table-layout: fixed }
+.library-table th:first-child { width: 45% }
+.library-table td { padding-block: 13px; overflow-wrap: anywhere }
+.library-origin,.library-refs { display: grid; justify-items: start; gap: 4px }
+.library-origin :is(a,small) { font: .73rem/1.45 var(--mono); overflow-wrap: anywhere }
+.library-pager,.library-command,.library-picks,.library-refs li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px }
+.library-pager { padding: 10px 16px; border-top: 1px solid var(--line) }
+.library-pager span { margin-inline-end: auto }
+.library-pager button,.library-command button,.library-picks button { font-size: .8rem; min-height: 30px }
+.library-refs,.library-picks { margin: 0; padding: 0; list-style: none }
+.library-refs li { min-width: 0 }
+.library-refs [aria-current=page] { font-weight: 650; color: var(--ink) }
+.factor-ref,.library-picks a { overflow-wrap: anywhere; font-size: .85rem }
+#library .panel h3 { margin-top: 4px; font-size: .95rem }
+#library .panel pre,.library-command code {
+  margin: 0; padding: 12px; min-width: 0; max-width: 100%; border-radius: 6px;
+  background: var(--surface); color: var(--ink); font: .82rem/1.6 var(--mono);
+}
+#library .panel pre { max-height: 26rem; overflow: auto }
+#library .library-formula { white-space: pre-wrap; overflow-wrap: anywhere }
+#library .properties code { font-size: .8rem }
+#libraryUse { justify-self: start }
+.library-command code { user-select: all; overflow-wrap: anywhere }
+.library-picks li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0 }
+.library-picks li:not(:last-child) { margin-inline-end: 8px }
+.revision-library-link { display: inline-block; margin-bottom: 8px; font-size: .85rem }
+#detail .library-parent-report td { overflow-wrap: anywhere }
+@container (min-width: 60rem) {
+  #libraryBody:not(.register) #libraryResults { grid-template-columns: minmax(0,1.4fr) minmax(0,1fr); grid-template-rows: auto 1fr }
+  #libraryResults > .panel:first-child { grid-row: span 2 }
+}
+@container (max-width: 630px) {
+  #library .report-search input { width: 100% }
+  #library .register-tools { justify-content: start }
+  .library-table :is(th,td) { padding-inline: 8px }
+  .library-table .state { font-size: .73rem; padding-inline: 6px }
+}
+@media (max-width: 500px) {
+  #navigation { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)) }
+  #navigation a { flex-direction: column; justify-content: center; padding: 5px 2px; gap: 3px; text-align: center; font-size: .78rem; line-height: 1.25 }
+}

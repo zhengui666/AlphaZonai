@@ -1,5 +1,6 @@
 import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
+import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
 import {methodStage} from './method-stage.js';
 import {settingsPage} from './settings.js';
 import {aiReview,nearestCurvePoint,reviewPath,reviewRoute} from './reviews.js';
@@ -40,7 +41,8 @@ const runTitle=r=>{
   const dir=r.input?.direction?.trim()||r.direction?.trim();
   return dir?([...dir].length>150?[...dir].slice(0,150).join('')+'…':dir):t(r.preset);
 };
-const hashFor=id=>'#run/'+encodeURIComponent(id);
+const hashFor=(id,revisionId)=>'#run/'+encodeURIComponent(id)+(revisionId?'?revision='+encodeURIComponent(revisionId):'');
+const library=factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,state,blank,hashFor});
 const runUrl=id=>'/api/runs/'+encodeURIComponent(id);
 const onAir=new Set(['queued','running','pausing']);
 const timingLabel=stage=>t('timing_'+stage);
@@ -134,7 +136,7 @@ function drawRuns(){
     a.append(dot,node('span',runTitle(r),'rail-title'),node('small',r.id.slice(0,8)+' · '+date(r.created)));
     return a;
   }));
-  for(const [id,mode] of [['overviewLink','overview'],['performanceLink','performance'],['settingsLink','settings']]){
+  for(const [id,mode] of [['overviewLink','overview'],['libraryLink','library'],['performanceLink','performance'],['settingsLink','settings']]){
     if(view===mode)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current');
   }
   $('overviewLink').classList.toggle('parent-link',view==='run');
@@ -207,12 +209,22 @@ function showToday(){
 $('reportQuery').oninput=drawRegister;
 $('reportStatus').onchange=drawRegister;
 $('retryReports').onclick=refreshRuns;
-async function open(id,version){
+async function open(id,version,revisionId){
   $('detail').replaceChildren(blank(t('loading')));
   try{
     const result=await api('/runs/'+encodeURIComponent(id));
     if(selectedId!==id||version!==routeVersion)return;
-    active=result;render();
+    active=result;
+    if(revisionId){
+      const rowId=revisionId.split('@')[0];
+      const gen=take(active.generations).find(g=>take(g.rows).some(row=>row.id===rowId));
+      if(gen){
+        generation=gen.index;candidate=rowId;
+        $('detail').dataset.run=id;$('detail').dataset.section='factorAnalysis';
+      }
+    }
+    render();
+    if(revisionId)focusRevision(revisionId);
     stream=new EventSource('/api/runs/'+encodeURIComponent(id)+'/events');
     stream.onmessage=e=>{
       if(selectedId!==id||version!==routeVersion)return;
@@ -234,19 +246,23 @@ function route(){
   const version=++routeVersion;
   const hash=location.hash.slice(1);
   const review=reviewRoute(hash);
+  const factor=libraryRoute(hash);
   const settingsRoute=hash.match(/^settings(?:\/(model|nautilus|review|data))?$/);
   reviewRef=review?.parts||[];
   aiController?.abort();
-  const id=hash.replace(/^run\//,'');
+  const [path,params]=hash.split('?');
+  const id=path.replace(/^run\//,'');
   const prior=selectedId;
   selectedId=/^[0-9a-f-]{36}$/i.test(id)?id:undefined;
-  view=selectedId?'run':review?'performance':settingsRoute?'settings':'overview';
+  view=selectedId?'run':factor?'library':review?'performance':settingsRoute?'settings':'overview';
   stream?.close();stream=undefined;err();
   $('overview').hidden=view!=='overview';$('detail').hidden=view!=='run';$('settings').hidden=view!=='settings';$('performance').hidden=view!=='performance';
+  $('library').hidden=view!=='library';
+  if(view==='library')library.open(factor.id);else library.close();
   if(prior!==selectedId){active=undefined;candidate=undefined;generation=undefined;}
   drawRuns();
   if(view==='settings')settings.open(settingsRoute[1]||'model');else settings.close();
-  if(view==='run')void open(selectedId,version);
+  if(view==='run')void open(selectedId,version,new URLSearchParams(params).get('revision'));
   else if(view==='performance')void openReview(review.mode,review.id,version);
   else if(view==='overview')overview();
 }
@@ -533,16 +549,20 @@ function distribution(g,k){
   fig.append(plot,properties(boundsRows));
   return fig;
 }
+function focusRevision(reference){
+  const revision=$('revision-'+reference);
+  if(revision){revision.open=true;revision.querySelector('summary').focus();}
+  else $('candidate-result')?.focus();
+}
 function factorLink(reference){
+  if(reference.startsWith('local:')||reference.startsWith('public:'))return libraryRef(reference,t,link);
   const [id]=reference.split('@');
   const gen=take(active.generations).find(g=>take(g.rows).some(row=>row.id===id));
   if(!gen)return node('span',reference,'tag');
   const b=node('button',reference,'tag');b.type='button';
   b.onclick=()=>{
     inspectGeneration(gen.index,id);
-    const revision=$('revision-'+reference);
-    if(revision){revision.open=true;revision.querySelector('summary').focus();}
-    else $('candidate-result')?.focus();
+    focusRevision(reference);
   };
   return b;
 }
@@ -572,6 +592,7 @@ function sourcePanel(row){
   const latest=take(row.revisions).at(-1);
   const content=node('div',undefined,'candidate-content');
   content.append(properties([[t('candidate'),row.id],[t('researchRole'),row.role],[t('operator'),t(row.operation==='seed'?'seedOp':row.operation||'empty')]]));
+  if(row.parentFallback)content.append(properties([[t('selectionDecision'),t(row.parentFallback)]]));
   if(row.brief)content.append(properties([[t('leadBrief'),row.brief]]));
   if(row.sessions)content.append(properties([
     ...(row.sessions.miner?[[t('minerSession'),row.sessions.miner]]:[]),
@@ -594,18 +615,16 @@ function sourcePanel(row){
   parentLinks.append(...take(row.parents).map(factorLink));
   if(parentLinks.childNodes.length)content.append(node('h3',t('lineage')),parentLinks);
   for(const [i,revision] of take(row.revisions).entries()){
-    const pre=node('pre',revision.code);
-    if(revision.revisionId){
-      const body=node('div');
-      if(revision.parentRevisionIds?.length){
-        const parents=node('div',undefined,'actions');
-        parents.append(node('span',t('parentRevisions')),...revision.parentRevisionIds.map(factorLink));body.append(parents);
-      }
-      body.append(pre);
-      const entry=detailPanel(t('revision')+' '+revision.revisionId+' · '+revision.operator,body);
-      entry.id='revision-'+revision.revisionId;content.append(entry);continue;
+    const ref=revision.revisionId??row.id+'@'+(i+1),body=node('div');
+    body.append(link(t('openLibraryRevision'),libraryPath(runLibraryId(active.id,row,i)),'revision-library-link'));
+    const refs=revision.parentLibraryIds??revision.parentRevisionIds;
+    if(refs?.length){
+      const parents=node('div',undefined,'actions');
+      parents.append(node('span',t('parentRevisions')),...refs.map(factorLink));body.append(parents);
     }
-    content.append(detailPanel(t('code')+' '+number(i+1,0)+(revision.stage?' · '+revision.stage:''),pre));
+    body.append(node('pre',revision.code));
+    const entry=detailPanel([t('revision')+' '+ref,revision.operator??revision.stage].filter(Boolean).join(' · '),body);
+    entry.id='revision-'+ref;content.append(entry);
   }
   if(take(row.reviews).length){
     const linked=row.reviews.some(r=>r.revisionId);
@@ -617,7 +636,9 @@ function sourcePanel(row){
   const header=node('div',undefined,'section-heading');
   const back=node('button',t('backToCandidates'),'secondary');back.type='button';
   back.onclick=()=>$('inspect-'+row.id)?.focus();
-  header.append(result.firstChild,back);result.prepend(header);
+  header.append(result.firstChild);
+  if(latest)header.append(link(t('openLibraryRevision'),libraryPath(runLibraryId(active.id,row,row.revisions.length-1)),'button'));
+  header.append(back);result.prepend(header);
   result.id='candidate-result';result.tabIndex=-1;return result;
 }
 function strategyReport(strategies,runId){
@@ -651,6 +672,23 @@ function strategyReport(strategies,runId){
     all.append(sec);
   }
   return all;
+}
+function runLibraryParents(selection){
+  const {requested,eligible,skipped}=selection;
+  const details=node('details',undefined,'disclosure library-parent-report');
+  const summary=t('libraryParents')+' · '+t('parentEligible')+' '+number(eligible.length,0)+' · '+t('skippedParents')+' '+number(skipped.length,0);
+  details.append(node('summary',summary));
+  details.ontoggle=()=>{
+    if(!details.open||details.children.length>1)return;
+    const reasons=new Map(skipped.map(item=>[item.id,item.reason]));
+    const rows=requested.map(id=>{
+      const reason=reasons.get(id);
+      const ref=reason==='Revision is unavailable.'?node('code',id):libraryRef(id,t,link);
+      return [ref,reason?t('skippedParents'):t('parentEligible'),reason?t(reason):null];
+    });
+    details.append(table([t('requestedParents'),t('selectionDecision'),t('reason')],rows));
+  };
+  return details;
 }
 function render(){
   if(!active)return;
@@ -760,6 +798,8 @@ function render(){
       analysis.append(detailPanel(t('leadPlan'),plan));
     }
   }else summary.append(blank(t('noGenerations')));
+  const selection=r.parentSelection;
+  if(selection&&(selection.requested.length||selection.eligible.length||selection.skipped.length))summary.append(runLibraryParents(selection));
   summary.append(detailPanel(t('researchParameters'),settings));
   if(r.walkForward?.folds?.length||cov?.walkForward?.folds?.length)sections.push(['foldAnalysis',walkForwardReport(r)]);
   if(Object.keys(r.strategies||{}).length){
@@ -805,7 +845,7 @@ function localize(){
   $('methodMount').replaceChildren();
   showToday();
   err(errorCode);drawRuns();
-  if(view==='overview')overview();else if(view==='run')render();else if(view==='performance')renderReview();else if(view==='settings')settings.localize();
+  if(view==='overview')overview();else if(view==='run')render();else if(view==='library')library.render();else if(view==='performance')renderReview();else if(view==='settings')settings.localize();
 }
 $('lang').onchange=e=>{lang=e.target.value;localStorage.setItem('alpha.locale',lang);localize();};
 document.querySelector('.skip').onclick=e=>{e.preventDefault();$('main').focus();};
