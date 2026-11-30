@@ -21,6 +21,9 @@ export function loadOperator(operator:FactorOperator) {
 }
 
 type Source = Pick<Candidate,'id'|'revisions'>;
+export function recordedScores({scores,rawScores,direction}:Pick<Candidate,'scores'|'rawScores'|'direction'>) {
+  return {...(scores&&{scores}),...(rawScores&&{rawScores}),...(direction&&{direction})};
+}
 export function revisionId(row:Source,index=row.revisions.length-1) {
   return row.revisions[index]?.revisionId??`${row.id}@${index+1}`;
 }
@@ -44,7 +47,8 @@ type FactorRun = {
   factorLibrary?:FactorLibrary;
   webSearches?:WebSearch[];
   benchmarkWindows?:{discovery?:Window;confirmation?:Window;confirmationFailure?:string};
-  generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[]}[];
+  confirmationShortlist?:{id:string;revisionId:string;direction?:1|-1}[];
+  generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[];exploratory?:boolean;confirmationShortlist?:FactorRun['confirmationShortlist']}[];
 };
 export function eliteCandidates(run:FactorRun):Candidate[] {
   const rows=new Map(run.generations.flatMap(g=>g.rows.map(row=>[row.id,row] as const)));
@@ -68,7 +72,8 @@ export function factorExport(run:FactorRun & {id:string}) {
     return {...revision,origin:'local' as const,runId:run.id,...refs,
       ...(row.parentFallback&&{parentFallback:row.parentFallback})};
   }
-  const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,scores:row.scores,
+  const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,...recordedScores(row),
+    ...(row.confirmation&&{confirmation:row.confirmation}),
     ...(row.baselineId&&{baselineId:row.baselineId,benchmark:row.benchmark}),
     ...(row.coverage&&{coverage:row.coverage}),...(row.revisions.length?linked(row,row.revisions.length-1):{})}));
   const lineage=rows.flatMap(row=>row.revisions.map((_,i)=>{
@@ -77,18 +82,22 @@ export function factorExport(run:FactorRun & {id:string}) {
     return {candidateId:row.id,...revision,...(row.sessions&&{sessions:row.sessions}),...(reviews.length&&{reviews})};
   }));
   const benchmarks=run.generations.flatMap((g,index)=>{
-    if(!g.benchmarks?.length&&!g.rows.some(row=>row.baselineId))return [];
+    if(!g.benchmarks?.length&&!g.confirmationShortlist&&!g.rows.some(row=>row.baselineId||row.rawScores))return [];
     const candidates=g.rows.map(row=>{
       const revision=latest.get(row.id);
       return {id:row.id,...(revision&&{revisionId:revision,libraryId:row.revisions.at(-1)?.libraryId??localRevisionId(run.id,revision)}),
-        parents:row.parents,operation:row.operation,...(row.baselineId&&{baselineId:row.baselineId}),
+        parents:row.parents,operation:row.operation,...(row.baselineId&&{baselineId:row.baselineId}),...recordedScores(row),
+        ...(row.coverage&&{coverage:row.coverage}),
+        ...(row.confirmation&&{confirmation:row.confirmation}),
         ...(row.benchmark&&{benchmark:row.benchmark}),...(row.promotion&&{promotion:row.promotion}),
         ...(row.failure&&{failure:row.failure,detail:row.detail})};
     });
-    return [{generation:g.index??index,candidates,evaluations:g.benchmarks??[]}];
+    return [{generation:g.index??index,candidates,evaluations:g.benchmarks??[],...(g.exploratory&&{exploratory:true}),
+      ...(g.confirmationShortlist&&{confirmationShortlist:g.confirmationShortlist})}];
   });
   return {factors,lineage,...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),...(run.webSearches&&{webSearches:run.webSearches}),
-    ...(run.benchmarkWindows&&{benchmarkWindows:run.benchmarkWindows}),...(benchmarks.length&&{benchmarks})};
+    ...(run.benchmarkWindows&&{benchmarkWindows:run.benchmarkWindows}),
+    ...(run.confirmationShortlist&&{confirmationShortlist:run.confirmationShortlist}),...(benchmarks.length&&{benchmarks})};
 }
 
 /** Include pinned definitions from earlier runs and public sources once, parents first. */

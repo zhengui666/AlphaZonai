@@ -20,7 +20,7 @@ export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape
   const decisionRows = snapshot.decisionRows ?? snapshot.decisionLabelRows ?? 0;
   const labeledCells = crossSectional ? decisionRows * (width + 4 + 3) : rows * 3;
   const decodedBytes = (rows * width + labeledCells) * 8;
-  // Lookahead checks keep the original frame and multiple independent copies.
+  // Grouped correlations and ranks need working arrays alongside the aligned columns.
   return pythonRuntimeBytes + Math.max(snapshotBytes * 8, decodedBytes * 4);
 }
 

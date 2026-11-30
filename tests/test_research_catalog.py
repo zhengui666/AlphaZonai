@@ -1,5 +1,3 @@
-import json
-import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -21,7 +19,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from bridge import feature_frame, prepare, return_labels, sandbox_available, score, score_frame
+from bridge import catalog_interval, feature_frame, prepare, return_labels, sandbox_available, score, score_frame, window_description
 
 
 MINUTE = 60_000_000_000
@@ -94,6 +92,14 @@ class ResearchCatalog(unittest.TestCase):
         labels = pd.read_parquet(self.output / "labels.parquet")
         pd.testing.assert_frame_equal(features[["ts", "instrument"]], labels[["ts", "instrument"]])
         return features.assign(target=labels.target)
+
+    def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
+        self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])
+        query = {"start": str(START.value + MINUTE), "end": str(START.value + 3 * MINUTE)}
+        span = window_description(*catalog_interval(START, START + pd.Timedelta(minutes=5), query))
+        self.assertEqual(span["queryWindow"], {"startNs": query["start"], "endExclusiveNs": str(int(query["end"]) + 1)})
+        result = self.prepare(query, 1, 5, evaluation_mode="time_series")
+        self.assertEqual({name: result[name] for name in span}, span)
 
     def split_bar_snapshots(self):
         start = pd.Timestamp("2026-01-31T23:51Z").value
@@ -416,17 +422,6 @@ class ResearchCatalog(unittest.TestCase):
         self.catalog.write_data(states)
         coverage = self.prepare({"data_cls": "nautilus_trader.model.events.account:AccountState"}, 1, 2)
         self.assertEqual(coverage["rows"], 2)
-        candidate = self.output / "candidate.py"
-        candidate.write_text('''def factor(df):
-    def check(info):
-        if info == {}:
-            return 0
-        assert info == {"tag": ["ok", 7]}
-        return 1
-    return df["info"].map(check)
-''', encoding="utf8")
-        reader = Path(__file__).resolve().parents[1] / "quant" / "factor.py"
-        worker = subprocess.run([sys.executable, reader, candidate, self.output / "features.parquet"],
-                                text=True, capture_output=True)
-        self.assertEqual(worker.returncode, 0, worker.stderr)
-        self.assertEqual(json.loads(worker.stdout), [0.0, 1.0])
+        from factor import read_columns
+        decoded = read_columns(self.output / "features.parquet", {"info"})
+        self.assertEqual(decoded["info"].tolist(), [{}, {"tag": ["ok", 7]}])

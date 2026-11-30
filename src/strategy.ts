@@ -2,7 +2,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {eliteCandidates} from './evolution.ts';
+import {eliteCandidates,recordedScores} from './evolution.ts';
 
 export type Target = { id:string; label:string; kind:'local'|'ssh'; roles:('backtest'|'deploy')[]; profile?:string; alias?:string; sshConfig?:string; marketContext?:string };
 export type ReceiverSettings = {python:string;targets:Target[]};
@@ -35,15 +35,16 @@ function strategyDate(value:unknown){
   return iso.slice(0,10)===value?iso:null;
 }
 
-export function strategyWindow(run:{input:{end:unknown};coverage?:{endExclusiveNs?:string}|null},request:{start:unknown;end:unknown}){
+export function strategyWindow(run:{input:{end:unknown};coverage?:{endExclusiveNs?:string}|null;benchmarkWindows?:{confirmation?:{endExclusiveNs:string}}},request:{start:unknown;end:unknown}){
   const start=strategyDate(request.start),end=strategyDate(request.end);
   if(!start||!end||end<=start)return null;
   let researchEnd;
-  if(run.coverage?.endExclusiveNs===undefined){
+  const bounds=[run.coverage?.endExclusiveNs,run.benchmarkWindows?.confirmation?.endExclusiveNs].filter(ns=>ns!==undefined).map(BigInt);
+  if(!bounds.length){
     researchEnd=strategyDate(run.input.end);
   }else{
     // Round up for the receiver's ISO datetime so it cannot start inside the research interval.
-    const nanos=BigInt(run.coverage.endExclusiveNs);
+    const nanos=bounds.reduce((a,b)=>a>b?a:b);
     const millis=nanos/1_000_000n+(nanos%1_000_000n>0n?1n:0n);
     researchEnd=new Date(Number(millis)).toISOString();
   }
@@ -71,7 +72,7 @@ Subclass nautilus_trader.trading.strategy.Strategy and accept the config in __in
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
 Put those class names in strategyClass and configClass, and the config values in config. The receiver supplies the module paths.
 
-For each factor, scores come from discovery.`;
+For each factor, scores come from discovery. Implement the formula on received market events and multiply the raw output by its recorded direction (default +1). The scores measure predictive association with forward returns.`;
 
 export function strategyEvidence(run:any){
   const folds=run.walkForward?.folds;
@@ -80,7 +81,7 @@ export function strategyEvidence(run:any){
   return kept.map(x=>{
     const r=x.revisions.at(-1);
     const windows=folds?.filter((fold:any)=>fold.selected===x.id).map(({testStartNs,testEndNs,test}:any)=>({testStartNs,testEndNs,test}));
-    return {id:x.id,scores:x.scores,parents:x.parents,...(x.coverage&&{coverage:x.coverage}),...(r?.inputs&&{inputs:r.inputs}),...(r?.evaluationMode?{evaluationMode:r.evaluationMode}:{}),
+    return {id:x.id,...recordedScores(x),parents:x.parents,...(x.coverage&&{coverage:x.coverage}),...(r?.inputs&&{inputs:r.inputs}),...(r?.evaluationMode?{evaluationMode:r.evaluationMode}:{}),
       ...(r?.revisionId&&{revisionId:r.revisionId}),...(windows&&{walkForward:windows}),
       name:r?.name?.slice(0,120),hypothesis:r?.hypothesis?.slice(0,500),
       formula:r?.formula?.slice(0,1500),source:r?.code?.slice(0,12000)};

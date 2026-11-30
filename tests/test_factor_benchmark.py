@@ -1,5 +1,4 @@
 from pathlib import Path
-import hashlib
 import json
 import sys
 from tempfile import TemporaryDirectory
@@ -15,7 +14,7 @@ from score import evaluate
 
 
 class CommonSupport(unittest.TestCase):
-    def test_partition_uses_independent_horizon_labels_and_exact_snapshot_fingerprints(self):
+    def test_partition_uses_independent_snapshots_and_horizon_labels(self):
         from nautilus_trader.persistence.catalog import ParquetDataCatalog
         from test_research_catalog import bar, LAST, MINUTE, START
 
@@ -24,7 +23,7 @@ class CommonSupport(unittest.TestCase):
             uri = (root / "catalog").as_uri()
             catalog = ParquetDataCatalog.from_uri(uri)
             catalog.write_data([bar(LAST, i, 100 + i) for i in range(6)])
-            hashes = []
+            snapshots = []
             for a, b in [(0, 3), (3, 6)]:
                 window = {"startNs": str(START.value + a * MINUTE), "endExclusiveNs": str(START.value + b * MINUTE)}
                 out = root / str(a)
@@ -35,11 +34,8 @@ class CommonSupport(unittest.TestCase):
                 labels = pd.read_parquet(out / "labels.parquet")
                 self.assertTrue(np.isnan(labels.target.iloc[-1]))
                 self.assertEqual(labels.target.count(), 2)
-                fingerprints = scope["snapshotSha256"]
-                self.assertEqual(set(fingerprints), {"features.parquet", "labels.parquet"})
-                self.assertEqual(fingerprints["labels.parquet"], hashlib.sha256((out / "labels.parquet").read_bytes()).hexdigest())
-                hashes.append(fingerprints["labels.parquet"])
-            self.assertNotEqual(*hashes)
+                snapshots.append(scope["snapshotId"])
+            self.assertNotEqual(*snapshots)
 
     def test_duplicate_native_keys_and_constant_series_share_one_effective_sample(self):
         rows = [(i // 2, asset, "bar", float(i)) for i in range(30) for asset in ["A", "B"]]
@@ -109,19 +105,20 @@ class CommonSupport(unittest.TestCase):
         raw = rng.normal(size=n)
         target = raw.copy()
         target[:15] *= -1
-        feature = pd.DataFrame({"ts": np.arange(n), "instrument": "A", "close": 100 + rng.normal(size=n),
+        minute = 60_000_000_000
+        feature = pd.DataFrame({"ts": np.arange(n) * minute, "instrument": "A", "close": 100 + rng.normal(size=n),
                                 "raw": raw, "edge": target + 0.05 * rng.normal(size=n),
                                 "quiet": np.arange(n) < 15})
         definitions = [
             {"id": "parent", "kind": "baseline", "code": "def factor(df): return df.raw", "inputs": {"fields": ["raw"]}},
             {"id": "missing", "kind": "baseline", "code": "def factor(df): return df.absent", "inputs": {"fields": ["absent"]}},
             {"id": "malformed", "kind": "baseline", "code": None},
-            {"id": "partial", "kind": "baseline", "code": "def factor(df): return df.raw.mask(df.index.get_level_values('ts') < 20)"},
+            {"id": "partial", "kind": "baseline", "code": f"def factor(df): return df.raw.mask(df.index.get_level_values('ts') < {20 * minute})"},
             {"id": "copy", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return (2 * df.raw).mask(df.quiet)"},
             {"id": "reverse", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return -df.raw"},
             {"id": "derived", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return df.edge"},
             {"id": "narrow", "kind": "candidate", "parentId": "partial",
-             "code": "def factor(df): return df.edge.mask(df.index.get_level_values('ts') >= 80)"},
+             "code": f"def factor(df): return df.edge.mask(df.index.get_level_values('ts') >= {80 * minute})"},
             {"id": "unreviewed", "kind": "candidate", "parentId": "parent",
              "unavailable": "Failed independent review.", "failure": "REVIEW_REJECTED", "coverage": {"scoredRows": 0}},
         ]
@@ -129,7 +126,7 @@ class CommonSupport(unittest.TestCase):
             path = Path(tmp)
             feature.to_parquet(path / "features.parquet", index=False)
             feature[["ts", "instrument"]].assign(target=target).to_parquet(path / "labels.parquet", index=False)
-            result = compare_snapshot(path, {"factors": definitions, "evaluationMode": "time_series", "horizon": 1,
+            result = compare_snapshot(path, {"factors": definitions, "benchmarkComparisons": "all", "evaluationMode": "time_series", "horizon": 1,
                                               "targetField": "close", "nanLimit": 0.3}, score_frame)
         json.dumps(result, allow_nan=False)
         rows = {row["id"]: row for row in result["standalone"]}
@@ -156,7 +153,7 @@ class CommonSupport(unittest.TestCase):
             pair = pairs["derived", reference]
             self.assertEqual(pair["coverage"]["factorIds"], ["derived", *family])
             self.assertEqual(pair["coverage"]["scoredRows"], 99)
-            self.assertEqual(pair["coverage"]["rowMaskSha256"], pairs["derived", "parent"]["coverage"]["rowMaskSha256"])
+            self.assertEqual(pair["coverage"], pairs["derived", "parent"]["coverage"])
             self.assertEqual(pair["status"], "better", pair)
 
 

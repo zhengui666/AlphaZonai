@@ -3,7 +3,6 @@ import argparse
 import builtins
 from contextlib import redirect_stdout
 from decimal import Decimal
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,18 +11,17 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
-from preflight import scoring_inputs, snapshot_facts, source_problem
+from preflight import FACTOR_RUNTIME_VERSION, scoring_inputs, snapshot_facts, source_problem
 from score import decision_frames, evaluate
 from benchmark import compare_snapshot
+from score_cache import cache_entry, label_file, read_entry, save_entry
 
 HERE = Path(__file__).resolve().parent
-RUNTIME = Path(sys.prefix).resolve()
-if RUNTIME == Path("/usr"):
-    RUNTIME = Path("/usr")
-
 def make_labels(frame, horizon):
     """Reproduce the contiguous minute labels of previously saved barSpec runs."""
     by_asset = frame.groupby("instrument", sort=False)
@@ -31,47 +29,56 @@ def make_labels(frame, horizon):
     future_ts = by_asset.ts.shift(-horizon, fill_value=0)
     target = future_close.div(frame.close).sub(1)
     available = (future_ts - frame.ts == horizon * 60_000_000_000) & (frame.close > 0)
-    return pd.DataFrame({"ts": frame.ts, "instrument": frame.instrument,
-                         "target": target.where(available & np.isfinite(target))})
+    labels = pd.DataFrame({"ts": frame.ts, "instrument": frame.instrument,
+                           "target": target.where(available & np.isfinite(target))})
+    labels.attrs["horizonNs"] = horizon * 60_000_000_000
+    return labels
 
-def _run_factor(script, features, timeout, decisions=None):
-    # Bind only the runtime, candidate code and feature inputs.
-    cmd=["bwrap","--unshare-all","--die-with-parent","--new-session","--clearenv",
-         "--ro-bind","/usr","/usr","--ro-bind-try","/lib","/lib","--ro-bind-try","/lib64","/lib64",
-         "--dev","/dev","--tmpfs","/tmp","--dir","/work",
-         "--ro-bind",str(HERE/"factor.py"),"/work/factor.py",
-         "--ro-bind",str(script),"/work/source.py",
-         "--ro-bind",str(features),"/work/features.parquet",
-         # The image installs CPython's shared library in this read-only path.
-         # The isolated root does not include the host's ld.so.cache.
-         "--setenv","LD_LIBRARY_PATH","/usr/local/lib",
-         "--setenv","OPENBLAS_NUM_THREADS","1","--setenv","OMP_NUM_THREADS","1"]
-    if not str(RUNTIME).startswith("/usr/") and RUNTIME != Path("/usr"):
-        cmd += ["--ro-bind",str(RUNTIME),str(RUNTIME)]
+def _run_factor(script, features, timeout, decisions=None, eligible=None):
+    # The source compiler's namespace contains no observations, labels or snapshot files.
+    interpreter = Path(sys.executable).resolve()
+    cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+           "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+           "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/work",
+           "--ro-bind", str(HERE / "causal.py"), "/work/causal.py",
+           "--ro-bind", str(script), "/work/source.py", "--setenv", "LD_LIBRARY_PATH", "/usr/local/lib"]
+    base = Path(sys.base_prefix).resolve()
+    if not base.is_relative_to("/usr"):
+        cmd += ["--ro-bind", str(base), str(base)]
+    cmd += ["--chdir", "/work", str(interpreter), "-IS", "/work/causal.py", "/work/source.py"]
+    start = time.monotonic()
+    compiled = subprocess.run(cmd, capture_output=True, timeout=timeout, env={"PATH": os.defpath})
+    if compiled.returncode:
+        return compiled
+    # Only trusted kernels read Parquet. The value/flag columns use their snapshot's physical row ordinal.
+    if decisions is not None and eligible is not None:
+        np.save(script.parent / "eligible.npy", eligible, allow_pickle=False)
+    worker = [sys.executable, "-I", str(HERE / "factor.py"), str(features), str(script.parent), str(os.getpid())]
     if decisions is not None:
-        cmd += ["--ro-bind",str(decisions),"/work/decisions.parquet"]
-    cmd += ["--chdir","/work",sys.executable,"-I","/work/factor.py","/work/source.py","/work/features.parquet"]
-    if decisions is not None:
-        cmd.append("/work/decisions.parquet")
-    return subprocess.run(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=timeout,env={"PATH":os.defpath})
+        worker.append(str(decisions))
+    return subprocess.run(worker, input=compiled.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                          timeout=max(0, timeout - (time.monotonic() - start)),
+                          env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
+
+
+def evaluator_deadline(features, decisions=None):
+    import pyarrow.parquet as pq
+    rows = sum(pq.read_metadata(file).num_rows for file in (features, decisions) if file is not None)
+    return 30 + (rows + 49_999) // 50_000
 
 
 def sandbox_available():
-    # Probe the actual isolated entry point before any provider calls.
     try:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            script = root / "probe.py"
-            features = root / "features.parquet"
+            script, features = root / "probe.py", root / "features.parquet"
             script.write_text("def factor(df):\n    return df.close\n", encoding="utf8")
-            pd.DataFrame({"ts":[0], "instrument":["probe"], "close":[1.0]}).to_parquet(
-                features, index=False)
+            pd.DataFrame({"ts": [0], "instrument": ["probe"], "close": [1.]}).to_parquet(features, index=False)
             result = _run_factor(script, features, timeout=15)
             if result.returncode:
-                diagnostic = result.stderr.decode(errors="replace").strip()[-800:]
-                print(f"Trusted factor sandbox probe failed: {diagnostic}", file=sys.stderr)
+                print("Trusted factor sandbox probe failed: " + result.stderr.decode(errors="replace")[-800:], file=sys.stderr)
                 return False
-            return json.loads(result.stdout) == [1.0]
+            return np.array_equal(np.load(root / "values.npy"), [1.])
     except (OSError, subprocess.TimeoutExpired, ValueError):
         return False
 
@@ -285,6 +292,7 @@ def return_labels(frame, horizon, target_field, bar_streams):
     keys = ["instrument", "bar_type"] if bar_streams and "bar_type" in frame else ["instrument"]
     labels = frame[["ts", *keys]].copy()
     labels["target"] = np.nan
+    labels.attrs["horizonNs"] = horizon * 60_000_000_000
     if target_field is None or frame.empty:
         return labels
     prices = pd.to_numeric(frame[target_field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
@@ -329,26 +337,15 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     return _concat_frames(parts) if parts else pd.DataFrame(columns=columns)
 
 
-def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
-            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
-            fingerprint=False):
+def catalog_interval(start, end, query):
     from nautilus_trader.core.datetime import time_object_to_dt
-    from nautilus_trader.model.data import Bar, QuoteTick
-    from nautilus_trader.persistence.catalog import ParquetDataCatalog
-    from nautilus_trader.persistence.funcs import parse_filters_expr
 
-    catalog = ParquetDataCatalog.from_uri(str(catalog_path))
-    legacy_bar_spec = data if isinstance(data, str) else None
-    query = {} if legacy_bar_spec else dict(data or {})
-    data_cls = catalog_class(query.pop("data_cls", "Bar"))
     def timestamp(value):
         # JSON clients carry full-precision Unix nanoseconds as decimal text.
         if isinstance(value, str) and re.fullmatch(r"[+-]?\d{16,}", value):
             value = int(value)
         return time_object_to_dt(value)
 
-    if benchmark_window:
-        start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
     requested_start, end_exclusive = timestamp(start), timestamp(end)
     lo, hi = requested_start, end_exclusive - pd.Timedelta(1, unit="ns")
     if lo > hi:
@@ -357,6 +354,27 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         lo = max(lo, timestamp(query["start"]))
     if query.get("end") is not None:
         hi = min(hi, timestamp(query["end"]))
+    return requested_start, end_exclusive, lo, hi
+
+
+def window_description(start, end, lo, hi):
+    return {"startNs": str(start.value), "endExclusiveNs": str(end.value),
+            "queryWindow": {"startNs": str(lo.value), "endExclusiveNs": str(hi.value + 1)}}
+
+
+def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
+            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None):
+    from nautilus_trader.model.data import Bar, QuoteTick
+    from nautilus_trader.persistence.catalog import ParquetDataCatalog
+    from nautilus_trader.persistence.funcs import parse_filters_expr
+
+    catalog = ParquetDataCatalog.from_uri(str(catalog_path))
+    legacy_bar_spec = data if isinstance(data, str) else None
+    query = {} if legacy_bar_spec else dict(data or {})
+    data_cls = catalog_class(query.pop("data_cls", "Bar"))
+    if benchmark_window:
+        start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
+    requested_start, end_exclusive, lo, hi = catalog_interval(start, end, query)
     query.update(start=lo, end=hi)
     if query.get("filter_expr") is not None:
         query["filter_expr"] = parse_filters_expr(query["filter_expr"])
@@ -405,51 +423,45 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         del quotes
     ts = pd.to_datetime(frame.ts, unit="ns", utc=True)
     out.mkdir(parents=True,exist_ok=True)
-    hashes = {}
     for name,df in snapshots:
         tmp = out / (name + ".tmp")
         if name == "features":
             write_features(df, tmp)
         else:
             df.to_parquet(tmp,index=False)
-        path = tmp.replace(out / (name + ".parquet"))
-        if fingerprint or benchmark_window:
-            with path.open("rb") as file:
-                hashes[path.name] = hashlib.file_digest(file, "sha256").hexdigest()
+        tmp.replace(out / (name + ".parquet"))
     # A narrower catalog selection still reserves the whole research interval for discovery.
     instruments = frame.instrument.dropna().unique()
     return {"rows":len(frame), "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":snapshot_facts(frame, mode_labels),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field,
-            "labelRows":int(labels.target.count()), **decision_coverage, "startNs":str(requested_start.value),
-            "endExclusiveNs":str(end_exclusive.value), "queryWindow":{"startNs":str(first_ns), "endExclusiveNs":str(last_ns + 1)},
-            **({"snapshotSha256":hashes} if hashes else {})}
+            "labelRows":int(labels.target.count()), **decision_coverage, **window_description(requested_start, end_exclusive, lo, hi),
+            "snapshotId":str(uuid4())}
 
 def factor_failure(process, source):
     # Only decode recognized check/exception identifiers from the sandbox.
     # Never send its stderr, raw feature values or a host traceback to Pi.
     lines = process.stderr.splitlines()
-    if b"ALPHA_FACTOR_READY" not in lines:
-        if any(line.startswith(b"bwrap:") for line in lines):
-            raise RuntimeError("SANDBOX_UNAVAILABLE")
-        raise RuntimeError("QUANT_WORKER_FAILED")
-    last = lines[-1].decode(errors="replace")
+    if any(line.startswith(b"bwrap:") for line in lines):
+        raise RuntimeError("SANDBOX_UNAVAILABLE")
+    last = lines[-1].decode(errors="replace") if lines else ""
+    if process.returncode < 0 or process.returncode == 137 or last == "EVALUATOR_RESOURCE":
+        return {"failure": "EVALUATOR_RESOURCE", "detail": "The evaluator exhausted its process or storage resources."}
+    if last.startswith('{"failure":'):
+        return json.loads(last)
     entry = "factor"
     if last.startswith("event_signal: "):
         entry = "event_signal"
     last = last.removeprefix(f"{entry}: ")
     checks = {
-        "FACTOR_ENTRY": ("FACTOR_ENTRY", "Define a callable top-level function with this name."),
         "OUTPUT_ALIGNMENT_TYPE": ("OUTPUT_ALIGNMENT", "Return a pandas Series or a DataFrame with factor and abstain columns."
                                   if entry == "factor" else "Return a pandas Series."),
-        "OUTPUT_ALIGNMENT_INDEX": ("OUTPUT_ALIGNMENT", "Keep the input MultiIndex, order and repeated rows in your output."),
         "ABSTAIN_TYPE": ("OUTPUT_ALIGNMENT", "Every abstain flag must be a boolean with no missing flags."),
         "ABSTAIN_VALUE": ("OUTPUT_ALIGNMENT", "Set the factor to NaN on rows marked abstain."),
         "FACTOR_NONNUMERIC": ("FACTOR_RUNTIME", "The returned factor contains values that cannot be converted to floats."),
         "NON_FINITE": ("NON_FINITE", "The returned factor contains positive or negative infinity."),
-        "LOOKAHEAD_PREFIX": ("LOOKAHEAD", "Earlier outputs change when later observations are removed."),
-        "LOOKAHEAD_PERTURBATION": ("LOOKAHEAD", "Earlier outputs change when future feature values are perturbed."),
+        "CROSS_SECTION_ONLY": ("UNSUPPORTED_FACTOR", "cs_rank requires the eligible universe of a cross-sectional decision."),
     }
     if last in checks:
         code, detail = checks[last]
@@ -464,11 +476,10 @@ def factor_failure(process, source):
         if 0 < line <= len(code_lines):
             detail = f"{name} at {entry} line {line}: {code_lines[line-1].strip()[:200]}"
         return {"failure":"FACTOR_RUNTIME", "detail":detail}
-    return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor process exited with status {process.returncode} before returning its output."}
+    raise RuntimeError("QUANT_WORKER_FAILED")
 
 
-def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None):
-    """Return trusted scores and row-aligned output for a same-snapshot comparison."""
+def _score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None):
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
     labels = None
     decision_coverage = {}
@@ -479,59 +490,84 @@ def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None):
     problem = source_problem(source)
     if problem:
         return problem, None
-    with tempfile.TemporaryDirectory(dir=data) as td:
+    with tempfile.TemporaryDirectory(dir=data / "score-cache") as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")
+        features = data / "features.parquet"
         try:
-            p = _run_factor(script, data / "features.parquet", timeout=120, decisions=decisions)
-        except subprocess.TimeoutExpired as exc:
-            if b"ALPHA_FACTOR_READY" not in (exc.stderr or b"").splitlines():
-                raise RuntimeError("QUANT_WORKER_FAILED") from exc
-            return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor checks exceeded the {exc.timeout}-second limit."}, None
+            deadline = evaluator_deadline(features, decisions)
+        except (OSError, ValueError) as exc:
+            raise RuntimeError("QUANT_WORKER_FAILED") from exc
+        try:
+            eligible = labels.inputEligible.to_numpy() if labels is not None and "inputEligible" in labels else None
+            p = _run_factor(script, features, timeout=deadline, decisions=decisions, eligible=eligible)
+        except subprocess.TimeoutExpired:
+            return {"failure": "EVALUATOR_TIMEOUT", "detail": f"The causal evaluator exceeded the {deadline}-second workload deadline."}, None
         if p.returncode:
             return factor_failure(p, source), None
-        try:
-            values = json.loads(p.stdout)
-        except (ValueError, UnicodeDecodeError):
-            return {"failure":"FACTOR_RUNTIME", "detail":"The factor worker produced invalid output. Return the factor without printing to stdout or exiting early."}, None
-    # The isolated entry point returns values in its sorted (ts, instrument)
-    # index order, not physical parquet row order. Align labels to that order.
-    if labels is None:
-        labels = pd.read_parquet(data / "labels.parquet")
-    frame = labels.set_index(["ts","instrument"]).sort_index().reset_index()
-    if isinstance(values, dict):
-        flags = values.get("abstain")
-        if not isinstance(flags, list) or len(flags) != len(frame) or not all(type(flag) is bool for flag in flags):
-            return {"failure":"OUTPUT_ALIGNMENT", "detail":"Return one boolean abstain flag for every input row."}, None
-        frame["abstain"] = flags
-        values = values.get("values")
-    if not isinstance(values,list) or len(values)!=len(frame):
-        return {"failure":"OUTPUT_ALIGNMENT", "detail":f"Return one value per input observation ({len(frame)} values in order)."}, None
-    if "abstain" in frame and any(flag and value is not None for flag, value in zip(flags, values)):
-        return {"failure":"OUTPUT_ALIGNMENT", "detail":"Set the factor to NaN on rows marked abstain."}, None
-    frame["factor"]=pd.to_numeric(pd.Series(values),errors="coerce")
+        if labels is None:
+            labels = pd.read_parquet(data / "labels.parquet")
+        frame = labels.reset_index(drop=True)
+        values = np.load(script.parent / "values.npy", mmap_mode="r")
+        if len(values) != len(frame):
+            raise RuntimeError("QUANT_WORKER_FAILED: snapshot row counts differ")
+        frame["factor"] = values
+        flags = script.parent / "abstain.npy"
+        if flags.exists():
+            frame["abstain"] = np.load(flags, mmap_mode="r")
+    if horizon:
+        frame.attrs.setdefault("horizonNs", horizon * 60_000_000_000)
     result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
+    result["coverage"]["factorRuntime"] = FACTOR_RUNTIME_VERSION
     if decision_coverage:
         result["coverage"].update(decision_coverage)
     return result, frame
 
 
-def score(data, source, max_nan, evaluation_mode=None, inputs=None):
-    return score_frame(data, source, max_nan, evaluation_mode, inputs)[0]
+def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, *, rows="joined", horizon=None):
+    """One execution per snapshot and declaration. Physical row positions identify observations."""
+    with cache_entry(data, "factor", evaluation_mode, inputs, source, max_nan, horizon) as path:
+        if path.exists():
+            result, cached = read_entry(path)
+            if rows == "none":
+                return result, None
+            output = cached.read().to_pandas()
+            if rows == "signals":
+                return result, output
+            labels = pd.read_parquet(data / label_file(evaluation_mode))
+            if horizon:
+                labels.attrs.setdefault("horizonNs", horizon * 60_000_000_000)
+            return result, labels.assign(**{key: output[key].to_numpy() for key in output})
+        result, frame = _score_frame(data, source, max_nan, evaluation_mode, inputs, horizon)
+        if frame is None:
+            return result, None
+        columns = {name: frame[name] for name in frame if name in ("factor", "abstain", "inputEligible")}
+        save_entry(path, columns, result)
+        if rows == "signals":
+            return result, frame[list(columns)]
+        return result, frame if rows == "joined" else None
+
+
+def score(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None):
+    return score_frame(data, source, max_nan, evaluation_mode, inputs, rows="none", horizon=horizon)[0]
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("operation",choices=["prepare","score","compare"])
+    p.add_argument("operation",choices=["describe","prepare","score","compare"])
     p.add_argument("path",type=lambda x:Path(x).resolve())
     args=p.parse_args()
     cfg=json.load(sys.stdin)
-    if args.operation=="prepare":
+    if args.operation in ("describe", "prepare"):
         try:
             with redirect_stdout(sys.stderr):
-                result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
-                               cfg.get("data", cfg.get("barSpec")),args.path,cfg.get("targetField"),cfg.get("instrumentField"),
-                               cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
-                               cfg.get("benchmarkWindow"),cfg.get("factorSources") is not None)
+                data = cfg.get("data", cfg.get("barSpec"))
+                if args.operation == "describe":
+                    result = window_description(*catalog_interval(cfg["start"], cfg["end"], data if isinstance(data, dict) else {}))
+                else:
+                    result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
+                                   data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
+                                   cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
+                                   cfg.get("benchmarkWindow"))
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.
@@ -542,11 +578,11 @@ if __name__=="__main__":
             message = re.sub(r"(\w[\w+.-]*://[^?#\s]*)[?#][^\s]*", r"\1?[redacted]", message)
             print(json.dumps({"error":message[:1000]}))
             sys.exit(1)
-        usable_labels = result.get("decisionLabelRows") or (cfg.get("evaluationMode") != "cross_sectional" and result["labelRows"])
+        usable_labels = result.get("decisionLabelRows") or (cfg.get("evaluationMode") != "cross_sectional" and result.get("labelRows"))
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
     elif args.operation=="compare":
         result=compare_snapshot(args.path,cfg,score_frame)
     else:
-        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"))
+        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"),cfg.get("horizon"))
     print(json.dumps(result, allow_nan=False))

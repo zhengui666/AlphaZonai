@@ -174,17 +174,28 @@ Object.assign(zh,{
 
 export function candidateCoverage(c,locale){
   const labels=packs[locale], count=new Intl.NumberFormat(locale);
+  const percent=new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:2});
+  const expected=Object.hasOwn(c,'outputMissingRate')&&Number.isFinite(c.abstained)?c.eligibleRows-c.abstained:c.eligibleRows;
   const rows=[];
   for(const [label,value,total] of [
     ['scoringRows',c.scoringRows],['inputUnavailable',c.inputUnavailable,c.scoringRows],['eligibleRows',c.eligibleRows,c.scoringRows],
-    ['abstained',c.abstained,c.eligibleRows],['outputMissing',c.outputMissing,c.eligibleRows],['scoredRows',c.scoredRows],
+    ['abstained',c.abstained,c.eligibleRows],['outputMissing',c.outputMissing,expected],['scoredRows',c.scoredRows],
     ['assetCount',c.instruments],['scoredSeries',c.series],['scoredSamples',c.samples],['irWindows',c.irWindows],
-    ['testedPeriods',c.periods],['miPeriods',c.miPeriods],
+    ['testedPeriods',c.periods],['miPeriods',c.miPeriods],['independentBlocks',c.independentBlocks],
   ]){
     if(Number.isFinite(value))rows.push([labels[label],Number.isFinite(total)?count.format(value)+' / '+count.format(total):count.format(value)]);
   }
-  if(Number.isFinite(c.missing))rows.push([labels.missingValues,new Intl.NumberFormat(locale,{style:'percent',maximumFractionDigits:2}).format(c.missing)]);
+  for(const [label,value] of [['abstentionRate',c.abstentionRate],['outputMissingRate',c.outputMissingRate],['missingValues',c.missing]]){
+    if(Number.isFinite(value))rows.push([labels[label],percent.format(value)]);
+  }
+  if(typeof c.sufficientSupport==='boolean')rows.push([labels.activeSupport,labels[c.sufficientSupport?'supportSufficient':'supportInsufficient']]);
+  if([-1,0,1].includes(c.supportedDirection))rows.push([labels.supportedDirection,c.supportedDirection===0?
+    labels.noDirectionMajority:signalDirection(c.supportedDirection,key=>labels[key])]);
   return rows;
+}
+
+export function signalDirection(direction,t){
+  return direction===1?t('directDirection'):direction===-1?t('inverseDirection'):'—';
 }
 
 Object.assign(en,{
@@ -289,6 +300,11 @@ Object.assign(en,{
   attempt_overload:'Provider overloaded',attempt_stream_interrupted:'Stream interrupted',attempt_provider_error:'Provider error',
   scoringRows:'Rows assessed for coverage',inputUnavailable:'Required input unavailable',eligibleRows:'Rows with eligible input',
   abstained:'Intentional abstentions on eligible input',outputMissing:'Missing output on eligible input',scoredRows:'Usable factor/return pairs',
+  abstentionRate:'Share of eligible rows abstained',outputMissingRate:'Missing share of expected outputs',independentBlocks:'Independent time blocks',
+  activeSupport:'Active sample support',supportSufficient:'Sufficient',supportInsufficient:'Insufficient',
+  supportedDirection:'Direction supported across time blocks',noDirectionMajority:'No majority',discoveryRows:'Discovery observations',
+  MISSING_DISCOVERY_DIRECTION:'No direction recorded on discovery',
+  EVALUATOR_TIMEOUT:'Evaluator deadline exceeded',EVALUATOR_RESOURCE:'Evaluator resources exhausted',UNSUPPORTED_FACTOR:'Unsupported factor operation',
   INSUFFICIENT_INPUT_COVERAGE:'Insufficient input for the hypothesis',INSUFFICIENT_SIGNAL_COVERAGE:'Too few signals after abstention',
   evaluationMode:'Evaluation mode',time_series:'Within-instrument time series',cross_sectional:'Cross-instrument ranking',decisionIntervalSeconds:'Decision interval · seconds',maxQuoteAgeSeconds:'Maximum quote age · seconds',quoteRows:'Source quotes',decisionRows:'Decision rows',decisionLabelRows:'Decision rows with forward quote returns',INSUFFICIENT_TIME_SERIES:'Insufficient time-series observations',scoredSeries:'Scored series',scoredSamples:'Scored observations',irWindows:'ICIR windows',
   NO_RESEARCH_OBSERVATIONS:'The catalog query returned no observations.',
@@ -315,6 +331,11 @@ Object.assign(zh,{
   attempt_overload:'服务方过载',attempt_stream_interrupted:'响应流中断',attempt_provider_error:'服务方错误',
   scoringRows:'计算覆盖率的总行数',inputUnavailable:'所需输入不足的行数',eligibleRows:'输入满足条件的行数',
   abstained:'输入满足条件时主动弃权的行数',outputMissing:'输入满足条件时输出缺失的行数',scoredRows:'有效因子与收益配对数',
+  abstentionRate:'合格输入中的主动弃权率',outputMissingRate:'应输出行中的缺失率',independentBlocks:'独立时间段数',
+  activeSupport:'有效信号样本量与分布',supportSufficient:'充足',supportInsufficient:'不足',
+  supportedDirection:'独立时段支持的方向',noDirectionMajority:'无多数方向',discoveryRows:'发现期观测行数',
+  MISSING_DISCOVERY_DIRECTION:'发现期未记录因子方向',
+  EVALUATOR_TIMEOUT:'评估器超时',EVALUATOR_RESOURCE:'评估器资源不足',UNSUPPORTED_FACTOR:'不支持的因子运算',
   INSUFFICIENT_INPUT_COVERAGE:'满足假设所需输入的行数不足',INSUFFICIENT_SIGNAL_COVERAGE:'主动弃权后的信号数不足',
   evaluationMode:'评分方式',time_series:'标的自身时间序列',cross_sectional:'跨标的排名',decisionIntervalSeconds:'决策间隔 · 秒',maxQuoteAgeSeconds:'报价最长有效时间 · 秒',quoteRows:'原始报价条数',decisionRows:'决策行数',decisionLabelRows:'有远期报价收益的决策行数',INSUFFICIENT_TIME_SERIES:'可用时序样本不足',scoredSeries:'参与评分的序列数',scoredSamples:'参与评分的观测数',irWindows:'ICIR 分段数',
   NO_RESEARCH_OBSERVATIONS:'目录查询未返回任何记录。',
@@ -346,6 +367,9 @@ Object.assign(en,{
   unchangedParent:'Unchanged parent',derivedFactor:'Derived factor',factorChange:'Change to the parent',changeRationale:'Reason for the change',
   improvementEvidence:'Improvement evidence',derivative_supported:'Supported on held-out data',derivative_unsupported:'Unsupported',derivative_unconfirmed:'Unconfirmed',
   benchmarkEvidence:'Benchmark results',phase_discovery:'Discovery',phase_confirmation:'Held-out confirmation',
+  confirmationShortlist:'Revisions selected for confirmation',emptyShortlist:'No discovery revision qualified for confirmation.',
+  factorDirection:'Discovery direction',directDirection:'Direct (+1)',inverseDirection:'Inverse (−1)',rawScore:'Raw score',orientedScore:'Oriented score',
+  confirmation_passed:'Passed',confirmation_failed:'Failed',confirmation_unconfirmed:'Unconfirmed',allBenchmarkComparisons:'All compatible baselines and controls',
   windowStart:'Window start · UTC',windowEnd:'Window end (exclusive) · UTC',standaloneResults:'Standalone coverage and scores',
   factorRole:'Role',factorRole_candidate:'Candidate',factorRole_derivative:'Derivative',factorRole_baseline:'Unchanged baseline',factorRole_control:'Simple control',
   selectedBaselines:'Executable baselines',factorRole_adapted:'Adapted baseline',adaptedParent:'Adapted parent',benchmarkParent:'Benchmark parent',factorRole_offspring:'Multi-parent offspring',
@@ -368,6 +392,9 @@ Object.assign(zh,{
   unchangedParent:'原始亲代',derivedFactor:'衍生因子',factorChange:'对亲代的修改',changeRationale:'修改原因',
   improvementEvidence:'改进证据',derivative_supported:'留出样本支持改进',derivative_unsupported:'证据不支持改进',derivative_unconfirmed:'尚未确认',
   benchmarkEvidence:'基准比较结果',phase_discovery:'发现期',phase_confirmation:'留出样本确认期',
+  confirmationShortlist:'发现期选入确认的版本',emptyShortlist:'本次发现期没有符合确认条件的版本。',
+  factorDirection:'发现期确定的方向',directDirection:'正向（+1）',inverseDirection:'反向（−1）',rawScore:'原始评分',orientedScore:'定向后评分',
+  confirmation_passed:'通过',confirmation_failed:'未通过',confirmation_unconfirmed:'未能确认',allBenchmarkComparisons:'所有兼容的基准因子和对照',
   windowStart:'窗口起点 · UTC',windowEnd:'窗口终点（不含）· UTC',standaloneResults:'各因子的独立覆盖和评分',
   factorRole:'因子角色',factorRole_candidate:'候选因子',factorRole_derivative:'衍生因子',factorRole_baseline:'原始基准',factorRole_control:'简单对照',
   selectedBaselines:'可执行基准因子',factorRole_adapted:'适配后的基准',adaptedParent:'适配后的亲代',benchmarkParent:'基准亲代',factorRole_offspring:'多亲代衍生因子',

@@ -23,6 +23,8 @@ export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.im
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
 export function quantile(xs:number[], q:number) {if(!xs.length)return null;const a=[...xs].sort((x,y)=>x-y), p=q*(a.length-1), i=Math.floor(p);return a[i]+(a[Math.ceil(p)]-a[i])*(p-i);}
 export type EvaluationMode = 'time_series'|'cross_sectional';
+export type Scores = Record<string,number|null>;
+export type SignalDirection = 1|-1;
 const seconds=opt(num({exclusiveMinimum:0}));
 const inputsSchema=obj({fields:opt(arr(str({minLength:1}))),minHistory:opt(int({minimum:1,maximum:Number.MAX_SAFE_INTEGER})),windowSeconds:seconds,maxAgeSeconds:seconds});
 export const factorInputs=compile(inputsSchema);
@@ -40,14 +42,31 @@ export type Candidate = {
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   baselineId?:string;
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
-  scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;
+  scores?:Scores; rawScores?:Scores; direction?:SignalDirection;
+  confirmation?:{status:'passed'|'failed'|'unconfirmed';scores?:Scores;rawScores?:Scores;direction?:SignalDirection;coverage?:unknown;detail?:string};
+  failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;
 };
-type ScoreResult = Pick<Candidate,'scores'|'failure'>;
+type ScoreResult = Pick<Candidate,'scores'|'failure'|'coverage'|'direction'>;
+export function orientScores(rawScores:Scores,direction:SignalDirection=rawScores.rank_ic!<0?-1:1){
+  return {direction,rawScores,scores:Object.fromEntries(Object.entries(rawScores).map(([k,v])=>
+    [k,v!=null&&['ic','rank_ic','icir','rank_icir'].includes(k)?direction*v:v]))};
+}
+export function predictiveKeys(keys:readonly string[]){
+  return keys.includes('ic')&&keys.includes('rank_ic');
+}
 export function hasScores(row:ScoreResult,keys:readonly string[]=metrics){
-  return !row.failure&&keys.every(k=>Number.isFinite(row.scores?.[k]));
+  const required=predictiveKeys(keys)?['ic','rank_ic']:keys;
+  return !row.failure&&(row.coverage as {sufficientSupport?:boolean}|undefined)?.sufficientSupport!==false&&
+    required.every(k=>Number.isFinite(row.scores?.[k]));
+}
+export function signedSupport(row:ScoreResult,rankFloor:number){
+  const observed=(row.coverage as {supportedDirection?:number}|undefined)?.supportedDirection;
+  return hasScores(row)&&row.scores!.ic!>0&&row.scores!.rank_ic!>=rankFloor&&
+    (observed===undefined||observed===(row.direction??1));
 }
 export function scoringOrder(a:ScoreResult&{id:string},b:ScoreResult&{id:string},keys:readonly string[]=metrics){
-  return keys.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
+  const order=predictiveKeys(keys)?['rank_ic','ic']:keys;
+  return order.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
 }
 export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics,
   allowExploratoryLibraryParents=false) {
@@ -55,12 +74,16 @@ export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:r
   const measured=rows.filter(scored);
   // Explicit library searches can breed on discovery scores while the holdout is still sealed.
   const promotable=(a:Candidate)=>(!a.baselineId||a.benchmark?.status==='supported'||allowExploratoryLibraryParents)&&
-    (!a.promotion||a.promotion.status==='confirmed');
+    (!a.confirmation||a.confirmation.status==='passed')&&(!a.promotion||a.promotion.status==='confirmed');
   const eligible=measured.filter(promotable);
   // Confirmation can veto a measured revision without moving the generation's cutoffs.
-  const bands=(q:number)=>keys.map(k=>quantile(measured.map(a=>a.scores![k]!),q));
+  const bands=(q:number)=>keys.map(k=>quantile(measured.flatMap(a=>Number.isFinite(a.scores![k])?[a.scores![k]!]:[]),q));
   const qualified=bands(config.qualified), elite=bands(config.elite);
-  const pass=(a:Candidate,b:(number|null)[],floors:number[])=>keys.every((k,i)=>b[i]!==null && a.scores![k]!>b[i]! && a.scores![k]!>=floors[i]);
+  const rank=keys.indexOf('rank_ic');
+  const pass=(a:Candidate,b:(number|null)[],floors:number[])=>predictiveKeys(keys)?
+    signedSupport(a,floors[rank])&&(!a.confirmation?.scores||signedSupport(a.confirmation,floors[rank]))&&
+      (measured.length===1||a.scores!.rank_ic!>b[rank]!):
+    keys.every((k,i)=>b[i]!==null && a.scores![k]!>b[i]! && a.scores![k]!>=floors[i]);
   const compare=(a:Candidate,b:Candidate)=>scoringOrder(a,b,keys);
   const elites=eligible.filter(a=>pass(a,elite,config.eliteFloors)).sort(compare);
   const carry=prior.filter(a=>scored(a)&&promotable(a)).sort(compare).slice(0,2);

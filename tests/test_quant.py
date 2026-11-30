@@ -11,6 +11,8 @@ import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"quant"))
 from bridge import make_labels, sandbox_available, score
+from causal import compile_factor, FactorSyntax
+from factor import execute_plan, FactorOutput
 from preflight import preflight, snapshot_facts
 from score import decision_frames, evaluate
 
@@ -58,6 +60,60 @@ class Metrics(unittest.TestCase):
                               "target":[1.,None,3.,4.], "factor":[1.,2.,3.,None]})
         coverage = evaluate(frame)["coverage"]
         self.assertEqual((coverage["scoringRows"], coverage["missing"], coverage["scoredRows"]), (4, 0.25, 1))
+
+    def test_sparse_factor_scores_all_active_labels_and_counts_missing_outputs_separately(self):
+        i = np.arange(400)
+        rng = np.random.default_rng(17)
+        frame = pd.DataFrame({"ts":i, "instrument":"A", "target":rng.normal(size=len(i)),
+                              "inputEligible":i % 5 == 0, "abstain":i % 10 != 0})
+        frame.attrs["horizonNs"] = 7
+        active = frame.inputEligible & ~frame.abstain
+        frame["factor"] = (frame.target + rng.normal(size=len(i))).where(active & (i >= 20))
+        result = evaluate(frame, evaluation_mode="time_series")
+        reference = evaluate(frame[frame.factor.notna()], evaluation_mode="time_series")
+        self.assertEqual(result["scores"], reference["scores"])
+        counts = {"scoringRows":400, "eligibleRows":80, "abstained":40, "abstentionRate":0.5,
+                  "outputMissing":2, "outputMissingRate":0.05, "scoredRows":38, "samples":38}
+        self.assertEqual({key:result["coverage"][key] for key in counts}, counts)
+        self.assertTrue(result["coverage"]["sufficientSupport"])
+        failure = evaluate(frame, max_nan=0.04, evaluation_mode="time_series")
+        self.assertEqual(failure["failure"], "MISSING_VALUES")
+        self.assertEqual(failure["coverage"]["outputMissingRate"], 0.05)
+
+    def test_overlapping_forward_returns_do_not_count_as_independent_active_support(self):
+        i = np.arange(200)
+        temporal = pd.DataFrame({"ts":i, "instrument":"A", "factor":i.astype(float), "target":-i})
+        temporal["abstain"] = i >= 25
+        temporal.loc[temporal.abstain, "factor"] = np.nan
+        panel = pd.DataFrame([(t, a, float(a), -a) for t in range(6) for a in range(8)],
+                             columns=["ts", "instrument", "factor", "target"])
+        for sample, mode, enough in [(temporal, "time_series", 2), (panel, "cross_sectional", 5)]:
+            with self.subTest(mode=mode):
+                sample.attrs["horizonNs"] = 30
+                burst = evaluate(sample, evaluation_mode=mode)
+                self.assertAlmostEqual(burst["scores"]["rank_ic"], -1)
+                self.assertEqual(burst["coverage"]["independentBlocks"], 1)
+                self.assertFalse(burst["coverage"]["sufficientSupport"])
+                spaced = evaluate(sample.assign(ts=sample.ts * 30), evaluation_mode=mode)
+                self.assertGreaterEqual(spaced["coverage"]["independentBlocks"], enough)
+                self.assertTrue(spaced["coverage"]["sufficientSupport"])
+                self.assertEqual(spaced["coverage"]["supportedDirection"], -1)
+
+    def test_positive_mean_cannot_outvote_most_independent_blocks_or_instruments(self):
+        x = np.arange(10, dtype=float)
+        weak_inverse = np.roll(x, 3)
+        signal = np.concatenate([x, x, weak_inverse, weak_inverse, weak_inverse])
+        panel = pd.DataFrame({"ts":np.repeat(np.arange(5), 10), "instrument":np.tile(x, 5),
+                              "factor":signal, "target":np.tile(x, 5)})
+        series = panel.assign(ts=np.arange(50), instrument="A")
+        assets = pd.concat([series.assign(instrument=k, factor=np.tile(values, 5))
+                            for k, values in [("A", x), ("B", weak_inverse), ("C", weak_inverse)]])
+        for sample, mode in [(panel, "cross_sectional"), (series, "time_series"), (assets, "time_series")]:
+            with self.subTest(mode=mode, rows=len(sample)):
+                result = evaluate(sample, evaluation_mode=mode)
+                self.assertGreater(result["scores"]["rank_ic"], 0)
+                self.assertTrue(result["coverage"]["sufficientSupport"])
+                self.assertEqual(result["coverage"]["supportedDirection"], -1)
 
     def test_possible_outputs_must_still_have_enough_pairs_in_each_scoring_group(self):
         frame = pd.DataFrame([(t,i,float(i+t)) for t in range(5) for i in range(5)],
@@ -159,40 +215,34 @@ class Metrics(unittest.TestCase):
 
 class CandidateRunner(unittest.TestCase):
     def test_abstention_contract_and_causality(self):
-        worker = Path(__file__).resolve().parents[1] / "quant" / "factor.py"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             features = pd.DataFrame({"ts": [1, 1, 2, 3], "instrument": ["A"] * 4, "price": [1., 2., 3., 4.]})
-            features.to_parquet(path / "features.parquet", index=False)
-            source = path / "source.py"
-            command = [sys.executable, worker, source, path / "features.parquet"]
+            native = path / "features.parquet"
+            features.to_parquet(native, index=False)
             for value, flag, error in [
                 ("df.price.where(df.price > 2)", "df.price == 1", None),
                 ("df.price.astype(object).where(df.price > 2, pd.NA)", "df.price == 1", None),
                 ("df.price", "df.price == 1", "ABSTAIN_VALUE"),
                 ("df.price", "0", "ABSTAIN_TYPE"),
                 ("df.price", "(df.price > 0).astype('boolean').mask(df.price == 1)", "ABSTAIN_TYPE"),
-                ("float('nan')", "df.price.iloc[-1] == 4", "LOOKAHEAD_PREFIX"),
-                ("float('nan')", "df.price.max() % 1 != 0", "LOOKAHEAD_PERTURBATION"),
             ]:
                 with self.subTest(flag=flag, error=error):
-                    source.write_text(f"import pandas as pd\ndef factor(df):\n    return df.assign(factor={value}, abstain={flag})[['factor', 'abstain']]")
-                    result = subprocess.run(command, capture_output=True, text=True)
+                    plan = compile_factor(f"import pandas as pd\ndef factor(df):\n    return df.assign(factor={value}, abstain={flag})[['factor', 'abstain']]")
                     if error:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("factor: " + error, result.stderr)
+                        with self.assertRaisesRegex(FactorOutput, "factor: " + error):
+                            execute_plan(plan, native)
                     else:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(json.loads(result.stdout), {"values": [None, None, 3., 4.],
-                                                                    "abstain": [True, False, False, False]})
+                        values, flags = execute_plan(plan, native)
+                        np.testing.assert_equal(values, [np.nan, np.nan, 3., 4.])
+                        np.testing.assert_equal(flags, [True, False, False, False])
 
             decisions = features[["ts", "instrument"]].assign(source_row=range(len(features)))
             decisions.to_parquet(path / "decisions.parquet", index=False)
-            source.write_text("def event_signal(df):\n    return df.assign(factor=df.price, abstain=False)[['factor', 'abstain']]\n"
-                              "def factor(df):\n    return df.event_signal")
-            result = subprocess.run([*command, path / "decisions.parquet"], capture_output=True, text=True)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("event_signal: OUTPUT_ALIGNMENT_TYPE", result.stderr)
+            plan = compile_factor("def event_signal(df):\n    return df.assign(factor=df.price, abstain=False)[['factor', 'abstain']]\n"
+                                  "def factor(df):\n    return df.event_signal")
+            with self.assertRaisesRegex(FactorOutput, "event_signal: OUTPUT_ALIGNMENT_TYPE"):
+                execute_plan(plan, native, path / "decisions.parquet")
 
     def test_no_native_labels_ends_the_candidate_before_repair(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,14 +302,16 @@ class CandidateRunner(unittest.TestCase):
             self.assertEqual(preflight(path, source, 0.24, "time_series", inputs), {})
             facts = snapshot_facts(native, [("time_series", labels)])
             self.assertNotIn("required", facts["completeFields"])
-            for requirements in [{"fields":["required"]}, {"fields":["value"], "minHistory":20}]:
-                expected = score(path, source, 0.03, "time_series", requirements)
-                self.assertEqual(expected["failure"], "INSUFFICIENT_INPUT_COVERAGE")
-                self.assertEqual(preflight(path, source, 0.03, "time_series", requirements, facts), expected)
-            for limit, failure in [(0.30, None), (0.26, "MISSING_VALUES"), (0.24, "INSUFFICIENT_SIGNAL_COVERAGE")]:
+            self.assertEqual(preflight(path, source, 0.03, "time_series", {"fields":["required"]}, facts), {})
+            requirements = {"fields":["value"], "minHistory":20}
+            expected = score(path, source, 0.03, "time_series", requirements)
+            self.assertEqual(expected["failure"], "INSUFFICIENT_INPUT_COVERAGE")
+            self.assertEqual(preflight(path, source, 0.03, "time_series", requirements, facts), expected)
+            for limit, failure in [(0.30, None), (0.067, None), (0.06, "MISSING_VALUES")]:
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v1")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}
@@ -273,7 +325,7 @@ class CandidateRunner(unittest.TestCase):
                 ("def factor(df)\n    pass", "FACTOR_INPUT", "line 1"),
                 ("return 1\ndef factor(df): pass", "FACTOR_INPUT", "outside function"),
                 ("def signal(df): pass", "FACTOR_ENTRY", "factor(df)"),
-                ("def factor(df):\n    return df.close.shift(-1)", "LOOKAHEAD", "Line 2: shift()"),
+                ("def factor(df):\n    return df.close.shift(-1)", "LOOKAHEAD", "negative lag"),
             ]:
                 with self.subTest(code=code):
                     failure = score(Path(tmp), source, 0.3)
@@ -283,7 +335,7 @@ class CandidateRunner(unittest.TestCase):
 
     def test_clean_preflight_never_executes_source_or_requires_scoring_dependencies(self):
         worker = Path(__file__).resolve().parents[1] / "quant" / "preflight.py"
-        code = "raise RuntimeError('draft was executed')\ndef factor(df): return df.price"
+        code = "def factor(df): return df.price"
         with tempfile.TemporaryDirectory() as tmp:
             for declaration in [{}, {"inputs":{"fields":["price"]}, "preflightFacts":{
                     "supportedModes":["time_series"], "completeFields":["price","size"]}}]:
@@ -292,27 +344,28 @@ class CandidateRunner(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout), {})
 
-    def test_timeout_is_returned_to_the_factor_author(self):
-        timeout = subprocess.TimeoutExpired("bwrap", 120, stderr=b"ALPHA_FACTOR_READY\n")
+    def test_workload_timeout_is_an_evaluator_failure(self):
+        timeout = subprocess.TimeoutExpired("trusted factor", 31)
         with tempfile.TemporaryDirectory() as tmp, patch("bridge._run_factor", side_effect=timeout):
-            result = score(Path(tmp), "def factor(df): pass", 0.3)
-            self.assertEqual(result["failure"], "FACTOR_RUNTIME")
-            self.assertIn("120-second limit", result["detail"])
+            data = Path(tmp)
+            pd.DataFrame({"price": [2.]}).to_parquet(data / "features.parquet")
+            result = score(data, "def factor(df): return df.price", 0.3)
+            self.assertEqual(result["failure"], "EVALUATOR_TIMEOUT")
+            self.assertIn("31-second", result["detail"])
 
     @unittest.skipUnless(HAS_FACTOR_SANDBOX, "the local Bubblewrap factor worker is unavailable")
-    def test_isolated_runtime_returns_repair_evidence_without_raw_feature_values(self):
+    def test_isolated_runtime_reports_source_errors_without_raw_feature_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             frame = pd.DataFrame({"ts":[1, 2, 3], "instrument":["A"] * 3, "close":[2., 3., 4.],
                                   "field":["private feature value"] * 3})
             frame.to_parquet(path / "features.parquet", index=False)
             for body, code, cause in [
-                ("return df[df.field.iloc[0]]", "FACTOR_RUNTIME", "KeyError at factor line 2"),
+                ("return df.absent", "FACTOR_RUNTIME", "KeyError at factor line 2"),
                 ("return df.close.reset_index(drop=True)", "OUTPUT_ALIGNMENT", "MultiIndex"),
-                ("return df.close * df.close.mean()", "LOOKAHEAD", "later observations are removed"),
-                ("print('extra output')\n    return df.close", "FACTOR_RUNTIME", "without printing"),
-                ("import os, sys\n    print('bwrap: candidate log', file=sys.stderr, flush=True)\n    os._exit(1)",
-                 "FACTOR_RUNTIME", "exited with status 1"),
+                ("return df.close * df.close.mean()", "LOOKAHEAD", "Whole-window"),
+                ("print('extra output')\n    return df.close", "UNSUPPORTED_FACTOR", "Arbitrary Python"),
+                ("import os\n    return df.close", "UNSUPPORTED_FACTOR", "Arbitrary Python"),
             ]:
                 with self.subTest(body=body):
                     result = score(path, "def factor(df):\n    " + body, 0.3)
@@ -323,22 +376,28 @@ class CandidateRunner(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "QUANT_WORKER_FAILED"):
                 score(path, "def factor(df): return df.close", 0.3)
 
-    def test_trusted_causal_and_noncausal_source(self):
+    def test_future_data_is_unavailable_to_source_and_cannot_change_prior_events(self):
+        for expression in ["df.close.shift(-1)", "df.close.rolling(5, center=True).mean()", "df.close.mean()",
+                           "df.close.iloc[-1]", "open('/work/features.parquet').read()", "pd.read_parquet('/held-out')",
+                           "df[df.ts > 1]", "df.close.rank()", "pd.DataFrame({'factor': df.close, 'abstain': False, **extras})"]:
+            with self.subTest(expression=expression), self.assertRaises(FactorSyntax):
+                compile_factor("def factor(df): return " + expression)
         with tempfile.TemporaryDirectory() as tmp:
-            path=Path(tmp)
-            frame=pd.DataFrame([(t,a,float(20+t),"venue") for t in range(8) for a in ("A","B")],
-                               columns=["ts","instrument","close","source"])
-            frame["ts_event"]=frame.ts.astype("uint64")
-            frame.to_parquet(path/"bars.parquet",index=False)
-            caller=[sys.executable,str(Path(__file__).resolve().parents[1]/"quant"/"factor.py"),
-                    str(path/"candidate.py"),str(path/"bars.parquet")]
-            (path/"candidate.py").write_text("def factor(df):\n    return df.close / 2\n")
-            result=subprocess.run(caller,capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            (path/"candidate.py").write_text("def factor(df):\n    return df.groupby(level='instrument').close.shift(-1)\n")
-            result=subprocess.run(caller,capture_output=True,text=True)
-            self.assertNotEqual(result.returncode,0)
-            self.assertIn("LOOKAHEAD",result.stderr)
+            data = Path(tmp) / "features.parquet"
+            frame = pd.DataFrame({"ts": [3, 4, 4, 8, 12], "ts_event": [2, 4, 1, 7, 3],
+                                  "instrument": ["A"] * 5, "close": [2., 4., 5., 3., 100.]})
+            plan = compile_factor("def factor(df): return rolling_mean(df.close, 2)")
+            for n, future in ((4, 3.), (5, 300.)):
+                changed = frame.iloc[:n].copy()
+                changed.loc[changed.ts > 4, "close"] = future
+                changed.to_parquet(data, row_group_size=2, index=False)
+                values, _ = execute_plan(plan, data)
+                np.testing.assert_equal(values[:3], [np.nan, 3., 4.5])
+            base = 1_800_000_000_000_000_000
+            frame.assign(ts_init=base + frame.ts).to_parquet(data, index=False)
+            values, _ = execute_plan(compile_factor(f"def factor(df): return df.ts_init - {base}"), data)
+            np.testing.assert_equal(values, frame.ts)
+
 
     def test_cross_rank_uses_all_native_events_and_checks_both_stages(self):
         s = 1_000_000_000
@@ -353,17 +412,15 @@ class CandidateRunner(unittest.TestCase):
             path = Path(tmp)
             frame.to_parquet(path / "events.parquet", index=False)
             panel.to_parquet(path / "decisions.parquet", index=False)
-            script = path / "candidate.py"
-            worker = Path(__file__).resolve().parents[1] / "quant" / "factor.py"
-            command = [sys.executable, worker, script, path / "events.parquet", path / "decisions.parquet"]
-            for signal, factor, valid in [(cumulate, rank, True), ("df.amount.shift(-1)", rank, False),
-                                          (cumulate, "df.groupby(level='instrument').event_signal.shift(-1)", False)]:
-                with self.subTest(signal=signal, factor=factor):
-                    script.write_text(f"def event_signal(df):\n    return {signal}\ndef factor(df):\n    return {factor}\n")
-                    result = subprocess.run(command, text=True, capture_output=True)
-                    if valid:
-                        self.assertEqual(result.returncode, 0, result.stderr)
-                        self.assertEqual(json.loads(result.stdout), [2.0, 1.0] * 4)
-                    else:
-                        self.assertNotEqual(result.returncode, 0)
-                        self.assertIn("LOOKAHEAD", result.stderr)
+            plan = compile_factor(f"def event_signal(df): return {cumulate}\ndef factor(df): return {rank}")
+            features, decisions = path / "events.parquet", path / "decisions.parquet"
+            values, _ = execute_plan(plan, features, decisions)
+            np.testing.assert_equal(values, [2., 1.] * 4)
+            eligible = panel.instrument.eq("A").to_numpy()
+            values, _ = execute_plan(plan, features, decisions, eligible)
+            np.testing.assert_equal(values[eligible], np.ones(4))
+            self.assertTrue(np.isnan(values[~eligible]).all())
+            for expression in ("def event_signal(df): return df.amount.shift(-1)\ndef factor(df): return df.event_signal",
+                               "def factor(df): return df.groupby(level='instrument').amount.shift(-1)"):
+                with self.assertRaisesRegex(FactorSyntax, "negative lag"):
+                    compile_factor(expression)

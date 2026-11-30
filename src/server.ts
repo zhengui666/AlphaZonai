@@ -134,6 +134,7 @@ async function input(raw:any){
     decisionIntervalSeconds,maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds??decisionIntervalSeconds,
     ...(raw.parentRevisionIds&&{parentRevisionIds:raw.parentRevisionIds}),
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
+    ...(raw.benchmarkComparisons&&{benchmarkComparisons:raw.benchmarkComparisons}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
     ...(raw.targetField===undefined?{}:{targetField:raw.targetField})};
@@ -338,9 +339,10 @@ const server=createServer(async (req,res)=>{
             const existing=r.strategies[raw.id];
             if(existing)return existing.target===raw.target&&existing.start===start&&existing.end===end&&existing.brief===brief;
             const conversation=await modelConversation(tx,tracked);
+            const coverage=r.discoveryCoverage??r.coverage;
             const task=await tx.createTask(StrategyBuild,{docId:root.id,runId:id,id:raw.id,target:raw.target,start,end,researchEnd,evidence,brief,marketContext:selectedTarget.marketContext??'',
-              researchContext:{...r.input,instruments:r.coverage?.instruments??null,...(r.coverage?.columns&&{featureColumns:r.coverage.columns}),
-                ...(r.coverage?.targetField&&{targetField:r.coverage.targetField})},modelSettings:tracked},
+              researchContext:{...r.input,instruments:coverage?.instruments??null,...(coverage?.columns&&{featureColumns:coverage.columns}),
+                ...(coverage?.targetField&&{targetField:coverage.targetField})},modelSettings:tracked},
               {ownership:{kind:'conversation'},conversationId:conversation.id});
             r.strategies[raw.id]={task,id:raw.id,status:'generating',target:raw.target,start,end,brief,modelSettings:tracked,deployments:{}};
             return true;
@@ -375,7 +377,8 @@ const server=createServer(async (req,res)=>{
         }
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
         return send(res,200,{schemaVersion:3,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,profiles:run.profiles,input:run.input,coverage:run.coverage??null,...exported,libraryAncestors:ancestors,
-          sourceCatalogQueries,...(run.parentSelection&&{parentSelection:run.parentSelection}),...(run.walkForward&&{walkForward:run.walkForward})});
+          sourceCatalogQueries,...(run.discoveryCoverage&&{discoveryCoverage:run.discoveryCoverage}),...(run.confirmationCoverage&&{confirmationCoverage:run.confirmationCoverage}),
+          ...(run.parentSelection&&{parentSelection:run.parentSelection}),...(run.walkForward&&{walkForward:run.walkForward})});
       }
       if(action==='events'&&method==='GET'){
         const watch=await harness.watchDoc(Runs,root.id,ctx);

@@ -335,12 +335,22 @@ function implementationId(syntax:string,mode:EvaluationMode,inputs:FactorInputs)
 function summaryOf({id,name,hypothesis,formula,evaluationMode,inputs,provenance}:DiscoveredFactor){
   return {id,name,hypothesis,formula,evaluationMode,inputs,provenance};
 }
+export function independentSources(provenance:FactorSource[],startNs:string) {
+  const references=provenance.flatMap(source=>[source,...(source.derivedFrom?.sources??[])]);
+  return references.every(source=>{
+    if(source.invalidEnd)return false;
+    if(source.endExclusiveNs!==undefined)
+      return /^-?\d+$/.test(source.endExclusiveNs)&&BigInt(source.endExclusiveNs)<=BigInt(startNs);
+    return source.kind!=='run'&&!source.originRun&&source.end===undefined;
+  });
+}
+
 type DiscoveryInput={
   runId:string;runs:Record<string,any>;direction?:string;featureColumns:readonly string[];
   evaluationMode?:EvaluationMode;sources?:FactorSources;python?:string;signal?:AbortSignal;parents?:RequestedParents;indexEntries?:Record<string,FactorSummary>;
-  findings?:PublicFinding[];previous?:FactorLibrary;
+  findings?:PublicFinding[];previous?:FactorLibrary;confirmationStartNs?:string;
 };
-export async function discoverFactors({runId,runs,direction='',featureColumns,evaluationMode,sources={},python='python3',signal,parents,indexEntries,findings=[],previous}:DiscoveryInput){
+export async function discoverFactors({runId,runs,direction='',featureColumns,evaluationMode,sources={},python='python3',signal,parents,indexEntries,findings=[],previous,confirmationStartNs}:DiscoveryInput){
   signal?.throwIfAborted();
   const entries=previous?[]:[...requestedEntries(parents,runs),...priorEntries(runs,runId,indexEntries)];
   const skipped:DiscoverySkip[]=[...(previous?.skipped??[])];
@@ -353,7 +363,10 @@ export async function discoverFactors({runId,runs,direction='',featureColumns,ev
   for(const entry of entries){
     const factor=prepareEntry(entry,query);
     if('status' in factor)skipped.push(factor);
-    else pending.push(factor);
+    else if(confirmationStartNs&&!independentSources(factor.provenance,confirmationStartNs)){
+      const {code,matches,...metadata}=factor;
+      skipped.push({...metadata,status:'incompatible',reason:'The source research overlaps confirmation or has no known end.'});
+    }else pending.push(factor);
   }
   const unique=[...new Set(pending.map(factor=>factor.code))];
   const syntax=new Map<string,string|null>();

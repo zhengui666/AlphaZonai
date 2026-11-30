@@ -1,7 +1,7 @@
 import {defineDoc,defineDocFamily,type Tx} from '@earendil-works/pi-durable';
 import type {JsonValue} from '@earendil-works/chord/json';
 import {equal} from '@earendil-works/pi-schema';
-import {operatorFor,revisionId,revisionReferences} from './evolution.ts';
+import {operatorFor,recordedScores,revisionId,revisionReferences} from './evolution.ts';
 import {hasScores,metrics,type Candidate,type Revision} from './method.ts';
 import {barColumns,researchDataSource} from './research-context.ts';
 import type {FactorSource} from './factor-discovery.ts';
@@ -12,8 +12,8 @@ export type FactorDefinition = Pick<Revision,'stage'|'name'|'hypothesis'|'formul
   revisionId:string;operator:string;parentRevisionIds:string[];baselineId?:string;benchmarkId?:string;sourceProvenance?:FactorSource;adaptation?:string;
 };
 export type FactorValidation = 'draft'|'evaluated'|'eligible'|'failed';
-export type FactorEvaluation = {
-  runId:string;scope:Record<string,JsonValue>;scores?:Record<string,number|null>;
+export type FactorEvaluation = Pick<Candidate,'scores'|'rawScores'|'direction'> & {
+  runId:string;scope:Record<string,JsonValue>;
   failure?:string;detail?:string;coverage?:JsonValue;
 };
 export type FactorEntry = FactorDefinition & {
@@ -152,11 +152,13 @@ export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorVali
   index.entries[id].validation=validation;
 }
 
-type SavedGeneration = {rows:Candidate[];keys?:string[];elites?:string[];parents?:string[]};
+type SavedGeneration = {rows:Candidate[];keys?:string[];elites?:string[];parents?:string[];exploratory?:boolean};
 type SavedRun = {
   input?:Record<string,unknown>;generations?:SavedGeneration[];
   coverage?:{columns?:string[];targetField?:string|null;instrumentField?:string|null;
     walkForward?:{discoveryEndNs:string;folds:{trainStartNs:string}[]}}|null;
+  benchmarkWindows?:{discovery?:{startNs:string;endExclusiveNs:string}};
+  discoveryCoverage?:SavedRun['coverage'];
 };
 
 /** Upgrade existing run histories once. Newer checkpoints may already have richer per-step evidence. */
@@ -167,11 +169,13 @@ export async function backfillFactorLibrary(tx:Tx,runs:Record<string,SavedRun>){
     const generations=run.generations??[];
     const from=cursor.generations[runId]??0;
     if(from>=generations.length)continue;
-    const coverage=run.coverage,folds=coverage?.walkForward;
+    const coverage=run.discoveryCoverage??run.coverage,folds=coverage?.walkForward;
+    const window=run.discoveryCoverage&&run.benchmarkWindows?.discovery;
     const input={...run.input,...(coverage?.columns&&{featureColumns:coverage.columns}),
       ...(coverage?.targetField!==undefined&&{targetField:coverage.targetField}),
       ...(coverage?.instrumentField!==undefined&&{instrumentField:coverage.instrumentField}),
-      ...(folds?.folds.length&&{discoveryWindow:{startNs:folds.folds[0].trainStartNs,endExclusiveNs:folds.discoveryEndNs}})};
+      ...(folds?.folds.length&&{discoveryWindow:{startNs:folds.folds[0].trainStartNs,endExclusiveNs:folds.discoveryEndNs}}),
+      ...(window&&{start:window.startNs,end:window.endExclusiveNs,discoveryWindow:window})};
     const latest=new Map<string,string>();
     for(const [g,generation] of generations.entries()){
       const selected=new Set([...(generation.parents??[]),...(generation.elites??[])]);
@@ -198,10 +202,11 @@ export async function backfillFactorLibrary(tx:Tx,runs:Record<string,SavedRun>){
           if(row.baselineId&&row.benchmark)await saveLibraryBenchmark(tx,definition.id,runId,row.baselineId,row.benchmark);
           const manual=run.input?.parentRevisionIds;
           const exploratory=Boolean(row.baselineId&&g+1<generations.length&&promotion==='confirmed'&&Array.isArray(manual)&&(row.parents??[]).some(id=>manual.includes(id)));
-          const qualified=measured&&selected.has(row.id)&&(!row.baselineId||row.benchmark?.status==='supported'||exploratory);
+          const confirmed=row.confirmation?row.confirmation.status==='passed':row.direction===undefined;
+          const qualified=!generation.exploratory&&confirmed&&measured&&selected.has(row.id)&&(!row.baselineId||row.benchmark?.status==='supported'||exploratory);
           const status=denied?'failed':qualified?'eligible':row.scores?'evaluated':'draft';
           const scope=evaluationScope(input,definition);
-          const evaluation:FactorEvaluation|undefined=row.scores||row.failure?{runId,scope,...(row.scores&&{scores:row.scores}),
+          const evaluation:FactorEvaluation|undefined=row.scores||row.failure?{runId,scope,...recordedScores(row),
             ...(row.coverage!=null&&{coverage:row.coverage as JsonValue}),...(row.failure&&{failure:row.failure}),...(row.detail&&{detail:row.detail})}:undefined;
           await setLibraryEvaluation(tx,definition.id,status,evaluation,row.promotion?.detail??rejected?.reason,
             exploratory&&status==='eligible'?'absolute_scores':undefined);

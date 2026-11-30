@@ -1,7 +1,7 @@
-import {candidateCoverage,utcNanos} from './locale.js';
+import {candidateCoverage,signalDirection,utcNanos} from './locale.js';
 import {libraryPath,researchSourceRows,sourceLink} from './factor-library.js';
 
-export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table}){
+export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table,scoreTable}){
   const section=node('section',undefined,'report-section');
   const {selected=[],skipped=[]}=run.factorLibrary??{};
   const definitions=new Map(selected.map(f=>[f.id,f]));
@@ -105,7 +105,9 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
     controls.append(picker('window',t('evaluationScope'),windows.map(w=>[w.id,
       t('generation')+' '+number(w.g.index,0)+' · '+t(w.mode)+' · '+t('phase_'+w.phase)]),window.id));
     const standalone=result.standalone??[],comparisons=result.comparisons??[];
-    const derivatives=g.rows.filter(r=>r.baselineId&&definitions.get(r.baselineId)?.evaluationMode===mode);
+    const shortlist=phase==='confirmation'?g.confirmationShortlist:undefined;
+    const derivatives=g.rows.filter(r=>r.baselineId&&definitions.get(r.baselineId)?.evaluationMode===mode&&
+      (!shortlist||shortlist.some(selected=>selected.id===r.id)));
     const ids=[...new Set([...standalone.filter(s=>s.kind==='candidate').map(s=>s.id),...comparisons.map(c=>c.candidateId),...derivatives.map(r=>r.id)])];
     const id=ids.includes(selection.candidate)?selection.candidate:ids[0];
     const rows=new Map(g.rows.map(row=>[row.id,row]));
@@ -147,7 +149,8 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         if(s.kind==='candidate'&&rows.get(s.id)?.parents?.length>1)role='offspring';
         const source=s.kind==='control'?detailPanel(s.name||s.id,node('pre',JSON.stringify({
           id:s.id,version:s.version,formula:s.formula,requiredData:s.requiredData,inputs:s.inputs,code:s.code},null,2))):factorLink(s.id);
-        return [source,t('factorRole_'+role),count,scoreList(s.scores)||null,[s.failure&&t(s.failure),s.detail].filter(Boolean).join(' · ')||null];
+        const metrics=s.rawScores&&s.scores?detailPanel(scoreList(s.scores),scoreTable(s,score)):scoreList(s.scores)||null;
+        return [source,t('factorRole_'+role),count,metrics,[s.failure&&t(s.failure),s.detail].filter(Boolean).join(' · ')||null];
       })));
     const matched=comparisons.filter(c=>c.candidateId===id);
     if(matched.length)evidence.append(node('h3',t('commonSupportResults')));
@@ -159,8 +162,14 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         [t('factorIds'),c.coverage.factorIds?.join(' · ')],[t('pairedRows'),number(c.coverage.pairedRows,0)],
         ...candidateCoverage(c.coverage,lang),
       ]));
-      if(keys.length)body.append(table([t('statistic'),t('candidate'),t('referenceScore'),t('scoreDifference')],
-        keys.map(k=>[lookup(k),score(scores[k]),score(reference[k]),score(delta[k])])));
+      if(keys.length){
+        const left=t('candidate'),right=t('referenceScore');
+        const directed=(role,entry)=>entry?.direction?role+' · '+signalDirection(entry.direction,t):role;
+        body.append(table([t('statistic'),directed(left,c.candidate),directed(right,c.reference),t('scoreDifference')],
+          keys.map(k=>[lookup(k),score(scores[k]),score(reference[k]),score(delta[k])])));
+        if(c.candidate?.rawScores||c.reference?.rawScores)body.append(detailPanel(t('rawScore'),
+          table([t('statistic'),left,right],keys.map(k=>[lookup(k),score(c.candidate?.rawScores?.[k]),score(c.reference?.rawScores?.[k])]))));
+      }
       const title=[label(id),label(c.referenceId),t('comparison_'+c.status)].join(' · ');
       evidence.append(detailPanel(title,body));
     }
