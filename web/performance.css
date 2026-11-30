@@ -5,19 +5,19 @@
 #performance .review-mast { flex-wrap: wrap }
 #reviewRefresh { display: inline-flex; align-items: center; gap: .5rem }
 #performance .review-controls { flex-wrap: wrap; margin-bottom: 1.25rem }
-#reviewModes { display: inline-flex; gap: .2rem; padding: .2rem; border-radius: 9px; background: #e7ede8 }
+#reviewModes { display: inline-flex; gap: .2rem; padding: .2rem; border-radius: 9px; background: var(--secondary) }
 #reviewModes a {
   padding: .44rem 1.05rem; border-radius: 6px; color: var(--muted); font-size: .85rem;
   line-height: 1.35; font-weight: 600; text-decoration: none;
 }
-#reviewModes a[aria-current] { color: #fff; background: #21503f }
+#reviewModes a[aria-current] { color: var(--card); background: var(--ink) }
 #reviewPicker { display: flex; align-items: center; gap: .65rem; min-width: 0; color: var(--muted); font-size: .85rem }
 #reviewPicker select { min-width: 0; max-width: min(35rem, 58cqw); text-overflow: ellipsis }
 #reviewContent { display: grid; gap: 1.15rem; min-width: 0 }
 #reviewContent .panel { min-width: 0 }
 #reviewContent .section-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: .6rem 1rem }
 #reviewContent .section-heading select { max-width: 100%; text-overflow: ellipsis }
-#reviewContent .ref-row td, #reviewContent .ref-property { background: #dff1e5 }
+#reviewContent .ref-row td, #reviewContent .ref-property { background: var(--rust-bg) }
 #reviewContent table { white-space: nowrap }
 
 #reviewContent .snapshot-empty {
@@ -30,9 +30,9 @@
 .snapshot-guidance p { margin: .65rem 0 .8rem; color: var(--muted); font-size: .88rem; line-height: 1.55; overflow-wrap: anywhere }
 .snapshot-guidance a { font-size: .84rem }
 .import-command {
-  min-width: 0; border-radius: 10px; background: #153e32; color: #f4faf6; padding: 1.2rem 1.35rem;
+  min-width: 0; border-radius: 10px; background: #efebe0; color: var(--ink); padding: 1.2rem 1.35rem;
 }
-.import-command strong { display: block; color: #c2e9d0; font-weight: 600; font-size: .82rem }
+.import-command strong { display: block; color: var(--muted); font-weight: 600; font-size: .82rem }
 .import-command pre, .import-command code {
   color: inherit; background: none; border: 0; padding: 0; font: .77rem/1.8 var(--mono);
   white-space: pre-wrap; overflow-wrap: anywhere;
@@ -42,20 +42,20 @@
 .currency-review, .review-fills, .review-ledger { display: grid; min-width: 0; gap: .9rem }
 #reviewContent .pnl-chart {
   display: grid; gap: 1.5rem; margin: 0; padding: clamp(1rem,2.5cqw,1.55rem);
-  color: #f0fbf1; background: #153e32; border-radius: 10px;
+  color: var(--ink); background: var(--surface); border-radius: 10px;
 }
 .pnl-chart figcaption { display: grid; gap: .4rem; min-width: 0 }
-.pnl-label, .pnl-time { font-size: .78rem; line-height: 1.35; color: #bed8c8 }
+.pnl-label, .pnl-time { font-size: .78rem; line-height: 1.35; color: var(--muted) }
 .pnl-amount { display: flex; flex-wrap: wrap; align-items: baseline; gap: .45rem; min-width: 0 }
 .pnl-amount strong {
   color: inherit; font-size: clamp(2rem,5cqw,3.4rem); font-weight: 540; line-height: 1.05;
   font-variant-numeric: tabular-nums; letter-spacing: -.05em; overflow-wrap: anywhere;
 }
-.pnl-amount > span { color: #c3dfce; font-size: .9rem; font-weight: 650 }
+.pnl-amount > span { color: var(--muted); font-size: .9rem; font-weight: 650 }
 .pnl-time { font-variant-numeric: tabular-nums }
 .pnl-plot { display: grid; grid-template-columns: auto minmax(0,1fr); gap: .45rem .65rem }
 .pnl-scale, .pnl-axis {
-  color: #b3cfc0; font: .7rem/1.35 var(--mono); font-variant-numeric: tabular-nums;
+  color: var(--muted); font: .7rem/1.35 var(--mono); font-variant-numeric: tabular-nums;
   display: flex; justify-content: space-between;
 }
 .pnl-scale { flex-direction: column; text-align: right }
@@ -63,17 +63,17 @@
 .pnl-axis { grid-column: 2 }
 .pnl-axis span:only-child { margin-inline: auto }
 .pnl-surface { position: relative; min-width: 0; cursor: crosshair; touch-action: pan-y }
-.pnl-surface:focus-within { outline: 2px solid #9ce3b8; outline-offset: 3px }
+.pnl-surface:focus-within { outline: 2px solid var(--accent); outline-offset: 3px }
 .pnl-surface svg { display: block; width: 100%; height: clamp(105px,17cqw,155px); overflow: visible }
 .pnl-surface line, .pnl-surface path { fill: none; vector-effect: non-scaling-stroke }
-.pnl-surface .pnl-rule { stroke: #3b5d50; stroke-width: .8; stroke-dasharray: 2 5 }
-.pnl-surface .pnl-zero { stroke: #648172; stroke-width: .8 }
-.pnl-surface .pnl-line { stroke: #92eabd; stroke-width: 2; stroke-linejoin: round }
-.pnl-dot { stroke: #b7f4cc; stroke-width: 6; stroke-linecap: round }
-.pnl-cursor { opacity: 0; stroke: #d1f1dc; stroke-dasharray: 3 4 }
+.pnl-surface .pnl-rule { stroke: var(--line); stroke-width: .8; stroke-dasharray: 2 5 }
+.pnl-surface .pnl-zero { stroke: var(--muted); stroke-width: .8 }
+.pnl-surface .pnl-line { stroke: var(--accent); stroke-width: 2; stroke-linejoin: round }
+.pnl-dot { stroke: var(--accent); stroke-width: 6; stroke-linecap: round }
+.pnl-cursor { opacity: 0; stroke: var(--muted); stroke-dasharray: 3 4 }
 .inspecting .pnl-cursor { opacity: 1 }
 .pnl-surface .pnl-slider { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: none; margin: 0 }
-.pnl-empty { margin: 0; color: #bed8c8; font-size: .88rem }
+.pnl-empty { margin: 0; color: var(--muted); font-size: .88rem }
 #reviewContent .review-stats {
   display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,7.5rem),1fr));
   gap: 1rem; margin: .45rem 0;
@@ -85,7 +85,7 @@
 
 #reviewContent .ai-review { display: grid; gap: 1rem }
 .ai-review p, .ai-review h3, .ai-review h4 { margin: 0 }
-.daily-schedule { display: grid; gap: .55rem; border-inline-start: 3px solid #7ba48d; background: #edf3ee; padding: .9rem 1rem }
+.daily-schedule { display: grid; gap: .55rem; border-inline-start: 3px solid var(--accent); background: var(--surface); padding: .9rem 1rem }
 .daily-schedule h3, .review-result h3 { color: var(--ink); font-size: 1rem; font-weight: 650 }
 .daily-schedule p, .daily-schedule a { font-size: .84rem }
 .daily-schedule .properties { margin: .4rem 0 0 }
@@ -111,16 +111,16 @@
   margin: 0; padding: 0; color: var(--muted); font-size: .8rem;
 }
 .review-steps li { display: inline-flex; align-items: center; gap: .42rem }
-.review-steps li::before { content: ''; width: .5rem; height: .5rem; border: 1px solid #809b8c; border-radius: 50% }
-.review-steps .done::before { background: var(--accent); border-color: var(--accent) }
+.review-steps li::before { content: ''; width: .5rem; height: .5rem; border: 1px solid var(--muted); border-radius: 50% }
+.review-steps .done::before { background: var(--green); border-color: var(--green) }
 .review-steps [aria-current] { color: var(--accent); font-weight: 700 }
 .review-steps [aria-current]::before { border: 2px solid var(--accent) }
 .review-findings > div { padding: .4rem 0 .75rem; border-bottom: 1px solid var(--line) }
 .review-decisions { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap: .75rem }
 .review-decisions article { align-content: start; padding: 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 8px }
 .review-decisions h4 { font-size: .97rem }
-.review-decisions .decision-keep { color: #155940; background: #dceee2 }
-.review-decisions .decision-adjust { color: #794527; background: #f5e7d9 }
+.review-decisions .decision-keep { color: var(--green); background: var(--green-bg) }
+.review-decisions .decision-adjust { color: var(--accent); background: var(--rust-bg) }
 
 @container (max-width: 640px) {
   #reviewContent .snapshot-empty { grid-template-columns: 1fr }

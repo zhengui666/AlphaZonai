@@ -1,6 +1,4 @@
 .method-stage {
-  --method-ink: #f4f8eb;
-  --method-mint: #c8ecac;
   position: relative;
   isolation: isolate;
   display: grid;
@@ -10,8 +8,8 @@
   min-height: 220px;
   overflow: hidden;
   border-radius: 13px;
-  background: #123b31;
-  color: var(--method-ink);
+  background: var(--rail);
+  color: var(--ink);
 }
 .method-copy {
   grid-area: copy;
@@ -23,7 +21,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  color: var(--method-mint);
+  color: var(--accent);
   font-size: 11px;
   line-height: 1.4;
   font-weight: 650;
@@ -37,7 +35,7 @@
 }
 .method-stage h2 {
   margin: 9px 0 6px;
-  color: var(--method-ink);
+  color: var(--ink);
   font: inherit;
   font-size: clamp(30px, 3.8cqw, 43px);
   font-weight: 540;
@@ -48,7 +46,7 @@
   margin: 0;
   max-width: 47ch;
   min-height: 2.8em;
-  color: #c2d4c9;
+  color: var(--muted);
   font-size: 14px;
   line-height: 1.45;
   text-wrap: pretty;
@@ -62,7 +60,7 @@
   gap: 2px;
   margin: 13px 0 24px clamp(22px, 3.1cqw, 38px);
   padding: 3px;
-  border: 1px solid #507064;
+  border: 1px solid var(--line);
   border-radius: 6px;
 }
 .method-controls button {
@@ -73,7 +71,7 @@
   border: 0;
   border-radius: 3px;
   background: transparent;
-  color: #d0dfd3;
+  color: var(--muted);
   box-shadow: none;
   font: inherit;
   font-size: 12px;
@@ -83,9 +81,9 @@
   cursor: pointer;
   transition: color 160ms, background 160ms;
 }
-.method-controls button:hover { color: white; background: #284c40; }
-.method-controls button[aria-pressed="true"] { color: #173c2f; background: var(--method-mint); }
-.method-controls button:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+.method-controls button:hover { color: var(--ink); background: var(--secondary); }
+.method-controls button[aria-pressed="true"] { color: var(--card); background: var(--accent); }
+.method-controls button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .method-picture {
   grid-area: picture;
   position: relative;
@@ -101,28 +99,27 @@
   position: absolute;
   inset: 0;
   z-index: -1;
-  background-image: radial-gradient(circle, #a1bd9b3b .75px, transparent .9px);
+  background-image: radial-gradient(circle, var(--line) .75px, transparent .9px);
   background-size: 18px 18px;
   mask-image: linear-gradient(90deg, transparent, #000 18%, #000 93%, transparent);
 }
 .method-picture svg { display: block; width: 100%; max-height: 226px; overflow: visible; }
-.method-floor { fill: none; stroke: #789581; stroke-width: .65; opacity: .46; }
-.method-face { fill: #214b3b; }
+.method-floor { fill: none; stroke: var(--muted-light); stroke-width: .65; opacity: .46; }
+.method-face { fill: var(--paper); }
 .method-contour, .method-ribs, .method-trace, .method-leader { fill: none; stroke-linejoin: round; }
-.method-contour { stroke: #b6d9a8; stroke-width: 1; transition: stroke 220ms; }
-.method-ribs { stroke: #83aa89; stroke-width: .7; transition: stroke 220ms; }
+.method-contour { stroke: #ae5d46; stroke-width: 1; transition: stroke 220ms; }
+.method-ribs { stroke: #c2a48a; stroke-width: .7; transition: stroke 220ms; }
 .method-slice, .method-inspect, .method-summit { opacity: 0; }
 .method-slice, .method-inspect, .method-summit, .method-foreground { transition: opacity 250ms; }
-.method-slice { fill: #8aba8b; fill-opacity: .46; }
-.method-trace, .method-leader, .method-summit circle { stroke: #defcb7; }
-.method-trace { stroke-width: 2; }
-.method-leader { stroke-width: 1; }
-.method-summit circle { stroke-width: 1.5; fill: #264937; }
-.method-summit .method-point { fill: #defcb7; stroke: none; }
-.method-summit text { fill: #e4f5d8; font-size: 13px; font-weight: 550; }
+.method-slice { fill: #c2a48a; fill-opacity: .46; }
+.method-trace { stroke: var(--accent); stroke-width: 2; }
+.method-leader { stroke: var(--green); stroke-width: 1; }
+.method-summit circle { stroke: var(--green); stroke-width: 1.5; fill: var(--paper); }
+.method-summit .method-point { fill: var(--green); stroke: none; }
+.method-summit text { fill: var(--green); font-size: 13px; font-weight: 550; }
 .method-stage[data-phase="review"] .method-foreground { opacity: .18; }
-.method-stage:is([data-phase="review"], [data-phase="select"]) .method-contour { stroke: #7ca987; }
-.method-stage:is([data-phase="review"], [data-phase="select"]) .method-ribs { stroke: #63927c; }
+.method-stage:is([data-phase="review"], [data-phase="select"]) .method-contour { stroke: #c2a48a; }
+.method-stage:is([data-phase="review"], [data-phase="select"]) .method-ribs { stroke: var(--line); }
 .method-stage[data-phase="review"] :is(.method-slice, .method-inspect),
 .method-stage[data-phase="select"] .method-summit { opacity: 1; }
 @container (max-width: 565px) {
