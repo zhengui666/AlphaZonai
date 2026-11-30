@@ -1,5 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import type {Candidate,FactorOperator} from './method.ts';
+import type {FactorLibrary} from './factor-library.ts';
+import type {ModeBenchmark,Window} from './factor-benchmark.ts';
 
 export function operatorFor(stage:string,operation:string):FactorOperator {
   switch(stage.split(':')[1]??stage){
@@ -26,7 +28,11 @@ export function revisionLineage(row:Candidate,operator:FactorOperator,ancestors:
     parentRevisionIds:sources.filter(s=>s.revisions.length).map(s=>revisionId(s))};
 }
 
-type FactorRun = {generations:{elites:string[];rows:Candidate[]}[]};
+type FactorRun = {
+  factorLibrary?:FactorLibrary;
+  benchmarkWindows?:{discovery?:Window;confirmation?:Window;confirmationFailure?:string};
+  generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[]}[];
+};
 export function eliteCandidates(run:FactorRun):Candidate[] {
   const rows=new Map(run.generations.flatMap(g=>g.rows.map(row=>[row.id,row] as const)));
   return [...new Set(run.generations.flatMap(g=>g.elites))].map(id=>rows.get(id)).filter(row=>row!==undefined);
@@ -36,12 +42,25 @@ export function factorExport(run:FactorRun) {
   const latest=new Map(rows.filter(row=>row.revisions.length).map(row=>[row.id,revisionId(row)]));
   function linked(row:Candidate,i:number) {
     const revision=row.revisions[i];
-    const parents=revision.parentRevisionIds??(i?[revisionId(row,i-1)]:row.parents.map(id=>latest.get(id)).filter(id=>id!==undefined));
+    const parents=revision.parentRevisionIds??(i?[revisionId(row,i-1)]:
+      row.parents.map(id=>id===row.baselineId?id:latest.get(id)).filter(id=>id!==undefined));
     return {...revision,revisionId:revisionId(row,i),parentRevisionIds:parents};
   }
   const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,scores:row.scores,
+    ...(row.baselineId&&{baselineId:row.baselineId,benchmark:row.benchmark}),
     ...(row.coverage&&{coverage:row.coverage}),...(row.revisions.length?linked(row,row.revisions.length-1):{})}));
   const wanted=new Set(factors.map(f=>f.revisionId));
+  const benchmarks=run.generations.flatMap((g,index)=>{
+    if(!g.benchmarks?.length&&!g.rows.some(row=>row.baselineId))return [];
+    const candidates=g.rows.map(row=>{
+      const revision=latest.get(row.id);
+      if(revision)wanted.add(revision);
+      return {id:row.id,revisionId:revision,parents:row.parents,...(row.baselineId&&{baselineId:row.baselineId}),
+        ...(row.benchmark&&{benchmark:row.benchmark}),...(row.promotion&&{promotion:row.promotion}),
+        ...(row.failure&&{failure:row.failure,detail:row.detail})};
+    });
+    return [{generation:g.index??index,candidates,evaluations:g.benchmarks??[]}];
+  });
   const lineage=[];
   // Parents always precede their children in the durable generation and revision histories.
   for(const row of rows.toReversed()){
@@ -53,5 +72,6 @@ export function factorExport(run:FactorRun) {
       lineage.push({candidateId:row.id,...revision,...(row.sessions&&{sessions:row.sessions}),...(reviews.length&&{reviews})});
     }
   }
-  return {factors,lineage:lineage.reverse()};
+  return {factors,lineage:lineage.reverse(),...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),
+    ...(run.benchmarkWindows&&{benchmarkWindows:run.benchmarkWindows}),...(benchmarks.length&&{benchmarks})};
 }

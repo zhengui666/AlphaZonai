@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {pathToFileURL} from 'node:url';
+import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
+import {createModels} from '@earendil-works/pi-ai/models';
+import {createRegistry,Harness} from '@earendil-works/pi-durable';
+import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+import {createCogAlpha,nautilusDriver,Runs} from '../src/extension.ts';
+import {factorExport} from '../src/evolution.ts';
+import {minute,roles} from '../src/method.ts';
+
+// Opening displacement and current volume independently contribute to the next
+// close. Neither observable contains the other, or the independent future noise.
+const catalogFixture = `
+import sys
+from pathlib import Path
+import numpy as np
+import pandas as pd
+from nautilus_trader.model.data import Bar, BarType
+from nautilus_trader.model.objects import Price, Quantity
+from nautilus_trader.persistence.catalog import ParquetDataCatalog
+sys.path.insert(0, 'quant')
+from bridge import sandbox_available
+if not sandbox_available():
+    sys.exit(77)
+catalog = ParquetDataCatalog.from_uri(Path(sys.argv[1]).as_uri())
+series = BarType.from_str("BTC.SIM-1-MINUTE-LAST-EXTERNAL")
+start = pd.Timestamp("2026-01-01T00:00Z").value
+random = np.random.default_rng(26)
+bars = []
+close = 100.
+def price(n):
+    return Price.from_str(f'{n:.6f}')
+for minute in range(512):
+    x, y, noise = random.uniform(-1, 1, 3)
+    opening = close * (1 + x / 100)
+    high, low = max(opening, close) + .02, min(opening, close) - .02
+    stamp = start + minute * 60_000_000_000
+    bars.append(Bar(series, price(opening), price(high), price(low), price(close),
+                    Quantity.from_int(round(100 + y * 90)), stamp, stamp))
+    close *= 1 + (x + y + (1 + (minute % 37) / 37) * noise / 2) / 1000
+catalog.write_data(bars)
+`;
+
+const baseline={
+  id:'opening-displacement',name:'Opening displacement',hypothesis:'Opening displacement predicts returns.',
+  formula:'100 * (open / close - 1)',code:'def factor(df):\n    return (df.open / df.close - 1) * 100',
+  inputs:{fields:['open','close']},evaluationMode:'time_series',
+};
+const derivative={
+  name:'Volume-adjusted displacement',hypothesis:'Current volume adds independent information.',
+  formula:'(100 * (open / close - 1) + (volume - 100) / 90) when volume > 28',
+  code:'def factor(df):\n    return ((df.open / df.close - 1) * 100 + (df.volume - 100) / 90).where(df.volume > 28)',
+  inputs:{fields:['open','close','volume']},evaluationMode:'time_series',
+  change:'Add centered current volume and exclude low-volume bars.',rationale:'Opening displacement omits concurrent trading activity.',
+};
+const ordinary={name:'Closing price',hypothesis:'Price level predicts returns.',formula:'close',
+  code:'def factor(df):\n    return df.close',inputs:{fields:['close']},evaluationMode:'time_series'};
+
+test('research snapshots, isolated comparisons and exported lineage agree on native catalog bars',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-benchmark-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const catalog=join(dir,'catalog');
+  const fixture=spawnSync('python3',['-c',catalogFixture,catalog],{encoding:'utf8'});
+  if(fixture.status===77){t.skip('Local Bubblewrap factor worker is unavailable');return;}
+  assert.equal(fixture.status,0,fixture.stderr);
+  const manifest=join(dir,'factors.json');
+  const publicUrl='https://factors.example.org/manifest.json';
+  const missingUrl='https://factors.example.org/missing.json';
+  await writeFile(manifest,JSON.stringify({version:'local-v1',factors:[baseline]}));
+  t.mock.method(globalThis,'fetch',async (url:string|URL)=>{
+    if(String(url)===missingUrl)return new Response(null,{status:404});
+    assert.equal(String(url),publicUrl);
+    return Response.json({version:'public-v3',factors:[{...baseline,id:'published-opening'},
+      {id:'paper-only',name:'Opening effect paper',source:'https://factors.example.org/paper'}]});
+  });
+
+  const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
+  const reviewed:string[]=[];
+  const plans:string[]=[];
+  const {Run,extension}=createCogAlpha(workers,nautilusDriver(workers),async (_api,_ctx,id,prompt)=>{
+    if(id.startsWith('lead:')){
+      plans.push(prompt);
+      return JSON.stringify({briefs:Object.fromEntries(roles.map(role=>[role.name,'Test the current bar data.']))});
+    }
+    if(id.includes(':review:')||id.endsWith(':promotion')){
+      if(id.endsWith(':promotion'))reviewed.push(prompt);
+      return JSON.stringify({codeQuality:{pass:true,reason:'Aligned to source rows.'},logic:{pass:true,reason:'Only current bar data.'}});
+    }
+    if(id.startsWith('feedback:'))return '{"summary":"Measured candidate outcomes."}';
+    if(id.includes('guidance'))return '{"guidance":"Test the observed bar features."}';
+    return JSON.stringify(id.includes(':mutation')?derivative:ordinary);
+  });
+  const registry=createRegistry();
+  registry.install(extension);
+  const harness=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
+  try{
+    const root=await harness.root(ctx);
+    const id='eeabca26-26ab-4a92-9a11-dcd000000026';
+    const config={catalog:pathToFileURL(catalog).href,data:{data_cls:'Bar'},direction:'Opening displacement and volume',
+      start:'2026-01-01T00:00:00Z',end:'2026-01-01T08:32:00Z',horizon:1,decisionIntervalSeconds:60,
+      evaluationMode:'time_series',seed:26,leadPlanning:true,factorSources:{local:[manifest],public:[publicUrl,missingUrl]}};
+    const task=await root.commit(async tx=>{
+      const {runs}=await tx.doc(Runs,root.id);
+      runs.prior={id:'prior',status:'completed',input:{start:'2025-01-01',end:'2025-01-02'},
+        generations:[{rows:[{id:'0.1',revisions:[{...baseline,revisionId:'0.1@1'}]}]}]};
+      runs[id]={id,input:config,generations:[],status:'queued'};
+      return tx.createTask(Run,{id,...config,rules:{...minute,initial:1,parents:1,generations:0,parallel:2}},
+        {ownership:{kind:'conversation'}});
+    },ctx);
+    harness.resume();
+    await harness.waitForTask(task,withAbortSignal(AbortSignal.timeout(120_000),ctx));
+    const run=(await harness.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(run.status,'completed',run.error);
+    const [selected]=run.factorLibrary.selected;
+    assert.equal(run.factorLibrary.selected.length,1);
+    assert.equal(selected.code,baseline.code);
+    assert.deepEqual(new Set(selected.provenance.map(source=>source.kind)),new Set(['run','local','public']));
+    assert.ok(run.factorLibrary.skipped.some(item=>item.status==='inspiration'));
+    assert.ok(run.factorLibrary.skipped.some(item=>item.status==='unavailable'));
+    assert.ok(plans.some(prompt=>prompt.includes(baseline.formula)&&prompt.includes('inspiration only')));
+    assert.equal(run.benchmarkWindows.discovery.endExclusiveNs,run.benchmarkWindows.confirmation.startNs);
+    assert.equal(run.coverage.endExclusiveNs,String(BigInt(Date.parse(config.end))*1_000_000n));
+    const [generation]=run.generations;
+    const adapted=generation.rows.find(row=>row.baselineId===selected.id);
+    assert.ok(adapted);
+    assert.equal(adapted.revisions.at(-1).code,derivative.code);
+    assert.equal(adapted.revisions.at(-1).change,derivative.change);
+    assert.equal(adapted.revisions.at(-1).rationale,derivative.rationale);
+    assert.equal(adapted.benchmark.status,'supported',adapted.benchmark.detail);
+    assert.equal(adapted.promotion?.status,'confirmed');
+    assert.ok(generation.elites.includes(adapted.id));
+    assert.ok(reviewed.some(prompt=>prompt.includes(selected.id)&&prompt.includes('"delta"')&&prompt.includes('"confirmation"')));
+    const [evaluation]=generation.benchmarks;
+    for(const phase of ['discovery','confirmation']){
+      const result=evaluation[phase];
+      assert.deepEqual(result.scope.benchmarkWindow,run.benchmarkWindows[phase]);
+      assert.equal(result.scope.evaluationMode,'time_series');
+      assert.equal(result.scope.targetField,'close');
+      assert.equal(result.scope.horizon,1);
+      const observations=phase==='discovery'?384:128;
+      assert.equal(result.scope.observations,observations);
+      assert.equal(result.scope.labeledRows,observations-1,'Each window must mature its own forward returns.');
+      const parent=result.standalone.find(entry=>entry.id===selected.id);
+      const child=result.standalone.find(entry=>entry.id===adapted.id);
+      assert.ok(parent.coverage.scoredRows>child.coverage.scoredRows);
+      const comparisons=result.comparisons.filter(pair=>pair.candidateId===adapted.id);
+      assert.deepEqual(new Set(comparisons.map(pair=>pair.referenceId)),
+        new Set([selected.id,'control:price-level','control:one-step-return']));
+      const parentPair=comparisons.find(pair=>pair.referenceId===selected.id);
+      assert.ok(parentPair.delta.rank_ic>.15);
+      assert.equal(parentPair.status,'better');
+      assert.equal(parentPair.candidate.coverage.scoredRows,parentPair.reference.coverage.scoredRows);
+      assert.ok(parentPair.candidate.coverage.scoredRows<=child.coverage.scoredRows);
+    }
+    const exported=factorExport(run);
+    assert.ok(exported.factors.some(factor=>factor.id===adapted.id&&factor.parentRevisionIds.includes(selected.id)));
+    assert.deepEqual(exported.factorLibrary,run.factorLibrary);
+    assert.deepEqual(exported.benchmarks[0].evaluations,generation.benchmarks);
+  }finally{
+    await harness.close(ctx);
+  }
+});

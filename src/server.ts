@@ -40,7 +40,7 @@ await syncDailySchedule();
 
 const site=fileURLToPath(new URL('../web/',import.meta.url));
 const assetFiles=['style.css','report.css','performance.css','settings.css','method-stage.css','icons.svg',
-  'app.js','locale.js','feedback.js','reviews.js','settings.js','method-stage.js'];
+  'app.js','locale.js','feedback.js','reviews.js','settings.js','method-stage.js','factor-benchmarks.js'];
 const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const snapshot=async()=>((await harness.snapshot(Runs,root.id,ctx))?.runs||{}) as Record<string,any>;
@@ -105,7 +105,7 @@ async function input(raw:any){
   if(!timestamp(raw.start)||!timestamp(raw.end))throw new Error('INVALID_DATES');
   const horizon=Number(raw.horizon),seed=Number(raw.seed);
   if(!Number.isSafeInteger(horizon)||horizon<1||!Number.isSafeInteger(seed))throw new Error('BAD_REQUEST');
-  const {model:{defaults},data:{catalog}}=await store.read();
+  const {model:{defaults},data:{catalog,factorSources={}}}=await store.read();
   const available=await availableModels();
   if(!available.length)throw Error('MODEL_CREDENTIAL');
   const selected=choice({provider:raw.provider??(raw.model?'openai':defaults?.provider),model:raw.model||defaults?.model,thinking:raw.thinking??defaults?.thinking,
@@ -126,7 +126,7 @@ async function input(raw:any){
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
     ...(raw.targetField===undefined?{}:{targetField:raw.targetField})};
-  return {preset:raw.preset,catalog,...selected,researchInput,rules};
+  return {preset:raw.preset,catalog,factorSources,...selected,researchInput,rules};
 }
 // A connection published on the Docker host's loopback can arrive from its bridge gateway.
 const routes=container?await readFile('/proc/net/route','utf8').catch(()=>''):'';

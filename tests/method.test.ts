@@ -2,6 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {factorInputs,metrics,paper,roles,select, type Candidate} from '../src/method.ts';
 import {eliteCandidates,factorExport,loadOperator,operatorFor,revisionLineage} from '../src/evolution.ts';
+import type {FactorLibrary} from '../src/factor-library.ts';
 const row=(id:string,v:number[])=>({id,parents:[],operation:'seed',role:'test',mode:'test',revisions:[],reviews:[],scores:Object.fromEntries(metrics.map((k,i)=>[k,v[i]]))} as Candidate);
 test('all seven role tiers and 21 roles',()=>{assert.equal(roles.length,21);assert.equal(new Set(roles.map(x=>x.tier)).size,7);});
 test('selects per metric; invalid and tied candidates do not silently enter',()=>{
@@ -24,6 +25,18 @@ test('selects per metric; invalid and tied candidates do not silently enter',()=
   const feedback=select([a,b,partial,uncovered],[],paper);
   assert.deepEqual(feedback.unscored,[uncovered,partial]);
   assert.deepEqual(feedback.negative,[]);
+});
+
+test('discovery scores alone cannot promote or carry an external-parent derivative',()=>{
+  const derivative={...row('derived',metrics.map(()=>1)),baselineId:'parent'};
+  const other=row('ordinary',metrics.map(()=>0.1));
+  for(const result of [undefined,'unconfirmed','unsupported','supported'] as const){
+    const candidate={...derivative,...(result&&{benchmark:{status:result,detail:'paired measurements'}})};
+    const {parents,elites}=select([other,candidate],[candidate],paper);
+    const expected=result==='supported'?[candidate.id]:[];
+    assert.deepEqual(parents.map(r=>r.id),expected);
+    assert.deepEqual(elites.map(r=>r.id),expected);
+  }
 });
 
 test('factor input declarations accept subsecond freshness and whole observation counts',()=>{
@@ -69,4 +82,30 @@ test('elite exports resolve both parents, intermediate revisions, and historical
   assert.equal(lineage[0].operator,undefined);
   assert.equal(lineage[3].reviews?.[0].reason,'Index mismatch.');
   assert.equal(lineage.at(-1)?.operator,'factor-mutate');
+});
+
+test('factor export keeps the unchanged source and evidence for an unpromoted derivative',()=>{
+  const baseline={id:'source-momentum',name:'Momentum',hypothesis:'trend',formula:'x',code:'original',
+    evaluationMode:'time_series' as const,inputs:{fields:['price']},reason:'Matched trend',
+    provenance:[{kind:'public' as const,location:'https://example.org/factors.json',revision:'v1'}]};
+  const derivative={...row('0.0',[1,1,1,1,1]),baselineId:baseline.id,parents:[baseline.id],
+    benchmark:{status:'unsupported' as const,detail:'Recycled output'}};
+  derivative.revisions.push({stage:'mutation',name:'Shifted',hypothesis:'trend',formula:'x + 1',code:'shifted',
+    change:'Add an offset',rationale:'Explore absolute levels'});
+  const result={scope:{evaluationMode:'time_series'},standalone:[{id:derivative.id,kind:'candidate'}],
+    comparisons:[{candidateId:derivative.id,referenceId:baseline.id,referenceKind:'baseline' as const,
+      status:'recycled' as const,coverage:{scoredRows:87},delta:{rank_ic:0}}]};
+  const measurement={evaluationMode:'time_series' as const,discovery:result,confirmation:result};
+  const factorLibrary:FactorLibrary={selected:[baseline],skipped:[{status:'unavailable',reason:'Source not found',
+    provenance:[{kind:'local',location:'/factors/missing.json'}]}]};
+  const exported=factorExport({factorLibrary,generations:[{index:0,elites:[],rows:[derivative],benchmarks:[measurement]}]});
+  assert.deepEqual(exported.factors,[]);
+  assert.deepEqual(exported.factorLibrary,factorLibrary);
+  assert.deepEqual(exported.benchmarks?.[0].evaluations,[measurement]);
+  const item=exported.benchmarks?.[0].candidates[0];
+  assert.equal(item?.baselineId,baseline.id);
+  assert.equal(item?.benchmark?.status,'unsupported');
+  const definition=exported.lineage.find(revision=>revision.revisionId===item?.revisionId);
+  assert.deepEqual(definition?.parentRevisionIds,[baseline.id]);
+  assert.equal(definition?.change,'Add an offset');
 });

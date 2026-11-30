@@ -19,7 +19,7 @@ The CLI defaults to `http://127.0.0.1:8787`. For initial setup, connect on the s
 | `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use `action: defaults` with `provider`, `model`, `thinking` and `speed` from `models list`. The schema lists cancellation and disconnect actions. |
 | `nautilus` | `python` selects the interpreter. A supplied `targets` array replaces the receiver list. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
 | `review` | `enabled` schedules daily reviews at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
-| `data` | `catalog` accepts a path or URI. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
+| `data` | `catalog` accepts a path or URI. `factorSources.local` lists JSON manifests on the service host and `factorSources.public` lists HTTPS manifest URLs. Supply an empty array to clear that list. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
 
 ```sh
 alphazonai settings get --pretty
@@ -69,9 +69,29 @@ Each candidate chooses a scoring mode unless the request sets `--evaluation-mode
 - `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
 - `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
 
-Factor discovery uses the full requested interval. `runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or no usable labels, the run stops before candidate generation. Query failures include the Nautilus error.
+New runs search prior local research and the configured factor sources. To include a local library and the public example, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)
+
+```json
+{
+  "factorSources": {
+    "local": ["/data/factors/library.json"],
+    "public": ["https://raw.githubusercontent.com/zhengui666/AlphaZonai/main/examples/bar-factors.json"]
+  }
+}
+```
+
+`runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. When a baseline is selected, the last quarter of the query interval is reserved for confirmation. The report records both windows and any confirmation failure.
 
 The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions. In the factor export, follow `parentRevisionIds` through `lineage` to the source of a mutation, crossover or repair.
+
+In `factors.json`, match a derivative’s `baselineId` to the `id` of an unchanged parent in `factorLibrary.selected`. Each definition includes its original formula, code, inputs, source locations and revisions. `factorLibrary.skipped` explains missing fields, unreadable sources and incomplete definitions. In each `benchmarks` generation, `candidates` links a derivative to its parent, measured revision and verdict, including derivatives that did not enter the elite pool. The revision records the change and rationale.
+
+Each entry in `evaluations` records one scoring mode. Its `discovery` and available `confirmation` results contain the evaluation scope, `standalone` scores and coverage, and `comparisons` on shared observations. A comparison’s `delta` subtracts the matched reference score from the matched candidate score. To inspect held-out differences and their denominators, run the following command. [Scoring and promotion criteria](../docs/design.md#factor-libraries-and-comparisons)
+
+```sh
+jq '.benchmarks[]?.evaluations[]?.confirmation.comparisons[]? |
+    {candidateId, referenceId, status, coverage, delta, reason}' factors.json
+```
 
 ### Strategy build and staging
 

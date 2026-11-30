@@ -51,7 +51,7 @@ test('cross-sectional clock settings are positive integer seconds and part of a 
   assert.throws(()=>runAdmission({maxQuoteAgeSeconds:1.5}),/BAD_REQUEST/);
 });
 
-test('new runs always use the full discovery interval and historical request IDs remain idempotent',()=>{
+test('walk-forward fold requests are retired and historical request IDs remain idempotent',()=>{
   const discovery=runAdmission({});
   assert.deepEqual(runAdmission({walkForwardFolds:0}),discovery);
   assert.throws(()=>runAdmission({walkForwardFolds:3}),/WALK_FORWARD_REMOVED/);

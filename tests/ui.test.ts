@@ -8,7 +8,7 @@ import {modelUsageSummary,settingsPatch} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
-  const scripts=await Promise.all(['app','method-stage','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
+  const scripts=await Promise.all(['app','factor-benchmarks','method-stage','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
   assert.deepEqual(Object.keys(packs.en).sort(),Object.keys(packs['zh-CN']).sort());
   for(const match of template.matchAll(/data-(?:i|placeholder)="([^"]+)"/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);

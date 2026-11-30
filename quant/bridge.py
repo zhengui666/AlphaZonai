@@ -3,6 +3,7 @@ import argparse
 import builtins
 from contextlib import redirect_stdout
 from decimal import Decimal
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import numpy as np
 import pandas as pd
 from preflight import scoring_inputs, snapshot_facts, source_problem
 from score import decision_frames, evaluate
+from benchmark import compare_snapshot
 
 HERE = Path(__file__).resolve().parent
 RUNTIME = Path(sys.prefix).resolve()
@@ -256,7 +258,8 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
 
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
-            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None):
+            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
+            fingerprint=False):
     from nautilus_trader.core.datetime import time_object_to_dt
     from nautilus_trader.model.data import Bar, QuoteTick
     from nautilus_trader.model.enums import AggregationSource
@@ -273,8 +276,10 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             value = int(value)
         return time_object_to_dt(value)
 
-    end_exclusive = timestamp(end)
-    lo, hi = timestamp(start), end_exclusive - pd.Timedelta(1, unit="ns")
+    if benchmark_window:
+        start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
+    requested_start, end_exclusive = timestamp(start), timestamp(end)
+    lo, hi = requested_start, end_exclusive - pd.Timedelta(1, unit="ns")
     if lo > hi:
         raise ValueError("Research end must be later than start")
     if query.get("start") is not None:
@@ -337,19 +342,25 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         del quotes
     ts = pd.to_datetime(frame.ts, unit="ns", utc=True)
     out.mkdir(parents=True,exist_ok=True)
+    hashes = {}
     for name,df in snapshots:
         tmp = out / (name + ".tmp")
         if name == "features":
             write_features(df, tmp)
         else:
             df.to_parquet(tmp,index=False)
-        tmp.replace(out / (name + ".parquet"))
+        path = tmp.replace(out / (name + ".parquet"))
+        if fingerprint or benchmark_window:
+            with path.open("rb") as file:
+                hashes[path.name] = hashlib.file_digest(file, "sha256").hexdigest()
     # A narrower catalog selection still reserves the whole research interval for discovery.
     return {"rows":len(frame), "instruments":frame.instrument.nunique(), "preflightFacts":snapshot_facts(frame, mode_labels),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field,
-            "labelRows":int(labels.target.count()), **decision_coverage, "endExclusiveNs":str(end_exclusive.value)}
+            "labelRows":int(labels.target.count()), **decision_coverage, "startNs":str(requested_start.value),
+            "endExclusiveNs":str(end_exclusive.value), "queryWindow":{"startNs":str(first_ns), "endExclusiveNs":str(last_ns + 1)},
+            **({"snapshotSha256":hashes} if hashes else {})}
 
 def factor_failure(process, source):
     # Only decode recognized check/exception identifiers from the sandbox.
@@ -392,17 +403,18 @@ def factor_failure(process, source):
     return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor process exited with status {process.returncode} before returning its output."}
 
 
-def score(data, source, max_nan, evaluation_mode=None, inputs=None):
+def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None):
+    """Return trusted scores and row-aligned output for a same-snapshot comparison."""
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
     labels = None
     decision_coverage = {}
     if evaluation_mode or inputs:
         labels, decision_coverage, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs)
         if infeasible:
-            return infeasible
+            return infeasible, None
     problem = source_problem(source)
     if problem:
-        return problem
+        return problem, None
     with tempfile.TemporaryDirectory(dir=data) as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")
@@ -411,13 +423,13 @@ def score(data, source, max_nan, evaluation_mode=None, inputs=None):
         except subprocess.TimeoutExpired as exc:
             if b"ALPHA_FACTOR_READY" not in (exc.stderr or b"").splitlines():
                 raise RuntimeError("QUANT_WORKER_FAILED") from exc
-            return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor checks exceeded the {exc.timeout}-second limit."}
+            return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor checks exceeded the {exc.timeout}-second limit."}, None
         if p.returncode:
-            return factor_failure(p, source)
+            return factor_failure(p, source), None
         try:
             values = json.loads(p.stdout)
         except (ValueError, UnicodeDecodeError):
-            return {"failure":"FACTOR_RUNTIME", "detail":"The factor worker produced invalid output. Return the factor without printing to stdout or exiting early."}
+            return {"failure":"FACTOR_RUNTIME", "detail":"The factor worker produced invalid output. Return the factor without printing to stdout or exiting early."}, None
     # The isolated entry point returns values in its sorted (ts, instrument)
     # index order, not physical parquet row order. Align labels to that order.
     if labels is None:
@@ -426,22 +438,26 @@ def score(data, source, max_nan, evaluation_mode=None, inputs=None):
     if isinstance(values, dict):
         flags = values.get("abstain")
         if not isinstance(flags, list) or len(flags) != len(frame) or not all(type(flag) is bool for flag in flags):
-            return {"failure":"OUTPUT_ALIGNMENT", "detail":"Return one boolean abstain flag for every input row."}
+            return {"failure":"OUTPUT_ALIGNMENT", "detail":"Return one boolean abstain flag for every input row."}, None
         frame["abstain"] = flags
         values = values.get("values")
     if not isinstance(values,list) or len(values)!=len(frame):
-        return {"failure":"OUTPUT_ALIGNMENT", "detail":f"Return one value per input observation ({len(frame)} values in order)."}
+        return {"failure":"OUTPUT_ALIGNMENT", "detail":f"Return one value per input observation ({len(frame)} values in order)."}, None
     if "abstain" in frame and any(flag and value is not None for flag, value in zip(flags, values)):
-        return {"failure":"OUTPUT_ALIGNMENT", "detail":"Set the factor to NaN on rows marked abstain."}
+        return {"failure":"OUTPUT_ALIGNMENT", "detail":"Set the factor to NaN on rows marked abstain."}, None
     frame["factor"]=pd.to_numeric(pd.Series(values),errors="coerce")
     result = evaluate(frame, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
     if decision_coverage:
         result["coverage"].update(decision_coverage)
-    return result
+    return result, frame
+
+
+def score(data, source, max_nan, evaluation_mode=None, inputs=None):
+    return score_frame(data, source, max_nan, evaluation_mode, inputs)[0]
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("operation",choices=["prepare","score"])
+    p.add_argument("operation",choices=["prepare","score","compare"])
     p.add_argument("path",type=lambda x:Path(x).resolve())
     args=p.parse_args()
     cfg=json.load(sys.stdin)
@@ -450,7 +466,8 @@ if __name__=="__main__":
             with redirect_stdout(sys.stderr):
                 result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                cfg.get("data", cfg.get("barSpec")),args.path,cfg.get("targetField"),cfg.get("instrumentField"),
-                               cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"))
+                               cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
+                               cfg.get("benchmarkWindow"),cfg.get("factorSources") is not None)
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.
@@ -464,6 +481,8 @@ if __name__=="__main__":
         usable_labels = result.get("decisionLabelRows") or (cfg.get("evaluationMode") != "cross_sectional" and result["labelRows"])
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
+    elif args.operation=="compare":
+        result=compare_snapshot(args.path,cfg,score_frame)
     else:
         result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"))
     print(json.dumps(result, allow_nan=False))
