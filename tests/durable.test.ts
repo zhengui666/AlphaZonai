@@ -247,18 +247,26 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
   }
 });
 
-test('code defects stay with the same candidate through repairs and a Pi restart',async()=>{
+test('repeated code quality rejections keep the same candidate active beyond the repair budget and across a restart',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-repair-'));
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const codes=[
     'def factor(df) return df.price',
+    'def factor(df) return df.price.copy()',
     'def factor(df): return df.unknown',
+    'def factor(df): return df.unknown.copy()',
     'def factor(df): return df.price.reset_index(drop=True)',
+    'def factor(df): return df.price.copy().reset_index(drop=True)',
     'def factor(df): return -df.price',
     'def factor(df): return df.price'
   ];
-  const reasons=['SyntaxError on line 1, missing colon','unknown is absent from the feature columns'];
+  const syntaxError='SyntaxError on line 1, missing colon';
+  const unknownField='unknown is absent from the feature columns';
+  const syntaxCodes=codes.slice(0,2);
+  const reasons=[syntaxError,syntaxError,unknownField,unknownField];
   const detail='The returned RangeIndex differs from the input MultiIndex (ts, instrument).';
+  const diagnostics=[...reasons,detail,detail], logicAttempt=diagnostics.length;
+  const misalignedCodes=codes.slice(reasons.length,logicAttempt);
   const logicReason='Negating price reverses the direction specified by the formula.';
   const hypothesis='The latest price ranks instruments by observed price level.';
   const inputs={fields:['price'],minHistory:5};
@@ -271,12 +279,12 @@ test('code defects stay with the same candidate through repairs and a Pi restart
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Return a factor aligned to the input index.',
     prepare:async()=>({rows:30,instruments:6,columns:['price'],labelRows:0,decisionLabelRows:20}),
-    preflight:async code=>code===codes[0]?{failure:'FACTOR_INPUT',detail:reasons[0]}:{},
+    preflight:async code=>syntaxCodes.includes(code)?{failure:'FACTOR_INPUT',detail:syntaxError}:{},
     score:async(code,_config,_signal,mode,requirements)=>{
       assert.equal(mode,'cross_sectional');
       assert.deepEqual(requirements,inputs);
       scored.push(code);
-      return code===codes[2]?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
+      return misalignedCodes.includes(code)?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
     }
   },async(api,_ctx,id,prompt)=>{
     prompts.set(id,prompt);
@@ -284,8 +292,8 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     if(id.endsWith(':generation'))return draft(codes[0]);
     if(id.startsWith('feedback:'))return '{"summary":"Price level evaluated"}';
     const attempt=Number(id.split(':').at(-1));
-    if(id.includes(':review:'))return reviewReply(attempt===1?reasons[1]:undefined,attempt===3?logicReason:undefined);
-    if(id.endsWith(':runtime_repair:2')&&interruptRepair){
+    if(id.includes(':review:'))return reviewReply(reasons[attempt],attempt===logicAttempt?logicReason:undefined);
+    if(id.includes(':runtime_repair:')&&attempt===logicAttempt-1&&interruptRepair){
       repairing.resolve();
       await delay(30_000,undefined,{signal:api.signal});
     }
@@ -298,7 +306,7 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs.repair={id:'repair',status:'queued',generations:[],current:0,limit:0};
       return tx.createTask(Run,{id:'repair',seed:1,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,
-        rules:{...paper,initial:1,generations:0,repairs:3}},{ownership:{kind:'conversation'}});
+        rules:{...paper,initial:1,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();
     const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
@@ -322,19 +330,23 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     assert.deepEqual(row.revisions.map(r=>r.code),codes);
     assert.ok(row.revisions.every(r=>r.evaluationMode==='cross_sectional'));
     assert.ok(row.revisions.every(r=>r.hypothesis===hypothesis&&r.formula==='price'));
-    assert.deepEqual(scored,[codes[2],codes[4]]);
-    assert.ok(row.reviews.some(r=>r.pass===false&&r.reason.includes(detail)));
-    for(const [attempt,reason] of [...reasons,detail].entries()){
-      const stage=attempt===1?'code_repair':'runtime_repair';
+    assert.deepEqual(scored,[...misalignedCodes,codes.at(-1)]);
+    assert.deepEqual(row.reviews.filter(r=>r.stage.includes(':code_quality:')&&!r.pass).map(r=>r.reason),reasons.slice(syntaxCodes.length));
+    assert.equal(row.reviews.filter(r=>r.stage.includes(':preflight:')&&!r.pass&&r.reason.includes(syntaxError)).length,syntaxCodes.length);
+    assert.equal(row.reviews.filter(r=>!r.pass&&r.reason.includes(detail)).length,misalignedCodes.length);
+    for(const [attempt,reason] of diagnostics.entries()){
+      const stage=attempt>=syntaxCodes.length&&attempt<reasons.length?'code_repair':'runtime_repair';
       const prompt=prompts.get(`0.0:final:${stage}:${attempt}`)!;
       assert.ok(prompt.includes(reason),prompt);
       assert.ok(prompt.includes(codes[attempt]),prompt);
       assert.ok(prompt.includes(hypothesis),prompt);
     }
-    assert.equal(prompts.has('0.0:final:review:0'),false,'Invalid syntax must skip the model reviewer');
-    for(const [i,code] of codes.slice(1).entries())
-      assert.ok(prompts.get(`0.0:final:review:${i+1}`)?.includes(code));
-    assert.ok(prompts.get('0.0:final:logic_improvement:3')?.includes(logicReason));
+    for(const [attempt,code] of codes.entries()){
+      const prompt=prompts.get(`0.0:final:review:${attempt}`);
+      if(syntaxCodes.includes(code))assert.equal(prompt,undefined,'Invalid syntax must skip the model reviewer');
+      else assert.ok(prompt?.includes(code));
+    }
+    assert.ok(prompts.get(`0.0:final:logic_improvement:${logicAttempt}`)?.includes(logicReason));
     for(const stage of ['preflight','review','repair','factorScoring'])
       assert.ok(Number.isFinite(row.timingsMs[stage]),stage);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
@@ -354,7 +366,10 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
         rescoring.resolve();
         await delay(30_000,undefined,{signal});
       }
-      const outputMissing=counts[id][Number(attempt)];
+      // Two evaluator-detected code defects precede this candidate's first coverage check.
+      const coverageAttempt=id==='0.1'?Number(attempt)-2:Number(attempt);
+      if(coverageAttempt<0)return {failure:'OUTPUT_ALIGNMENT',detail:'Preserve the input index.'};
+      const outputMissing=counts[id][coverageAttempt];
       assert.ok(Number.isFinite(outputMissing),`Unexpected scoring attempt ${code}`);
       const coverage={scoringRows:1000,inputUnavailable:0,eligibleRows:1000,abstained:0,scoredRows:1000-outputMissing,
         outputMissing,missing:outputMissing/1000};
@@ -390,7 +405,7 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
     assert.match(stalled.detail,/895 eligible rows.*10%/);
     assert.equal(stalled.coverage.outputMissing,895);
     assert.deepEqual(fixed.scores,{quality:0.9});
-    assert.equal(fixed.revisions.length,3);
+    assert.equal(fixed.revisions.length,5);
     assert.equal(fixed.coverage.scoredRows,1000);
     assert.equal(exhausted.failure,'MISSING_VALUES');
     assert.match(exhausted.detail,/600 eligible rows.*repair limit \(2\)/);
@@ -404,7 +419,7 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
 test('a partial Lead plan, both review criteria and independent promotion gate a generation',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-candidate-review-'));
   const prompts=new Map<string,string>(),scored:string[]=[];
-  const qualityByCandidate=new Map([['0.0',0.1],['0.1',0.95],['0.4',0.5]]);
+  const qualityByCandidate=new Map([['0.0',0.1],['0.1',0.95],['0.2',0.5],['0.4',0.5]]);
   let missingLens='',planningStarted=0,planningEnded=0;
   const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
     keys:['quality'],contract:'Use the observed value.',
@@ -435,7 +450,7 @@ test('a partial Lead plan, both review criteria and independent promotion gate a
     if(phase==='promotion')return reviewReply(undefined,'Independent reviewer found a circular prediction.');
     if(action==='review'){
       if(candidate==='0.5')return '{"codeQuality":{"pass":true,"reason":"OK"}}';
-      const codeFailure=candidate==='0.2'||(candidate==='0.4'&&index==='0');
+      const codeFailure=(candidate==='0.2'&&Number(index)<2)||(candidate==='0.4'&&index==='0');
       const logicFailure=candidate==='0.3'||(candidate==='0.4'&&index!=='2');
       return reviewReply(codeFailure?'Index alignment will fail.':undefined,logicFailure?'Formula reverses the predicted direction.':undefined);
     }
@@ -452,7 +467,7 @@ test('a partial Lead plan, both review criteria and independent promotion gate a
     await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(8_000),ctx));
     const run=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
     assert.equal(run.status,'completed',run.error);
-    const [gen]=run.generations,[clean,top,badCode,badLogic,both,malformed]=gen.rows;
+    const [gen]=run.generations,[clean,top,fixedCode,badLogic,both,malformed]=gen.rows;
     assert.ok(gen.timingsMs.leadPlanning>=planningEnded-planningStarted);
     for(const row of gen.rows){
       const candidateMs=Object.values<number>(row.timingsMs).reduce((a,b)=>a+b,0);
@@ -463,14 +478,15 @@ test('a partial Lead plan, both review criteria and independent promotion gate a
     assert.ok(prompts.get('0.0:generation')!.includes('Use value for '+clean.role));
     assert.deepEqual(ids.filter(id=>id.endsWith(':guidance')),['0.1:guidance']);
     assert.ok(prompts.get('0.1:generation')!.includes('Fallback guidance using value'));
-    assert.deepEqual([badCode.failure,badLogic.failure,malformed.failure],['CODE_QUALITY','LOGIC','MODEL_FORMAT']);
+    assert.deepEqual([fixedCode.failure,badLogic.failure,malformed.failure],[undefined,'LOGIC','MODEL_FORMAT']);
+    assert.equal(fixedCode.reviews.filter(r=>r.stage.includes(':code_quality:')&&!r.pass).length,2);
     assert.ok(ids.includes('0.5:final:review:0:format:1'));
     assert.equal(malformed.reviews.length,0,'An incomplete reply cannot commit a single passing verdict');
     assert.deepEqual(both.reviews.filter(r=>r.stage.endsWith(':0')).map(r=>[r.stage,r.pass]),[
       ['final:code_quality:0',false],['final:judge:0',false]]);
     assert.ok(ids.includes('0.4:final:code_repair:0'));
     assert.ok(ids.includes('0.4:final:logic_improvement:1'),'Both findings receive a repair opportunity');
-    assert.deepEqual(scored.sort(),['0.0:generation','0.1:generation','0.4:final:logic_improvement:1']);
+    assert.deepEqual(scored.sort(),['0.0:generation','0.1:generation','0.2:final:code_repair:1','0.4:final:logic_improvement:1']);
     assert.deepEqual(ids.filter(id=>id.endsWith(':promotion')),['0.1:promotion']);
     assert.equal(top.promotion.status,'rejected');
     assert.equal(top.scores.quality,0.95);

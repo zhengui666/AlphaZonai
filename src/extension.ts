@@ -326,8 +326,8 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return transition;
       },ctx);
     };
-  const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,logicRepairs=0,previousMissing?:number)=>
-    next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,logicRepairs,...(previousMissing!==undefined&&{previousMissing})});
+  const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
+    next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
   const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row},input,state,signal)=>{
     const {tag,attempt}=state;
     const current=row.revisions.at(-1)!;
@@ -343,7 +343,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       if(!factorCodeFailures.has(result.failure))return done({...row,...result});
       const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
       row.reviews.push({stage:`${tag}:${stage}:${attempt}`,pass:false,reason,...(current.revisionId&&{revisionId:current.revisionId})});
-      return next({...state,phase:'repair',row,kind:'runtime_repair',reason,evaluation:result,reviewStage:stage});
+      return next({...state,phase:'repair',row,kind:'runtime_repair',reason,evaluation:result});
     }
     if(stage==='preflight')return next({...state,phase:'check',row});
     if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row});
@@ -387,30 +387,33 @@ function createCandidateTask(driver:Driver,ask:Ask){
       }),
       score:phase('factorScoring',evaluateFactor('evaluation')),
       repair:phase('repair',async({row,draft},input,state)=>{
-        const {tag,attempt,logicRepairs,kind,reason,evaluation,previousMissing}=state;
+        const {tag,attempt,kind,reason,evaluation,previousMissing}=state;
         const {repairs,nanLimit}=input.config.rules;
-        const logic=kind==='logic_improvement', used=logic?logicRepairs:attempt-logicRepairs;
-        const reviewStage=logic?'judge':kind==='code_repair'?'code_quality':state.reviewStage??'evaluation';
-        const prefix=`${tag}:${reviewStage}:`;
-        // Both criteria can fail in one pass. Only a finding already sent for repair can be a repeat.
-        const repeated=row.reviews.some(r=>!r.pass&&r.reason===reason&&r.stage.startsWith(prefix)&&
-          row.revisions.some(revision=>revision.stage===`${tag}:${kind}:${r.stage.slice(prefix.length)}`));
-        const missing=evaluation?.failure==='MISSING_VALUES'?evaluation.coverage?.missing:undefined;
-        const gain=previousMissing-missing;
-        let stop;
-        if(Number.isFinite(missing)&&Number.isFinite(previousMissing)&&(gain<=0||gain<0.1*(previousMissing-nanLimit))){
-          stop=previousMissing>nanLimit?'The repair did not close 10% of the previous excess over the missing-value limit.':
-            'The repair did not reduce missing output enough to form a supported sample.';
-        }else if(repeated)stop='The same failure persisted after repair.';
-        else if(used>=repairs)stop=`The ${logic?'logic':'code'} repair limit (${repairs}) was reached.`;
-        if(stop){
-          const failure=logic?'LOGIC':kind==='code_repair'?'CODE_QUALITY':evaluation?.failure??reason.split(' · ')[0];
-          return done({...row,...evaluation,failure,detail:`${evaluation?.detail??reason} ${stop}`});
+        const logic=kind==='logic_improvement';
+        // Older evaluator checkpoints carry the failure code only in the diagnostic.
+        const coverage=kind==='runtime_repair'&&(evaluation?.failure??reason.split(' · ',1)[0])==='MISSING_VALUES';
+        const missing=coverage?evaluation?.coverage?.missing:undefined;
+        if(logic||coverage){
+          const repairStages=new Set(row.revisions.map(revision=>revision.stage));
+          const prior=row.reviews.filter(review=>{
+            const [stage,criterion,index]=review.stage.split(':');
+            // A joint verdict can reject logic while the Miner is still repairing the code.
+            if(review.pass||stage!==tag||!repairStages.has(`${tag}:${kind}:${index}`))return false;
+            return logic?criterion==='judge':(criterion==='evaluation'||criterion==='preflight')&&review.reason.split(' · ',1)[0]==='MISSING_VALUES';
+          });
+          const gain=previousMissing-missing;
+          let stop;
+          if(Number.isFinite(missing)&&Number.isFinite(previousMissing)&&(gain<=0||gain<0.1*(previousMissing-nanLimit))){
+            stop=previousMissing>nanLimit?'The repair did not close 10% of the previous excess over the missing-value limit.':
+              'The repair did not reduce missing output enough to form a supported sample.';
+          }else if(prior.some(r=>r.reason===reason))stop='The same failure persisted after repair.';
+          else if(prior.length>=repairs)stop=`The ${logic?'logic':'coverage'} repair limit (${repairs}) was reached.`;
+          if(stop)return done({...row,...evaluation,failure:logic?'LOGIC':'MISSING_VALUES',detail:`${evaluation?.detail??reason} ${stop}`});
         }
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
           'Fix the reported error. Keep the hypothesis, formula, required inputs and abstention rule. Leave unavailable values missing.';
         await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason}),0.8,instruction);
-        return check(input,row,tag,attempt+1,logicRepairs+Number(logic),logic?undefined:missing??previousMissing);
+        return check(input,row,tag,attempt+1,logic?undefined:missing??previousMissing);
       }),
       mutate:phase('generation',async({row,draft},input)=>{
         await draft('mutation',`Change the crossover below, keeping at least one parent’s contribution.\n${JSON.stringify(row.revisions.at(-1))}`,input.sampling);
@@ -424,22 +427,21 @@ function createPromotionTask(driver:Driver,ask:Ask){
   return defineTask<any,any,PromotionDecision>({
     name:'alphazonai.confirm_promotion',version:1,initial:()=>({phase:'confirm',attempt:0}),abort,
     phases:{confirm:async(task,api,ctx)=>{
-      const {config,g,id,role,brief,revision}=task.input;
+      const {context,target,repairs,id,role,brief,revision}=task.input;
       const {attempt}=task.state.checkpoint;
-      const prompt=researchPromptContext(config)+'\nIndependently confirm this revision for promotion.'+
+      const prompt=context+'\nIndependently confirm this revision for promotion.'+
         `\nBranch ${id} · ${role}`+(brief?'\nLead brief: '+brief:'')+'\n'+researchReviewPrompt(driver.contract,revision);
       const key=id+':promotion'+(attempt?`:format:${attempt}`:'');
       let decision:PromotionDecision;
       try{
-        const verdicts=parseResearchReview(await ask(api,ctx,key,prompt+(attempt?'\nReturn both required verdicts and explain each rejection.':''),0.8,'reviewer',
-          {docId:config.docId||api.conversationId,runId:config.id,generation:g,candidateId:id}));
+        const verdicts=parseResearchReview(await ask(api,ctx,key,prompt+(attempt?'\nReturn both required verdicts and explain each rejection.':''),0.8,'reviewer',target));
         const reviews=[{stage:'promotion:code_quality',...verdicts.codeQuality},{stage:'promotion:judge',...verdicts.logic}]
           .map(review=>({...review,...(revision.revisionId&&{revisionId:revision.revisionId})}));
         const objections=reviews.filter(review=>!review.pass).map(review=>review.reason);
         decision={reviews,promotion:objections.length?{status:'rejected',detail:objections.join(' · ')}:{status:'confirmed'}};
       }catch(error){
         if(api.signal.aborted)throw error;
-        if(error instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(error.message)&&attempt<config.rules.repairs)
+        if(error instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(error.message)&&attempt<repairs)
           return api.commit(()=>next({phase:'confirm',attempt:attempt+1}),ctx);
         if(!(error instanceof WorkflowError))api.report(error);
         decision={reviews:[],promotion:{status:'unconfirmed',detail:error instanceof WorkflowError?error.message:'PROMOTION_UNCONFIRMED'}};
@@ -624,11 +626,13 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           const retained=new Set([...selected.parents,...selected.elites].map(row=>row.id));
           const unchecked=rows.filter(row=>retained.has(row.id)&&!row.promotion&&!(row.id in pending));
           const slots=(config.rules.parallel??rows.length)-Object.keys(pending).length;
+          const docId=config.docId||api.conversationId;
           for(const {id,role,brief,revisions} of unchecked.slice(0,Math.max(0,slots))){
-            pending[id]=await tx.createTask(PromotionTask,{config,g:st.g,id,role,...(brief&&{brief}),revision:revisions.at(-1)},owner(api));
+            pending[id]=await tx.createTask(PromotionTask,{id,role,...(brief&&{brief}),revision:revisions.at(-1),context:researchPromptContext(config),
+              repairs:config.rules.repairs,target:{docId,runId:config.id,generation:st.g,candidateId:id}},owner(api));
           }
           const waiting=Object.values(pending);
-          const progress=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id].progress;
+          const progress=(await tx.doc(Runs,docId)).runs[config.id].progress;
           const completed=Object.keys(confirmations).length;
           if(completed||waiting.length)progress.promotion={completed,total:completed+waiting.length+Math.max(0,unchecked.length-slots)};
           if(waiting.length)return {status:'waiting',checkpoint:{...st,confirmations,pendingConfirmations:pending},

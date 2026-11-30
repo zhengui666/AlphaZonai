@@ -28,17 +28,17 @@ assert.ok(Number.isSafeInteger(count) && count > 0);
 // Scripted hypotheses and reviewer decisions, shared across both prompt protocols.
 const expressions = ['size', 'price', 'size + price', 'size', 'price', 'size - price'];
 const codes = ["df['size']", "df['price']", "df['size'] + df['price']", "df['size']", "df['price']", "df['size'] - df['price']"];
-function draft(branch, repair) {
+function draft(branch, repairNumber) {
   const index = Number(branch.split('.')[1]);
   let expression = codes[index];
-  if (index === 4 || (index === 2 && !repair)) expression = '(' + expression + ').reset_index(drop=True)';
-  if (index === 3 || (index === 5 && !repair)) expression = '-(' + expression + ')';
+  if ((index === 4 && repairNumber < 3) || (index === 2 && repairNumber === 0)) expression = '(' + expression + ').reset_index(drop=True)';
+  if (index === 3 || (index === 5 && repairNumber === 0)) expression = '-(' + expression + ')';
   return {name:'Signal ' + branch, hypothesis:'A higher ' + expressions[index] + ' predicts a higher next-minute return.',
     formula:expressions[index], code:'def factor(df):\n    return ' + expression,
     inputs:{fields:['price', 'size']}, evaluationMode:'time_series'};
 }
 
-function reply(prompt) {
+function reply(prompt, repairs) {
   const line = prompt.split('\n').find(s => s.startsWith('{"lenses":'));
   if (line) return ['lead', {briefs:Object.fromEntries(JSON.parse(line).lenses.map(l => [l.name, 'Test whether the observed size and price predict the next minute.']))}];
   if (prompt.includes('{"summary":"..."}')) return ['feedback', {summary:'Recorded factor scores and both review gates.'}];
@@ -60,12 +60,15 @@ function reply(prompt) {
   const branch = prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
   assert.ok(branch, 'Unknown prompt: ' + prompt.slice(-160));
   const repair = prompt.includes('\n{"candidate":');
-  return [repair ? 'repair' : 'draft', draft(branch, repair)];
+  const repairNumber = repair ? (repairs.get(branch) ?? 0) + 1 : 0;
+  if (repair) repairs.set(branch, repairNumber);
+  return [repair ? 'repair' : 'draft', draft(branch, repairNumber)];
 }
 
 const modelId = 'gpt-5.4', thinkingLevel = 'medium', responseMs = 350;
 function replayModels(calls, observe = provider => provider) {
   const provider = observe(openaiProvider());
+  const repairs = new Map();
   let responseId = 0;
   async function transport(_url, options) {
     const body = JSON.parse(options.body);
@@ -73,7 +76,7 @@ function replayModels(calls, observe = provider => provider) {
     assert.equal(body.reasoning.effort, thinkingLevel);
     const content = body.input.findLast(m => m.role === 'user').content;
     const prompt = typeof content === 'string' ? content : content.map(part => part.text).join('');
-    const [stage, value] = reply(prompt);
+    const [stage, value] = reply(prompt, repairs);
     calls[stage] = (calls[stage] || 0) + 1;
     const id = 'resp-' + ++responseId;
     const item = {type:'message', id:'msg-' + responseId, role:'assistant', content:[{type:'output_text', text:JSON.stringify(value)}]};
@@ -120,6 +123,7 @@ const workers = stateDir => ({stateDir, nautilusSettings:async () => ({python, t
 async function generation({createCogAlpha, nautilusDriver, Runs, minute, observeResearchProvider}, directory, catalog) {
   const calls = {}, models = replayModels(calls, observeResearchProvider);
   const local = workers(directory), driver = nautilusDriver(local);
+  const scored = [];
   let start;
   const {extension, Run} = createCogAlpha(local, {...driver, keys:['ic'], prepare:async (...args) => {
     const coverage = await driver.prepare(...args);
@@ -127,6 +131,9 @@ async function generation({createCogAlpha, nautilusDriver, Runs, minute, observe
     assert.equal(coverage.labelRows, 119);
     start = performance.now();
     return coverage;
+  }, score:async (code, ...args) => {
+    scored.push(code);
+    return driver.score(code, ...args);
   }});
   const registry = createRegistry();
   registry.install(extension);
@@ -159,8 +166,10 @@ async function generation({createCogAlpha, nautilusDriver, Runs, minute, observe
       'All six candidates must overlap');
     const decisions = result.rows.map(row => ({id:row.id, result:row.failure || 'scored', revisions:row.revisions.length,
       ...(row.scores && {scores:row.scores})}));
-    assert.deepEqual(decisions.map(d => d.result), ['scored', 'scored', 'scored', 'LOGIC', 'CODE_QUALITY', 'scored']);
-    assert.deepEqual(decisions.map(d => d.revisions), [1, 1, 2, 2, 2, 2]);
+    assert.deepEqual(decisions.map(d => d.result), ['scored', 'scored', 'scored', 'LOGIC', 'scored', 'scored']);
+    assert.deepEqual(decisions.map(d => d.revisions), [1, 1, 2, 2, 4, 2]);
+    assert.equal(scored.length, 5);
+    assert.ok(scored.every(code => !code.includes('reset_index(drop=True)') && !code.includes('return -(')));
     assert.deepEqual(result.elites, ['0.0']);
     const verdicts = {};
     for (const row of result.rows) {
@@ -196,13 +205,13 @@ try {
     }
     assert.deepEqual(samples.after[i].decisions, samples.before[i].decisions);
   }
-  // Check the two persistent objections against actual isolated outputs outside the timed runs.
+  // Check the two rejected drafts against actual isolated outputs outside the timed runs.
   const driver = versions.after.nautilusDriver(workers(dir));
   const input = {id:'rejection-check', ...observations, catalog, rules:{nanLimit:0.3}};
   const signal = AbortSignal.timeout(30_000);
   await driver.prepare(input, signal);
   const check = async branch => {
-    const {code, inputs} = draft(branch, false);
+    const {code, inputs} = draft(branch, 0);
     return driver.score(code, input, signal, observations.evaluationMode, inputs);
   };
   const badIndex = await check('0.4'), reversed = await check('0.3');
