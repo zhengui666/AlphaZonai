@@ -169,6 +169,8 @@ class ResearchCatalog(unittest.TestCase):
 
         coverage = self.prepare({"data_cls":"TradeTick"}, 2, 8)
         self.assertEqual(coverage["endExclusiveNs"], str(START.value + 8 * MINUTE))
+        self.assertEqual(coverage["preflightFacts"]["supportedModes"], ["time_series"])
+        self.assertTrue({"price", "size"} <= set(coverage["preflightFacts"]["completeFields"]))
         self.assertEqual((coverage["rows"], coverage["quoteRows"], coverage["decisionRows"]), (16, 16, 16))
         self.assertEqual((coverage["labelRows"], coverage["decisionLabelRows"]), (12, 12))
         self.assertNotIn("walkForward", coverage)

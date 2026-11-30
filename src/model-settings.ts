@@ -3,6 +3,7 @@ import {openaiProvider} from '@earendil-works/pi-ai/providers/openai';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import type {Credential,CredentialStore} from '@earendil-works/pi-ai';
 import type {settingsStore} from './settings.ts';
+import {observeResearchProvider} from './provider-timings.ts';
 
 export type ServiceTier='default'|'priority';
 export type ModelProvider='openai'|'openai-codex';
@@ -52,8 +53,8 @@ export function createSettingsModels(credentials:CredentialStore){
   // The OpenAI SDK also reads its own environment when constructing an authenticated request.
   for(const key of Object.keys(process.env))if(key.startsWith('OPENAI_'))delete process.env[key];
   const models=createModels({credentials,authContext:{env:async()=>undefined,fileExists:async()=>false}});
-  models.setProvider(openaiProvider());
-  models.setProvider(openaiCodexProvider());
+  models.setProvider(observeResearchProvider(openaiProvider()));
+  models.setProvider(observeResearchProvider(openaiCodexProvider()));
   return models;
 }
 export function modelStore(store:ReturnType<typeof settingsStore>){

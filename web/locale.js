@@ -75,6 +75,23 @@ export function duration(ms,locale){
   return [Math.floor(minutes/60),String(minutes%60).padStart(2,'0'),String(seconds%60).padStart(2,'0')].join(':');
 }
 
+export function candidateTimingStages(activities){
+  return ['queue','generation','preflight','review','repair','reviewRepair','factorScoring'].filter(stage=>
+    activities.some(activity=>activity.stage===stage||Number.isFinite(activity.timingsMs?.[stage])));
+}
+
+export function providerAttempts(modelCalls){
+  const calls=Object.entries(modelCalls||{});
+  const attempts=calls.flatMap(([id,call])=>call.attempts.map(attempt=>({id,...attempt})));
+  let failedMs,backoffMs;
+  for(const attempt of attempts){
+    if((attempt.status==='failed'||attempt.status==='interrupted')&&Number.isFinite(attempt.durationMs))
+      failedMs=(failedMs??0)+attempt.durationMs;
+    if(Number.isFinite(attempt.backoffMs))backoffMs=(backoffMs??0)+attempt.backoffMs;
+  }
+  return {callCount:calls.length,attempts,failedMs,backoffMs};
+}
+
 export function candidateCoverage(c,locale){
   const labels=packs[locale], count=new Intl.NumberFormat(locale);
   const rows=[];
@@ -180,7 +197,15 @@ Object.assign(en,{
   partialTestScores:'Partial metrics (excluded from the mean)',
   WALK_FORWARD_WINDOWS_MISSING:'Data preparation did not return the requested walk-forward windows.',WALK_FORWARD_EVALUATION_FAILED:'Walk-forward evaluation failed.',
   observedTimestamps:'Distinct timestamps',catalogQuery:'Nautilus catalog query',instrumentField:'Instrument field',targetField:'Forward-return field',labelRows:'Rows with forward returns',featureColumns:'Feature columns',
-  activeCandidates:'Active candidates',timing_queue:'Queue wait',timing_generation:'Model generation',timing_reviewRepair:'Review and repair',timing_factorScoring:'Factor scoring',replayTime:'Nautilus replay time',
+  activeCandidates:'Active candidates',timing_queue:'Candidate queue wait',timing_generation:'Draft generation',timing_preflight:'Local checks',timing_review:'Review',timing_repair:'Repair',timing_reviewRepair:'Review and repair',timing_factorScoring:'Local factor scoring',replayTime:'Nautilus replay time',
+  generationWall:'Generation wall time',leadPlanning:'Lead planning',promotion:'Promotion review',promotionSession:'Promotion reviewer session',
+  promotion_confirmed:'Promotion confirmed',promotion_rejected:'Promotion rejected',promotion_unconfirmed:'Promotion unconfirmed',
+  PROMOTION_UNCONFIRMED:'The promotion review could not complete.',PROMOTION_INTERRUPTED:'The promotion review was interrupted.',
+  modelCalls:'Model calls',providerAttempts:'Provider attempts',modelRequest:'Model request',attemptNumber:'Attempt',attemptDuration:'Attempt duration',
+  firstResponse:'Time to first response event',retryBackoff:'Scheduled Pi retry backoff',retryGap:'Observed transport retry gap',
+  failedAttemptTime:'Measured time in failed or interrupted attempts',totalBackoff:'Total scheduled Pi retry backoff',
+  attempt_running:'In progress',attempt_succeeded:'Succeeded',attempt_failed:'Failed',attempt_interrupted:'Interrupted',
+  attempt_overload:'Provider overloaded',attempt_stream_interrupted:'Stream interrupted',attempt_provider_error:'Provider error',
   scoringRows:'Rows assessed for coverage',inputUnavailable:'Required input unavailable',eligibleRows:'Rows with eligible input',
   abstained:'Intentional abstentions on eligible input',outputMissing:'Missing output on eligible input',scoredRows:'Usable factor/return pairs',
   INSUFFICIENT_INPUT_COVERAGE:'Insufficient input for the hypothesis',INSUFFICIENT_SIGNAL_COVERAGE:'Too few signals after abstention',
@@ -197,7 +222,15 @@ Object.assign(zh,{
   partialTestScores:'仅部分指标可计算，本折未计入均值',
   WALK_FORWARD_WINDOWS_MISSING:'数据准备阶段未能生成请求的滚动验证窗口。',WALK_FORWARD_EVALUATION_FAILED:'滚动验证执行失败。',
   observedTimestamps:'不同时间戳数',catalogQuery:'Nautilus 数据查询',instrumentField:'标的字段',targetField:'计算未来收益的字段',labelRows:'可计算未来收益的行数',featureColumns:'特征列',
-  activeCandidates:'运行中的候选',timing_queue:'排队等待',timing_generation:'模型生成',timing_reviewRepair:'评审与修复',timing_factorScoring:'因子评分',replayTime:'Nautilus 回放耗时',
+  activeCandidates:'运行中的候选',timing_queue:'候选排队等待',timing_generation:'草稿生成',timing_preflight:'本地预检',timing_review:'评审',timing_repair:'修复',timing_reviewRepair:'评审与修复',timing_factorScoring:'本地因子评分',replayTime:'Nautilus 回放耗时',
+  generationWall:'整代耗时',leadPlanning:'Lead 规划耗时',promotion:'晋级复核',promotionSession:'晋级复核会话',
+  promotion_confirmed:'晋级通过',promotion_rejected:'晋级未通过',promotion_unconfirmed:'晋级未确认',
+  PROMOTION_UNCONFIRMED:'未能完成晋级复核。',PROMOTION_INTERRUPTED:'晋级复核中断。',
+  modelCalls:'模型调用数',providerAttempts:'模型请求尝试明细',modelRequest:'模型请求',attemptNumber:'尝试序号',attemptDuration:'本次尝试耗时',
+  firstResponse:'至首个响应事件',retryBackoff:'Pi 计划的重试等待',retryGap:'传输层重试间隔',
+  failedAttemptTime:'已测得的失败或中断尝试总耗时',totalBackoff:'Pi 计划的累计重试等待',
+  attempt_running:'进行中',attempt_succeeded:'成功',attempt_failed:'失败',attempt_interrupted:'中断',
+  attempt_overload:'服务方过载',attempt_stream_interrupted:'响应流中断',attempt_provider_error:'服务方错误',
   scoringRows:'计算覆盖率的总行数',inputUnavailable:'所需输入不足的行数',eligibleRows:'输入满足条件的行数',
   abstained:'输入满足条件时主动弃权的行数',outputMissing:'输入满足条件时输出缺失的行数',scoredRows:'有效因子与收益配对数',
   INSUFFICIENT_INPUT_COVERAGE:'满足假设所需输入的行数不足',INSUFFICIENT_SIGNAL_COVERAGE:'主动弃权后的信号数不足',
