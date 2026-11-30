@@ -111,6 +111,9 @@ test('fan-out debits actual attempts atomically and a depleted budget prevents a
   const admissions = await Promise.allSettled(Array.from({length:24}, async () => budget.charge()));
   assert.equal(admissions.filter(a => a.status === 'fulfilled').length, 4);
   assert.equal(budget.attempts, 4);
+  const expired = requestBudget(4, new AbortController(), performance.now() - 1);
+  assert.throws(() => expired.charge(), /TIME_BUDGET_EXHAUSTED/);
+  assert.equal(expired.attempts, 0);
   const run = await fixture(1);
   let posts = 0;
   await assert.rejects(runMeasuredCall({...run, entry:{...run.entry, options:{transport:'sse',maxRetries:1}}, send:async () => {

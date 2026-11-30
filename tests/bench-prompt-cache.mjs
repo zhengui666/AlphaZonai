@@ -21,11 +21,12 @@ const withoutKey = body => { const {prompt_cache_key, ...rest} = body; return re
 
 // Count a WebSocket dial (including a failed handshake), one request on a reused socket, or an SSE POST.
 // The debit happens synchronously before the native operation, including retries racing in a full fan-out.
-export function requestBudget(maxRequests, stop) {
+export function requestBudget(maxRequests, stop, deadline = Infinity) {
   let attempts = 0;
   return {
     get attempts() { return attempts; },
     charge() {
+      if (performance.now() >= deadline) stop.abort(new Error('TIME_BUDGET_EXHAUSTED'));
       stop.signal.throwIfAborted();
       if (attempts >= maxRequests) {
         const error = new Error('REQUEST_BUDGET_EXHAUSTED');
@@ -231,8 +232,9 @@ async function main() {
   if (callsPlanned > maxRequests) throw Error(`REQUEST_BUDGET_BELOW_PLANNED_${callsPlanned} (0 live requests)`);
   const samples = [], completedArms = [], allSessions = new Set();
   const stop = new AbortController();
-  const timer = setTimeout(() => stop.abort(new Error('TIME_BUDGET_EXHAUSTED')), maxMinutes * 60_000);
-  const budget = requestBudget(maxRequests, stop);
+  const duration = maxMinutes * 60_000;
+  const budget = requestBudget(maxRequests, stop, performance.now() + duration);
+  const timer = setTimeout(() => stop.abort(new Error('TIME_BUDGET_EXHAUSTED')), duration);
   let failure, omitRejectedInPair, finishedCalls = 0;
   try {
     await observeSockets(async () => {
