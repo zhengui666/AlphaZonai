@@ -59,6 +59,9 @@ replay time from the engine's start and finish timestamps.
 The [fixed development workload](candidate-latency.md) compares candidate and
 generation wall time, model calls and review outcomes on the same inputs.
 
+An opt-in experiment compares Codex cache keys across independent candidate
+and promotion conversations. [Prompt-cache study](prompt-cache-study.md)
+
 The domain interface supplies the artifact contract, data preparation, metric
 keys and scoring. Its test implementation uses a non-financial candidate and
 the same task tree. NautilusTrader owns ingestion, catalog layout and query
