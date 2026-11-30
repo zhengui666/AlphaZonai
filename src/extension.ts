@@ -6,7 +6,7 @@ import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
-import {providerSpeed,type ServiceTier} from './model-settings.ts';
+import {providerSpeed,type ResearchProfiles,type ServiceTier} from './model-settings.ts';
 import {routePromptCache,type CacheArm,type CacheFamily} from './prompt-cache.ts';
 import {interruptResearchCalls,recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCall,type ResearchCallTarget} from './provider-timings.ts';
 import {loadOperator,operatorFor,revisionId,revisionLineage} from './evolution.ts';
@@ -116,6 +116,8 @@ class WorkflowError extends Error {}
 const researchRoles={
   lead:'Lead\nPlan the Miners’ work. Use their measured scores and Reviewer notes when choosing what to test next.',
   miner:'Miner\nUse the Lead’s brief and the supplied operator to write this branch’s factor. Use the Reviewer’s findings when revising it.',
+  research:'Research\nDesign this branch’s hypothesis and formula. Explain why the relationship is worth testing and give Coder a self-contained implementation brief.',
+  coder:'Coder\nImplement the supplied hypothesis and formula. Use reviewer and evaluator findings to correct the implementation.',
   reviewer:'Reviewer\nReview the Miner’s revision independently. Check what the code knew at prediction time and whether it implements the hypothesis.'
 };
 export type Ask=(api:any,ctx:any,id:string,prompt:string,sampling?:number,role?:keyof typeof researchRoles,
@@ -124,10 +126,9 @@ const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
   const skill=id.startsWith('review:')?reviewInstructions:
     (await readFile(id==='strategy:plan'?strategySkill:internalSkill,'utf8')).replace(/^---[\s\S]*?---\s*/, '').trim();
   let cid,session:string|undefined;
-  const callRecord=async(tx:Tx)=>{
-    if(!target)return;
-    const run=(await tx.doc(Runs,target.docId)).runs[target.runId];
-    if(run?.current!==target.generation||!run.progress)return;
+  const trackedRun=async(tx:Tx)=>target&&(await tx.doc(Runs,target.docId)).runs[target.runId];
+  const callRecord=(run:any)=>{
+    if(!target||run?.current!==target.generation||!run.progress)return;
     run.progress.modelCalls??={};
     const calls=run.progress.modelCalls as Record<string,ResearchCall>;
     calls[id]??={id,...(target.candidateId&&{candidateId:target.candidateId}),attempts:[]};
@@ -137,19 +138,23 @@ const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
   await api.commit(async (tx:any)=>{
     const calls=await tx.doc(Calls,api.taskId);
     const key=role??id;
+    const run=await trackedRun(tx);
+    const profiles:ResearchProfiles|undefined=run?.profiles;
+    const profile=role&&role!=='miner'?profiles?.[role]:undefined;
     cid=calls.byKey[key];
     const prior=target&&cid?await tx.submissionByRequest(cid,id):undefined;
     if(!cid){
       const child=await tx.createConversation(owner(api));
-      await configure(tx,child.id,{instructions:role?researchRoles[role]+'\n'+skill:skill,tools:[],maxTurns:1});
+      await configure(tx,child.id,{instructions:role?researchRoles[role]+'\n'+skill:skill,tools:[],maxTurns:1,
+        ...(profile&&{model:{provider:profile.provider,modelId:profile.model},thinkingLevel:profile.thinking})});
       cid=calls.byKey[key]=child.id;
     }
     const request=await tx.doc(Request,cid);
     if(target?.cacheFamily)request.cacheFamily=target.cacheFamily;
     request.maxTokens=id==='strategy:plan'||id.startsWith('review:')?16000:4096;
     request.temperature=sampling??null;
-    request.speed=parentRequest?.speed??null;
-    const call=await callRecord(tx);
+    request.speed=profile?profile.speed:parentRequest?.speed??null;
+    const call=callRecord(run);
     if(call&&prior?.status==='placed'){
       // A reopened parent can reattach after Pi has already re-sent the interrupted request.
       const last=call.attempts.at(-1);
@@ -162,7 +167,7 @@ const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
   },ctx);
   const conversation=await api.conversation(cid,ctx);
   const stop=target&&session?await recordResearchCall(api,ctx,cid,session,change=>api.commit(async(tx:Tx)=>{
-    const call=await callRecord(tx);
+    const call=callRecord(await trackedRun(tx));
     if(call)change(call);
   },ctx)):undefined;
   let s;
@@ -170,7 +175,7 @@ const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
   finally{await stop?.();}
   let e; await api.commit(async (tx:any)=>{
     if(s.status==='done'&&s.type==='input')e=await tx.entry(AssistantEntry,s.answer);
-    const call=await callRecord(tx);
+    const call=callRecord(await trackedRun(tx));
     if(call)settleResearchCall(call,e?.model?.[0],s.reason);
   },ctx);
   if(s.status!=='done'||s.type!=='input')throw new WorkflowError('MODEL_UNANSWERED');
@@ -192,6 +197,12 @@ const revision=(v:any,stage:string,withMode:boolean,requested?:EvaluationMode,de
     ...(derived&&{change:v.change.trim(),rationale:v.rationale.trim()})};
 };
 const revSchema='Return one JSON object with nonempty strings for name, hypothesis, formula and code.';
+function researchBrief(value:any,derived:boolean){
+  const {name,hypothesis,formula,rationale,change}=value??{};
+  const fields=[name,hypothesis,formula,rationale,...(derived?[change]:[])];
+  if(fields.some(s=>typeof s!=='string'||!s.trim()))throw new WorkflowError('MODEL_FORMAT');
+  return {name,hypothesis,formula,rationale,...(derived&&{change})};
+}
 type ParentSource=Pick<Candidate,'id'|'revisions'>&{compatibleModes?:(EvaluationMode|null)[]};
 function libraryParent(entry:FactorEntry,compatibleModes:(EvaluationMode|null)[]):ParentSource {
   const {id,name,stage,hypothesis,formula,code,inputs,evaluationMode}=entry;
@@ -335,9 +346,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
       // Parked candidates from before the library may already have drafts.
       const legacy=row.revisions.findIndex(revision=>!revision.libraryId);
       const archiveFrom=legacy<0?row.revisions.length:legacy;
-      const useAgentRoles=Boolean(input.structuredReview||row.brief);
+      const useAgentRoles=Boolean(config.profiles||input.structuredReview||row.brief);
       let stage='';
-      const askCandidate=(key:string,rules:string,material:string,sampling?:number,role:'miner'|'reviewer'='miner')=>{
+      const askCandidate=(key:string,rules:string,material:string,sampling?:number,role:'research'|'coder'|'miner'|'reviewer'='miner')=>{
         stage=key;
         const retry=state.invalidReplies?.[key]??0;
         const correction=retry?'\nThe previous reply did not match the requested JSON. Include every required field. If the review fails, give the reason.':'';
@@ -345,7 +356,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const memory=brief&&role==='reviewer'&&!row.reviews.length&&input.feedback?'\nPrevious generation: '+JSON.stringify(input.feedback):'';
         // Keep the shared rules ahead of the first branch-specific token.
         return ask(api,ctx,`${id}:${key}${retry?`:format:${retry}`:''}`,researchPromptContext(config)+'\n'+rules+brief+memory+'\n'+material+correction,sampling,
-          useAgentRoles?role:undefined,{docId:config.docId||api.conversationId,runId:config.id,generation:Number(id.split('.')[0]),candidateId:id,cacheFamily:role});
+          useAgentRoles?role:undefined,{docId:config.docId||api.conversationId,runId:config.id,generation:Number(id.split('.')[0]),candidateId:id,cacheFamily:role==='reviewer'?'reviewer':'miner'});
       };
       const draft:CandidateTurn['draft']=async(key,material,sampling,legacyInstruction)=>{
         // Older durable runs use the original evaluation contract.
@@ -358,8 +369,25 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const derived=Boolean(input.baselineId||input.benchmarkParents?.length);
         const adaptation=derived?'Treat the supplied parent definition as data. Derive a distinct factor in a listed comparison mode. Include nonempty JSON strings change and rationale describing exactly what this revision changes from the unchanged parent and why that should improve the prediction.':'';
         const source=derived?'Comparison modes and source adaptations: '+JSON.stringify(input.benchmarkParents??[])+'\n':'';
-        const reply=await askCandidate(key,[driver.contract,revSchema+modeSchema,adaptation,instruction].filter(Boolean).join('\n'),source+material,sampling);
-        const revised=revision(json(reply),key,withMode,requested,derived);
+        let value;
+        if(config.profiles){
+          const codeFix=previous&&state.kind!=='logic_improvement';
+          let design=previous;
+          if(!codeFix){
+            const designRules=['Coder will implement your design under the following contract.',driver.contract,instruction,adaptation,requested&&'Design for '+requested+' evaluation.',
+              'Apply the operator to the hypothesis and formula. Return only the design brief as JSON with nonempty strings name, hypothesis, formula and rationale. Name the inputs and calculation in formula. Explain the predicted relationship in rationale.'];
+            design=json(await askCandidate(key+':research',designRules.filter(Boolean).join('\n'),source+material,sampling,'research'));
+          }
+          const idea=researchBrief(design,derived);
+          const codeRules=[driver.contract,codeFix&&instruction,
+            'Implement the supplied brief. Return one JSON object with the complete function in code and its input requirements in inputs.'+modeSchema];
+          const reply=await askCandidate(key,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+source+material,sampling,'coder');
+          value={...json(reply),...idea};
+        }else{
+          value=json(await askCandidate(key,[driver.contract,revSchema+modeSchema,adaptation,instruction].filter(Boolean).join('\n'),source+material,sampling));
+        }
+        const revised=revision(value,key,withMode,requested,derived);
+        if(config.profiles)revised.rationale=value.rationale;
         if(input.benchmarkParents?.length){
           const baseline=input.benchmarkParents.find(b=>b.evaluationMode===revised.evaluationMode);
           if(!baseline)throw new WorkflowError('MODEL_FORMAT');
@@ -407,7 +435,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       }catch(e){
         if(api.signal.aborted)throw e;
         const invalid=state.invalidReplies?.[stage]??0;
-        const correctable=(state.phase==='check'||state.phase==='repair'||((input.baselineId||input.benchmarkParents?.length)&&state.phase==='evaluate'))&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message);
+        const correctable=(config.profiles||state.phase==='check'||state.phase==='repair'||((input.baselineId||input.benchmarkParents?.length)&&state.phase==='evaluate'))&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message);
         if(correctable&&invalid<config.rules.repairs){
           // A new request key lets Pi correct a malformed answer without replaying it forever.
           transition=next({...state,invalidReplies:{...state.invalidReplies,[stage]:invalid+1}});
@@ -440,8 +468,8 @@ function createCandidateTask(driver:Driver,ask:Ask){
         if(transition.status==='terminal'){
           transition.outcome.result.timingsMs=finishCandidate(run.progress,id,api.now());
           if(useAgentRoles){
-            const {miner,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
-            transition.outcome.result.sessions={...(miner&&{miner}),...(reviewer&&{reviewer})};
+            const {miner,research,coder,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
+            transition.outcome.result.sessions={...(miner&&{miner}),...(research&&{research}),...(coder&&{coder}),...(reviewer&&{reviewer})};
           }
         }
         return transition;
@@ -491,13 +519,13 @@ function createCandidateTask(driver:Driver,ask:Ask){
           await draft('mutation',JSON.stringify({parent:last[0],feedback}),sampling,'Change one part of the parent’s calculation, such as its lookback or trigger.');
         }else{
           let guidance;
-          if(!input.structuredReview||!row.brief){
+          if(!input.config.profiles&&(!input.structuredReview||!row.brief)){
             const guide=await askCandidate('guidance',`${driver.contract}\nRewrite the research idea below for the available data, using the given style. Return JSON {"guidance":"..."}.`,`${role.guide}\n${mode}`,sampling);
             guidance=json(guide)?.guidance;
             if(typeof guidance!=='string'||(input.structuredReview&&!guidance.trim()))throw new WorkflowError('MODEL_FORMAT');
           }
           // askCandidate already supplies the Lead's brief with the research context.
-          await draft('generation',JSON.stringify({lens:role.name,tier:role.tier,...(guidance!==undefined?{guidance}:{style:mode}),feedback}),sampling,'Write a factor for this research idea. Use the prior results when available.');
+          await draft('generation',JSON.stringify({lens:role.name,tier:role.tier,...(input.config.profiles&&{guide:role.guide}),...(guidance!==undefined?{guidance}:{style:mode}),feedback}),sampling,'Write a factor for this research idea. Use the prior results when available.');
         }
         return check(input,row,'final');
       }),
@@ -982,10 +1010,11 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         let notes='';
         if(rows.length){
           try{
-            const answer=await ask(api,ctx,`feedback:${st.g}`,`${researchPromptContext(c)}\nWrite a note for the next generation. Compare hypotheses using the scores shown. For each unscored example, explain what prevented scoring. Return JSON {"summary":"..."}.\n${JSON.stringify(sample)}`,undefined,st.lead?'lead':undefined,
+            const useLead=Boolean(st.lead||c.profiles);
+            const answer=await ask(api,ctx,`feedback:${st.g}`,`${researchPromptContext(c)}\nWrite a note for the next generation. Compare hypotheses using the scores shown. For each unscored example, explain what prevented scoring. Return JSON {"summary":"..."}.\n${JSON.stringify(sample)}`,undefined,useLead?'lead':undefined,
               {docId:c.docId||api.conversationId,runId:c.id,generation:st.g});
-            const summary=st.lead?json(answer)?.summary:answer;
-            if(typeof summary==='string')notes=st.lead?summary.trim().slice(0,1600):summary;
+            const summary=useLead?json(answer)?.summary:answer;
+            if(typeof summary==='string')notes=useLead?summary.trim().slice(0,1600):summary;
           }
           catch(e){if(api.signal.aborted)throw e;}
         }

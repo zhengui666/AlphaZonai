@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {openaiProvider} from '@earendil-works/pi-ai/providers/openai';
-import {choice,createSettingsModels,modelStore,modelView,providerSpeed,recordedStrategyModel} from '../src/model-settings.ts';
+import {choice,createSettingsModels,modelStore,modelView,providerSpeed,recordedStrategyModel,resolveResearchProfiles} from '../src/model-settings.ts';
 import {settingsStore} from '../src/settings.ts';
 
 test('model settings survive a restart and secret storage remains private',async()=>{
@@ -27,6 +27,27 @@ test('model settings survive a restart and secret storage remains private',async
     await fresh.credentials.delete('openai');
     assert.equal(await fresh.credentials.read('openai'),undefined);
     assert.deepEqual(await fresh.defaults(),defaultChoice);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test('each research profile inherits the run choice until explicitly saved',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-profiles-'));
+  try{
+    const store=settingsStore(dir),prefs=modelStore(store);
+    const models=openaiCodexProvider().getModels().map(modelView);
+    const defaults=choice({provider:'openai-codex',model:'gpt-5.6-luna',thinking:'low'},models);
+    const coder=choice({provider:'openai-codex',model:'gpt-6.2-sol',thinking:'high',speed:'ultrafast'},models);
+    const reviewer={...defaults,speed:'priority' as const};
+    const inherited={lead:defaults,research:defaults,coder:defaults,reviewer:defaults};
+    assert.deepEqual(resolveResearchProfiles(defaults,undefined,models),inherited);
+    await Promise.all([prefs.save(defaults),prefs.saveProfile('coder',coder),prefs.saveProfile('reviewer',reviewer)]);
+    const saved=(await settingsStore(dir).read()).model;
+    assert.deepEqual(saved.profiles,{coder,reviewer});
+    assert.deepEqual(resolveResearchProfiles(defaults,saved.profiles,models),{...inherited,coder,reviewer});
+    assert.throws(()=>resolveResearchProfiles(defaults,saved.profiles,models.filter(m=>m.id!==coder.model)),/MODEL_UNKNOWN/);
+    await prefs.saveProfile('coder',null);
+    assert.deepEqual((await store.read()).model,{defaults,profiles:{reviewer}});
+    await assert.rejects(prefs.saveProfile('unknown' as any,null),/BAD_REQUEST/);
   }finally{await rm(dir,{recursive:true,force:true});}
 });
 
@@ -79,15 +100,24 @@ test('model choices reject unsupported intensity and map only supported service 
   assert.equal(providerSpeed(payload,{provider:'other',api:'responses'},'priority'),payload);
 });
 
-test('ChatGPT choices are distinct from API models with the same id',()=>{
-  const cp=openaiCodexProvider().getModels()[0], ap=openaiProvider().getModels()[0];
-  const api={...modelView(ap),id:cp.id};
-  const subscription=modelView(cp);
-  assert.throws(()=>choice({provider:'openai-codex',model:cp.id,speed:'priority'},[api,subscription]),/SPEED_UNSUPPORTED/);
-  const selected=choice({provider:'openai-codex',model:cp.id,thinking:'off',speed:'default'},[api,subscription]);
-  assert.equal(selected.provider,'openai-codex');
-  assert.deepEqual(providerSpeed({model:cp.id},cp,selected.speed),{model:cp.id,service_tier:'default'});
-  assert.equal(choice({model:cp.id},[api,subscription]).provider,'openai');
+test('ChatGPT and API speed choices match the service tier sent for each model',()=>{
+  const providers=[openaiCodexProvider(),openaiProvider()];
+  const options=providers.flatMap(provider=>provider.getModels().map(modelView));
+  for(const provider of providers){
+    const ultra=provider.getModels().find(m=>m.id==='gpt-6.2-sol')!;
+    const fast=provider.getModels().find(m=>m.id==='gpt-5.6-luna')!;
+    assert.deepEqual(modelView(ultra).speed,['default','priority','ultrafast']);
+    assert.deepEqual(modelView(fast).speed,['default','priority']);
+    for(const model of [ultra,fast]){
+      for(const speed of modelView(model).speed){
+        const selected=choice({provider:model.provider,model:model.id,thinking:'low',speed},options);
+        assert.equal(selected.provider,model.provider);
+        assert.deepEqual(providerSpeed({},model,selected.speed),{service_tier:speed});
+      }
+    }
+    assert.throws(()=>choice({provider:fast.provider,model:fast.id,speed:'ultrafast'},options),/SPEED_UNSUPPORTED/);
+  }
+  assert.equal(choice({model:'gpt-5.6-luna'},options).provider,'openai');
 });
 
 test('strategy builds preserve the research provider, reasoning and explicit service tier',()=>{

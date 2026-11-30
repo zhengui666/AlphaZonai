@@ -39,7 +39,7 @@ reads and updates the same settings. [Open local settings](http://127.0.0.1:8787
 
 | Section | What you can do |
 | --- | --- |
-| Model settings | Connect an OpenAI API key or sign in to ChatGPT with Pi's device flow. Choose the default model, reasoning effort and speed. View this instance's cumulative token usage by provider and model. |
+| Model settings | Connect OpenAI or ChatGPT and choose a default model, reasoning effort and speed. Override all three for Lead, Research, Coder or Reviewer. View cumulative token usage by provider and model. |
 | NautilusTrader settings | Select the Python interpreter, configure local and SSH strategy targets, and set the strategy token for delivery and performance uploads. |
 | Performance review settings | Enable daily reviews, set the Shanghai time (default 08:00) and choose the review language and objective. |
 | Data settings | Set the Nautilus catalog, local and public factor manifests, Pi state directory, server address and port, research agent token and Cloudflare Access application. |
@@ -58,10 +58,11 @@ Selecting a different state directory opens the history in that directory.
 To keep the current history there, move the database and research files while
 the service is stopped. The settings file stays in its fixed location.
 
-Model choices come from the installed Pi provider and are recorded per run.
-**Provider default** uses the provider's speed preference. **Standard**
-requests OpenAI's default tier. **Fast** requests the priority tier on eligible
-API models, subject to account access. [OpenAI API fast mode](https://openai.com/api-fast-mode/)
+Each research role inherits the run's default model settings until you save an override.
+New runs record the resolved choices and reuse them on resume. **Provider default**
+leaves speed to the provider. The settings page and `alphazonai models list` show
+which models offer **Standard**, **Fast** and **Ultrafast**. Access to faster
+tiers depends on your account. [ChatGPT speeds](https://learn.chatgpt.com/docs/agent-configuration/speed) · [OpenAI API Fast](https://openai.com/api-fast-mode/) · [OpenAI API Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode)
 
 ## CLI and external agents
 

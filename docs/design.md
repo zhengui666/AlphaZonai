@@ -4,14 +4,19 @@ The host embeds Pi Durable with its supported Node SQLite store. A typed Pi
 document carries run summaries and outcomes; the work itself is represented as
 a Pi task tree. There is no separate task DB, queue, agent loop, or model gateway.
 The Lead uses one Pi conversation per run. At the beginning of each generation
-it assigns a brief to each research lens. Parallel candidate tasks each use
-their own Miner and Reviewer conversations. The Miner keeps its drafting and
-repair history. The Reviewer sees the brief, the revisions and its own prior
-judgments. A seed or injection takes its hypothesis directly from the Lead
-brief. A lens without a usable brief requests guidance in its selected
-paraphrasing style. Pi persists conversation IDs and deduplicates submissions
-on retry. The Lead receives measured outcomes and reviewer notes when planning
+it assigns a direction to each research lens. In each candidate task, Research
+turns that direction into a hypothesis, formula and rationale. Coder receives
+the complete brief in its own conversation and implements it. The Reviewer
+reads the revision and the Lead's brief. Implementation findings go to Coder.
+Objections to the hypothesis or formula go to Research for a revised brief
+and then to Coder. The Lead uses measured outcomes and reviewer notes to plan
 the next generation.
+
+Model settings can override the model, reasoning effort and speed for each of
+the four roles. Roles without an override inherit the run's model settings.
+Pi records the resolved choices at admission and deduplicates submissions on
+retry. Runs created before role profiles retain their original conversations
+and model settings when resumed.
 
 Before requesting a review, the Nautilus research driver checks Python
 syntax, the factor entry point, known lookahead patterns and declared native
@@ -222,7 +227,7 @@ interval. [Strategy delivery](strategy-delivery.md)
 
 | Method and path | Payload / result |
 |---|---|
-| GET `/api/models` | Pi provider catalog and supported reasoning levels |
+| GET `/api/models` | Available Pi models with supported reasoning levels and speeds |
 | GET `/api/settings` | Current settings and credential connection status for the local dashboard and CLI |
 | GET `/api/settings/model/usage` | Requires settings access. Returns Pi Durable's cumulative model usage for the active state directory, keyed by `provider/model` in `models`. |
 | POST `/api/settings/:section` | Apply a model action or update fields in the `nautilus`, `review` or `data` section |

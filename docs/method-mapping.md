@@ -6,7 +6,7 @@ The implementation is independent; paper figures and upstream prompts are not ve
 | Method | Implementation | Engineering choices |
 |---|---|---|
 | Seven layers / 21 roles | `src/method.ts`, generation planning | Seeded 13-role selection per run and round-robin role allocation. Roles are discovery lenses, not a strategy allowlist. |
-| Five paraphrasing styles | Candidate guidance | A seed or injection drafts from its Lead brief. A lens without a usable brief requests a rewritten instruction in the style selected by the seeded PRNG. |
+| Five paraphrasing styles | Candidate guidance | For a seed or injection, Research receives the lens, Lead brief when available, and style selected by the seeded PRNG. It turns them into a hypothesis and formula for Coder. |
 | Four reviewer / repair roles | Pi Durable candidate phases | Each review records separate code-quality and logic verdicts. Both must pass before scoring. The Miner repairs implementation defects until the revision passes, including when the same defect recurs. Logic improvements and missing-output repairs each have their own budget per stage (default two) and stop on repeated diagnostics. |
 | Numerical and leakage checks | `quant/preflight.py`, `quant/bridge.py` and `quant/factor.py` | Local checks cover syntax, the factor entry point, negative lag, backfill and declared inputs before model review. The isolated evaluator tests prefixes and future perturbations at three time cutoffs. Numerical overflow, divide-by-zero and invalid operations fail. Benign underflow to zero is allowed. |
 | IC, RankIC, ICIR, RankICIR, MI | `quant/score.py` | Pearson IC, midrank Spearman IC and equal-frequency rank bins for bias-corrected MI in nats. Series or decision times supply the observations according to the candidate's declared evaluation mode. The authors do not specify this MI estimator. |
@@ -18,8 +18,8 @@ The implementation is independent; paper figures and upstream prompts are not ve
 | Paper sampling | Native Pi provider hook | Output cap 4,096; generation and evolution temperatures from 0.7 to 1.2; reviews/repairs at 0.8. Providers or models that do not accept temperature use provider defaults. |
 | Stock experiments | Outside runtime | No market data recreation, model training, benchmark portfolio, or claimed performance reproduction. |
 
-The Lead now coordinates the discovery lenses using persistent Miner and
-Reviewer sessions. Seed, injection, crossover, mutation, repair and logic
+The Lead coordinates the discovery lenses. Each candidate has separate Pi
+conversations for Research, Coder and Reviewer. Seed, injection, crossover, mutation, repair and logic
 improvement each load a named Skill. Each new revision records the Skill and
 the exact revision IDs it derives from. A repaired crossover links to the
 crossover revision, which in turn links to both original parents. This keeps

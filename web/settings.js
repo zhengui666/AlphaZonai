@@ -26,7 +26,7 @@ export function settingsPatch(previous,values,token,clearToken){
 }
 
 export function settingsPage({t,makeOption,table,api,updateTargets}){
-  const keyForm=$('modelKeyForm'),defaults=$('modelDefaultsForm');
+  const keyForm=$('modelKeyForm'),modelForm=$('modelDefaultsForm'),modelFields=modelForm.elements;
   const forms={nautilus:$('nautilusForm'),review:$('reviewForm'),data:$('dataForm')};
   const initial={},nav=$('settingsNav').querySelectorAll('a');
   let section,settings,poll,usage,usageController,visit=0,modelRequest=0;
@@ -108,27 +108,42 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     initial[name]=values(name);
   }
   function modelOptions(preference){
-    const f=defaults.elements;
+    const f=modelFields;
     const current=settings.model.models.find(m=>modelKey(m)===f.model.value);
-    const levels=current?.thinking||['off'],speeds=current?.speed||[];
-    const effort=preference?.thinking??f.thinking.value,speed=preference?preference.speed:f.speed.value;
+    const levels=current?.thinking??(preference?.thinking?[preference.thinking]:[]);
+    const speeds=current?.speed??(preference?.speed?[preference.speed]:[]);
+    const effort=preference?preference.thinking:f.thinking.value,speed=preference?preference.speed:f.speed.value;
     f.thinking.replaceChildren(...levels.map(level=>makeOption(level,t('effort_'+level))));
-    f.thinking.disabled=!current;
+    f.thinking.disabled=!current||f.inherit.checked;
     if(levels.includes(effort))f.thinking.value=effort;
-    f.speed.replaceChildren(makeOption('',t('providerDefault')),...speeds.map(tier=>makeOption(tier,t('speed_'+tier))));
+    f.speed.replaceChildren(makeOption('',current||preference?.model?t('providerDefault'):'—'),...speeds.map(tier=>makeOption(tier,t('speed_'+tier))));
     if(speeds.includes(speed))f.speed.value=speed;
-    f.speed.disabled=!speeds.length;
+    f.speed.disabled=!current||!speeds.length||f.inherit.checked;
+    modelForm.querySelector('[type=submit]').disabled=!current&&!f.inherit.checked;
+  }
+  function showProfile(preferSaved){
+    const {defaults,profiles,models}=settings.model,f=modelFields,select=f.model;
+    const saved=(f.inherit.checked?null:profiles?.[f.profile.value])??defaults;
+    const key=saved&&modelKey(saved),old=select.value;
+    const useSaved=preferSaved||f.inherit.checked||!models.some(m=>modelKey(m)===old);
+    select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+providerName(m.provider))));
+    if(useSaved&&saved&&!models.some(m=>modelKey(m)===key)){
+      const option=makeOption(key,saved.model+' / '+providerName(saved.provider)+' · '+t('MODEL_UNKNOWN'));
+      option.disabled=true;select.prepend(option);
+    }else if(!models.length||f.inherit.checked&&!saved){
+      select.prepend(makeOption('',t(f.inherit.checked&&!saved?'noDefaultModel':'noAvailableModels')));
+      select.value='';
+    }
+    if(useSaved&&saved)select.value=key;
+    if(!useSaved)select.value=old;
+    select.disabled=f.inherit.checked||!models.length;
+    modelOptions(useSaved?saved??{}:undefined);
   }
   function showModel(preferSaved){
-    const model=settings.model,{models,chatGPT:login}=model,select=defaults.elements.model;
-    const saved=model.defaults&&modelKey(model.defaults),old=select.value;
-    select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+providerName(m.provider))));
-    select.disabled=!models.length;
-    if(select.disabled)select.append(makeOption('',t('noAvailableModels')));
-    const preferred=preferSaved?saved:old||saved;
-    if(models.some(m=>modelKey(m)===preferred))select.value=preferred;
-    modelOptions(preferSaved&&select.value===saved?model.defaults:undefined);
-    defaults.querySelector('[type=submit]').disabled=!models.length;
+    const model=settings.model,login=model.chatGPT,f=modelFields,profile=f.profile.value;
+    f.inherit.closest('label').hidden=!profile;
+    if(preferSaved)f.inherit.checked=Boolean(profile&&!model.profiles?.[profile]);
+    showProfile(preferSaved);
     $('modelConnection').textContent=t(model.connected?'providerOn':'providerOff');
     $('modelConnection').classList.toggle('is-connected',model.connected);
     $('disconnectModel').disabled=!model.connected;
@@ -195,8 +210,9 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
       const result=await api('/settings/'+name,body);
       if(current!==visit)return;
       settings[name]=result[name];
-      if(name==='model')showModel(body.action==='defaults');else fillForm(name);
-      if(section===name)message('settingsFeedback',name!=='model'?'settingsSaved':body.action==='defaults'?'modelSaved':null);
+      const choiceSaved=body.action==='defaults'||body.action==='profile';
+      if(name==='model')showModel(choiceSaved);else fillForm(name);
+      if(section===name)message('settingsFeedback',name!=='model'||choiceSaved?'settingsSaved':null);
     }catch(e){if(current===visit&&section===name)message('settingsFeedback',e.message,true);}
     finally{pane.inert=false;}
   }
@@ -210,11 +226,16 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   }
   $('refreshModels').onclick=()=>refreshModel(true);
   $('refreshUsage').onclick=refreshUsage;
-  defaults.elements.model.onchange=()=>modelOptions();
-  defaults.onsubmit=e=>{
+  modelFields.profile.onchange=()=>showModel(true);
+  modelFields.inherit.onchange=()=>showProfile(true);
+  modelFields.model.onchange=()=>modelOptions();
+  modelForm.onsubmit=e=>{
     e.preventDefault();
-    const f=defaults.elements,selected=settings.model.models.find(m=>modelKey(m)===f.model.value);
-    if(selected)void save('model',{action:'defaults',model:selected.id,provider:selected.provider,thinking:f.thinking.value,speed:f.speed.value||null});
+    const f=modelFields,profile=f.profile.value;
+    if(profile&&f.inherit.checked)return void save('model',{action:'profile',profile,model:null});
+    const selected=settings.model.models.find(m=>modelKey(m)===f.model.value);
+    if(selected)void save('model',{...(profile?{action:'profile',profile}:{action:'defaults'}),
+      model:selected.id,provider:selected.provider,thinking:f.thinking.value,speed:f.speed.value||null});
   };
   for(const [name,form] of Object.entries(forms)){
     const token=form.querySelector('input[type=password]'),clear=form.elements.clearToken;

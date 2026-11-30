@@ -153,17 +153,27 @@
         </section>
         <section class="panel settings-card settings-defaults">
           <div class="section-heading">
-            <h2 data-i="defaultModel"></h2>
+            <h2 data-i="modelProfiles"></h2>
             <button id="refreshModels" type="button"><svg class="icon" width="16" height="16" aria-hidden="true"><use href="/assets/icons.svg#refresh-cw"></use></svg><span data-i="refreshModels"></span></button>
           </div>
           <form id="modelDefaultsForm">
+            <label><span data-i="modelProfile"></span>
+              <select name="profile">
+                <option value="" data-i="defaultModel"></option>
+                <option value="lead" data-i="profileLead"></option>
+                <option value="research" data-i="profileResearch"></option>
+                <option value="coder" data-i="profileCoder"></option>
+                <option value="reviewer" data-i="profileReviewer"></option>
+              </select>
+            </label>
+            <label class="check" hidden><input name="inherit" type="checkbox"><span data-i="inheritRunModel"></span></label>
             <label><span data-i="model"></span><select name="model" required></select></label>
             <div class="settings-fields">
               <label><span data-i="thinking"></span><select name="thinking"></select></label>
               <label><span data-i="speed"></span><select name="speed"></select></label>
             </div>
             <div class="settings-actions">
-              <button class="primary" data-i="saveModelDefaults" type="submit"></button>
+              <button class="primary" data-i="saveSettings" type="submit"></button>
             </div>
           </form>
         </section>

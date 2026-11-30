@@ -16,21 +16,26 @@ The CLI defaults to `http://127.0.0.1:8787`. For initial setup, connect on the s
 
 | Section | Fields and behavior |
 | --- | --- |
-| `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use `action: defaults` with `provider`, `model`, `thinking` and `speed` from `models list`. The schema lists cancellation and disconnect actions. |
+| `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use the `defaults` action to set `provider`, `model`, `thinking` and `speed`. The `profile` action sets these fields for one of `lead`, `research`, `coder` or `reviewer`. Choose supported values from `models list`. A null speed uses the provider default. |
 | `nautilus` | `python` selects the interpreter. A supplied `targets` array replaces the receiver list. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
 | `review` | `enabled` schedules daily reviews at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
 | `data` | `catalog` accepts a path or URI. `factorSources.local` lists JSON manifests on the service host and `factorSources.public` lists HTTPS manifest URLs. Supply an empty array to clear that list. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
 
 ```sh
 alphazonai settings get --pretty
+alphazonai settings get --profile coder
 alphazonai schema settings set
 alphazonai settings set --section model --file private-model.json
+printf '%s\n' '{"action":"profile","profile":"coder","provider":"openai-codex","model":"gpt-6.2-sol","thinking":"high","speed":"priority"}' | alphazonai settings set --section model --file -
+printf '%s\n' '{"action":"profile","profile":"coder","model":null}' | alphazonai settings set --section model --file -
 alphazonai settings set --section nautilus --file receivers.json
 printf '%s\n' '{"enabled":true,"time":"09:30"}' | alphazonai settings set --section review --file -
 printf '%s\n' '{"catalog":"/mnt/market-data"}' | alphazonai settings set --section data --file -
 ```
 
-`settings get` shows credential connection and token configuration status. Omit a token field to keep its value, or set it to `""` to clear it. Read secrets from a private file or stdin. Only one input can use stdin per command.
+`settings get` lists explicit research overrides in `data.model.profiles` and the instance default in `data.model.defaults`. Use `--profile ROLE` to see that role's effective choice and whether it inherits. Sending a null model restores inheritance. When starting a run, any model settings supplied to `runs start` apply to roles that inherit.
+
+Credential connection and token configuration status are also available in `settings get`. Omit a token field to keep its value, or set it to `""` to clear it. Read secrets from a private file or stdin. Only one input can use stdin per command.
 
 For remote settings, set `accessTeam` (team slug) and `accessAud` (application Audience tag) in local data settings. Clear both to disable remote settings. Use the signed-in user’s application JWT with `--token-file`.
 

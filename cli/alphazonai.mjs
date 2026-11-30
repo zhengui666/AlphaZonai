@@ -17,8 +17,9 @@ const end=arg('date','UTC end date, exclusive (YYYY-MM-DD).',true);
 const file=arg('file','Read UTF-8 from a file or use - for stdin.');
 const output=arg('file','New file for the raw JSON export.');
 const waiting={ 'wait-ms':arg('integer','Maximum wait in milliseconds (default 30000).'), 'interval-ms':arg('integer','Polling interval in milliseconds (default 1000).') };
+const researchProfiles=['lead','research','coder','reviewer'];
 const settingsFields={
-  model:['action','key','provider','model','thinking','speed'],
+  model:['action','key','profile','provider','model','thinking','speed'],
   nautilus:['python','targets','strategyToken'],
   review:['enabled','time','language','objective'],
   data:['catalog','factorSources','stateDir','host','port','agentToken','accessTeam','accessAud'],
@@ -26,9 +27,10 @@ const settingsFields={
 const commands={
   id:{description:'Generate a request UUID locally.',options:{}},
   doctor:{description:'Inspect the advertised models, strategy targets and strategy-write availability.',options:{}},
-  'settings get':{description:'Read settings locally or through Cloudflare Access.',method:'GET',path:'/api/settings',auth:'cloudflare-access',options:{}},
+  'settings get':{description:'Read settings locally or through Cloudflare Access.',method:'GET',path:'/api/settings',auth:'cloudflare-access',
+    options:{profile:arg('string','Show the effective model, thinking and speed for one research profile: '+researchProfiles.join(', ')+'.')}},
   'settings set':{description:'Update one settings section locally or through Cloudflare Access.',method:'POST',path:'/api/settings/:section',auth:'cloudflare-access',
-    fields:settingsFields,modelActions:['connect','disconnect','chatgpt-start','chatgpt-cancel','chatgpt-disconnect','defaults'],
+    fields:settingsFields,modelActions:['connect','disconnect','chatgpt-start','chatgpt-cancel','chatgpt-disconnect','defaults','profile'],researchProfiles,
     options:{section:arg('string','model, nautilus, review or data.',true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
   'models list':{description:'List model IDs, providers, thinking levels and speeds.',method:'GET',path:'/api/models',options:{}},
   'factors list':{description:'Search saved factor revisions and pinned public definitions.',method:'GET',path:'/api/factor-library',options:{
@@ -54,7 +56,7 @@ const commands={
     'target-field':arg('string','Numeric source field for time-series forward returns.'),
     seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Research direction, up to 4000 characters. Omit for automatic search.'),
     'direction-file':file,provider:arg('string','Provider for --model, from models list.'),model:arg('string','Model ID. Omit to use saved defaults.'),
-    thinking:arg('string','Thinking level from models list.'),speed:arg('string','Speed supported by the model. Use default for Standard or priority for Fast.'),
+    thinking:arg('string','Thinking level from models list.'),speed:arg('string','Speed from models list. Supported tiers may include default (Standard), priority (Fast) and ultrafast.'),
     parallel:arg('integer','Optional candidate concurrency limit. Omit to start the whole generation together.'),generations:arg('integer','Maximum generations after the seed generation.'),'plateau-window':arg('integer','Plateau window in generations. Use 0 to disable.'),
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
@@ -146,6 +148,7 @@ function parse(argv){
   }
   for(const [k,v] of Object.entries(spec.options))if(v.required&&!Object.hasOwn(raw,k))throw usage('Missing --'+k+'.');
   if(raw.section&&!Object.hasOwn(settingsFields,raw.section))throw usage('--section must be model, nautilus, review or data.');
+  if(raw.profile&&!researchProfiles.includes(raw.profile))throw usage('--profile must be one of '+researchProfiles.join(', ')+'.');
   if(Object.keys(raw).filter(k=>opt[k].type==='file'&&k!=='output'&&raw[k]==='-').length>1)throw usage('Only one input file can use stdin.');
   if(selected==='strategies build'&&raw.start>=raw.end)throw usage('--end must be after --start.');
   if(raw['dry-run']&&spec.method!=='POST')throw usage('--dry-run applies only to write commands.');
@@ -267,6 +270,7 @@ async function request(req,name,raw){
     const e=typeof data?.error==='string'&&/^[A-Z][A-Z_0-9]{0,79}$/.test(data.error)?data.error:'HTTP_ERROR';
     const extra={httpStatus:response.status,...(response.status>=500?state:{})};
     if(response.status===401&&req.auth)extra.hint='Supply the configured '+req.auth+' token with --token-file.';
+    if(['MODEL_UNKNOWN','THINKING_UNSUPPORTED','SPEED_UNSUPPORTED'].includes(e))extra.hint='Run alphazonai models list for each model’s available thinking levels and speeds.';
     throw new CliError(e,'AlphaZonai rejected the request.',3,extra);
   }
   return {data,status:response.status};
@@ -302,7 +306,11 @@ async function execute({name,raw,spec,selected}){
   while(true){
     const step=wait?{...req,timeout:Math.min(req.timeout,Math.max(1,deadline-Date.now()))}:req;
     const {data,status}=await request(step,name,raw);
-    const result=['strategies get','strategies wait'].includes(name)?strategySelection(data,raw):data;
+    let result=['strategies get','strategies wait'].includes(name)?strategySelection(data,raw):data;
+    if(name==='settings get'&&raw.profile&&data.writable){
+      const override=data.model.profiles?.[raw.profile];
+      result={profile:raw.profile,inherited:!override,choice:override??data.model.defaults};
+    }
     if(!wait||terminal(name,raw,result?.status)){
       if(raw.output){
         try{await writeFile(raw.output,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});}
