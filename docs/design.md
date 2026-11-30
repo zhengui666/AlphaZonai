@@ -187,11 +187,19 @@ population scores and the effect of reusing factors across generations.
 
 ## Factor libraries and comparisons
 
-Research searches public papers and repositories using the question, available
-fields, market and prediction horizon. It also searches prior local runs and
-reads configured manifests. The Lead can request a targeted follow-up when a
-hypothesis lacks a comparator or needs an alternative explanation. A search
-failure is recorded in the report and local research continues.
+At kickoff, research searches arXiv, Crossref and GitHub using the question,
+available fields, market and prediction horizon. It also searches prior local
+runs and reads configured manifests. The Lead can request a targeted follow-up
+when a hypothesis lacks a comparator or needs an alternative explanation.
+Routine candidate evaluation reuses the findings. arXiv requests are rate
+limited and repeated queries are cached. If a provider fails, the report
+records the failure and research continues with the available sources.
+
+The report cites the latest arXiv version found and its first submission date.
+When the preprint identifies its journal DOI, or its title and authors match
+a journal record unambiguously, the report groups the two citations under one
+item. Abstract-only findings serve as research leads. A reproducible formula
+with compatible inputs can enter the matched comparisons.
 
 To add a specific public library for a bar catalog, apply the following data
 settings with `alphazonai settings set --section data --file sources.json`.

@@ -6,6 +6,7 @@ const context={direction:'Order flow imbalance',featureColumns:['bid_size','ask_
   dataSource:{data_cls:'nautilus_trader.model.data:QuoteTick',identifiers:['BTCUSDT.BINANCE']},
   evaluationMode:'time_series' as const,decisionIntervalSeconds:10,horizon:5};
 const ref='a5b0e7d',full='authors/pressure',pinned='https://github.com/'+full+'/blob/'+ref+'/';
+const emptyFeed='<feed xmlns="http://www.w3.org/2005/Atom"/>';
 
 test('discovers a DOI, a source definition and a README equation from the public indexes without configured source URLs',async t=>{
   const urls:URL[]=[],paper={DOI:'10.1234/OFI',title:['Quote imbalance in Nasdaq equities'],
@@ -14,6 +15,7 @@ test('discovers a DOI, a source definition and a README equation from the public
   const code='def factor(df):\n    return df["bid_size"] - df["ask_size"]';
   t.mock.method(globalThis,'fetch',async (input:string)=>{
     const url=new URL(input);urls.push(url);
+    if(url.hostname==='export.arxiv.org')return new Response(emptyFeed);
     if(url.hostname==='api.crossref.org')return Response.json({message:{items:[paper,{...paper,DOI:paper.DOI.toLowerCase()}]}});
     if(url.pathname==='/search/repositories')return Response.json({items:[{full_name:full,description:'Order flow imbalance for cryptocurrency exchanges.'}]});
     if(url.pathname.endsWith('/commits'))return Response.json([{sha:ref}]);
@@ -35,7 +37,9 @@ test('discovers a DOI, a source definition and a README equation from the public
   const run=await searchPublicResearch(context);
   assert.equal(run.query,publicResearchQuery(context));
   for(const word of ['Order flow imbalance','cryptocurrency','order book','bid size ask price','5-minute'])assert.ok(run.query.includes(word));
-  assert.deepEqual([...new Set(urls.map(x=>x.hostname))].sort(),['api.crossref.org','api.github.com','raw.githubusercontent.com']);
+  assert.deepEqual([...new Set(urls.map(x=>x.hostname))].sort(),['api.crossref.org','api.github.com','export.arxiv.org','raw.githubusercontent.com']);
+  const arxivQuery=urls.find(u=>u.hostname==='export.arxiv.org')!.searchParams.get('search_query')!;
+  for(const term of ['order flow imbalance','cryptocurrency','bid size','5 minute'])assert.ok(arxivQuery.includes('all:"'+term+'"'),arxivQuery);
   assert.match(urls.find(u=>u.pathname==='/search/repositories')!.searchParams.get('q')!,/order flow imbalance/);
   assert.equal(urls.find(u=>u.hostname==='api.crossref.org')!.searchParams.get('query.bibliographic'),run.query);
   assert.equal(run.findings.filter(f=>f.url.includes('doi.org')).length,1);
@@ -70,6 +74,7 @@ test('changes the search for a specific gap and keeps working sources when the o
   const searched:string[]=[],qs:string[]=[];
   t.mock.method(globalThis,'fetch',async(input:string)=>{
     const url=new URL(input);
+    if(url.hostname==='export.arxiv.org')return new Response(emptyFeed);
     if(url.hostname==='api.github.com'){searched.push(url.searchParams.get('q')!);return new Response('',{status:429});}
     qs.push(url.searchParams.get('query.bibliographic')!);
     return Response.json({message:{items:[{DOI:'10.4321/B',title:['Bid-ask bounce and order flow imbalance'],
@@ -94,10 +99,12 @@ test('changes the search for a specific gap and keeps working sources when the o
 test('records empty or unreadable public sources and propagates caller cancellation',async t=>{
   const mock=t.mock.method(globalThis,'fetch',async(input:string)=>input.includes('crossref')?Response.json({message:{items:[]}}):
     new Response('[]',{headers:{'content-length':String(1024*1024+1)}}));
-  const result=await searchPublicResearch(context);
-  assert.deepEqual(result.findings.map(f=>f.status),['unavailable','unavailable']);
+  const result=await searchPublicResearch({...context,direction:'Lead lag in trade volume'});
+  assert.deepEqual(result.findings.map(f=>f.status),['unavailable','unavailable','unavailable']);
   assert.match(result.findings[0].reason,/No relevant/);
   assert.match(result.findings[1].reason,/exceeds/);
+  assert.equal(result.findings[2].name,'arXiv');
+  assert.match(result.findings[2].reason,/exceeds/);
   const count=mock.mock.callCount();
   await assert.rejects(searchPublicResearch(context,'different',AbortSignal.abort()),{name:'AbortError'});
   assert.equal(mock.mock.callCount(),count);

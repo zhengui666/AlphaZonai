@@ -78,12 +78,13 @@ docker exec alphazonai alphazonai runs list
 To select research inputs, pass a native NautilusTrader catalog query with
 `alphazonai runs start --data-file FILE`. The file selects a data class and
 optional identifiers, such as full bar type IDs. Omitting it queries bars
-across the configured catalog for the requested interval. Runs search public
-research and repositories alongside prior runs and configured factor libraries.
+across the configured catalog for the requested interval. Runs search arXiv,
+Crossref and GitHub alongside prior runs and configured factor libraries.
 The Lead can request a follow-up search for a specific gap. Add a local or
 public manifest in **Data settings** to include a particular library.
-Open **Factor benchmarks** for search queries, citations, executable baselines,
-research leads and comparisons on common observations.
+Open **Factor benchmarks** for search queries, cited research leads and
+comparisons on common observations. A matched preprint and journal article
+share one entry with links to both sources.
 [Example bar factor manifest](examples/bar-factors.json) · [Research workflow examples](cli/WORKFLOWS.md#from-research-to-staging)
 
 Use `--url` to select another instance. For settings behind Cloudflare Access,

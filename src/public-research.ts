@@ -1,6 +1,9 @@
 import {factorInputs,type EvaluationMode,type FactorInputs} from './method.ts';
 import {barColumns,isEvaluationMode} from './research-context.ts';
 import {manifestOrigin} from './factor-discovery.ts';
+import {arxivEndpoint,searchArxiv} from './arxiv.ts';
+import {readPublicBody} from './public-fetch.ts';
+import type {Publication} from './publication.ts';
 
 type CatalogSource={data_cls?:string;identifiers?:readonly unknown[]};
 export type PublicResearchContext={
@@ -9,8 +12,9 @@ export type PublicResearchContext={
   decisionIntervalSeconds?:number;evaluationMode?:EvaluationMode;
 };
 export type PublicFinding={
-  status:'source'|'unavailable';url:string;citation:string;name:string;reason:string;version?:string;
+  status:'source'|'unavailable';url:string;citation:string;name:string;reason:string;version?:string;empty?:true;
   mechanism?:string;requiredInputs?:string[];originalMarket?:string;originalHorizon?:string;adaptation?:string;
+  publication?:Publication;
   definition?:{id?:string;formula:string;code:string;evaluationMode:EvaluationMode;inputs:FactorInputs;hypothesis?:string};
   manifestOrigin?:ReturnType<typeof manifestOrigin>;
 };
@@ -31,7 +35,6 @@ const markets:[RegExp,string][]=[
   [/equit(?:y|ies)|\bstocks?\b|nasdaq|nyse|xnas|xnys|股票/i,'equities'],
   [/\bfutures\b|\bfuture contracts?\b|\b(?:cme|cbot|nymex)\b|期货/i,'futures'],[/forex|foreign exchange|\bfx\b|外汇/i,'foreign exchange'],
 ];
-const limit=1024*1024;
 const clean=(v:unknown,n=300)=>typeof v==='string'?v.replace(/\s+/g,' ').trim().slice(0,n):'';
 const terms=(s:string)=>(s.toLowerCase().match(/[\p{L}\p{N}]+/gu)??[]).filter(word=>word.length>1&&!stop.has(word));
 const fieldNames=(c:PublicResearchContext)=>c.featureColumns??(c.barSpec?barColumns:[]);
@@ -58,24 +61,29 @@ export function publicResearchQuery(c:PublicResearchContext,gap?:string){
     fields.slice(0,10).join(' '),c.horizon?`${c.horizon}-minute forward returns`:'asset returns'].filter(Boolean).join(' ');
 }
 
+function arxivQuery(c:PublicResearchContext,subject:string){
+  // arXiv uses Boolean field queries. Keep the mechanism central and let any of
+  // the native inputs, market or horizon establish context for a transferable paper.
+  const phrase=(s:string)=>s.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.slice(0,8).join(' ').slice(0,100)??'';
+  const mechanism=repositoryTerms(subject);
+  const focus=themes.some(([,alias])=>alias===mechanism)?[`all:"${phrase(mechanism)}"`]:
+    terms(mechanism).map(word=>`all:"${phrase(word)}"`);
+  const {market,series}=marketInputs(c);
+  const fields=fieldNames(c).slice(0,6).map(field=>field.replace(/([a-z])([A-Z])/g,'$1 $2'));
+  const mainWords=new Set(terms(mechanism));
+  const details=terms(subject).filter(word=>!mainWords.has(word)).slice(0,4);
+  const hints=[...market.split(' / '),series,...fields,c.horizon&&c.horizon+' minute',...details].filter((s):s is string=>typeof s==='string');
+  const context=[...new Set(hints.map(phrase).filter(Boolean))];
+  return [focus.join(' AND '),context.length&&'('+context.map(s=>`all:"${s}"`).join(' OR ')+')'].filter(Boolean).join(' AND ');
+}
+
 function unavailable(url:string,name:string,reason:string):PublicFinding{
   return {status:'unavailable',url,name,citation:name,reason};
 }
 const errorMessage=(error:unknown)=>error instanceof Error?error.message:'Public source unavailable.';
 async function read(url:string,signal:AbortSignal){
   const response=await fetch(url,{signal,redirect:'error',credentials:'omit',headers:{'User-Agent':'AlphaZonai (https://github.com/zhengui666/AlphaZonai)'}});
-  if(!response.ok||Number(response.headers.get('content-length'))>limit){
-    await response.body?.cancel();
-    throw Error(response.ok?'Public source exceeds 1 MiB.':`HTTP ${response.status}.`);
-  }
-  const chunks:Uint8Array[]=[];
-  let length=0;
-  if(response.body)for await(const chunk of response.body){
-    length+=chunk.length;
-    if(length>limit)throw Error('Public source exceeds 1 MiB.');
-    chunks.push(chunk);
-  }
-  return Buffer.concat(chunks,length).toString('utf8');
+  return readPublicBody(response);
 }
 const json=async(url:string,signal:AbortSignal)=>JSON.parse(await read(url,signal));
 function plain(text:string){
@@ -103,17 +111,36 @@ async function papers(c:PublicResearchContext,query:string,subject:string,signal
   url.search=new URLSearchParams({'query.bibliographic':query,'query.title':repositoryTerms(subject),rows:'5',select:'DOI,title,author,published,abstract,type'}).toString();
   const response=await json(url.href,signal),results:PublicFinding[]=[];
   for(const work of response.message.items){
-    const doi=clean(work?.DOI),name=clean(plain(String(work?.title?.[0]??''))),abstract=plain(String(work?.abstract??'')).slice(0,4000);
+    const title=plain(String(work?.title?.[0]??''));
+    const doi=clean(work?.DOI),name=clean(title),abstract=plain(String(work?.abstract??'')).slice(0,4000);
     if(!/^10\.\d{4,9}\/[^\s<>"]+$/i.test(doi)||!name)continue;
     const reason=relevance(name+' '+abstract,subject,query);
     if(!reason)continue;
-    const author=clean(work.author?.[0]?.family??work.author?.[0]?.name),year=work.published?.['date-parts']?.[0]?.[0];
+    const authors=(Array.isArray(work.author)?work.author:[]).map((a:any)=>clean([a?.given,a?.family].filter(Boolean).join(' ')||a?.name));
+    const date=work.published?.['date-parts']?.[0];
+    const published=Array.isArray(date)&&date.length<=3&&date.every(Number.isInteger)?date.map(n=>String(n).padStart(2,'0')).join('-'):undefined;
+    const author=clean(work.author?.[0]?.family??work.author?.[0]?.name),year=date?.[0];
     const citation=[author&&author+(work.author.length>1?' et al.':''),year&&String(year),name,'doi:'+doi].filter(Boolean).join('. ');
     const lead:PublicFinding={status:'source',name,url:'https://doi.org/'+doi.toLowerCase().split('/').map(encodeURIComponent).join('/'),citation,reason,
+      publication:{provider:'crossref',doi:doi.toLowerCase(),title:clean(title,4096),authors,journal:work.type==='journal-article',...(published&&{published})},
       ...(abstract&&{mechanism:clean(abstract,800)}),...sourceScope(name+' '+abstract),...(market(name)&&{originalMarket:market(name)})};
     results.push(lead,...equations(abstract.replace(/\.\s+/g,'\n').replace(/\.$/,''),lead,c));
   }
   return results;
+}
+
+async function preprints(c:PublicResearchContext,query:string,subject:string,signal:AbortSignal):Promise<PublicFinding[]>{
+  const papers=await searchArxiv(arxivQuery(c,subject),signal);
+  return papers.flatMap(({id,version,title,authors,published,abstract,doi,url})=>{
+    const body=title+' '+abstract,reason=relevance(body,subject,query);
+    if(!reason)return [];
+    const citation=[authors[0]&&authors[0]+(authors.length>1?' et al.':''),published.slice(0,10),title,'arXiv:'+id+(version??'')].filter(Boolean).join('. ');
+    // The Atom feed supplies abstracts. Keep them as leads, including when
+    // the summary mentions an equation without its full implementation.
+    return [{status:'source',name:title,url,citation,version,reason,mechanism:clean(abstract,800),...sourceScope(body),
+      ...(market(title)&&{originalMarket:market(title)}),
+      publication:{provider:'arxiv',arxivId:id,title,authors,published,...(doi&&{doi})}}];
+  });
 }
 
 function bestPassage(readme:string,subject:string){
@@ -223,7 +250,7 @@ async function repository(repo:any,c:PublicResearchContext,subject:string,query:
         const body=await read('https://raw.githubusercontent.com/'+full+'/'+ref+'/'+path,signal);
         if(file===manifest){
           const rows=manifestRows(JSON.parse(body),source,c);
-          return rows.length?rows:[unavailable(url,file.path,'No published factor definitions in this JSON file.')];
+          return rows.length?rows:[{...unavailable(url,file.path,'No published factor definitions in this JSON file.'),empty:true as const}];
         }
         const passage=bestPassage(body,subject)??description;
         const lead={...source,...(passage&&{mechanism:passage}),...sourceScope(passage??'')};
@@ -248,13 +275,17 @@ export async function searchPublicResearch(c:PublicResearchContext,gap?:string,s
   const deadline=AbortSignal.timeout(8500),request=signal?AbortSignal.any([signal,deadline]):deadline;
   const query=publicResearchQuery(c,gap),subject=topic(c,gap);
   const collect=async(name:string,endpoint:string,search:Promise<PublicFinding[]>)=>{
-    try{const hits=await search;return hits.length?hits:[unavailable(endpoint,name,'No relevant public sources found for this query.')];}
+    try{const hits=await search;return hits.length?hits:[{...unavailable(endpoint,name,'No relevant public sources found for this query.'),empty:true as const}];}
     catch(error){signal?.throwIfAborted();return [unavailable(endpoint,name,errorMessage(error))];}
   };
   const results=await Promise.all([collect('Crossref',crossref,papers(c,query,subject,request)),
-    collect('GitHub',github+'/search/repositories',repositories(c,query,subject,gap,request))]);
+    collect('GitHub',github+'/search/repositories',repositories(c,query,subject,gap,request)),
+    collect('arXiv',arxivEndpoint,preprints(c,query,subject,request))]);
   signal?.throwIfAborted();
   const unique=new Map<string,PublicFinding>();
-  for(const hit of results.flat())unique.set(JSON.stringify([hit.url,hit.definition?.id??(hit.url.startsWith('https://doi.org/')?'':hit.name)]),hit);
+  for(const hit of results.flat()){
+    const name=hit.definition?.id??(hit.publication?'':hit.name);
+    unique.set(JSON.stringify([hit.url,name,hit.publication&&hit.definition?.formula]),hit);
+  }
   return {query,findings:[...unique.values()]};
 }
