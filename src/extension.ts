@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
+import {routePromptCache,type CacheArm,type CacheFamily} from './prompt-cache.ts';
 import {interruptResearchCalls,recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCall,type ResearchCallTarget} from './provider-timings.ts';
 import {loadOperator,operatorFor,revisionLineage} from './evolution.ts';
 import {isDeepStrictEqual} from 'node:util';
@@ -100,7 +101,8 @@ const researchRoles={
   miner:'Miner\nUse the Lead’s brief and the supplied operator to write this branch’s factor. Use the Reviewer’s findings when revising it.',
   reviewer:'Reviewer\nReview the Miner’s revision independently. Check what the code knew at prediction time and whether it implements the hypothesis.'
 };
-export type Ask=(api:any,ctx:any,id:string,prompt:string,sampling?:number,role?:keyof typeof researchRoles,target?:ResearchCallTarget)=>Promise<string>;
+export type Ask=(api:any,ctx:any,id:string,prompt:string,sampling?:number,role?:keyof typeof researchRoles,
+  target?:ResearchCallTarget & {cacheFamily?:CacheFamily})=>Promise<string>;
 const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
   const skill=id.startsWith('review:')?reviewInstructions:
     (await readFile(id==='strategy:plan'?strategySkill:internalSkill,'utf8')).replace(/^---[\s\S]*?---\s*/, '').trim();
@@ -126,6 +128,7 @@ const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
       cid=calls.byKey[key]=child.id;
     }
     const request=await tx.doc(Request,cid);
+    if(target?.cacheFamily)request.cacheFamily=target.cacheFamily;
     request.maxTokens=id==='strategy:plan'||id.startsWith('review:')?16000:4096;
     request.temperature=sampling??null;
     request.speed=parentRequest?.speed??null;
@@ -258,7 +261,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const brief=row.brief?`\nBranch ${id} · ${input.role.name}\nLead brief: ${row.brief}`:'';
         const memory=brief&&role==='reviewer'&&!row.reviews.length&&input.feedback?'\nPrevious generation: '+JSON.stringify(input.feedback):'';
         return ask(api,ctx,`${id}:${key}${retry?`:format:${retry}`:''}`,researchPromptContext(config)+brief+memory+'\n'+prompt+correction,sampling,
-          useAgentRoles?role:undefined,{docId:config.docId||api.conversationId,runId:config.id,generation:Number(id.split('.')[0]),candidateId:id});
+          useAgentRoles?role:undefined,{docId:config.docId||api.conversationId,runId:config.id,generation:Number(id.split('.')[0]),candidateId:id,cacheFamily:role});
       };
       const draft:CandidateTurn['draft']=async(key,material,sampling,legacyInstruction)=>{
         // Older durable runs use the original evaluation contract.
@@ -434,7 +437,8 @@ function createPromotionTask(driver:Driver,ask:Ask){
       const key=id+':promotion'+(attempt?`:format:${attempt}`:'');
       let decision:PromotionDecision;
       try{
-        const verdicts=parseResearchReview(await ask(api,ctx,key,prompt+(attempt?'\nReturn both required verdicts and explain each rejection.':''),0.8,'reviewer',target));
+        const verdicts=parseResearchReview(await ask(api,ctx,key,prompt+(attempt?'\nReturn both required verdicts and explain each rejection.':''),0.8,'reviewer',
+          target&&{...target,cacheFamily:'promotion'}));
         const reviews=[{stage:'promotion:code_quality',...verdicts.codeQuality},{stage:'promotion:judge',...verdicts.logic}]
           .map(review=>({...review,...(revision.revisionId&&{revisionId:revision.revisionId})}));
         const objections=reviews.filter(review=>!review.pass).map(review=>review.reason);
@@ -474,7 +478,8 @@ function finishGenerationTiming(progress:any,now:number){
   progress.timingsMs.wall??=Math.max(0,now-progress.startedAt);
 }
 
-export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(workers),ask:Ask=piAsk){
+export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driver:Driver=nautilusDriver(workers),ask:Ask=piAsk){
+  const promptCacheArm=workers.promptCacheArm??'family';
   const release=async(id:string,api:any)=>{
     try{await driver.release?.(id);}catch(e){api.report(e);}
   };
@@ -783,7 +788,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
     // Reasoning endpoints do not uniformly accept temperature. Only apply it when
     // the active provider model declares explicit sampling support, or is non-reasoning.
     if(request.model.api==='openai-responses'&&options.temperature!=null&&(!request.model.reasoning||request.model.id.startsWith('gpt-oss-')))payload.temperature=options.temperature;
-    return {payload};
+    return routePromptCache(promptCacheArm,options.cacheFamily,{model:request.model,payload})??{payload};
   }})]})};
 }
 export const defaultRules=paper;

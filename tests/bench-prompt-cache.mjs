@@ -7,7 +7,7 @@ import {cleanupSessionResources} from '@earendil-works/pi-ai/session-resources';
 import {modelStore, createSettingsModels, modelView} from '../src/model-settings.ts';
 import {settingsStore} from '../src/settings.ts';
 import {summarizePromptCache} from './prompt-cache-metrics.mjs';
-import {routePromptCache} from './prompt-cache-routing.ts';
+import {routePromptCache} from '../src/prompt-cache.ts';
 
 const providerId = 'openai-codex';
 const arms = ['session', 'family', 'omit'];
@@ -222,7 +222,7 @@ async function main() {
   if (values.live && (await store.credentials.read(providerId))?.type !== 'oauth') throw Error('ALPHAZONAI_CODEX_OAUTH_REQUIRED (0 live requests)');
   const {buildPromptCacheCorpus} = await import('./prompt-cache-corpus.mjs');
   const options = {modelId, thinkingLevel, speed};
-  const corpus = await buildPromptCacheCorpus(options);
+  const corpus = await buildPromptCacheCorpus({...options, promptCacheArm:'session'});
   const reference = expectedRequests(corpus);
   const corpusHash = createHash('sha256').update(JSON.stringify([...reference].sort(([a],[b]) => a.localeCompare(b)))).digest('hex');
   const callsPlanned = reference.size * pairs * arms.length;
