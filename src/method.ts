@@ -35,7 +35,7 @@ export type Revision = {
   change?:string; rationale?:string;
 };
 export type Candidate = {
-  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'reviewer',string>>;
+  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'research'|'coder'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   baselineId?:string;

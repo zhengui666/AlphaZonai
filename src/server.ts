@@ -11,7 +11,7 @@ import {factorExport,libraryAncestors} from './evolution.ts';
 import {FactorIndex,FactorRecord,backfillFactorLibrary,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
 import {installPublicFactors} from './factor-parents.ts';
 import {agentWriteError,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
-import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
+import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,researchProfileNames,resolveResearchProfiles,type ModelChoice} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {authorizedStrategyWrite,strategyEvidence,strategyId,strategyPortfolios,strategyWindow} from './strategy.ts';
 import {importPerformance,performanceReport,PerformanceIndex,PerformanceReport} from './performance.ts';
@@ -104,7 +104,7 @@ async function startReview(tx:Tx,input:ReviewInput,mode:'paper'|'live',modelSett
 }
 async function settingsView({model,nautilus:{strategyToken,...nautilus},review,data:{agentToken,...data}}:Settings){
   return {writable:true,model:{connected:model.openai?.type==='api_key',chatGPTConnected:model['openai-codex']?.type==='oauth',
-    chatGPT:chatGPT.view(),defaults:model.defaults??null,models:await availableModels()},
+    chatGPT:chatGPT.view(),defaults:model.defaults??null,profiles:model.profiles??{},models:await availableModels()},
     nautilus:{...nautilus,strategyTokenConfigured:Boolean(strategyToken)},review,data:{...data,agentTokenConfigured:Boolean(agentToken)}};
 }
 async function input(raw:any){
@@ -113,11 +113,13 @@ async function input(raw:any){
   if(!timestamp(raw.start)||!timestamp(raw.end))throw new Error('INVALID_DATES');
   const horizon=Number(raw.horizon),seed=Number(raw.seed);
   if(!Number.isSafeInteger(horizon)||horizon<1||!Number.isSafeInteger(seed))throw new Error('BAD_REQUEST');
-  const {model:{defaults},data:{catalog,factorSources={}}}=await store.read();
+  const {model:{defaults,profiles},data:{catalog,factorSources={}}}=await store.read();
   const available=await availableModels();
   if(!available.length)throw Error('MODEL_CREDENTIAL');
-  const selected=choice({provider:raw.provider??(raw.model?'openai':defaults?.provider),model:raw.model||defaults?.model,thinking:raw.thinking??defaults?.thinking,
-    speed:raw.speed===''?null:raw.speed??defaults?.speed},available);
+  // With all four roles set, Lead can host the run even before a global default is chosen.
+  const base=defaults??(!raw.model&&researchProfileNames.every(role=>profiles?.[role])?profiles?.lead:undefined);
+  const selected=choice({provider:raw.provider??(raw.model?'openai':base?.provider),model:raw.model||base?.model,thinking:raw.thinking??base?.thinking,
+    speed:raw.speed===''?null:raw.speed??base?.speed},available);
   const rules:typeof paper & {parallel?:number}={...(raw.preset==='paper'?paper:minute)};
   for(const key of ['parallel','generations','plateauWindow'] as const){
     const num=raw[key];
@@ -135,7 +137,7 @@ async function input(raw:any){
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
     ...(raw.targetField===undefined?{}:{targetField:raw.targetField})};
-  return {preset:raw.preset,catalog,factorSources,...selected,researchInput,rules};
+  return {preset:raw.preset,catalog,factorSources,...selected,profiles:resolveResearchProfiles(selected,profiles,available),researchInput,rules};
 }
 // A connection published on the Docker host's loopback can arrive from its bridge gateway.
 const routes=container?await readFile('/proc/net/route','utf8').catch(()=>''):'';
@@ -270,6 +272,8 @@ const server=createServer(async (req,res)=>{
         chatGPT.cancel();await models.logout('openai-codex');
       }else if(raw?.action==='defaults'){
         await modelPrefs.save(choice(raw,await availableModels()));
+      }else if(raw?.action==='profile'){
+        await modelPrefs.saveProfile(raw.profile,raw.model===null?null:choice(raw,await availableModels()));
       }else throw Error('BAD_REQUEST');
       return send(res,200,await settingsView(await store.read()));
     }
@@ -293,7 +297,7 @@ const server=createServer(async (req,res)=>{
         // are surfaced via the root Pi document using that address in the input.
         const {researchInput,...settings}=config;
         const task=await tx.createTask(Run,{...settings,...researchInput,leadPlanning:true,webResearch:true,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
-        runs[id]={id,task,admission,preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
+        runs[id]={id,task,admission,preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,profiles:config.profiles,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
         return true;
       },ctx);
       if(!admitted)return send(res,409,{error:'RUN_ID_CONFLICT'});
@@ -370,7 +374,7 @@ const server=createServer(async (req,res)=>{
           if(runId&&runs[runId]?.input?.data)sourceCatalogQueries[runId]=runs[runId].input.data;
         }
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
-        return send(res,200,{schemaVersion:3,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,input:run.input,coverage:run.coverage??null,...exported,libraryAncestors:ancestors,
+        return send(res,200,{schemaVersion:3,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,profiles:run.profiles,input:run.input,coverage:run.coverage??null,...exported,libraryAncestors:ancestors,
           sourceCatalogQueries,...(run.parentSelection&&{parentSelection:run.parentSelection}),...(run.walkForward&&{walkForward:run.walkForward})});
       }
       if(action==='events'&&method==='GET'){

@@ -11,6 +11,7 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
 import {FactorRecord,localDefinition,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {minute,paper,type Candidate,type EvaluationMode} from '../src/method.ts';
+import type {ModelChoice,ResearchProfiles} from '../src/model-settings.ts';
 
 async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension'],models=createModels()){
   const registry=createRegistry();registry.install(extension);
@@ -24,8 +25,9 @@ function reviewReply(codeQualityReason?:string,logicReason?:string){
   });
 }
 
-async function scriptedModels(reply:(users:string[],signal:AbortSignal,serviceTier:unknown)=>Promise<string>|string){
+async function scriptedModels(reply:(users:string[],signal:AbortSignal,choice:ModelChoice,session:string)=>Promise<string>|string){
   const {openaiProvider}=await import('@earendil-works/pi-ai/providers/openai');
+  const {openaiCodexProvider}=await import('@earendil-works/pi-ai/providers/openai-codex');
   const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
   const provider=openaiProvider(),model=provider.getModels().find(x=>x.id==='gpt-5.4')!;
   const stream=(m:any,transcript:any,options:any)=>{
@@ -37,7 +39,8 @@ async function scriptedModels(reply:(users:string[],signal:AbortSignal,serviceTi
     void (async()=>{
       try{
         const payload=await options.onPayload?.({model:m.id},m);
-        const text=await reply(users,options.signal,payload?.service_tier);
+        const text=await reply(users,options.signal,{provider:m.provider,model:m.id,thinking:options.reasoning??'off',
+          speed:payload?.service_tier??null},options.sessionId);
         channel.push({type:'done',reason:'stop',message:{...message,stopReason:'stop',content:[{type:'text',text}]}});
       }catch(error){
         channel.push({type:'error',reason:'error',error:{...message,stopReason:'error',content:[],errorMessage:String(error)}});
@@ -46,7 +49,9 @@ async function scriptedModels(reply:(users:string[],signal:AbortSignal,serviceTi
     return channel;
   };
   const models=createModels();
-  models.setProvider({...provider,auth:{apiKey:{name:'Test transport',resolve:async()=>({auth:{apiKey:'test-transport'},source:'test'})}},stream,streamSimple:stream});
+  for(const p of [provider,openaiCodexProvider()]){
+    models.setProvider({...p,auth:{apiKey:{name:'Test transport',resolve:async()=>({auth:{apiKey:'test-transport'},source:'test'})}},stream,streamSimple:stream});
+  }
   return {models,model};
 }
 
@@ -673,11 +678,11 @@ test('Pi native conversations return generation, review, and repair responses',a
   const isReview=(prompt:string)=>!isPromotion(prompt)&&prompt.includes('codeQuality')&&prompt.includes('logic');
   const isRepair=(prompt:string)=>!isPromotion(prompt)&&prompt.includes('\n{"candidate":');
   let repairCalls=0;
-  const {models,model}=await scriptedModels((users,_signal,serviceTier)=>{
+  const {models,model}=await scriptedModels((users,_signal,choice)=>{
     const prompt=users.at(-1)!;
     histories.push(users);
     seen.push(prompt);
-    speed.push(serviceTier);
+    speed.push(choice.speed);
     const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
     const branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
     const code=prompt.includes('Restore the last observation')?'aligned-code':isRepair(prompt)?'actual-code':'incomplete-code';
@@ -797,6 +802,88 @@ test('Pi native conversations return generation, review, and repair responses',a
     assert.ok(first.rows[0].reviews.some(r=>r.stage.includes(':code_quality:'))&&first.rows[0].reviews.some(r=>r.stage.includes(':judge:')));
     assert.ok(reviewer.every(isReview)&&miner.every(p=>!isReview(p)));
     assert.ok([...miner,...reviewer].every(p=>p.includes('Lead brief: '+first.rows[0].brief)&&!p.includes('Branch 0.1 ·')));
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('research profiles reach the provider through discovery, coding, repairs, promotion and resume',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-research-profiles-'));
+  const profiles:ResearchProfiles={
+    lead:{provider:'openai',model:'gpt-5.2',thinking:'xhigh',speed:'default'},
+    research:{provider:'openai-codex',model:'gpt-6.2-astra',thinking:'low',speed:'ultrafast'},
+    coder:{provider:'openai',model:'gpt-5.1',thinking:'medium',speed:'priority'},
+    reviewer:{provider:'openai',model:'gpt-5.4',thinking:'high',speed:null},
+  };
+  const initial={name:'Volume',hypothesis:'Volume persists.',formula:'size',rationale:'Large orders may be split.'};
+  const revised={...initial,hypothesis:'Relative volume persists.',formula:'size / lag(size)',rationale:'Normalize across regimes.'};
+  const alignment='Preserve the event index.',logic='Account for changes in typical volume.',runtime='Handle a zero denominator.';
+  const calls:{stage:string;role:keyof ResearchProfiles;branch?:string;choice:ModelChoice;session:string;turns:number}[]=[];
+  const briefs:unknown[]=[];
+  const {models,model}=await scriptedModels((users,_signal,choice,session)=>{
+    const prompt=users.at(-1)!,branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
+    function record(role:keyof ResearchProfiles,stage:string,body:string|object){
+      calls.push({role,stage,branch,choice,session,turns:users.length});
+      return typeof body==='string'?body:JSON.stringify(body);
+    }
+    const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
+    if(plan)return record('lead','plan',{briefs:Object.fromEntries(JSON.parse(plan).lenses.map(r=>[r.name,'Examine trade size.']))});
+    if(prompt.includes('{"summary":"..."}'))return record('lead','feedback',{summary:'The relative signal scored higher.'});
+    if(prompt.includes('Independently confirm'))return record('reviewer','promotion',reviewReply());
+    if(prompt.includes('Return JSON {"codeQuality"')){
+      const row=JSON.parse(prompt.split('\nCandidate: ')[1]);
+      return record('reviewer','review',reviewReply(row.code==='misaligned'?alignment:undefined,row.code==='aligned'?logic:undefined));
+    }
+    const briefLine=prompt.split('\n').find(line=>line.startsWith('Implementation brief: '));
+    if(!briefLine)return record('research',prompt.includes(logic)?'revise idea':'discover',prompt.includes(logic)?revised:initial);
+    const brief=JSON.parse(briefLine.slice('Implementation brief: '.length));
+    if(branch==='0.1')briefs.push(brief);
+    if(prompt.includes(runtime))return record('coder','evaluator repair',{code:'finite',inputs:{}});
+    if(prompt.includes(alignment))return record('coder','code repair',{code:'aligned',inputs:{}});
+    if(brief.formula===revised.formula)return record('coder','implement revised idea',{code:'relative',inputs:{}});
+    const code=branch==='0.0'?'baseline':'misaligned';
+    const formatRetry=branch==='0.1'&&!prompt.includes('previous reply');
+    return record('coder','implement',formatRetry?{}:{code,inputs:{}});
+  });
+  const scoring=Promise.withResolvers<void>();
+  let hold=true;
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Rank by trade size.',prepare:async()=>({rows:20,labelRows:20,columns:['size']}),
+    score:async(code,_config,signal)=>{
+      if(code==='relative'){
+        if(hold){scoring.resolve();await delay(30_000,undefined,{signal});}
+        return {failure:'NON_FINITE',detail:runtime};
+      }
+      return {scores:{quality:code==='baseline'?1:2}};
+    },
+  });
+  let h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
+    const task=await root.commit(async tx=>{
+      await setModelSpeed(tx,root.id,'priority');
+      (await tx.doc(Runs,root.id)).runs.roles={id:'roles',profiles,status:'queued',generations:[]};
+      return tx.createTask(Run,{id:'roles',profiles,seed:1,leadPlanning:true,rules:{...paper,parallel:1,initial:2,generations:0}},
+        {ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    const wait=withAbortSignal(AbortSignal.timeout(10_000),ctx);
+    await Promise.race([scoring.promise,h.waitForTask(task,wait).then(()=>assert.fail('Expected the revised factor to reach scoring'))]);
+    await h.close(ctx);
+    hold=false;
+    h=await openHarness(dir,extension,models);h.resume();
+    await h.waitForTask(task,wait);
+    const run=(await h.snapshot(Runs,root.id,ctx))!.runs.roles;
+    assert.deepEqual(run.profiles,profiles);
+    assert.equal(run.generations[0].rows[1].promotion.status,'confirmed');
+    for(const call of calls)assert.deepEqual(call.choice,profiles[call.role],call.stage);
+    const active=calls.filter(call=>call.branch!=='0.0');
+    assert.deepEqual(active.map(c=>c.stage),['plan','discover','implement','implement','review','code repair','review',
+      'revise idea','implement revised idea','review','evaluator repair','review','promotion','feedback']);
+    assert.deepEqual(briefs,[initial,initial,initial,revised,revised]);
+    const byRole=Object.groupBy(active.filter(c=>c.stage!=='promotion'),c=>c.role);
+    for(const calls of Object.values(byRole))assert.equal(new Set(calls.map(c=>c.session)).size,1);
+    const promotion=active.find(c=>c.stage==='promotion')!;
+    assert.equal(promotion.turns,1);
+    assert.equal(new Set([...Object.values(byRole).map(c=>c[0].session),promotion.session]).size,5);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 

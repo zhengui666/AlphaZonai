@@ -649,6 +649,8 @@ function sourcePanel(row){
   if(row.brief)content.append(properties([[t('leadBrief'),row.brief]]));
   if(row.sessions)content.append(properties([
     ...(row.sessions.miner?[[t('minerSession'),row.sessions.miner]]:[]),
+    ...(row.sessions.research?[[t('researchSession'),row.sessions.research]]:[]),
+    ...(row.sessions.coder?[[t('coderSession'),row.sessions.coder]]:[]),
     ...(row.sessions.reviewer?[[t('reviewerSession'),row.sessions.reviewer]]:[]),
   ]));
   if(row.promotion)content.append(properties([
@@ -791,7 +793,7 @@ function render(){
     }
   }
   const input=r.input||{};
-  const settings=properties([[t('model'),r.model],[t('thinking'),packs[lang]['effort_'+r.thinking]||r.thinking],[t('speed'),packs[lang]['speed_'+r.speed]||r.speed||t('providerDefault')],
+  const settings=properties([[t(r.profiles?'defaultModel':'model'),r.model],[t('thinking'),packs[lang]['effort_'+r.thinking]||r.thinking],[t('speed'),packs[lang]['speed_'+r.speed]||r.speed||t('providerDefault')],
     [t('horizon'),number(input.horizon,0)],[t('startDate'),input.start],[t('endExclusive'),input.end],
     ...(cov?.walkForward?.discoveryEndNs!=null?[[t('discoveryEnd'),utcNanos(cov.walkForward.discoveryEndNs)]]:[]),
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
@@ -853,7 +855,13 @@ function render(){
   }else summary.append(blank(t('noGenerations')));
   const selection=r.parentSelection;
   if(selection&&(selection.requested.length||selection.eligible.length||selection.skipped.length))summary.append(runLibraryParents(selection));
-  summary.append(detailPanel(t('researchParameters'),settings));
+  const parameters=detailPanel(t('researchParameters'),settings);
+  if(r.profiles){
+    const rows=Object.entries(r.profiles).map(([role,m])=>[
+      t('profile'+role[0].toUpperCase()+role.slice(1)),m.provider+'/'+m.model,t('effort_'+m.thinking),m.speed?t('speed_'+m.speed):t('providerDefault')]);
+    parameters.append(table(['modelProfile','model','thinking','speed'].map(t),rows));
+  }
+  summary.append(parameters);
   if(r.factorLibrary||r.webSearches?.length||generations.some(g=>g.benchmarks?.length)){
     sections.push(['factorBenchmarks',factorBenchmarks(r,benchmarkSelection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table})]);
   }

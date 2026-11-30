@@ -1,30 +1,33 @@
 import {createModels,getSupportedThinkingLevels,type Models} from '@earendil-works/pi-ai/models';
 import {openaiProvider} from '@earendil-works/pi-ai/providers/openai';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
-import type {Credential,CredentialStore} from '@earendil-works/pi-ai';
+import type {Credential,CredentialStore,ModelThinkingLevel} from '@earendil-works/pi-ai';
 import type {settingsStore} from './settings.ts';
 import {observeResearchProvider} from './provider-timings.ts';
 
-export type ServiceTier='default'|'priority';
+export type ServiceTier='default'|'priority'|'ultrafast';
 export type ModelProvider='openai'|'openai-codex';
-export type ModelChoice={provider:ModelProvider;model:string;thinking:string;speed:ServiceTier|null};
-export type ModelState=Partial<Record<ModelProvider,Credential>> & {defaults?:ModelChoice};
+export type ModelChoice={provider:ModelProvider;model:string;thinking:ModelThinkingLevel;speed:ServiceTier|null};
+export const researchProfileNames=['lead','research','coder','reviewer'] as const;
+export type ResearchProfile=typeof researchProfileNames[number];
+export type ResearchProfiles=Record<ResearchProfile,ModelChoice>;
+export type ModelState=Partial<Record<ModelProvider,Credential>> & {defaults?:ModelChoice;profiles?:Partial<ResearchProfiles>};
 const providerId=(id:string):id is ModelProvider=>id==='openai'||id==='openai-codex';
-// Model discovery is owned by Pi. This separate metadata records documented
-// API speed eligibility, not the models offered to a user or account entitlements.
-// Source: https://openai.com/api-fast-mode/
-const documentedApiFast=new Set([
-  'gpt-6.2-astra','gpt-6.2-sol','gpt-6-astra','gpt-6.1-sol','gpt-6.1-terra','gpt-6-sol','gpt-6-luna',
-  'gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna','gpt-5.5','gpt-5.4-mini','gpt-5.4','gpt-5.2','gpt-5.1',
+// Pi supplies model IDs. Speed support is published at https://developers.openai.com/codex/speed/ and https://openai.com/api-fast-mode/.
+const ultrafast=new Set(['gpt-6.2-astra','gpt-6.2-sol','gpt-6-astra','gpt-6.1-sol']);
+const fast=new Set(['gpt-6.1-terra','gpt-6-sol','gpt-6-luna','gpt-5.6-sol','gpt-5.6-terra','gpt-5.6-luna']);
+const apiFast=new Set([
+  'gpt-5.5','gpt-5.4-mini','gpt-5.4','gpt-5.2','gpt-5.1',
   'gpt-5','gpt-5-mini','gpt-5.1-codex','gpt-5-codex','gpt-4.1','gpt-4.1-mini','gpt-4.1-nano',
   'gpt-4o','gpt-4o-2024-11-20','gpt-4o-2024-08-06','gpt-4o-2024-05-13','gpt-4o-mini','o3','o4-mini',
 ]);
 type SpeedModel={id?:string;provider:string;api:string};
-export function speedTiers(model:SpeedModel):ServiceTier[]{
-  if(model.provider==='openai'&&model.api==='openai-responses')
-    return model.id&&documentedApiFast.has(model.id)?['default','priority']:['default'];
-  // Published API pricing does not attest eligibility on a ChatGPT subscription.
-  return model.provider==='openai-codex'&&model.api==='openai-codex-responses'?['default']:[];
+export function speedTiers({provider,api,id=''}:SpeedModel):ServiceTier[]{
+  const apiModel=provider==='openai'&&api==='openai-responses';
+  if(!apiModel&&!(provider==='openai-codex'&&api==='openai-codex-responses'))return [];
+  if(ultrafast.has(id))return ['default','priority','ultrafast'];
+  if(fast.has(id)||(apiModel&&apiFast.has(id)))return ['default','priority'];
+  return ['default'];
 }
 export function modelView(model:Parameters<typeof getSupportedThinkingLevels>[0]){
   return {id:model.id,provider:model.provider,name:model.name,thinking:getSupportedThinkingLevels(model),speed:speedTiers(model)};
@@ -35,18 +38,27 @@ export function choice(raw:any, available:ReturnType<typeof modelView>[]):ModelC
   if(!providerId(provider))throw Error('MODEL_UNKNOWN');
   const m=available.find(m=>m.id===raw.model&&m.provider===provider);
   if(!m)throw Error('MODEL_UNKNOWN');
-  const thinking=raw.thinking||'off';
-  if(typeof thinking!=='string'||!m.thinking.some(t=>t===thinking))throw Error('THINKING_UNSUPPORTED');
+  const thinking=m.thinking.find(level=>level===(raw.thinking??'off'));
+  if(!thinking)throw Error('THINKING_UNSUPPORTED');
   const speed=raw.speed??null;
   if(speed!==null&&!m.speed.includes(speed))throw Error('SPEED_UNSUPPORTED');
   return {provider,model:m.id,thinking,speed};
+}
+export function resolveResearchProfiles(defaults:ModelChoice,overrides:Partial<ResearchProfiles>|undefined,
+  available:ReturnType<typeof modelView>[]):ResearchProfiles {
+  const profiles={} as ResearchProfiles;
+  for(const role of researchProfileNames){
+    const override=overrides?.[role];
+    profiles[role]=override?choice(override,available):defaults;
+  }
+  return profiles;
 }
 export function recordedStrategyModel(run:{provider?:string;model:string;thinking?:string;speed?:string|null},
   available:ReturnType<typeof modelView>[]):ModelChoice {
   return choice({provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null},available);
 }
 export function providerSpeed(payload:Record<string,unknown>, model:SpeedModel, speed:unknown){
-  return (speed==='default'||speed==='priority')&&speedTiers(model).includes(speed)
+  return speedTiers(model).some(tier=>tier===speed)
     ? {...payload,service_tier:speed} : payload;
 }
 export function createSettingsModels(credentials:CredentialStore){
@@ -76,6 +88,11 @@ export function modelStore(store:ReturnType<typeof settingsStore>){
   return {credentials,
     defaults:async()=>(await read()).defaults??null,
     save:async(defaults:ModelChoice)=>store.edit(({model})=>{model.defaults=defaults;return defaults;}),
+    saveProfile:async(profile:ResearchProfile,value:ModelChoice|null)=>store.edit(({model})=>{
+      if(!researchProfileNames.includes(profile))throw Error('BAD_REQUEST');
+      if(value)(model.profiles??={})[profile]=value;
+      else delete model.profiles?.[profile];
+    }),
   };
 }
 export async function checkOpenAIKey(value:unknown){

@@ -122,8 +122,12 @@ test('CLI reads settings and submits each section without printing secret input 
     data:{catalog:'/data/bars',factorSources:{local:['/data/factors.json'],public:[]},agentToken:secret,accessTeam:'my-team',accessAud:'a'.repeat(64)},
   };
   const schema=await invoke(['schema','settings','set']);
-  assert.deepEqual(Object.keys(JSON.parse(schema.out).data.fields),Object.keys(updates));
-  const view={writable:true,model:{stored:true},nautilus:{strategyTokenConfigured:true},review:updates.review,data:{agentTokenConfigured:true}};
+  const {fields,researchProfiles}=JSON.parse(schema.out).data;
+  assert.deepEqual(Object.keys(fields),Object.keys(updates));
+  assert.deepEqual(researchProfiles,['lead','research','coder','reviewer']);
+  const defaults={provider:'openai',model:'gpt-6.2-sol',thinking:'low',speed:'default'};
+  const coder={...defaults,thinking:'high',speed:'priority'};
+  const view={writable:true,model:{defaults,profiles:{coder}},nautilus:{strategyTokenConfigured:true},review:updates.review,data:{agentTokenConfigured:true}};
   const received:unknown[]=[];
   await fixture(async(req,res)=>{
     if(req.method==='POST'){
@@ -134,6 +138,10 @@ test('CLI reads settings and submits each section without printing secret input 
   },async origin=>{
     const read=await invoke(['settings','get','--url',origin]);
     assert.deepEqual(JSON.parse(read.out).data,view);
+    for(const profile of ['lead','coder']){
+      const readProfile=await invoke(['settings','get','--url',origin,'--profile',profile]);
+      assert.deepEqual(JSON.parse(readProfile.out).data,{profile,inherited:profile==='lead',choice:profile==='lead'?defaults:coder});
+    }
     for(const [section,patch] of Object.entries(updates)){
       const args=['settings','set','--url',origin,'--section',section,'--file','-'];
       const preview=await invoke([...args,'--dry-run'],JSON.stringify(patch));
