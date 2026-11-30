@@ -4,11 +4,14 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
-import {discoverFactors,isPublicManifestUrl,pinDiscoveredFactors} from '../src/factor-discovery.ts';
+import {discoverFactors,isPublicManifestUrl,manifestOrigin,pinDiscoveredFactors} from '../src/factor-discovery.ts';
+import {improvementVerdict,researchExamples} from '../src/factor-benchmark.ts';
+import type {Candidate} from '../src/method.ts';
 import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {backfillFactorLibrary,FactorRecord,relatedRevisions} from '../src/factor-library.ts';
 import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
+import type {PublicFinding} from '../src/public-research.ts';
 
 const code="def factor(df):\n    return df['price']\n";
 const original={id:'price',name:'Price level',hypothesis:'Spot level predicts a bounce',formula:'p_t',code,evaluationMode:'time_series',inputs:{fields:['price']}};
@@ -207,4 +210,102 @@ test('copies the explicitly selected public translation unchanged and identifies
     assert.equal((await session.snapshot(FactorRecord,adaptedPin.libraryId!,ctx))!.adaptation,adaptedPin.adaptation);
     assert.deepEqual(await session.snapshot(FactorRecord,alpha.id,ctx),entry);
   }finally{await session.close(ctx);}
+});
+
+test('web definitions become cited baseline pins while leads, failed sources and missing fields stay out of the benchmark',async t=>{
+  const published:PublicFinding={status:'source',url:'https://example.org/price/v2',name:'Price reversal',citation:'Price reversal (2024)',
+    version:'v2',reason:'Price is in the run and the study measures short-term reversal.',mechanism:'Reversion to the last traded price.',
+    requiredInputs:['price'],originalMarket:'Equities',originalHorizon:'One day',
+    definition:{id:'reversal',formula:'p_t',code,evaluationMode:'time_series',inputs:{fields:['price']}}};
+  const adapted={...published,url:'https://example.org/adapted',adaptation:'Translate to a trade clock.',
+    definition:{...published.definition!,code:'def factor(df):\n    return -df.price'}};
+  const lead={...published,url:'https://example.org/paper',definition:undefined};
+  const unavailable:PublicFinding={status:'unavailable',url:'https://example.org/search',name:'Papers',citation:'Paper index',reason:'HTTP 503'};
+  const incompatible={...published,url:'https://example.org/quotes',definition:{...published.definition!,inputs:{fields:['bid']}}};
+  const session=createSession(new MemoryStorage());
+  t.after(()=>session.close(ctx));
+  const otherLead={...lead,name:'Closing auctions',mechanism:'Auction imbalances affect the closing price.'};
+  const result=await discoverFactors({...context,findings:[published,adapted,lead,lead,otherLead,unavailable,incompatible]});
+  const library=await session.commit(tx=>pinDiscoveredFactors(tx,result),ctx);
+  assert.equal(library.selected.length,2);
+  assert.deepEqual(library.skipped.map(f=>f.status).sort(),['incompatible','inspiration','inspiration','unavailable']);
+  assert.deepEqual(library.skipped.filter(f=>f.status==='inspiration').map(f=>f.hypothesis),[lead.mechanism,otherLead.mechanism]);
+  assert.equal(library.skipped.find(f=>f.status==='incompatible')?.provenance[0].libraryId,undefined);
+  for(const factor of library.selected){
+    const source=factor.provenance[0];
+    assert.equal(source.citation,published.citation);
+    assert.equal(source.fitReason,published.reason);
+    assert.equal(source.originalMarket,published.originalMarket);
+    assert.equal(source.originalHorizon,published.originalHorizon);
+    assert.deepEqual(source.requiredInputs,published.requiredInputs);
+    assert.equal(factor.adaptation,source.location===adapted.url?adapted.adaptation:undefined);
+    const pin=await session.snapshot(FactorRecord,factor.libraryId!,ctx);
+    assert.equal(pin?.source?.url,source.location);
+    assert.equal(pin?.source?.version,published.version);
+    assert.equal(pin?.sourceProvenance?.mechanism,published.mechanism);
+    assert.equal(pin?.validation,'draft');
+    assert.equal(pin?.evaluation,undefined);
+  }
+  const otherRun=await discoverFactors({...context,findings:[{...published,reason:'Different research question.'}]});
+  const second=await session.commit(tx=>pinDiscoveredFactors(tx,otherRun),ctx);
+  assert.equal(second.selected[0].libraryId,library.selected.find(f=>!f.adaptation)?.libraryId);
+  assert.equal(second.selected[0].provenance[0].fitReason,'Different research question.');
+});
+
+test('a follow-up keeps existing benchmarks and adds a new source only once, without rereading manifests',async t=>{
+  const finding=(id:string,n:number):PublicFinding=>({status:'source',url:'https://example.org/'+id,citation:id,version:'v1',name:id,
+    reason:'Uses price.',definition:{id,formula:'p × '+n,code:'def factor(df):\n    return df.price * '+n,
+      evaluationMode:'time_series',inputs:{fields:['price']}}});
+  const first=[1,2,3,4].map(i=>finding('factor-'+i,i));
+  const session=createSession(new MemoryStorage());
+  t.after(()=>session.close(ctx));
+  const initial=await discoverFactors({...context,findings:first});
+  const previous=await session.commit(tx=>pinDiscoveredFactors(tx,initial),ctx);
+  assert.equal(previous.selected.length,4);
+  const lead:PublicFinding={status:'source',url:'https://example.org/paper',citation:'The mechanism',name:'The mechanism',reason:'Explains the gap.'};
+  const request={...context,previous,sources:{public:['https://example.org/already-read']},
+    findings:[first[0],finding('other-implementation',1),finding('comparator',5),lead,lead]};
+  const fetch=t.mock.method(globalThis,'fetch',()=>{throw Error('Already read.');});
+  const next=await discoverFactors(request);
+  const library=await session.commit(tx=>pinDiscoveredFactors(tx,next),ctx);
+  assert.equal(fetch.mock.callCount(),0);
+  assert.equal(library.selected.length,5);
+  assert.deepEqual(library.selected.slice(0,4).map(f=>[f.id,f.libraryId,f.code]),previous.selected.map(f=>[f.id,f.libraryId,f.code]));
+  assert.equal(library.selected.find(f=>f.name===first[0].name)?.provenance.length,2);
+  assert.equal(library.skipped.length,1);
+  const replay=await discoverFactors({...request,previous:library});
+  assert.deepEqual(await session.commit(tx=>pinDiscoveredFactors(tx,replay),ctx),library);
+});
+
+test('web and configured archive imports preserve the same confirmation exclusions',async t=>{
+  const archived={...original,baselineId:'p',parentRevisionIds:['p@1']};
+  const older={kind:'public',location:'first-paper',derivedFrom:{id:'second',sources:[
+    {kind:'public',location:'second-paper',derivedFrom:{id:'third',sources:[{kind:'run',location:'later-run',end:'2025'}]}}]}};
+  const cached={...original,parentRevisionIds:['p@1'],provenance:[older]};
+  const confirmation={startNs:String(BigInt(Date.parse('2024-07-01'))*1000000n),endExclusiveNs:String(BigInt(Date.parse('2026'))*1000000n)};
+  const empty={scope:{},standalone:[],comparisons:[]};
+  const group={evaluationMode:'time_series' as const,discovery:empty,confirmation:empty};
+  for(const {metadata,record} of [
+    {metadata:{input:{end:'2025'}},record:archived},{metadata:{},record:archived},
+    {metadata:{input:{end:'2023'},factorLibrary:{selected:[{id:'p',provenance:[older]}]}},record:archived},
+    {metadata:{input:{end:'2023'},factorLibrary:{selected:[cached]}},record:cached},
+  ]){
+    const archive={...metadata,run:'source-run',factors:record===cached?[]:[record]};
+    const path=await local(t,archive);
+    const finding:PublicFinding={status:'source',url:'https://example.org/archive/factors.json',citation:'Archive v1',reason:'Matches price.',
+      name:original.name,definition:{...record,evaluationMode:'time_series'},manifestOrigin:manifestOrigin(archive,record)};
+    const [configured,web]=await Promise.all([discoverFactors({...context,sources:{local:[path]}}),discoverFactors({...context,findings:[finding]})]);
+    for(const library of [configured,web]){
+      const factor=library.selected[0],source=factor.provenance[0];
+      assert.equal(source.originRun,'source-run');
+      assert.deepEqual(source.parentRevisionIds,['p@1']);
+      if(metadata.factorLibrary)assert.ok(source.derivedFrom?.sources?.some(p=>p.location==='later-run'&&p.end==='2025'));
+      assert.deepEqual(researchExamples(library,confirmation,context),[]);
+      const pinned={...factor,provenance:[library.pins[0].sourceProvenance!]};
+      assert.deepEqual(researchExamples({selected:[pinned],skipped:[]},confirmation,context),[]);
+      const verdict=improvementVerdict({id:'candidate'} as Candidate,factor,group,{confirmation});
+      assert.equal(verdict.status,'unconfirmed');
+      assert.match(verdict.detail,/overlaps the confirmation window or has no known end/);
+    }
+  }
 });

@@ -21,6 +21,24 @@ export function parentArgument(ids){
   return "--parent-revisions '"+JSON.stringify(ids).replaceAll("'","'\\''")+"'";
 }
 
+export function sourceLink(address,link,label=address){
+  try{
+    const url=new URL(address);
+    if(url.protocol==='https:'||url.protocol==='http:')return link(label,url.href);
+  }catch{}
+  return label;
+}
+
+export function researchSourceRows(source,t,link){
+  if(!source.citation)return [];
+  return [
+    [t('sourceCitation'),sourceLink(source.reference??source.location,link,source.citation)],
+    [t('sourceFit'),source.fitReason],[t('sourceMechanism'),source.mechanism],
+    [t('sourceInputs'),source.requiredInputs?.join(', ')],[t('originalMarket'),source.originalMarket],
+    [t('originalHorizon'),source.originalHorizon],
+  ].filter(([,value])=>value);
+}
+
 export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,state,blank,hashFor}){
   const results=$('libraryResults'),picked=$('librarySelection');
   const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
@@ -73,13 +91,6 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     }
     return list;
   }
-  function sourceLink(source){
-    try{
-      const url=new URL(source.url);
-      if(url.protocol==='https:'||url.protocol==='http:')return link(source.name??source.url,url.href);
-    }catch{}
-    return source.name??source.url;
-  }
   function inputs(entry){
     const input=entry.inputs,rows=[];
     if(input?.fields?.length)rows.push([t('inputFields'),input.fields.join(', ')]);
@@ -112,14 +123,16 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     definition.append(heading);
     const facts=[[t('libraryId'),node('code',entry.id)],[t('factorOrigin'),t(entry.origin==='public'?'publicFactor':'localFactor')]];
     if(entry.runId)facts.push([t('sourceRun'),link(entry.runId,hashFor(entry.runId,entry.revisionId))]);
-    if(entry.source)facts.push([t(entry.origin==='public'?'publicSource':'sourceKind_local'),sourceLink(entry.source)],[t('sourceVersion'),entry.source.version]);
+    if(entry.source)facts.push([t(entry.origin==='public'?'publicSource':'sourceKind_local'),sourceLink(entry.source.url,link,entry.source.name)],[t('sourceVersion'),entry.source.version]);
     const provenance=entry.sourceProvenance;
     if(provenance){
       facts.push([t('sourceLocation'),provenance.location]);
-      if(provenance.reference)facts.push([t('sourceReference'),provenance.reference]);
+      if(provenance.reference&&provenance.reference!==provenance.location)facts.push([t('sourceReference'),provenance.reference]);
+      facts.push(...researchSourceRows(provenance,t,link));
       if(provenance.codeSha256)facts.push([t('codeHash'),provenance.codeSha256]);
     }
     if(entry.operator)facts.push([t('operator'),entry.operator]);
+    if(entry.adaptation)facts.push([t('factorRole_adapted'),entry.adaptation]);
     if(entry.evaluationMode)facts.push([t('evaluationMode'),t(entry.evaluationMode)]);
     if(entry.validationDetail)facts.push([t('reason'),t(entry.validationDetail)]);
     definition.append(properties(facts));

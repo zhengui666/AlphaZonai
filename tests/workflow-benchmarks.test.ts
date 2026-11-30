@@ -12,7 +12,8 @@ import {createCogAlpha,Resume,Runs,type Driver} from '../src/extension.ts';
 import type {DiscoveredFactor} from '../src/factor-discovery.ts';
 import {FactorRecord} from '../src/factor-library.ts';
 import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
-import {minute,type Candidate} from '../src/method.ts';
+import {minute,roles,type Candidate} from '../src/method.ts';
+import type {PublicFinding} from '../src/public-research.ts';
 
 const parent={id:'change-parent',name:'Price change',formula:'price',hypothesis:'Price change predicts returns.',
   code:'def factor(df):\n    return df.price',evaluationMode:'time_series' as const,inputs:{fields:['price']}};
@@ -50,6 +51,10 @@ test('the Lead sees compatible text-only inspiration and frozen definitions with
   const descriptions=researchExamples(library,windows.confirmation,{featureColumns:['price']});
   assert.deepEqual(descriptions.map(d=>[d.id,d.use]),[[parent.id,'unchanged baseline'],['note','inspiration only']]);
   assert.equal(descriptions[1].citation,publicSource.location);
+  const papers=Array.from({length:9},(_,i)=>({...source,id:'paper-'+i,provenance:[{...publicSource,location:publicSource.location+'/'+i}]}));
+  const target=papers.at(-1)!;
+  assert.equal(researchExamples({selected:[baseline],skipped:papers},windows.confirmation,{featureColumns:['price']},
+    [target.provenance[0].location])[0].id,target.id);
 });
 
 test('resuming a run uses frozen sources, withholds later observations until drafting ends and rejects a discovery-only gain',async t=>{
@@ -148,7 +153,8 @@ test('unusable discovery dates keep ordinary candidates on the full snapshot and
     if(id.includes(':review:'))return '{"logic":{"pass":true,"reason":"Measured"},"codeQuality":{"pass":true,"reason":"Current observations"}}';
     if(id.startsWith('feedback:'))return '{"summary":"Full-window scores."}';
     return JSON.stringify({...parent,change:'Double the price.',rationale:'Test its scale.'});
-  });
+  },async()=>({query:'Price predictors',findings:[{status:'unavailable',url:'https://api.crossref.org/works',
+    citation:'Crossref',name:'Crossref',reason:'Search HTTP 503'}]}));
   const registry=createRegistry();registry.install(extension);
   const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
   try{
@@ -157,12 +163,13 @@ test('unusable discovery dates keep ordinary candidates on the full snapshot and
       const runs=(await tx.doc(Runs,root.id)).runs;
       runs.prior={id:'prior',input:{end:'1990-01-01'},generations:[{rows:[{id:'0.0',revisions:[parent]}]}]};
       runs[id]={id,generations:[],status:'queued'};
-      return tx.createTask(Run,{id,seed:42,decisionIntervalSeconds:60,evaluationMode:'time_series',factorSources:{},
+      return tx.createTask(Run,{id,seed:42,decisionIntervalSeconds:60,evaluationMode:'time_series',factorSources:{},webResearch:true,
         rules:{...minute,generations:0,initial:1}},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
     const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
     assert.equal(report.status,'completed');
+    assert.ok(report.factorLibrary.skipped.some(item=>item.status==='unavailable'&&item.reason.includes('503')));
     assert.deepEqual(report.benchmarkWindows.discovery,span);
     assert.match(report.benchmarkWindows.confirmationFailure,/NO_RESEARCH_LABELS/);
     const [generation]=report.generations;
@@ -170,6 +177,88 @@ test('unusable discovery dates keep ordinary candidates on the full snapshot and
     assert.equal(generation.rows[1].benchmark.status,'unconfirmed');
     assert.equal(generation.rows[0].scores.quality,1);
     assert.equal(measured.length,2);
+  }finally{await h.close(ctx);}
+});
+
+test('the Lead searches once per distinct gap and later generations use the discovered public comparators',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-research-search-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const id='web-research',direction='What explains intraday price reversals?',gap='Bid-ask bounce as an alternative explanation for these reversals';
+  const data={data_cls:'TradeTick',identifiers:['BTCUSDT.BINANCE']};
+  const paper:PublicFinding={status:'source',url:'https://doi.org/10.1234/reversal',citation:'Intraday Reversals (2020)',
+    name:'Intraday reversals',reason:'The study examines short-horizon reversal in traded prices.',
+    mechanism:'Temporary liquidity shocks reverse.',requiredInputs:['price'],originalMarket:'US equities',originalHorizon:'Five minutes'};
+  const earlierLeads=Array.from({length:9},(_,i)=>({...paper,url:'https://example.org/handbook',name:'Handbook hypothesis '+i}));
+  const alternative={...paper,name:'Bid-ask bounce',url:'https://doi.org/10.1234/bounce'};
+  const comparator:PublicFinding={...paper,name:'Published bounce proxy',url:'https://github.com/lab/bounce/blob/v1/factors.json',
+    citation:'Bounce implementation, v1',version:'v1',reason:'Price changes can isolate the competing bounce explanation.',definition:parent};
+  const adapted:PublicFinding={...comparator,name:'One-tick bounce',url:'https://github.com/lab/tick-bounce/blob/v2/factors.json',
+    citation:'Tick bounce, v2',version:'v2',adaptation:'Evaluate the published close-to-close difference on native trade prices.',
+    definition:{...parent,id:'tick-bounce',formula:'price difference',code:'def factor(df):\n    return df.price.diff()'}};
+  const queries:(string|undefined)[]=[],plans=new Map<string,string>();
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Return a Python factor.',prepare:async()=>({...span,rows:100,labelRows:99,columns:['price'],targetField:'price'}),
+    score:async()=>({scores:{quality:1}}),
+    compare:async factors=>({scope:{},standalone:factors.map(({id,kind})=>({id,kind})),comparisons:[]}),
+  },async(_api,_ctx,key,prompt)=>{
+    if(key.startsWith('lead:')){
+      plans.set(key,prompt);
+      return JSON.stringify({briefs:Object.fromEntries(roles.map(role=>[role.name,'Test temporary liquidity shocks.'])),
+        ...(key!=='lead:0'&&{evidenceGap:key==='lead:2'?gap.toUpperCase()+'.':gap})});
+    }
+    if(key.includes(':guidance'))return '{"guidance":"Check reversals."}';
+    if(key.includes(':review:')||key.endsWith(':promotion'))return '{"logic":{"pass":true,"reason":"Causal"},"codeQuality":{"pass":true,"reason":"Aligned"}}';
+    if(key.startsWith('feedback:'))return '{"summary":"Reversals may also reflect bid-ask bounce."}';
+    return JSON.stringify({...parent,change:'Compare tick changes.',rationale:'Test temporary liquidity shocks.'});
+  },async(context,evidenceGap)=>{
+    queries.push(evidenceGap);
+    assert.equal(context.direction,direction);
+    assert.deepEqual(context.featureColumns,['price']);
+    assert.deepEqual(context.dataSource,data);
+    assert.equal(context.horizon,5);
+    return {query:evidenceGap??direction,findings:[paper,...earlierLeads,...(evidenceGap?[comparator,adapted,alternative]:[])]};
+  });
+  const registry=createRegistry();registry.install(extension);
+  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
+  try{
+    const root=await h.root(ctx);
+    const input={id,direction,data,horizon:5,decisionIntervalSeconds:60,evaluationMode:'time_series',seed:42,leadPlanning:true,webResearch:true,factorSources:{},
+      rules:{...minute,initial:1,children:1,generations:2,inject:0}};
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,input,status:'queued',generations:[]};
+      return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(report.status,'completed',report.error);
+    assert.deepEqual(queries,[undefined,gap]);
+    assert.deepEqual(report.webSearches.map(({generation,query})=>[generation,query]),[[0,direction],[1,gap]]);
+    assert.ok(plans.get('lead:0')?.includes(paper.url));
+    assert.ok(plans.get('lead:1:research')?.includes(comparator.url));
+    assert.ok(plans.get('lead:1:research')?.includes(alternative.url));
+    assert.ok(plans.get('lead:2')?.includes(adapted.url));
+    assert.equal(report.generations[0].benchmarks,undefined);
+    const {selected,skipped}=report.factorLibrary;
+    const inspirations=skipped.filter(item=>item.status==='inspiration'&&item.provenance[0].location===paper.url);
+    assert.deepEqual(inspirations.map(({provenance:[source]})=>[source.citation,source.fitReason,source.originalMarket,source.originalHorizon]),
+      [[paper.citation,paper.reason,paper.originalMarket,paper.originalHorizon]]);
+    assert.equal(selected.length,2);
+    for(const source of [comparator,adapted]){
+      const factor=selected.find(item=>item.provenance.some(p=>p.location===source.url));
+      assert.ok(factor);
+      const pin=await h.snapshot(FactorRecord,factor.libraryId,ctx);
+      assert.equal(pin?.source?.version,source.version);
+      assert.equal(pin?.code,source.definition!.code);
+      assert.equal(factor.adaptation,source.adaptation);
+    }
+    assert.equal(report.benchmarkWindows.confirmation,undefined);
+    assert.ok(report.benchmarkWindows.confirmationFailure);
+    const last=report.generations.at(-1);
+    assert.deepEqual(last.benchmarks[0].discovery.standalone.filter(item=>item.kind==='baseline').map(item=>item.id).sort(),
+      selected.map(item=>item.id).sort());
+    const derivatives=last.rows.filter(row=>row.baselineId);
+    assert.equal(derivatives.length,2);
+    assert.ok(derivatives.every(row=>row.benchmark.status==='unconfirmed'));
   }finally{await h.close(ctx);}
 });
 

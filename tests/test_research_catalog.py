@@ -102,6 +102,7 @@ class ResearchCatalog(unittest.TestCase):
         coverage = self.prepare(None, 5, 10)
         result = self.snapshot()
         self.assertEqual((coverage["rows"], coverage["instruments"], coverage["observedTimestamps"]), (4, 1, 2))
+        self.assertEqual(coverage["instrumentExamples"], [ASSET])
         self.assertIn("bar_type", coverage["columns"])
         first = result[result.ts == START.value].set_index("bar_type")
         self.assertAlmostEqual(first.loc[MID, "target"], 0.10)

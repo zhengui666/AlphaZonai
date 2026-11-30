@@ -69,7 +69,7 @@ Each candidate chooses a scoring mode unless the request sets `--evaluation-mode
 - `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
 - `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
 
-New runs search prior local research and the configured factor sources. To include a local library and the public example, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)
+New runs search public papers and repositories even with empty manifest lists. They also use prior local research and configured factor sources. To include a particular local or public library, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)
 
 ```json
 {
@@ -80,7 +80,7 @@ New runs search prior local research and the configured factor sources. To inclu
 }
 ```
 
-`runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. When a baseline is selected, the last quarter of the query interval is reserved for confirmation. The report records both windows and any confirmation failure.
+`runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. When a usable baseline is available before the first generation is scored, the last quarter of the query interval is reserved for confirmation. The report records the available windows and any confirmation failure.
 
 The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions.
 
@@ -100,7 +100,7 @@ alphazonai runs start --id "$NEXT_RUN_ID" --start 2026-10-08 --end 2026-10-15 \
 
 In export schema 3, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
 
-In `factors.json`, match a derivative’s `baselineId` to the `id` in `factorLibrary.selected`. Use the selected definition’s `libraryId` with `factors show --revision` to open its pinned library record. The snapshot includes the formula, code, inputs and provenance for each source. Its `adaptation` field describes changes in interpretation, such as applying a published daily formula on the run’s clock. `factorLibrary.skipped` explains missing fields, unreadable sources and incomplete definitions.
+In `factors.json`, `webSearches` lists each query, any gap that triggered it and the returned URLs. Match a derivative’s `baselineId` to the `id` in `factorLibrary.selected`. Use its `libraryId` with `factors show --revision` to open the pinned definition. The snapshot includes the formula, code, inputs and source provenance. For web discoveries, provenance includes the citation and reason it fits. The `adaptation` field describes changes such as applying a daily formula on the run’s clock. In `factorLibrary.skipped`, inspiration-only entries can inform hypotheses, while unavailable or incompatible entries explain why a comparison was skipped.
 
 In each `benchmarks` generation, `candidates` links a derivative to its parent, measured revision and verdict, including derivatives that did not enter the elite pool. The revision records the change and rationale. For offspring of two parents, follow both `parentLibraryIds` in the lineage. The factor library detail shows the recorded improvement verdict separately from the revision’s validation state.
 

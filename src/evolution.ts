@@ -1,6 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import type {Candidate,FactorOperator} from './method.ts';
 import type {FactorLibrary} from './factor-discovery.ts';
+import type {WebSearch} from './public-research.ts';
 import type {ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {FactorEntry} from './factor-library.ts';
 
@@ -41,6 +42,7 @@ export function revisionLineage(row:Candidate,operator:FactorOperator,ancestors:
 
 type FactorRun = {
   factorLibrary?:FactorLibrary;
+  webSearches?:WebSearch[];
   benchmarkWindows?:{discovery?:Window;confirmation?:Window;confirmationFailure?:string};
   generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[]}[];
 };
@@ -85,7 +87,7 @@ export function factorExport(run:FactorRun & {id:string}) {
     });
     return [{generation:g.index??index,candidates,evaluations:g.benchmarks??[]}];
   });
-  return {factors,lineage,...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),
+  return {factors,lineage,...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),...(run.webSearches&&{webSearches:run.webSearches}),
     ...(run.benchmarkWindows&&{benchmarkWindows:run.benchmarkWindows}),...(benchmarks.length&&{benchmarks})};
 }
 

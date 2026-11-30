@@ -146,9 +146,14 @@ handoff, not a Nautilus strategy ready to trade without integration.
 
 ## Factor libraries and comparisons
 
-Research searches completed generations in prior local runs and reads the
-operator's configured JSON manifests. To use the public example on a bar
-catalog, apply this patch with `alphazonai settings set --section data --file sources.json`:
+Research searches public papers and repositories using the question, available
+fields, market and prediction horizon. It also searches prior local runs and
+reads configured manifests. The Lead can request a targeted follow-up when a
+hypothesis lacks a comparator or needs an alternative explanation. A search
+failure is recorded in the report and local research continues.
+
+To add a specific public library for a bar catalog, apply the following data
+settings with `alphazonai settings set --section data --file sources.json`.
 
 ```json
 {
@@ -170,17 +175,27 @@ contract while retaining their individual sources. Citations alone appear as
 research leads. Mark an interpretation of a published formula with
 `"adapted": true`. [Example manifest](../examples/bar-factors.json)
 
+The **Factor benchmarks** report lists initial and follow-up queries, their
+sources and the reason for each follow-up. Each discovery records its
+citation, relevance and any reported mechanism, required inputs, original
+market and horizon. Compatible definitions enter the Factor Library and the
+matched comparisons. The report identifies adaptations and groups
+inspiration-only leads separately from executable baselines and skipped sources.
+
 Automatic discovery fills up to four benchmark slots. Explicitly requested
 compatible library revisions are retained even when they exceed that limit.
 The report labels a pinned translation evaluated in a run-specific scoring
-mode as an adaptation. A run with a usable baseline reserves the last quarter
+mode as an adaptation. A run with a usable baseline before the first generation
+is scored reserves the last quarter
 of its effective query interval for confirmation. Discovery and confirmation prepare separate feature and label
 snapshots so a discovery return cannot cross into the later period.
 The final generation can modify each selected baseline and must record the
 change and rationale. Confirmation is used after the revisions are frozen.
 An overlapping recorded source-research interval leaves the derivative
 unconfirmed. The report records the window and hashes of its evaluation files.
-If no baseline can be selected, ordinary research uses the full interval.
+If scoring begins without a usable baseline, ordinary research uses the full
+interval. A baseline found after that generation can be compared on those
+observations. Its comparison has no independent confirmation window.
 
 Each factor is scored independently first. The paired comparison recomputes
 scores for the candidate and reference on the same labeled observations and
