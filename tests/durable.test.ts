@@ -9,7 +9,8 @@ import {Harness,createRegistry,defineTask} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
-import {minute,paper} from '../src/method.ts';
+import {FactorRecord,localDefinition,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
+import {minute,paper,type Candidate,type EvaluationMode} from '../src/method.ts';
 
 async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension'],models=createModels()){
   const registry=createRegistry();registry.install(extension);
@@ -93,6 +94,11 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
       assert.deepEqual(new Set(Object.keys(progress.active)),new Set(ids));
       const last=ids.at(-1)!;
       if(last===interrupted){
+        const draft=await h.snapshot(FactorRecord,`local:${id}:${last}@1`,ctx);
+        assert.equal(draft?.validation,'draft');
+        assert.equal(draft.code,last);
+        assert.equal(draft.evaluation,undefined);
+        assert.deepEqual((await snapshot()).generations,[]);
         const tasks=await h.commit(tx=>tx.scanTasks({kind:'alphazonai.candidate'},ids.length),ctx);
         const child=tasks.items.find(task=>task.input.id===last)!;
         await h.abortTask(child.id,ctx);
@@ -119,6 +125,53 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
     for(const gate of gates.values())gate.resolve();
     await h.close(ctx);await rm(dir,{recursive:true,force:true});
   }
+});
+
+test('local parents with the same candidate alias stay distinct and crossover requires a shared evaluation mode',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-library-modes-'));
+  const modes:EvaluationMode[]=['time_series','time_series','cross_sectional'];
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Use price.',
+    prepare:async()=>({columns:['price'],rows:40,labelRows:30,decisionLabelRows:20,instruments:5}),
+    score:async(code,_config,_signal,mode)=>{
+      assert.equal(mode,modes[Number(code.at(-1))]);
+      return {scores:{quality:Number(code.at(-1))}};
+    },
+  },async(_api,_ctx,id)=>{
+    if(id.startsWith('feedback:'))return '{"summary":"Scored all three."}';
+    if(id.includes(':review:')||id.endsWith(':promotion'))return reviewReply();
+    return JSON.stringify({name:id,hypothesis:'Test the price level.',formula:'price',code:'price '+id.split(':')[0],inputs:{fields:['price']}});
+  });
+  const h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx),runId='reuse',ids:string[]=[];
+    const task=await root.commit(async tx=>{
+      for(const [i,evaluationMode] of modes.entries()){
+        const source:Candidate={id:'0.0',parents:[],operation:'seed',role:'Liquidity',mode:'',reviews:[],revisions:[{
+          name:'Native price '+i,stage:'generation',hypothesis:'Price level predicts returns.',formula:'price',
+          code:'def factor(df): return df.price',inputs:{fields:['price']},evaluationMode,
+        }]};
+        const definition=localDefinition('previous-'+i,source,0);
+        await saveLibraryRevision(tx,definition);
+        await setLibraryEvaluation(tx,definition.id,'eligible',{runId:definition.runId!,scope:{evaluationMode},scores:{quality:11}});
+        ids.push(definition.id);
+      }
+      (await tx.doc(Runs,root.id)).runs[runId]={id:runId,status:'queued',generations:[]};
+      return tx.createTask(Run,{id:runId,seed:1,rules:{...minute,initial:3,generations:0},decisionIntervalSeconds:60,
+        parentRevisionIds:ids},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(5_000),ctx));
+    const run=(await h.snapshot(Runs,root.id,ctx))!.runs[runId];
+    assert.deepEqual(run.parentSelection.eligible,ids);
+    const [first,cross,fallback]=run.generations[0].rows;
+    assert.deepEqual([first.operation,cross.operation,fallback.operation],['mutation','crossover','mutation']);
+    assert.deepEqual([first,cross,fallback].map(row=>row.scores?.quality),[0,1,2]);
+    assert.deepEqual(cross.revisions[0].parentLibraryIds,[ids[1],ids[0]]);
+    assert.deepEqual(fallback.revisions[0].parentLibraryIds,[ids[2]]);
+    assert.equal(fallback.revisions[0].evaluationMode,'cross_sectional');
+    assert.match(fallback.parentFallback,/same evaluation mode/);
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
 test('Pi refills a free candidate slot and resumes the same generation in plan order',async()=>{

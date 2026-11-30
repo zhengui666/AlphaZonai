@@ -3,6 +3,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {EvaluationMode} from './method.ts';
 
 export const MAX_DIRECTION_LENGTH=4000;
+export const barColumns=['open','high','low','close','volume'];
 const settings=['preset','start','end','horizon','seed','provider','model','thinking','speed','parallel','generations','plateauWindow'] as const;
 export function isEvaluationMode(value:unknown):value is EvaluationMode{
   return value==='time_series'||value==='cross_sectional';
@@ -14,6 +15,12 @@ export function researchDirection(raw:unknown){
 }
 export function runAdmission(raw:Record<string,unknown>,existingRun=false){
   const result:Record<string,unknown>={direction:researchDirection(raw.direction)};
+  if(raw.parentRevisionIds!==undefined){
+    const ids=raw.parentRevisionIds;
+    if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
+      throw Error('BAD_REQUEST');
+    if(ids.length)result.parentRevisionIds=[...new Set(ids)];
+  }
   if(raw.evaluationMode!==undefined){
     if(!isEvaluationMode(raw.evaluationMode))throw Error('BAD_REQUEST');
     result.evaluationMode=raw.evaluationMode;
@@ -76,7 +83,7 @@ export function researchPromptContext(input:{direction?:unknown;horizon?:unknown
     ...(aligned&&input.evaluationMode!=='time_series'?{decisionIntervalSeconds:input.decisionIntervalSeconds,
       maxQuoteAgeSeconds:input.maxQuoteAgeSeconds,decisionLabelRows:input.decisionLabelRows}:{}),
     ...(dataSource?{catalogQuery:dataSource}:{sourceBars:input.barSpec??null}),
-    featureColumns:input.featureColumns??(input.barSpec?['open','high','low','close','volume']:null),
+    featureColumns:input.featureColumns??(input.barSpec?barColumns:null),
     ...(input.instrumentField?{instrumentField:input.instrumentField}:{}),
     targetField:input.targetField??null,
     researchDirection:typeof input.direction==='string'&&input.direction.trim()?input.direction.trim():null,

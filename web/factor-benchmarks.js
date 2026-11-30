@@ -1,7 +1,8 @@
 import {candidateCoverage,utcNanos} from './locale.js';
+import {libraryPath} from './factor-library.js';
 
 // Keep source text, formulas and code as text nodes, including links supplied by a library.
-export function factorBenchmarks(run,selection,{t,lang,node,number,lookup,factorLink,panel,detailPanel,properties,table}){
+export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table}){
   const section=node('section',undefined,'report-section');
   const {selected=[],skipped=[]}=run.factorLibrary??{};
   const definitions=new Map(selected.map(f=>[f.id,f]));
@@ -14,6 +15,8 @@ export function factorBenchmarks(run,selection,{t,lang,node,number,lookup,factor
     const body=stack();
     body.append(properties([
       [t('reason'),factor.reason],...(factor.id?[[t('factorId'),factor.id]]:[]),
+      ...(factor.libraryId?[[t('libraryId'),link(factor.libraryId,libraryPath(factor.libraryId),'factor-ref')]]:[]),
+      ...(factor.adaptation?[[t('factorRole_adapted'),factor.adaptation]]:[]),
       ...(factor.hypothesis?[[t('hypothesis'),factor.hypothesis]]:[]),
       ...(factor.formula?[[t('formula'),factor.formula]]:[]),
       ...(factor.inputs?[[t('requiredInputs'),format(factor.inputs)]]:[]),
@@ -23,6 +26,7 @@ export function factorBenchmarks(run,selection,{t,lang,node,number,lookup,factor
       body.append(properties([
         [t('factorSource'),t('sourceKind_'+source.kind)],[t('sourceLocation'),source.location],
         ...(source.factorId?[[t('factorId'),source.factorId]]:[]),
+        ...(source.libraryId&&source.libraryId!==factor.libraryId?[[t('libraryId'),link(source.libraryId,libraryPath(source.libraryId),'factor-ref')]]:[]),
         ...(source.reference?[[t('sourceReference'),source.reference]]:[]),
         ...(source.revision?[[t('revision'),source.revision]]:[]),
         ...(source.formula&&source.formula!==factor.formula?[[t('formula'),source.formula]]:[]),
@@ -37,12 +41,13 @@ export function factorBenchmarks(run,selection,{t,lang,node,number,lookup,factor
     }
     if(factor.code)body.append(detailPanel(t('code'),node('pre',factor.code)));
     const name=factor.name||factor.provenance?.[0]?.location||factor.id;
-    const item=detailPanel(isSelected?name:t('sourceSkip_'+factor.status)+' · '+name,body);
+    const title=isSelected?[factor.adaptation&&t('factorRole_adapted'),name]:[t('sourceSkip_'+factor.status),name];
+    const item=detailPanel(title.filter(Boolean).join(' · '),body);
     if(isSelected)item.id='baseline-'+factor.id;
     return item;
   }
   const library=stack();
-  if(selected.length)library.append(node('h3',t('unchangedBaselines')),...selected.map(f=>sourceRecord(f,true)));
+  if(selected.length)library.append(node('h3',t(selected.some(f=>f.adaptation)?'selectedBaselines':'unchangedBaselines')),...selected.map(f=>sourceRecord(f,true)));
   if(skipped.length){
     const entries=stack();
     const skippedPanel=detailPanel(t('skippedFactors')+' · '+number(skipped.length,0),entries);
@@ -101,18 +106,25 @@ export function factorBenchmarks(run,selection,{t,lang,node,number,lookup,factor
     if(result.failure)evidence.append(node('p',[t(result.failure),result.detail].filter(Boolean).join(' · '),'problem'));
     const row=rows.get(id),rev=row?.revisions.at(-1);
     if(row?.baselineId)evidence.append(properties([
-      [t('derivedFactor'),factorLink(row.id)],[t('unchangedParent'),factorLink(row.baselineId)],
+      [t('derivedFactor'),factorLink(row.id)],[t(definitions.get(row.baselineId)?.adaptation?'adaptedParent':'unchangedParent'),factorLink(row.baselineId)],
       [t('factorChange'),rev?.change],[t('changeRationale'),rev?.rationale],
       ...(row.benchmark?[[t('improvementEvidence'),t('derivative_'+row.benchmark.status)],
         ...(row.benchmark.detail?[[t('reason'),row.benchmark.detail]]:[])]:[]),
     ]));
+    if(row?.parents?.length>1){
+      const parents=node('div',undefined,'actions');parents.append(...row.parents.map(factorLink));
+      evidence.append(properties([[t('factorRole'),t('factorRole_offspring')],[t('parent'),parents]]));
+    }
     if(row?.failure)evidence.append(node('p',[t(row.failure),row.detail].filter(Boolean).join(' · '),'problem'));
     const references=standalone.filter(s=>s.kind!=='candidate'||s.id===id);
     if(references.length)evidence.append(node('h3',t('standaloneResults')),table(
       [t('factorId'),t('factorRole'),t('scoredRows'),t('scores'),t('reason')],references.map(s=>{
         const cov=s.coverage,counts=cov?candidateCoverage(cov,lang):[];
         const count=counts.length?detailPanel(number(cov.scoredRows,0)+' / '+number(cov.scoringRows,0),properties(counts)):null;
-        const role=s.kind==='candidate'&&rows.get(s.id)?.baselineId?'derivative':s.kind;
+        let role=s.kind;
+        if(s.kind==='baseline'&&definitions.get(s.id)?.adaptation)role='adapted';
+        if(s.kind==='candidate'&&rows.get(s.id)?.baselineId)role='derivative';
+        if(s.kind==='candidate'&&rows.get(s.id)?.parents?.length>1)role='offspring';
         const source=s.kind==='control'?detailPanel(s.name||s.id,node('pre',JSON.stringify({
           id:s.id,version:s.version,formula:s.formula,requiredData:s.requiredData,inputs:s.inputs,code:s.code},null,2))):factorLink(s.id);
         return [source,t('factorRole_'+role),count,scoreList(s.scores)||null,[s.failure&&t(s.failure),s.detail].filter(Boolean).join(' · ')||null];

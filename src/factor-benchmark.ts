@@ -1,5 +1,5 @@
 import type {Candidate,EvaluationMode,FactorInputs} from './method.ts';
-import {isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary,type FactorSource} from './factor-library.ts';
+import {isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary,type FactorSource} from './factor-discovery.ts';
 import type {Driver} from './extension.ts';
 
 export type Window={startNs:string;endExclusiveNs:string};
@@ -78,7 +78,8 @@ export function researchExamples(library:FactorLibrary|undefined,window:Window|u
   return examples.slice(0,8).map(f=>{
     const source=f.provenance[0];
     const citation=isPublicManifestUrl(source.reference)?source.reference:source.kind==='public'?source.location:source.factorId;
-    return {use:'status' in f?'inspiration only':'unchanged baseline',id:f.id,name:f.name?.slice(0,120),formula:f.formula?.slice(0,300),
+    return {use:'status' in f?'inspiration only':f.adaptation?'run-specific adaptation':'unchanged baseline',id:f.id,
+      ...('adaptation' in f&&{adaptation:f.adaptation}),name:f.name?.slice(0,120),formula:f.formula?.slice(0,300),
       hypothesis:f.hypothesis?.slice(0,300),fields:f.inputs?.fields?.slice(0,20),citation:citation?.slice(0,200)};
   });
 }
@@ -95,6 +96,7 @@ export function improvementVerdict(row:Candidate,baseline:DiscoveredFactor,group
   const evidence=incrementalEvidence(row,group);
   for(const phase of ['discovery','confirmation'] as const){
     const result=group[phase], pairs=evidence[phase];
+    if(phase==='confirmation'&&!result)return unavailable('This exploratory revision was measured on discovery only. The holdout is reserved for the terminal batch.');
     if(result?.failure)return unavailable(phase+' · '+result.failure);
     const controls=result?.standalone.filter(item=>item.kind==='control').map(item=>item.id)??[];
     if(controls.length<2)return unavailable(phase+' · The two simple controls were unavailable.');

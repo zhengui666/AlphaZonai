@@ -5,6 +5,7 @@ CogAlpha search and evolution on Pi Durable, with NautilusTrader market data.
 - Use the CLI to start, pause, stop and resume research runs.
 - Read charts and reports in the Web dashboard, configure the service in Settings and request AI performance reviews.
 - Follow the Lead’s research briefs, parallel Miner and Reviewer sessions, and each factor revision back to its parents and operator Skill.
+- Search the Factor Library for saved revisions and pinned public definitions, inspect their code and select parents for a later run.
 - Inspect each generation’s factor scores, coverage and selected elites.
 - Export research factors or generate a free-form native Nautilus strategy.
 - Backtest on one configured instance and stage an inactive package on another.

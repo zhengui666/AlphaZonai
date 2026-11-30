@@ -1,318 +1,213 @@
-import {spawn} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import {constants} from 'node:fs';
-import {open} from 'node:fs/promises';
-import {resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {factorInputs,type EvaluationMode,type FactorInputs} from './method.ts';
-import {isEvaluationMode} from './research-context.ts';
+import {defineDoc,defineDocFamily,type Tx} from '@earendil-works/pi-durable';
+import type {JsonValue} from '@earendil-works/chord/json';
+import {equal} from '@earendil-works/pi-schema';
+import {operatorFor,revisionId,revisionReferences} from './evolution.ts';
+import {hasScores,metrics,type Candidate,type Revision} from './method.ts';
+import {barColumns,researchDataSource} from './research-context.ts';
+import type {FactorSource} from './factor-discovery.ts';
 
-export const MAX_FACTOR_SOURCES=16;
-export const MAX_SOURCE_LENGTH=2048;
-const manifestBytes=1024*1024;
-const manifestEntries=4096;
-const shortlistSize=4;
-const identityScript=fileURLToPath(new URL('../quant/factor_identity.py',import.meta.url));
-export type FactorSources={local?:string[];public?:string[]};
-type SourceKind='run'|'local'|'public';
-type SourceReference={kind:SourceKind;location:string;reference?:string;factorId?:string;revision?:string;
-  start?:string|number;end?:string|number;endExclusiveNs?:string;invalidEnd?:true;originRun?:string};
-export type FactorSource=SourceReference & {
-  formula?:string;codeSha256?:string;parentRevisionIds?:string[];
-  derivedFrom?:{id:string;sources?:SourceReference[]};
+type Source = {name:string;url:string;version:string};
+export type FactorDefinition = Pick<Revision,'stage'|'name'|'hypothesis'|'formula'|'code'|'inputs'|'evaluationMode'|'change'|'rationale'> & {
+  id:string;origin:'local'|'public';runId?:string;candidateId?:string;source?:Source;
+  revisionId:string;operator:string;parentRevisionIds:string[];baselineId?:string;benchmarkId?:string;sourceProvenance?:FactorSource;adaptation?:string;
 };
-export type DiscoveredFactor={
-  id:string;name:string;hypothesis:string;formula:string;code:string;evaluationMode:EvaluationMode;
-  inputs:FactorInputs;provenance:FactorSource[];reason:string;
+export type FactorValidation = 'draft'|'evaluated'|'eligible'|'failed';
+export type FactorEvaluation = {
+  runId:string;scope:Record<string,JsonValue>;scores?:Record<string,number|null>;
+  failure?:string;detail?:string;coverage?:JsonValue;
 };
-export type DiscoverySkip={
-  id?:string;name?:string;status:'unavailable'|'inspiration'|'incompatible'|'lower_rank';reason:string;
-  formula?:string;hypothesis?:string;inputs?:FactorInputs;evaluationMode?:EvaluationMode;provenance:FactorSource[];
+export type FactorEntry = FactorDefinition & {
+  validation:FactorValidation;validationDetail?:string;evaluation?:FactorEvaluation;
+  qualification?:'absolute_scores';
+  benchmark?:NonNullable<Candidate['benchmark']>&{runId:string;baselineId:string;evidence?:JsonValue};
 };
-export type FactorLibrary={selected:DiscoveredFactor[];skipped:DiscoverySkip[]};
+export type FactorSummary = Omit<FactorEntry,'code'|'hypothesis'|'stage'|'evaluation'|'validationDetail'|'benchmark'|'sourceProvenance'>;
 
-const digest=(s:string|Buffer)=>createHash('sha256').update(s).digest('hex');
-const nonempty=(s:unknown):s is string=>typeof s==='string'&&s.trim().length>0;
-const version=(s:unknown)=>nonempty(s)||typeof s==='number'&&Number.isFinite(s)?String(s):undefined;
-const timestamp=(s:unknown)=>nonempty(s)||typeof s==='number'&&Number.isSafeInteger(s)?s:undefined;
-
-export function isPublicManifestUrl(value:unknown):boolean {
-  if(!nonempty(value)||value.length>MAX_SOURCE_LENGTH||value.trim()!==value||/[?#\s]/.test(value))return false;
-  try{
-    const url=new URL(value);
-    return url.protocol==='https:'&&Boolean(url.hostname)&&!url.username&&!url.password&&!url.search&&!url.hash;
-  }catch{return false;}
-}
-
-async function readManifest(kind:'local'|'public',location:string,signal?:AbortSignal){
-  if(kind==='local'){
-    const handle=await open(location,constants.O_RDONLY|constants.O_NONBLOCK);
-    try{
-      const stat=await handle.stat();
-      if(!stat.isFile())throw Error('Expected a regular JSON manifest file.');
-      if(stat.size>manifestBytes)throw Error('Manifest exceeds 1 MiB.');
-      // Read at most one extra byte even if the file grows after stat.
-      const chunks:Buffer[]=[];
-      for await(const data of handle.createReadStream({end:manifestBytes,autoClose:false,signal}))chunks.push(data);
-      const body=Buffer.concat(chunks);
-      if(body.length>manifestBytes)throw Error('Manifest exceeds 1 MiB.');
-      return body;
-    }finally{await handle.close();}
+export function searchFactorLibrary(entries:FactorSummary[],params:URLSearchParams){
+  const origin=params.get('origin'),validation=params.get('validation');
+  if((origin!==null&&!['public','local'].includes(origin))||
+     (validation!==null&&!['draft','evaluated','eligible','failed'].includes(validation)))throw Error('BAD_REQUEST');
+  function pageParameter(key:string,fallback:number,min:number,max:number){
+    const raw=params.get(key);
+    if(raw===null)return fallback;
+    const n=Number(raw);
+    if(!/^\d+$/.test(raw)||!Number.isSafeInteger(n)||n<min||n>max)throw Error('BAD_REQUEST');
+    return n;
   }
-  if(!isPublicManifestUrl(location))throw Error('Expected a public HTTPS manifest URL without credentials, query or fragment.');
-  const timeout=AbortSignal.timeout(5000);
-  // The operator supplies the destination. Citations and redirects must never initiate requests.
-  const response=await fetch(location,{headers:{Accept:'application/json'},credentials:'omit',redirect:'error',
-    signal:signal?AbortSignal.any([signal,timeout]):timeout});
-  if(!response.ok||Number(response.headers.get('content-length'))>manifestBytes){
-    await response.body?.cancel();
-    throw Error(response.ok?'Manifest exceeds 1 MiB.':`Manifest HTTP ${response.status}.`);
-  }
-  if(!response.body)throw Error('Manifest response was empty.');
-  const chunks:Buffer[]=[];
-  let bytes=0;
-  for await(const chunk of response.body){
-    bytes+=chunk.byteLength;
-    if(bytes>manifestBytes)throw Error('Manifest exceeds 1 MiB.');
-    chunks.push(Buffer.from(chunk));
-  }
-  return Buffer.concat(chunks,bytes);
+  const limit=pageParameter('limit',50,1,200),offset=pageParameter('offset',0,0,Number.MAX_SAFE_INTEGER);
+  const query=(params.get('q')??'').trim().toLowerCase();
+  const matching=entries.filter(entry=>{
+    if((origin&&origin!==entry.origin)||(validation&&validation!==entry.validation))return false;
+    return !query||[entry.name,entry.id,entry.formula,entry.operator,entry.source?.name,entry.source?.version,
+      ...(entry.inputs?.fields??[])].some(text=>text?.toLowerCase().includes(query));
+  }).reverse();
+  return {entries:matching.slice(offset,offset+limit),total:matching.length,limit,offset};
 }
 
-type Entry={record:any;source:FactorSource;aliases?:FactorSource[];tags?:string[]};
-type Inventory={entries:Entry[];skipped:DiscoverySkip[]};
+/** Entries are supplied in creation order. A public pin ends in its immutable content digest. */
+export function relatedRevisions(entries:FactorSummary[],entry:FactorEntry){
+  if(entry.origin==='local'&&entry.runId){
+    const revisionNumber=(revision:FactorSummary)=>Number(revision.revisionId.split('@').at(-1));
+    return entries.filter(other=>other.origin==='local'&&other.runId===entry.runId&&other.candidateId===entry.candidateId)
+      .sort((a,b)=>revisionNumber(a)-revisionNumber(b));
+  }
+  const series=entry.id.slice(0,entry.id.lastIndexOf(':'));
+  return entries.filter(other=>other.origin===entry.origin&&other.id.slice(0,other.id.lastIndexOf(':'))===series);
+}
 
-// Match research input's UTC ISO or Unix-nanosecond convention, preserving sub-millisecond precision.
-function endNanoseconds(value:unknown,ns:boolean):string|undefined{
-  if(typeof value==='number'&&Number.isSafeInteger(value))return String(value);
-  if(typeof value!=='string')return;
-  if((ns?/^[+-]?\d{1,20}$/:/^[+-]?\d{16,20}$/).test(value))return String(BigInt(value));
-  if(ns)return;
-  const iso=value.match(/^(\d{4}(?:-\d\d(?:-\d\d)?)?)(?:[T ](\d\d:\d\d(?::\d\d)?)(?:\.(\d{1,9}))?(Z|[+-]\d\d:?\d\d)?)?$/i);
-  if(!iso)return;
-  const [,date,clock,fraction='',zone='Z']=iso;
-  const milliseconds=Date.parse(clock?`${date}T${clock.length===5?clock+':00':clock}.${fraction.padEnd(3,'0').slice(0,3)}${zone}`:date);
-  if(!Number.isFinite(milliseconds))return;
-  return String(BigInt(milliseconds)*1000000n+BigInt(fraction.padEnd(9,'0').slice(3)));
+export const FactorIndex=defineDoc<{entries:Record<string,FactorSummary>}>({
+  kind:'alpha.factors.index',version:1,scope:'session',initial:()=>({entries:{}}),
+  checkpointWhen:(_value,_ops,info)=>info.deltasSinceBase>=255,
+});
+export const FactorRecord=defineDocFamily<FactorEntry,FactorEntry|null>({
+  kind:'alpha.factors.revision',version:1,scope:'session',family:true,
+  initial:entry=>{
+    if(!entry)throw Error('FACTOR_REVISION_MISSING');
+    return entry;
+  },checkpointWhen:()=>true,
+});
+const Backfill=defineDoc<{generations:Record<string,number>}>({
+  kind:'alpha.factors.backfill',version:1,scope:'session',initial:()=>({generations:{}}),checkpointWhen:()=>true,
+});
+
+/** legacyParents holds the last exact revision of each parent of a pre-lineage candidate. */
+export function localDefinition(runId:string,row:Candidate,index:number,legacyParents:string[]=[]):FactorDefinition{
+  const revision=row.revisions[index];
+  const {libraryId,revisionId,parentLibraryIds}=revisionReferences(runId,row,index,legacyParents);
+  const stage=revision.stage||'historical';
+  let operator:string=revision.operator??'unrecorded';
+  if(!revision.operator){
+    try{operator=operatorFor(stage,row.operation);}catch{ /* Older archives can lack the operation. */ }
+  }
+  return {
+    id:libraryId,origin:'local',runId,candidateId:row.id,revisionId,
+    parentRevisionIds:parentLibraryIds,operator,
+    stage,name:revision.name,hypothesis:revision.hypothesis,formula:revision.formula,code:revision.code,
+    ...(revision.inputs&&{inputs:revision.inputs}),...(revision.evaluationMode&&{evaluationMode:revision.evaluationMode}),
+    ...(revision.change&&{change:revision.change}),...(revision.rationale&&{rationale:revision.rationale}),...(row.baselineId&&{baselineId:row.baselineId}),
+  };
 }
-function scope(startRaw:unknown,endRaw:unknown,bound:unknown) {
-  const start=timestamp(startRaw),end=timestamp(endRaw);
-  const bounds=[...(bound!=null?[endNanoseconds(bound,true)]:[]),...(endRaw!=null?[endNanoseconds(endRaw,false)]:[])];
-  const known=bounds.filter(nonempty).map(BigInt);
-  return {...(start!==undefined&&{start}),...(end!==undefined&&{end}),
-    ...(known.length&&{endExclusiveNs:String(known.reduce((a,b)=>a>b?a:b))}),...(bounds.includes(undefined)&&{invalidEnd:true as const})};
+
+export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revision,'evaluationMode'>):FactorEvaluation['scope']{
+  const scope:FactorEvaluation['scope']={};
+  for(const key of ['start','end','horizon','barSpec','discoveryWindow','instrumentField','targetField',
+    'evaluationMode','decisionIntervalSeconds','maxQuoteAgeSeconds','featureColumns']){
+    if(input[key]!==undefined)scope[key]=input[key] as JsonValue;
+  }
+  // The evaluation's runId locates its full catalog query, including long file lists.
+  const source=input.dataSource??(input.data&&researchDataSource(input.data as Parameters<typeof researchDataSource>[0]));
+  if(source)scope.dataSource=source as JsonValue;
+  if(input.barSpec&&!scope.featureColumns)scope.featureColumns=barColumns;
+  if(revision?.evaluationMode)scope.evaluationMode=revision.evaluationMode;
+  return scope;
 }
-function runScope(run:any){
-  return scope(run.input?.start,run.input?.end,
-    run.benchmarkWindows?.confirmation?.endExclusiveNs??run.coverage?.endExclusiveNs??run.benchmarkWindows?.discovery?.endExclusiveNs);
+
+/** Create the immutable definition and its searchable summary in the caller's transaction. */
+export async function saveLibraryRevision(tx:Tx,definition:FactorDefinition,validation:FactorValidation='draft'){
+  const index=await tx.doc(FactorIndex);
+  const record=await tx.doc(FactorRecord,definition.id,{...definition,validation});
+  if(Object.hasOwn(index.entries,definition.id)){
+    const {validation:status,validationDetail,evaluation,benchmark,qualification,...stored}=record;
+    if(!equal(stored,definition))throw Error('FACTOR_REVISION_CONFLICT');
+    return;
+  }
+  const {code,hypothesis,stage,sourceProvenance,...summary}=definition;
+  index.entries[definition.id]={...summary,validation};
 }
-function sourceReference(raw:any):FactorSource|null {
-  if(!raw||!['run','local','public'].includes(raw.kind)||!nonempty(raw.location))return null;
-  const {kind,location,reference,factorId,revision,originRun,formula,codeSha256}=raw;
-  return {kind,location,...scope(raw.start,raw.end,raw.endExclusiveNs),...(raw.invalidEnd===true&&{invalidEnd:true}),
-    ...(nonempty(reference)&&{reference}),...(nonempty(factorId)&&{factorId}),...(nonempty(revision)&&{revision}),
-    ...(nonempty(originRun)&&{originRun}),...(nonempty(formula)&&{formula}),
-    ...(typeof codeSha256==='string'&&/^[a-f0-9]{64}$/.test(codeSha256)&&{codeSha256})};
+
+/** Confirmation is additional evidence from the source run, collected after the original score. */
+export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baselineId:string,
+  verdict:NonNullable<Candidate['benchmark']>,evidence?:JsonValue){
+  const record=await tx.doc(FactorRecord,id,null);
+  if(record.runId!==runId||record.baselineId!==baselineId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
+  const result={runId,baselineId,...verdict};
+  if(record.benchmark){
+    const {evidence:prior,...stored}=record.benchmark;
+    if(!equal(stored,result)||prior!==undefined&&evidence!==undefined&&!equal(prior,evidence))throw Error('FACTOR_EVALUATION_CONFLICT');
+    if(prior!==undefined||evidence===undefined)return;
+  }
+  record.benchmark={...result,...(evidence!==undefined&&{evidence})};
 }
-function parentSources(rows:any[]):SourceReference[]{
-  const sources=rows.flatMap(p=>[p,...(Array.isArray(p?.derivedFrom?.sources)?p.derivedFrom.sources:[])])
-    .map(sourceReference).filter((p):p is FactorSource=>p!==null);
-  return [...new Map(sources.map(p=>[JSON.stringify(p),p])).values()];
+
+/** Only the source run can attach its result. Updating qualification must preserve that observation. */
+export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorValidation,evaluation?:FactorEvaluation,validationDetail?:string,
+  qualification?:'absolute_scores'){
+  const index=await tx.doc(FactorIndex);
+  if(!Object.hasOwn(index.entries,id))throw Error('FACTOR_REVISION_MISSING');
+  const entry=await tx.doc(FactorRecord,id,null);
+  if(validation==='eligible'&&entry.baselineId&&entry.benchmark?.status!=='supported'&&qualification!=='absolute_scores')throw Error('FACTOR_CONFIRMATION_REQUIRED');
+  if(validation==='eligible'&&entry.baselineId&&!Object.values(evaluation?.scores??entry.evaluation?.scores??{}).some(Number.isFinite))
+    throw Error('FACTOR_EVALUATION_REQUIRED');
+  if(evaluation){
+    if(evaluation.runId!==entry.runId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
+    if(entry.evaluation&&!equal(entry.evaluation,evaluation))throw Error('FACTOR_EVALUATION_CONFLICT');
+    if(!entry.evaluation)entry.evaluation=evaluation;
+  }
+  entry.validation=validation;
+  if(qualification){
+    entry.qualification=qualification;
+    index.entries[id].qualification=qualification;
+  }
+  if(validationDetail)entry.validationDetail=validationDetail;
+  index.entries[id].validation=validation;
 }
-function archivedSource(raw:any):FactorSource|null{
-  const source=sourceReference(raw);
-  if(!source)return null;
-  const parent=raw.derivedFrom;
-  if(nonempty(parent?.id))source.derivedFrom={id:parent.id,...(Array.isArray(parent.sources)&&{sources:parentSources(parent.sources)})};
-  if(Array.isArray(raw.parentRevisionIds))source.parentRevisionIds=raw.parentRevisionIds.filter(nonempty);
-  return source;
-}
-function priorParent(record:any,library:any):FactorSource['derivedFrom'] {
-  if(!nonempty(record?.baselineId))return;
-  const parent=Array.isArray(library?.selected)?library.selected.find((p:any)=>p?.id===record.baselineId):undefined;
-  const sources=Array.isArray(parent?.provenance)?parentSources(parent.provenance):[];
-  return {id:record.baselineId,...(sources.length&&{sources})};
-}
-function entrySource(record:any,base:FactorSource):FactorSource{
-  const reference=nonempty(record?.source)?record.source:base.reference;
-  const parentRevisionIds=Array.isArray(record?.parentRevisionIds)?record.parentRevisionIds.filter(nonempty):[];
-  return {...base,...(reference&&{reference}),...(nonempty(record?.formula)&&{formula:record.formula}),
-    ...(nonempty(record?.code)&&{codeSha256:digest(record.code)}),...(parentRevisionIds.length&&{parentRevisionIds})};
-}
-function priorEntries(runs:Record<string,any>,runId:string){
-  const entries:Entry[]=[];
-  for(const [id,run] of Object.entries(runs)){
-    if(id===runId||!Array.isArray(run?.generations))continue;
-    const interval=runScope(run);
-    for(const generation of run.generations){
-      for(const row of generation?.rows??[]){
-        const revision=row?.revisions?.at(-1);
-        if(!revision)continue;
-        const derivedFrom=priorParent(row,run.factorLibrary);
-        const source=entrySource(revision,{kind:'run',location:id,factorId:row.id,
-          revision:revision.revisionId??`${row.id}@${row.revisions.length}`,...interval,...(derivedFrom&&{derivedFrom})});
-        entries.push({record:revision,source,tags:[row.role,run.input?.direction].filter(nonempty)});
+
+type SavedGeneration = {rows:Candidate[];keys?:string[];elites?:string[];parents?:string[]};
+type SavedRun = {
+  input?:Record<string,unknown>;generations?:SavedGeneration[];
+  coverage?:{columns?:string[];targetField?:string|null;instrumentField?:string|null;
+    walkForward?:{discoveryEndNs:string;folds:{trainStartNs:string}[]}}|null;
+};
+
+/** Upgrade existing run histories once. Newer checkpoints may already have richer per-step evidence. */
+export async function backfillFactorLibrary(tx:Tx,runs:Record<string,SavedRun>){
+  const cursor=await tx.doc(Backfill);
+  const index=await tx.doc(FactorIndex);
+  for(const [runId,run] of Object.entries(runs)){
+    const generations=run.generations??[];
+    const from=cursor.generations[runId]??0;
+    if(from>=generations.length)continue;
+    const coverage=run.coverage,folds=coverage?.walkForward;
+    const input={...run.input,...(coverage?.columns&&{featureColumns:coverage.columns}),
+      ...(coverage?.targetField!==undefined&&{targetField:coverage.targetField}),
+      ...(coverage?.instrumentField!==undefined&&{instrumentField:coverage.instrumentField}),
+      ...(folds?.folds.length&&{discoveryWindow:{startNs:folds.folds[0].trainStartNs,endExclusiveNs:folds.discoveryEndNs}})};
+    const latest=new Map<string,string>();
+    for(const [g,generation] of generations.entries()){
+      const selected=new Set([...(generation.parents??[]),...(generation.elites??[])]);
+      for(const row of generation.rows){
+        const count=row.revisions?.length;
+        if(!count)continue;
+        if(!row.id||row.revisions.some(revision=>!revision.code))continue;
+        const parents=(row.parents??[]).map(candidate=>latest.get(candidate)).filter(id=>id!==undefined);
+        latest.set(row.id,revisionId(row));
+        if(g<from)continue;
+        for(let i=0;i<count;i++){
+          const definition=localDefinition(runId,row,i,parents);
+          if(Object.hasOwn(index.entries,definition.id))continue;
+          await saveLibraryRevision(tx,definition);
+          const final=i===count-1;
+          const rejected=row.reviews?.find(review=>!review.pass&&review.revisionId===definition.revisionId);
+          if(!final){
+            if(rejected)await setLibraryEvaluation(tx,definition.id,'failed',undefined,rejected.reason);
+            continue;
+          }
+          const measured=hasScores(row,generation.keys??metrics);
+          const promotion=row.promotion?.status;
+          const denied=Boolean(row.failure||rejected||promotion==='rejected'||promotion==='unconfirmed');
+          if(row.baselineId&&row.benchmark)await saveLibraryBenchmark(tx,definition.id,runId,row.baselineId,row.benchmark);
+          const manual=run.input?.parentRevisionIds;
+          const exploratory=Boolean(row.baselineId&&g+1<generations.length&&promotion==='confirmed'&&Array.isArray(manual)&&(row.parents??[]).some(id=>manual.includes(id)));
+          const qualified=measured&&selected.has(row.id)&&(!row.baselineId||row.benchmark?.status==='supported'||exploratory);
+          const status=denied?'failed':qualified?'eligible':row.scores?'evaluated':'draft';
+          const scope=evaluationScope(input,definition);
+          const evaluation:FactorEvaluation|undefined=row.scores||row.failure?{runId,scope,...(row.scores&&{scores:row.scores}),
+            ...(row.coverage!=null&&{coverage:row.coverage as JsonValue}),...(row.failure&&{failure:row.failure}),...(row.detail&&{detail:row.detail})}:undefined;
+          await setLibraryEvaluation(tx,definition.id,status,evaluation,row.promotion?.detail??rejected?.reason,
+            exploratory&&status==='eligible'?'absolute_scores':undefined);
+        }
       }
     }
+    cursor.generations[runId]=generations.length;
   }
-  return entries;
-}
-async function loadSource(kind:'local'|'public',configured:string,signal?:AbortSignal):Promise<Inventory>{
-  const location=kind==='local'?resolve(configured):configured;
-  try{
-    const body=await readManifest(kind,location,signal);
-    let manifest;
-    try{manifest=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(body));}catch{throw Error('Source does not contain a UTF-8 JSON factor manifest.');}
-    if(!Array.isArray(manifest?.factors))throw Error('Expected a factors array in the JSON manifest.');
-    const cached=nonempty(manifest.run)&&Array.isArray(manifest.factorLibrary?.selected)?manifest.factorLibrary.selected:[];
-    if(manifest.factors.length+cached.length>manifestEntries)throw Error(`Manifest exceeds ${manifestEntries} factor entries.`);
-    const manifestRevision=version(manifest.version)??'sha256:'+digest(body);
-    const interval=runScope(manifest);
-    const entries=[...manifest.factors,...cached].map((raw:any,i:number)=>{
-      const record=typeof raw==='string'?{name:raw,source:raw}:raw;
-      const derivedFrom=priorParent(record,manifest.factorLibrary);
-      const aliases=i>=manifest.factors.length&&Array.isArray(record?.provenance)?record.provenance.map(archivedSource).filter(Boolean):[];
-      const source=entrySource(record,{kind,location,revision:version(record?.revision)??version(record?.revisionId)??version(record?.version)??manifestRevision,
-        factorId:nonempty(record?.id)?record.id:`factors[${i}]`,...interval,...(nonempty(manifest.run)&&{originRun:manifest.run}),...(derivedFrom&&{derivedFrom})});
-      return {record,source,aliases};
-    });
-    return {entries,skipped:entries.length?[]:[{status:'unavailable',reason:'Manifest contains no factors.',provenance:[{kind,location,revision:manifestRevision}]}]};
-  }catch(error){
-    signal?.throwIfAborted();
-    const reason=error instanceof Error?error.message:'Cannot read the factor manifest.';
-    // A misconfigured URL can contain credentials. Never copy it into the report.
-    const safeLocation=kind==='public'&&!isPublicManifestUrl(location)?'(invalid public manifest URL)':location;
-    return {entries:[],skipped:[{status:'unavailable',reason,provenance:[{kind,location:safeLocation}]}]};
-  }
-}
-
-// Read the syntax with Python's own parser so changing spacing around a token,
-// or adding a comment, cannot create a second benchmark. Keep original code byte-for-byte.
-async function inspectBatch(codes:string[],python:string,signal?:AbortSignal):Promise<(string|null)[]>{
-  return new Promise((accept,reject)=>{
-    const child=spawn(python,['-I','-B',identityScript],{signal,timeout:8000,stdio:['pipe','pipe','ignore']});
-    let output='';
-    child.stdout.on('data',chunk=>{output+=chunk;});
-    child.stdin.on('error',()=>{});
-    child.once('error',reject);
-    child.once('close',status=>{
-      if(status!==0){reject(Error('Could not inspect factor definitions.'));return;}
-      try{
-        const result=JSON.parse(output);
-        if(!Array.isArray(result)||result.length!==codes.length)throw Error('Incomplete factor inspection.');
-        accept(result);
-      }catch(error){reject(error);}
-    });
-    child.stdin.end(JSON.stringify(codes));
-  });
-}
-
-const stopwords=new Set(['the','this','that','and','for','from','with','using','factor','factors','research','predict','predicts','test','whether','returns']);
-const words=new Intl.Segmenter(undefined,{granularity:'word'});
-function terms(value:string){
-  const text=value.normalize('NFKC').replace(/([a-z])([A-Z])/g,'$1 $2').toLowerCase();
-  return new Set(Array.from(words.segment(text)).filter(t=>t.isWordLike&&!stopwords.has(t.segment)).map(t=>t.segment));
-}
-
-type Ranked=Omit<DiscoveredFactor,'id'|'reason'> & {matches:string[]};
-function prepareEntry({record,source,aliases=[],tags=[]}:Entry,query:Set<string>):Ranked|DiscoverySkip{
-  const name=nonempty(record?.name)?record.name:source.factorId;
-  const formula=nonempty(record?.formula)?record.formula:undefined;
-  const hypothesis=nonempty(record?.hypothesis)?record.hypothesis:undefined;
-  const inputs=factorInputs.check(record?.inputs)?record.inputs as FactorInputs:undefined;
-  const evaluationMode=isEvaluationMode(record?.evaluationMode)?record.evaluationMode:undefined;
-  const provenance=[source,...aliases];
-  const summary={name,...(formula&&{formula}),...(hypothesis&&{hypothesis}),...(inputs&&{inputs}),...(evaluationMode&&{evaluationMode}),provenance};
-  if(record?.adapted||record?.implementation==='adaptation')return {...summary,status:'inspiration',
-    reason:'The source describes an adaptation. Its unchanged original is unavailable.'};
-  if(!formula||!nonempty(record?.code)||!inputs||!evaluationMode){
-    const missing=[!formula&&'original formula',!nonempty(record?.code)&&'original factor code',!inputs&&'declared inputs',!evaluationMode&&'evaluation mode'].filter(Boolean);
-    return {...summary,status:'inspiration',reason:'Missing '+missing.join(', ')+'.'};
-  }
-  if(Buffer.byteLength(record.code)>64*1024)return {...summary,status:'unavailable',reason:'Implementation exceeds 64 KiB.'};
-  const keywords=query.size?terms([name,hypothesis,formula,...(inputs.fields??[]),...tags].join(' ')):new Set<string>();
-  const matches=[...query].filter(term=>keywords.has(term));
-  return {name:name!,hypothesis:hypothesis??'',formula,code:record.code,evaluationMode,inputs,provenance,matches};
-}
-function implementationId(syntax:string,mode:EvaluationMode,inputs:FactorInputs){
-  // The same Python code with different eligibility or clock rules is a different baseline.
-  const requirements=[[...new Set(inputs.fields??[])].sort(),inputs.minHistory??1,inputs.windowSeconds??null,inputs.maxAgeSeconds??null];
-  return 'baseline-'+digest(JSON.stringify([syntax,mode,requirements]));
-}
-function summaryOf({id,name,hypothesis,formula,evaluationMode,inputs,provenance}:DiscoveredFactor){
-  return {id,name,hypothesis,formula,evaluationMode,inputs,provenance};
-}
-type DiscoveryInput={
-  runId:string;runs:Record<string,any>;direction?:string;featureColumns:readonly string[];
-  evaluationMode?:EvaluationMode;sources?:FactorSources;python?:string;signal?:AbortSignal;
-};
-export async function discoverFactors({runId,runs,direction='',featureColumns,evaluationMode,sources={},python='python3',signal}:DiscoveryInput):Promise<FactorLibrary>{
-  signal?.throwIfAborted();
-  const entries=priorEntries(runs,runId);
-  const skipped:DiscoverySkip[]=[];
-  const configured=(['local','public'] as const).flatMap(kind=>
-    [...new Set(sources[kind]??[])].map(location=>({kind,location})));
-  const inventories=await Promise.all(configured.map(({kind,location})=>loadSource(kind,location,signal)));
-  for(const inventory of inventories){entries.push(...inventory.entries);skipped.push(...inventory.skipped);}
-  const query=terms(direction),pending:Ranked[]=[];
-  for(const entry of entries){
-    const factor=prepareEntry(entry,query);
-    if('status' in factor)skipped.push(factor);
-    else pending.push(factor);
-  }
-  const unique=[...new Set(pending.map(factor=>factor.code))];
-  const syntax=new Map<string,string|null>();
-  for(let i=0;i<unique.length;i+=64){
-    signal?.throwIfAborted();
-    const batch=unique.slice(i,i+64);
-    try{
-      const hashes=await inspectBatch(batch,python,signal);
-      batch.forEach((code,j)=>syntax.set(code,hashes[j]));
-    }catch{signal?.throwIfAborted();}
-  }
-  const groups=new Map<string,Ranked>();
-  for(const factor of pending){
-    const hash=syntax.get(factor.code);
-    if(!hash){
-      const {code,matches,...metadata}=factor;
-      skipped.push({...metadata,status:hash===null?'inspiration':'unavailable',reason:hash===null?
-        'Source lacks a parseable top-level Python factor definition.':'Could not inspect factor definitions.'});
-      continue;
-    }
-    const id=implementationId(hash,factor.evaluationMode,factor.inputs);
-    const prior=groups.get(id);
-    if(prior){
-      const preferred=prior.matches.length>=factor.matches.length?prior:factor;
-      // Re-exports can carry an origin already seen in the local run history.
-      prior.provenance.push(...factor.provenance);
-      groups.set(id,{...preferred,provenance:prior.provenance});
-    }else groups.set(id,factor);
-  }
-
-  // Preparation lists data columns separately from the two native index columns.
-  const available=new Set(['ts','instrument',...featureColumns]);
-  const ranked:{factor:DiscoveredFactor;relevance:number}[]=[];
-  for(const [id,{matches,...metadata}] of groups){
-    metadata.provenance=[...new Map(metadata.provenance.map(source=>[JSON.stringify(source),source])).values()];
-    const missing=(metadata.inputs.fields??[]).filter(field=>!available.has(field));
-    const reason=evaluationMode&&metadata.evaluationMode!==evaluationMode?
-      `Source uses ${metadata.evaluationMode}. This run requires ${evaluationMode}.`:
-      missing.length?'Missing required native fields: '+missing.join(', ')+'.':'';
-    const factor={id,...metadata,reason:reason||(matches.length?'Matching research terms: '+matches.join(', ')+'. ':
-      query.size?'No matching research terms. ':'')+'Declared native fields are available.'};
-    if(reason)skipped.push({...summaryOf(factor),status:'incompatible',reason});
-    else ranked.push({factor,relevance:matches.length});
-  }
-  ranked.sort((a,b)=>b.relevance-a.relevance||a.factor.id.localeCompare(b.factor.id));
-  const selected=new Set<DiscoveredFactor>();
-  // Preserve a relevant representative of each origin even if one catalog has many near neighbors.
-  for(const kind of ['run','local','public'] as const){
-    if([...selected].some(f=>f.provenance.some(p=>p.kind===kind)))continue;
-    const best=ranked.find(({factor,relevance})=>relevance>=Math.min(1,ranked[0].relevance)&&factor.provenance.some(p=>p.kind===kind));
-    if(best)selected.add(best.factor);
-  }
-  for(const {factor} of ranked)if(selected.size<shortlistSize)selected.add(factor);
-  for(const {factor} of ranked)if(!selected.has(factor))skipped.push({...summaryOf(factor),status:'lower_rank',
-    reason:`Ranked below the ${shortlistSize} benchmark slots. `+factor.reason});
-  return {selected:ranked.filter(item=>selected.has(item.factor)).map(item=>item.factor),skipped};
 }

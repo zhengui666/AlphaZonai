@@ -1,0 +1,240 @@
+export function libraryPath(id){
+  return '#library'+(id?'/'+encodeURIComponent(id):'');
+}
+export function libraryRoute(hash){
+  const match=hash.match(/^library(?:\/([^/]+))?$/);
+  if(!match)return;
+  if(!match[1])return {};
+  try{return {id:decodeURIComponent(match[1])};}catch{return {id:match[1]};}
+}
+export function libraryRef(id,t,link){
+  const label=id.startsWith('local:')?t('localFactor'):id.startsWith('public:')?t('publicFactor'):'';
+  return link([label,id].filter(Boolean).join(' · '),libraryPath(id),'factor-ref');
+}
+export function runLibraryId(runId,row,index){
+  const revision=row.revisions[index];
+  return revision.libraryId??('local:'+runId+':'+(revision.revisionId??row.id+'@'+(index+1)));
+}
+export function parentArgument(ids){
+  return "--parent-revisions '"+JSON.stringify(ids).replaceAll("'","'\\''")+"'";
+}
+
+export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,state,blank,hashFor}){
+  const results=$('libraryResults'),picked=$('librarySelection');
+  const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
+  const selected=new Map();
+  const validationLabels={eligible:'parentEligible',evaluated:'parentEvaluated',draft:'factorDraft',failed:'failed'};
+  const scopeLabels={start:'startDate',end:'endExclusive',data:'catalogQuery',barSpec:'sourceBars'};
+  let id,offset=0,data,error,controller,debounce;
+
+  function validationMark(value){
+    return state(validationLabels[value]??value,value==='eligible'?'validated':value);
+  }
+  function selection(){
+    picked.replaceChildren();
+    picked.hidden=!selected.size;
+    if(!selected.size)return;
+    const title=node('h2',t('selectedParents'));title.id='parentSelectionTitle';
+    const list=node('ul',undefined,'library-picks');
+    for(const [key,item] of selected){
+      const li=node('li'),remove=node('button',t('removeParent'));
+      const ref=link(item.name+' · '+item.revisionId,libraryPath(key));ref.title=key;
+      remove.type='button';remove.setAttribute('aria-label',t('removeParent')+' · '+item.name+' · '+key);
+      remove.onclick=()=>{
+        selected.delete(key);render();
+        (picked.querySelector('button')??$('libraryUse')??(id?$('libraryBack'):query)).focus();
+      };
+      li.append(ref,remove);list.append(li);
+    }
+    const argument=parentArgument([...selected.keys()]);
+    const command=node('div',undefined,'library-command'),code=node('code',argument);
+    command.append(code);
+    if(navigator.clipboard?.writeText){
+      const copy=node('button',t('copyArgument')),notice=node('span',undefined,'subtle');
+      notice.setAttribute('role','status');copy.type='button';
+      copy.onclick=async()=>{
+        try{await navigator.clipboard.writeText(argument);notice.textContent=t('argumentCopied');}
+        catch{const range=document.createRange();range.selectNodeContents(code);
+          const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+          notice.textContent=t('copySelectedText');}
+      };
+      command.append(copy,notice);
+    }
+    picked.append(title,list,node('p',t('useParentsHint'),'subtle'),command);
+  }
+  function revisionList(entries){
+    const list=node('ul',undefined,'library-refs');
+    for(const entry of entries){
+      const item=node('li'),ref=link([entry.revisionId,entry.operator].filter(Boolean).join(' · '),libraryPath(entry.id));
+      if(entry.id===id)ref.setAttribute('aria-current','page');
+      item.append(ref,validationMark(entry.validation));list.append(item);
+    }
+    return list;
+  }
+  function sourceLink(source){
+    try{
+      const url=new URL(source.url);
+      if(url.protocol==='https:'||url.protocol==='http:')return link(source.name??source.url,url.href);
+    }catch{}
+    return source.name??source.url;
+  }
+  function inputs(entry){
+    const input=entry.inputs,rows=[];
+    if(input?.fields?.length)rows.push([t('inputFields'),input.fields.join(', ')]);
+    for(const key of ['minHistory','windowSeconds','maxAgeSeconds'])
+      if(input?.[key]!=null)rows.push([t(key),number(input[key])]);
+    return rows.length?properties(rows):node('p',t(input?'noDeclaredInputs':'noRecordedInputs'),'subtle');
+  }
+  function evaluation(record){
+    const box=node('section',undefined,'panel');
+    box.append(node('h2',t('recordedEvaluation')));
+    if(!record){box.append(node('p',t('noRecordedEvaluation'),'subtle'));return box;}
+    if(record.runId)box.append(properties([[t('evaluationRun'),link(record.runId,hashFor(record.runId))]]));
+    if(record.failure||record.detail)box.append(node('p',[record.failure&&t(record.failure),record.detail].filter(Boolean).join(' · '),'problem'));
+    const scores=Object.entries(record.scores??{});
+    if(scores.length)box.append(properties(scores.map(([key,value])=>[lookup(key),number(value)])));
+    else box.append(node('p',t('noScores'),'subtle'));
+    const scope=Object.entries(record.scope??{}).filter(([,value])=>value!=null).map(([key,value])=>{
+      const display=key==='evaluationMode'?t(value):Array.isArray(value)&&value.every(v=>typeof v==='string')?value.join(', '):
+        typeof value==='object'?JSON.stringify(value,null,2):String(value);
+      return [t(scopeLabels[key]??key),display];
+    });
+    if(scope.length)box.append(node('h3',t('evaluationScope')),properties(scope));
+    return box;
+  }
+  function detail(entry){
+    const definition=node('section',undefined,'panel');
+    const heading=node('div',undefined,'section-heading');
+    heading.append(node('h2',entry.name),validationMark(entry.validation));
+    definition.append(heading);
+    const facts=[[t('libraryId'),node('code',entry.id)],[t('factorOrigin'),t(entry.origin==='public'?'publicFactor':'localFactor')]];
+    if(entry.runId)facts.push([t('sourceRun'),link(entry.runId,hashFor(entry.runId,entry.revisionId))]);
+    if(entry.source)facts.push([t(entry.origin==='public'?'publicSource':'sourceKind_local'),sourceLink(entry.source)],[t('sourceVersion'),entry.source.version]);
+    const provenance=entry.sourceProvenance;
+    if(provenance){
+      facts.push([t('sourceLocation'),provenance.location]);
+      if(provenance.reference)facts.push([t('sourceReference'),provenance.reference]);
+      if(provenance.codeSha256)facts.push([t('codeHash'),provenance.codeSha256]);
+    }
+    if(entry.operator)facts.push([t('operator'),entry.operator]);
+    if(entry.evaluationMode)facts.push([t('evaluationMode'),t(entry.evaluationMode)]);
+    if(entry.validationDetail)facts.push([t('reason'),t(entry.validationDetail)]);
+    definition.append(properties(facts));
+    if(entry.validation==='eligible'){
+      const chosen=selected.has(entry.id),button=node('button',t(chosen?'removeParent':'useAsParent'),chosen?'':'primary');
+      button.id='libraryUse';button.type='button';button.disabled=!chosen&&selected.size>=32;
+      button.onclick=()=>{
+        if(chosen)selected.delete(entry.id);else selected.set(entry.id,{name:entry.name,revisionId:entry.revisionId});
+        render();$('libraryUse').focus();
+      };
+      definition.append(button);
+      if(button.disabled)definition.append(node('p',t('parentLimit'),'subtle'));
+    }
+    if(entry.hypothesis)definition.append(node('h3',t('hypothesis')),node('p',entry.hypothesis));
+    if(entry.formula)definition.append(node('h3',t('formula')),node('pre',entry.formula,'library-formula'));
+    if(entry.change)definition.append(node('h3',t('factorChange')),node('p',entry.change));
+    if(entry.rationale)definition.append(node('h3',t('changeRationale')),node('p',entry.rationale));
+    definition.append(node('h3',t('requiredInputs')),inputs(entry));
+    if(entry.code){
+      const pre=node('pre',entry.code);pre.tabIndex=0;pre.setAttribute('aria-label',t('code'));
+      definition.append(node('h3',t('code')),pre);
+    }
+
+    const lineage=node('section',undefined,'panel');lineage.append(node('h2',t('lineage')));
+    lineage.append(node('h3',t('parentRevisions')));
+    if(entry.parentRevisionIds?.length){
+      const parents=node('ul',undefined,'library-refs');
+      for(const key of entry.parentRevisionIds){const li=node('li');li.append(libraryRef(key,t,link));parents.append(li);}
+      lineage.append(parents);
+    }else lineage.append(node('p',t('noRecordedParents'),'subtle'));
+    if(entry.revisions?.length>1)lineage.append(node('h3',t('factorRevisions')),revisionList(entry.revisions));
+    const recorded=evaluation(entry.evaluation);
+    const benchmark=entry.benchmark;
+    if(benchmark){
+      recorded.append(node('h3',t('improvementEvidence')),properties([
+        [t('status'),t('derivative_'+benchmark.status)],[t('reason'),benchmark.detail],
+        [t('benchmarkParent'),benchmark.baselineId],[t('report'),link(benchmark.runId,hashFor(benchmark.runId,entry.revisionId))],
+      ]));
+      const pairs=['discovery','confirmation'].flatMap(phase=>(benchmark.evidence?.[phase]??[]).map(pair=>[
+        t('phase_'+phase),pair.referenceId,t('comparison_'+pair.status),
+        number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),number(pair.delta?.rank_ic,12),
+      ]));
+      if(pairs.length)recorded.append(table([t('evaluationScope'),t('referenceScore'),t('status'),t('scoredRows'),
+        lookup('rank_ic')+' · '+t('scoreDifference')],pairs));
+    }
+    results.replaceChildren(definition,lineage,recorded);
+  }
+  function ledger(page){
+    if(!page.entries.length){
+      const filtered=Boolean(query.value.trim()||origin.value||validation.value);
+      const empty=blank(t(filtered?'noMatchingFactors':'noLibraryFactors'));
+      if(filtered){
+        const clear=node('button',t('clearFilters'));clear.type='button';
+        clear.onclick=()=>{query.value=origin.value=validation.value='';offset=0;load();query.focus();};
+        empty.append(clear);
+      }
+      results.replaceChildren(empty);return;
+    }
+    const rows=page.entries.map(entry=>{
+      const ref=link('',libraryPath(entry.id),'report-record');ref.title=entry.id;
+      ref.append(node('span',entry.name,'record-title'),node('small',entry.revisionId,'record-id'));
+      const provenance=node('div',undefined,'library-origin');
+      provenance.append(node('span',t(entry.origin==='public'?'publicFactor':'localFactor')));
+      if(entry.runId)provenance.append(link(entry.runId.slice(0,8),hashFor(entry.runId,entry.revisionId)));
+      if(entry.source)provenance.append(node('small',[entry.source.name,entry.source.version].filter(Boolean).join(' · ')));
+      return [ref,provenance,validationMark(entry.validation)];
+    });
+    const grid=table([t('revision'),t('factorOrigin'),t('factorValidation')],rows);
+    grid.classList.add('library-table');grid.removeAttribute('tabindex');
+    const pager=node('div',undefined,'library-pager'),range=node('span',number(page.offset+1)+'–'+number(page.offset+rows.length)+' / '+number(page.total),'subtle');
+    range.setAttribute('role','status');pager.append(range);
+    if(page.total>page.limit){
+      for(const [direction,step] of [['previousPage',-1],['nextPage',1]]){
+        const button=node('button',t(direction));button.type='button';
+        button.disabled=step<0?page.offset===0:page.offset+rows.length>=page.total;
+        button.onclick=()=>{offset=Math.max(0,page.offset+step*page.limit);load();query.focus();};
+        pager.append(button);
+      }
+    }
+    results.replaceChildren(grid,pager);
+  }
+  function render(){
+    $('libraryBody').classList.toggle('register',!id);
+    $('libraryFilters').hidden=Boolean(id);$('libraryRefresh').hidden=Boolean(id);$('libraryBack').hidden=!id;
+    selection();results.setAttribute('aria-busy',String(!data&&!error));
+    if(error){
+      const box=blank(t(id&&error==='NOT_FOUND'?'revisionUnavailable':'libraryUnavailable'));
+      const button=node('button',t('retry'));button.type='button';button.onclick=()=>load();box.append(button);
+      results.replaceChildren(box);return;
+    }
+    if(!data){results.replaceChildren(node('p',t('loading'),'register-loading'));return;}
+    if(id)detail(data);else ledger(data);
+  }
+  function close(){clearTimeout(debounce);controller?.abort();}
+  function load(delay=0){
+    close();data=error=undefined;render();
+    async function read(){
+      controller=new AbortController();const {signal}=controller;
+      const params=new URLSearchParams({offset:String(offset),limit:'50'});
+      if(query.value.trim())params.set('q',query.value.trim());
+      if(origin.value)params.set('origin',origin.value);
+      if(validation.value)params.set('validation',validation.value);
+      try{
+        const result=await api('/factor-library'+(id?'/'+encodeURIComponent(id):'?'+params),undefined,signal);
+        if(signal.aborted)return;
+        if(!id&&offset>0&&!result.entries.length){
+          offset=Math.max(0,Math.floor((result.total-1)/result.limit)*result.limit);
+          load();return;
+        }
+        data=result;
+      }catch(e){if(signal.aborted)return;error=e.message||'SERVER_ERROR';}
+      render();
+    }
+    if(delay)debounce=setTimeout(read,delay);else void read();
+  }
+  function changeFilter(){offset=0;load();}
+  query.oninput=()=>{offset=0;load(180);};
+  origin.onchange=validation.onchange=changeFilter;
+  $('libraryRefresh').onclick=()=>load();
+  return {open(key){id=key;load();},close,render};
+}

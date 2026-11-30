@@ -7,7 +7,9 @@ import {Harness,createRegistry,configure,defineExtension,type Tx} from '@earendi
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from './extension.ts';
 import {paper,minute} from './method.ts';
-import {factorExport} from './evolution.ts';
+import {factorExport,libraryAncestors} from './evolution.ts';
+import {FactorIndex,FactorRecord,backfillFactorLibrary,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
+import {installPublicFactors} from './factor-parents.ts';
 import {agentWriteError,researchDirection,runAdmission,sameRunAdmission} from './research-context.ts';
 import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
@@ -31,6 +33,10 @@ registry.install(defineExtension({name:'alphazonai.daily',tasks:[DailySchedule]}
 await mkdir(startup.stateDir,{recursive:true});
 const harness=await Harness.open(await openNodeSqliteStorage(join(startup.stateDir,'pi.sqlite')),{models,registry},ctx);
 const root=await harness.root(ctx);
+await root.commit(async tx=>{
+  await installPublicFactors(tx);
+  await backfillFactorLibrary(tx,(await tx.doc(Runs,root.id)).runs);
+},ctx);
 async function syncDailySchedule(){
   const retired=await root.commit(async tx=>ensureDailySchedule(tx,DailySchedule,Date.now(),(await store.read()).review),ctx);
   if(retired)await harness.abortTask(retired,ctx);
@@ -39,11 +45,13 @@ async function syncDailySchedule(){
 await syncDailySchedule();
 
 const site=fileURLToPath(new URL('../web/',import.meta.url));
-const assetFiles=['style.css','report.css','performance.css','settings.css','method-stage.css','icons.svg',
-  'app.js','locale.js','feedback.js','reviews.js','settings.js','method-stage.js','factor-benchmarks.js'];
+const assetFiles=['style.css','report.css','performance.css','settings.css','method-stage.css','factor-library.css','icons.svg',
+  'app.js','locale.js','feedback.js','reviews.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
 const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const snapshot=async()=>((await harness.snapshot(Runs,root.id,ctx))?.runs||{}) as Record<string,any>;
+const factorEntries=async()=>Object.values((await harness.snapshot(FactorIndex,ctx))?.entries??{});
+const factorRecord=(id:string)=>harness.snapshot(FactorRecord,id,ctx);
 const send=(res:any,status:number,result:any)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
 function parseRunBody(text:string){
   // Pi persists JSON. Keep large integer query bounds as decimal strings so a
@@ -122,6 +130,7 @@ async function input(raw:any){
   const decisionIntervalSeconds=raw.decisionIntervalSeconds??60;
   const researchInput={start:raw.start,end:raw.end,horizon,seed,direction:researchDirection(raw.direction),
     decisionIntervalSeconds,maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds??decisionIntervalSeconds,
+    ...(raw.parentRevisionIds&&{parentRevisionIds:raw.parentRevisionIds}),
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
@@ -218,6 +227,16 @@ const server=createServer(async (req,res)=>{
       return send(res,200,{targets:targets.map(({id,label,roles})=>({id,label,roles})),enabled:Boolean(strategyToken)});
     }
     if(path==='/api/models'&&method==='GET')return send(res,200,{models:await availableModels()});
+    if(path==='/api/factor-library'&&method==='GET'){
+      return send(res,200,searchFactorLibrary(await factorEntries(),url.searchParams));
+    }
+    if(method==='GET'&&path.startsWith('/api/factor-library/')){
+      let id:string;
+      try{id=decodeURIComponent(path.slice('/api/factor-library/'.length));}catch{throw Error('BAD_REQUEST');}
+      const entry=(id.startsWith('local:')||id.startsWith('public:'))&&await factorRecord(id);
+      if(!entry)return send(res,404,{error:'NOT_FOUND'});
+      return send(res,200,{...entry,revisions:relatedRevisions(await factorEntries(),entry)});
+    }
     const section=path.match(/^\/api\/settings\/(model|nautilus|review|data)$/)?.[1];
     const usageRequest=path==='/api/settings/model/usage'&&method==='GET';
     if((path==='/api/settings'&&method==='GET')||usageRequest||(section&&method==='POST')){
@@ -283,7 +302,7 @@ const server=createServer(async (req,res)=>{
     const m=path.match(/^\/api\/runs\/([0-9a-f-]{36})(?:\/(events|actions|export|strategies))?$/);
     if(m){
       const [,id,action]=m;
-      const run=(await snapshot())[id];
+      const runs=await snapshot(),run=runs[id];
       if(!run)return send(res,404,{error:'NOT_FOUND'});
       if(!action&&method==='GET'){
         const {admission,...report}=run;return send(res,200,report);
@@ -343,8 +362,15 @@ const server=createServer(async (req,res)=>{
         return send(res,200,item.bundle);
       }
       if(action==='export'&&method==='GET'){
+        const exported=factorExport(run);
+        const ancestors=await libraryAncestors(exported.lineage,factorRecord);
+        const sourceCatalogQueries:Record<string,unknown>={};
+        for(const {runId} of ancestors){
+          if(runId&&runs[runId]?.input?.data)sourceCatalogQueries[runId]=runs[runId].input.data;
+        }
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
-        return send(res,200,{schemaVersion:2,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,input:run.input,coverage:run.coverage??null,...factorExport(run),...(run.walkForward&&{walkForward:run.walkForward})});
+        return send(res,200,{schemaVersion:3,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,input:run.input,coverage:run.coverage??null,...exported,libraryAncestors:ancestors,
+          sourceCatalogQueries,...(run.parentSelection&&{parentSelection:run.parentSelection}),...(run.walkForward&&{walkForward:run.walkForward})});
       }
       if(action==='events'&&method==='GET'){
         const watch=await harness.watchDoc(Runs,root.id,ctx);

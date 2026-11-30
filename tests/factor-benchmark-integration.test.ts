@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import cluster from 'node:cluster';
+import {once} from 'node:events';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createRegistry,Harness} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createCogAlpha,nautilusDriver,Runs} from '../src/extension.ts';
 import {factorExport} from '../src/evolution.ts';
+import {backfillFactorLibrary,FactorRecord} from '../src/factor-library.ts';
 import {minute,roles} from '../src/method.ts';
+import {settingsStore} from '../src/settings.ts';
 
 // Opening displacement and current volume independently contribute to the next
 // close. Neither observable contains the other, or the independent future noise.
@@ -60,6 +64,12 @@ const derivative={
 };
 const ordinary={name:'Closing price',hypothesis:'Price level predicts returns.',formula:'close',
   code:'def factor(df):\n    return df.close',inputs:{fields:['close']},evaluationMode:'time_series'};
+const publicParent={id:'public-volume',name:'Published volume level',hypothesis:'Current volume predicts returns.',
+  formula:'volume - 100',code:'def factor(df):\n    return df.volume - 100',inputs:{fields:['volume']},
+  evaluationMode:'time_series',source:'https://factors.example.org/volume-study'};
+const recycled={...publicParent,name:'Volume level on liquid bars',formula:'(volume - 100) when volume > 28',
+  code:'def factor(df):\n    return (df.volume - 100).where(df.volume > 28)',
+  change:'Exclude low-volume bars.',rationale:'Test whether omitting low volume adds information.'};
 
 test('research snapshots, isolated comparisons and exported lineage agree on native catalog bars',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-benchmark-'));
@@ -69,17 +79,20 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
   if(fixture.status===77){t.skip('Local Bubblewrap factor worker is unavailable');return;}
   assert.equal(fixture.status,0,fixture.stderr);
   const manifest=join(dir,'factors.json');
+  const get=globalThis.fetch;
   const publicUrl='https://factors.example.org/manifest.json';
   const missingUrl='https://factors.example.org/missing.json';
   await writeFile(manifest,JSON.stringify({version:'local-v1',factors:[baseline]}));
   t.mock.method(globalThis,'fetch',async (url:string|URL)=>{
     if(String(url)===missingUrl)return new Response(null,{status:404});
     assert.equal(String(url),publicUrl);
-    return Response.json({version:'public-v3',factors:[{...baseline,id:'published-opening'},
+    return Response.json({version:'public-v3',factors:[{...baseline,id:'published-opening'},publicParent,
       {id:'paper-only',name:'Opening effect paper',source:'https://factors.example.org/paper'}]});
   });
 
-  const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
+  const stateDir=join(dir,'state');
+  await settingsStore(stateDir).edit(s=>{s.data.port=0;s.review.enabled=false;});
+  const workers={stateDir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const reviewed:string[]=[];
   const plans:string[]=[];
   const {Run,extension}=createCogAlpha(workers,nautilusDriver(workers),async (_api,_ctx,id,prompt)=>{
@@ -93,47 +106,91 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     }
     if(id.startsWith('feedback:'))return '{"summary":"Measured candidate outcomes."}';
     if(id.includes('guidance'))return '{"guidance":"Test the observed bar features."}';
-    return JSON.stringify(id.includes(':mutation')?derivative:ordinary);
+    if(id.includes(':mutation'))return JSON.stringify(prompt.includes(publicParent.name)?recycled:derivative);
+    if(id.startsWith('0.1:'))return JSON.stringify({...ordinary,name:'Absent field',inputs:{fields:['auction_price']}});
+    return JSON.stringify(ordinary);
   });
   const registry=createRegistry();
   registry.install(extension);
-  const harness=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
+  const id='eeabca26-26ab-4a92-9a11-dcd000000026';
+  const prior='46d96efb-92af-4ea1-97ce-24fb58000026';
+  const priorLibraryId='local:'+prior+':0.1@1';
+  const harness=await Harness.open(await openNodeSqliteStorage(join(stateDir,'pi.sqlite')),{registry,models:createModels()},ctx);
+  let run;
   try{
     const root=await harness.root(ctx);
-    const id='eeabca26-26ab-4a92-9a11-dcd000000026';
     const config={catalog:pathToFileURL(catalog).href,data:{data_cls:'Bar'},direction:'Opening displacement and volume',
       start:'2026-01-01T00:00:00Z',end:'2026-01-01T08:32:00Z',horizon:1,decisionIntervalSeconds:60,
       evaluationMode:'time_series',seed:26,leadPlanning:true,factorSources:{local:[manifest],public:[publicUrl,missingUrl]}};
     const task=await root.commit(async tx=>{
       const {runs}=await tx.doc(Runs,root.id);
-      runs.prior={id:'prior',status:'completed',input:{start:'2025-01-01',end:'2025-01-02'},
-        generations:[{rows:[{id:'0.1',revisions:[{...baseline,revisionId:'0.1@1'}]}]}]};
+      runs[prior]={id:prior,status:'completed',input:{start:'2025-01-01',end:'2025-01-02',data:{data_cls:'Bar'}},
+        generations:[{keys:['ic'],elites:['0.1'],parents:['0.1'],rows:[{id:'0.1',role:'VolumeStructure',operation:'seed',
+          parents:[],reviews:[],scores:{ic:.2},revisions:[{...baseline,stage:'generation',revisionId:'0.1@1'}]}]}]};
+      await backfillFactorLibrary(tx,{[prior]:runs[prior]});
       runs[id]={id,input:config,generations:[],status:'queued'};
-      return tx.createTask(Run,{id,...config,rules:{...minute,initial:1,parents:1,generations:0,parallel:2}},
+      return tx.createTask(Run,{id,...config,rules:{...minute,initial:2,parents:1,generations:0,parallel:2}},
         {ownership:{kind:'conversation'}});
     },ctx);
+    const original=await harness.snapshot(FactorRecord,priorLibraryId,ctx);
+    assert.equal(original?.validation,'eligible');
     harness.resume();
-    await harness.waitForTask(task,withAbortSignal(AbortSignal.timeout(120_000),ctx));
-    const run=(await harness.snapshot(Runs,root.id,ctx))!.runs[id];
-    assert.equal(run.status,'completed',run.error);
-    const [selected]=run.factorLibrary.selected;
-    assert.equal(run.factorLibrary.selected.length,1);
+    const settled=await harness.waitForTask(task,withAbortSignal(AbortSignal.timeout(120_000),ctx));
+    run=(await harness.snapshot(Runs,root.id,ctx))!.runs[id];
+    const fault=settled.state.status==='terminal'&&settled.state.outcome.status==='faulted'&&settled.state.outcome.error.message;
+    assert.equal(run.status,'completed',run.error||fault||undefined);
+    const selected=run.factorLibrary.selected.find(f=>f.code===baseline.code);
+    const imported=run.factorLibrary.selected.find(f=>f.code===publicParent.code);
+    assert.ok(selected&&imported);
     assert.equal(selected.code,baseline.code);
     assert.deepEqual(new Set(selected.provenance.map(source=>source.kind)),new Set(['run','local','public']));
     assert.ok(run.factorLibrary.skipped.some(item=>item.status==='inspiration'));
     assert.ok(run.factorLibrary.skipped.some(item=>item.status==='unavailable'));
+    const selectedRecord=await harness.snapshot(FactorRecord,selected.libraryId,ctx);
+    assert.equal(selectedRecord?.code,baseline.code);
+    assert.equal(selectedRecord?.formula,baseline.formula);
+    assert.deepEqual(await harness.snapshot(FactorRecord,priorLibraryId,ctx),original);
+    const publicRecord=await harness.snapshot(FactorRecord,imported.libraryId,ctx);
+    assert.equal(publicRecord?.code,publicParent.code);
+    assert.equal(publicRecord?.source?.version,'public-v3');
+    assert.equal(publicRecord?.sourceProvenance?.location,publicUrl);
+    assert.equal(publicRecord?.sourceProvenance?.reference,publicParent.source);
+    assert.ok(imported.provenance.some(source=>source.reference===publicParent.source));
     assert.ok(plans.some(prompt=>prompt.includes(baseline.formula)&&prompt.includes('inspiration only')));
     assert.equal(run.benchmarkWindows.discovery.endExclusiveNs,run.benchmarkWindows.confirmation.startNs);
     assert.equal(run.coverage.endExclusiveNs,String(BigInt(Date.parse(config.end))*1_000_000n));
     const [generation]=run.generations;
     const adapted=generation.rows.find(row=>row.baselineId===selected.id);
     assert.ok(adapted);
+    const revision=adapted.revisions.at(-1);
+    assert.deepEqual(revision.parentLibraryIds,[selected.libraryId]);
+    const adaptedRecord=await harness.snapshot(FactorRecord,revision.libraryId,ctx);
+    assert.equal(adaptedRecord?.validation,'eligible');
+    assert.deepEqual(adaptedRecord?.parentRevisionIds,revision.parentLibraryIds);
+    assert.equal(adaptedRecord?.change,derivative.change);
+    assert.equal(adaptedRecord?.rationale,derivative.rationale);
+    assert.equal(adaptedRecord?.benchmark?.status,'supported');
+    assert.equal(adaptedRecord?.benchmark?.baselineId,selected.id);
+    const evidence=adaptedRecord?.benchmark?.evidence;
+    assert.ok(evidence&&typeof evidence==='object'&&!Array.isArray(evidence));
     assert.equal(adapted.revisions.at(-1).code,derivative.code);
     assert.equal(adapted.revisions.at(-1).change,derivative.change);
     assert.equal(adapted.revisions.at(-1).rationale,derivative.rationale);
     assert.equal(adapted.benchmark.status,'supported',adapted.benchmark.detail);
     assert.equal(adapted.promotion?.status,'confirmed');
     assert.ok(generation.elites.includes(adapted.id));
+    const copy=generation.rows.find(row=>row.baselineId===imported.id);
+    assert.equal(copy.benchmark.status,'unsupported');
+    assert.ok(!generation.elites.includes(copy.id));
+    assert.deepEqual(copy.revisions[0].parentLibraryIds,[imported.libraryId]);
+    const copyRecord=await harness.snapshot(FactorRecord,copy.revisions[0].libraryId,ctx);
+    assert.notEqual(copyRecord?.validation,'eligible');
+    assert.equal(copyRecord?.benchmark?.status,copy.benchmark.status);
+    const failed=generation.rows.find(row=>row.id==='0.1');
+    assert.equal(failed.failure,'INSUFFICIENT_INPUT_COVERAGE');
+    const failedEntry=await harness.snapshot(FactorRecord,failed.revisions.at(-1).libraryId,ctx);
+    assert.equal(failedEntry?.validation,'failed');
+    assert.equal(failedEntry?.evaluation?.failure,failed.failure);
     assert.ok(reviewed.some(prompt=>prompt.includes(selected.id)&&prompt.includes('"delta"')&&prompt.includes('"confirmation"')));
     const [evaluation]=generation.benchmarks;
     for(const phase of ['discovery','confirmation']){
@@ -150,7 +207,9 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
       assert.ok(parent.coverage.scoredRows>child.coverage.scoredRows);
       const comparisons=result.comparisons.filter(pair=>pair.candidateId===adapted.id);
       assert.deepEqual(new Set(comparisons.map(pair=>pair.referenceId)),
-        new Set([selected.id,'control:price-level','control:one-step-return']));
+        new Set([...run.factorLibrary.selected.map(f=>f.id),'control:price-level','control:one-step-return']));
+      const incremental=comparisons.filter(pair=>pair.referenceId===selected.id||pair.referenceKind==='control');
+      assert.deepEqual(evidence[phase],incremental);
       const parentPair=comparisons.find(pair=>pair.referenceId===selected.id);
       assert.ok(parentPair.delta.rank_ic>.15);
       assert.equal(parentPair.status,'better');
@@ -163,5 +222,31 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     assert.deepEqual(exported.benchmarks[0].evaluations,generation.benchmarks);
   }finally{
     await harness.close(ctx);
+  }
+
+  cluster.setupPrimary({exec:fileURLToPath(new URL('../src/server.ts',import.meta.url)),cwd:dir,execArgv:[]});
+  const server=cluster.fork(),exited=once(server,'exit');
+  try{
+    const [address]=await once(server,'listening',{signal:AbortSignal.timeout(20_000)});
+    const response=await get('http://127.0.0.1:'+address.port+'/api/runs/'+id+'/export');
+    assert.equal(response.status,200);
+    const exported=await response.json();
+    assert.equal(exported.schemaVersion,3);
+    assert.deepEqual(exported.factorLibrary,run.factorLibrary);
+    assert.deepEqual(exported.sourceCatalogQueries[prior],{data_cls:'Bar'});
+    const {rows,benchmarks}=run.generations[0];
+    assert.deepEqual(exported.lineage.map(r=>r.libraryId).sort(),
+      rows.flatMap(row=>row.revisions.map(r=>r.libraryId)).sort());
+    assert.deepEqual(exported.benchmarks[0].evaluations,benchmarks);
+    for(const parent of run.factorLibrary.selected){
+      const stored=exported.libraryAncestors.find(r=>r.id===parent.libraryId);
+      assert.ok(stored);
+      assert.equal(stored.code,parent.code);
+      const child=rows.find(row=>row.baselineId===parent.id).revisions[0];
+      assert.deepEqual(exported.lineage.find(r=>r.libraryId===child.libraryId).parentLibraryIds,[stored.id]);
+    }
+  }finally{
+    server.process.kill('SIGTERM');
+    await exited;
   }
 });

@@ -82,9 +82,27 @@ New runs search prior local research and the configured factor sources. To inclu
 
 `runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. When a baseline is selected, the last quarter of the query interval is reserved for confirmation. The report records both windows and any confirmation failure.
 
-The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions. In the factor export, follow `parentRevisionIds` through `lineage` to the source of a mutation, crossover or repair.
+The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions.
 
-In `factors.json`, match a derivative’s `baselineId` to the `id` of an unchanged parent in `factorLibrary.selected`. Each definition includes its original formula, code, inputs, source locations and revisions. `factorLibrary.skipped` explains missing fields, unreadable sources and incomplete definitions. In each `benchmarks` generation, `candidates` links a derivative to its parent, measured revision and verdict, including derivatives that did not enter the elite pool. The revision records the change and rationale.
+### Reuse a saved factor
+
+Open **Factor Library** in the dashboard to search revisions, inspect their code and copy a parent selection for the CLI. A local revision shows its source run and evaluation scope. A public revision includes the pinned source version and executable definition. The same records are available from the CLI.
+
+```sh
+alphazonai factors list --validation eligible
+alphazonai factors list --origin public --q 'Alpha #101'
+alphazonai factors show --revision "$REVISION_ID"
+alphazonai runs start --id "$NEXT_RUN_ID" --start 2026-10-08 --end 2026-10-15 \
+  --parent-revisions "$PARENT_IDS_JSON"
+```
+
+`PARENT_IDS_JSON` is a JSON array of exact library IDs. One compatible parent enables mutation. Two distinct compatible parents also enable crossover and crossover followed by mutation. Read `parentSelection.skipped` in the run report for requested revisions the run could not use. Offspring go through the run’s usual checks and scoring.
+
+In export schema 3, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
+
+In `factors.json`, match a derivative’s `baselineId` to the `id` in `factorLibrary.selected`. Use the selected definition’s `libraryId` with `factors show --revision` to open its pinned library record. The snapshot includes the formula, code, inputs and provenance for each source. Its `adaptation` field describes changes in interpretation, such as applying a published daily formula on the run’s clock. `factorLibrary.skipped` explains missing fields, unreadable sources and incomplete definitions.
+
+In each `benchmarks` generation, `candidates` links a derivative to its parent, measured revision and verdict, including derivatives that did not enter the elite pool. The revision records the change and rationale. For offspring of two parents, follow both `parentLibraryIds` in the lineage. The factor library detail shows the recorded improvement verdict separately from the revision’s validation state.
 
 Each entry in `evaluations` records one scoring mode. Its `discovery` and available `confirmation` results contain the evaluation scope, `standalone` scores and coverage, and `comparisons` on shared observations. A comparison’s `delta` subtracts the matched reference score from the matched candidate score. To inspect held-out differences and their denominators, run the following command. [Scoring and promotion criteria](../docs/design.md#factor-libraries-and-comparisons)
 

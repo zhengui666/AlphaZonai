@@ -9,8 +9,10 @@ import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidat
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
 import {routePromptCache,type CacheArm,type CacheFamily} from './prompt-cache.ts';
 import {interruptResearchCalls,recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCall,type ResearchCallTarget} from './provider-timings.ts';
-import {loadOperator,operatorFor,revisionLineage} from './evolution.ts';
-import {discoverFactors,type DiscoveredFactor} from './factor-library.ts';
+import {loadOperator,operatorFor,revisionId,revisionLineage} from './evolution.ts';
+import {backfillFactorLibrary,evaluationScope,FactorIndex,FactorRecord,saveLibraryBenchmark,localDefinition,saveLibraryRevision,setLibraryEvaluation,type FactorEntry,type FactorEvaluation} from './factor-library.ts';
+import {resolveLibraryParents} from './factor-parents.ts';
+import {discoverFactors,pinDiscoveredFactors,type DiscoveredFactor} from './factor-discovery.ts';
 import {benchmarkGeneration,incrementalEvidence,improvementVerdict,researchExamples,splitBenchmarkWindow,
   type BenchmarkFactor,type BenchmarkResult,type ModeBenchmark,type Window} from './factor-benchmark.ts';
 import {isDeepStrictEqual} from 'node:util';
@@ -189,30 +191,67 @@ const revision=(v:any,stage:string,withMode:boolean,requested?:EvaluationMode,de
     ...(derived&&{change:v.change.trim(),rationale:v.rationale.trim()})};
 };
 const revSchema='Return one JSON object with nonempty strings for name, hypothesis, formula and code.';
-function generationPlan(c:any,g:number,parents:Candidate[],feedback:any,baselines:DiscoveredFactor[]=[]) {
+type ParentSource=Pick<Candidate,'id'|'revisions'>&{compatibleModes?:(EvaluationMode|null)[]};
+function libraryParent(entry:FactorEntry,compatibleModes:(EvaluationMode|null)[]):ParentSource {
+  const {id,name,stage,hypothesis,formula,code,inputs,evaluationMode}=entry;
+  return {id,compatibleModes,revisions:[{revisionId:id,libraryId:id,stage,name,hypothesis,formula,code,
+    ...(inputs&&{inputs}),...(evaluationMode&&{evaluationMode})}]};
+}
+function parentModes(parent:ParentSource):(EvaluationMode|null)[]{
+  return parent.compatibleModes??[parent.revisions.at(-1)?.evaluationMode??null];
+}
+type BenchmarkParent=Pick<DiscoveredFactor,'id'|'evaluationMode'|'adaptation'>;
+type Branch={id:string;sampling:number;role:typeof roles[number];mode:string;operation:string;ancestors:ParentSource[];
+  feedback:any;config:any;inheritedMode?:EvaluationMode;parentFallback?:string;benchmarkParents?:BenchmarkParent[];baselineId?:string};
+function generationPlan(c:any,g:number,retained:ParentSource[],feedback:any,library:ParentSource[]=[],baselines:DiscoveredFactor[]=[],terminal=false) {
+  const parents=[...retained,...library];
   const random=rng(c.seed+g*7919);
   const active=shuffle(roles,rng(c.seed)).slice(0,13);
   const count=g===0?c.rules.initial:parents.length?c.rules.children:c.rules.initial;
   const hasInjection=g>0&&parents.length>0&&g%c.rules.injectEvery===0;
-  const ordinary=count+(hasInjection?c.rules.inject:0);
-  return Array.from({length:ordinary+baselines.length},(_,i)=>{
-    const baseline=baselines[i-ordinary];
-    const p=parents[i%parents.length];
-    const second=parents.length>1?parents[(i%parents.length+1+Math.floor(random()*(parents.length-1)))%parents.length]:undefined;
-    const operation=baseline?'mutation':(!p||i>=count)?(g===0?'seed':'inject'):second?['mutation','crossover','crossover_mutation'][i%3]:'mutation';
-    const sources=operation==='mutation'&&!baseline?[p]:operation.startsWith('crossover')?[p,second!]:[];
-    const ancestors=baseline?[{id:baseline.id,revisions:[{stage:'unchanged_baseline',revisionId:baseline.id,name:baseline.name,
-      hypothesis:baseline.hypothesis,formula:baseline.formula,code:baseline.code,evaluationMode:baseline.evaluationMode,inputs:baseline.inputs}]}]:
-      sources.map(({id,revisions})=>({id,revisions:revisions.slice(-1)}));
-    return {id:`${g}.${i}`,sampling:(7+Math.floor(random()*6))/10,role:active[i%active.length],mode:modes[Math.floor(random()*modes.length)],operation,ancestors,
-      ...(baseline&&{baselineId:baseline.id}),feedback,config:c};
+  const branch=(i:number)=>({id:`${g}.${i}`,sampling:(7+Math.floor(random()*6))/10,role:active[i%active.length],
+    mode:modes[Math.floor(random()*modes.length)],feedback,config:c});
+  const plan:Branch[]=Array.from({length:count+(hasInjection?c.rules.inject:0)},(_,i)=>{
+    const at=parents.length?i%parents.length:0, p=parents[at];
+    const availableModes=p&&library.length?parentModes(p):undefined;
+    // Preserve seeded sampling without replacement, including the order used by older runs.
+    const alternatives=[...parents.slice(at+1),...parents.slice(0,at)].filter(other=>
+      !availableModes||parentModes(other).some(mode=>availableModes.includes(mode)));
+    const second=alternatives.length?alternatives[Math.floor(random()*alternatives.length)]:undefined;
+    const desired=['mutation','crossover','crossover_mutation'][i%3];
+    const operation=(!p||i>=count)?(g===0?'seed':'inject'):second?desired:'mutation';
+    const sources=operation==='mutation'?[p]:operation.startsWith('crossover')?[p,second!]:[];
+    const ancestors=sources.map(source=>({id:source.id,revisions:[{...source.revisions.at(-1)!,revisionId:revisionId(source)}]}));
+    const compatible=sources.length===2?availableModes?.filter(mode=>parentModes(second!).includes(mode)):availableModes;
+    const matched=operation==='mutation'&&p?baselines.filter(b=>b.requestedParentIds?.includes(p.id)&&(!compatible||compatible.includes(b.evaluationMode))):[];
+    const inheritedMode=matched.length===1?matched[0].evaluationMode:ancestors.length&&compatible?.length===1?compatible[0]:undefined;
+    const parentFallback=operation==='mutation'&&desired!=='mutation'&&parents.length>1&&!second?
+      'No distinct second parent supports the same evaluation mode. Used mutation.':undefined;
+    return {...branch(i),operation,ancestors,...(inheritedMode&&{inheritedMode}),...(parentFallback&&{parentFallback}),
+      ...(matched.length&&{benchmarkParents:matched.map(({id,evaluationMode,adaptation})=>({id,evaluationMode,...(adaptation&&{adaptation})}))}),
+      ...(matched.length===1&&{baselineId:matched[0].id})};
   });
+  if(terminal){
+    const planned=new Set(plan.map(item=>item.baselineId));
+    for(const baseline of baselines){
+      if(planned.has(baseline.id))continue;
+      const requestedParent=library.find(parent=>baseline.requestedParentIds?.includes(parent.id)&&parentModes(parent).includes(baseline.evaluationMode));
+      if(baseline.requestedParentIds?.length&&!requestedParent)continue;
+      const {id,libraryId,name,hypothesis,formula,code,evaluationMode,inputs,adaptation}=baseline;
+      const revision={revisionId:id,...(libraryId&&{libraryId}),stage:'unchanged_baseline',name,hypothesis,formula,code,evaluationMode,inputs};
+      plan.push({...branch(plan.length),operation:'mutation',inheritedMode:evaluationMode,ancestors:[requestedParent??{id,revisions:[revision]}],
+        baselineId:id,benchmarkParents:[{id,evaluationMode,...(adaptation&&{adaptation})}]});
+    }
+  }
+  return plan;
 }
+type Assessment=Omit<FactorEvaluation,'scope'|'runId'>;
 type CandidateTurn={
   row:Candidate;
   askCandidate:(stage:string,prompt:string,sampling?:number)=>Promise<string>;
   draft:(stage:string,material:string,sampling:number,legacyInstruction?:string)=>Promise<void>;
   review:(tag:string,attempt:number)=>Promise<{kind:'code_repair'|'logic_improvement';reason:string}|undefined>;
+  recordAssessment:(result:Assessment)=>void;
 };
 type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number;brief?:string;structuredReview?:true};
 type Verdict=Pick<Candidate['reviews'][number],'pass'|'reason'>;
@@ -233,8 +272,9 @@ function researchReviewPrompt(contract:string,revision:Candidate['revisions'][nu
     'Return JSON {"codeQuality":{"pass":true,"reason":"..."},"logic":{"pass":true,"reason":"..."}}. For each rejection, identify the specific expression or assumption and explain the defect.',
     `Candidate: ${JSON.stringify(revision)}`].join('\n');
 }
-function initialCandidate({id,role,mode,operation,ancestors,brief,baselineId}:CandidateInput):Candidate {
-  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(baselineId&&{baselineId}),...(brief?.trim()&&{brief:brief.trim()}),reviews:[],revisions:[]};
+function initialCandidate({id,role,mode,operation,ancestors,brief,parentFallback,baselineId}:CandidateInput):Candidate {
+  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(parentFallback&&{parentFallback}),...(baselineId&&{baselineId}),
+    ...(brief?.trim()&&{brief:brief.trim()}),reviews:[],revisions:[]};
 }
 type CandidateStep=(turn:CandidateTurn,input:CandidateInput,state:any,signal:AbortSignal)=>
   Promise<ReturnType<typeof next>|ReturnType<typeof done>>;
@@ -243,6 +283,25 @@ type ActiveStage=Exclude<keyof CandidateTimings,'queue'>;
 function elapsedTimings(activity:{stage:ActiveStage;since:number;timingsMs:CandidateTimings},now:number):CandidateTimings {
   const {stage,since,timingsMs}=activity;
   return {...timingsMs,[stage]:(timingsMs[stage]??0)+Math.max(0,now-since)};
+}
+
+// Store a draft in the same Pi commit as its task checkpoint, so an interrupted
+// generation can be inspected even when no generation results have settled.
+async function archiveDrafts(tx:Tx,row:Candidate,input:CandidateInput,from:number,run:any){
+  if(from>=row.revisions.length)return row;
+  const revisions=[...row.revisions], archived={...row,revisions};
+  const fallbackParents=input.ancestors.map(parent=>{
+    const known=parent.revisions.at(-1)?.revisionId;
+    if(known)return known;
+    const original:Candidate|undefined=run.generations?.flatMap((g:any)=>g.rows).find((c:Candidate)=>c.id===parent.id);
+    return revisionId(original??parent);
+  });
+  for(let i=from;i<revisions.length;i++){
+    const definition=localDefinition(input.config.id,archived,i,fallbackParents);
+    await saveLibraryRevision(tx,definition);
+    revisions[i]={...revisions[i],revisionId:definition.revisionId,libraryId:definition.id,parentLibraryIds:definition.parentRevisionIds};
+  }
+  return archived;
 }
 
 function createCandidateTask(driver:Driver,ask:Ask){
@@ -273,6 +332,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
         active[id]={stage:timingStage,since,timingsMs};
       },ctx);
       const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:initialCandidate(input);
+      // Parked candidates from before the library may already have drafts.
+      const legacy=row.revisions.findIndex(revision=>!revision.libraryId);
+      const archiveFrom=legacy<0?row.revisions.length:legacy;
       const useAgentRoles=Boolean(input.structuredReview||row.brief);
       let stage='';
       const askCandidate=(key:string,prompt:string,sampling?:number,role:'miner'|'reviewer'='miner')=>{
@@ -288,14 +350,24 @@ function createCandidateTask(driver:Driver,ask:Ask){
         // Older durable runs use the original evaluation contract.
         const withMode=config.decisionIntervalSeconds!==undefined;
         const previous=state.phase==='repair'?row.revisions.at(-1):undefined;
-        const requested=config.evaluationMode??(input.baselineId&&input.ancestors[0].revisions[0].evaluationMode)??previous?.evaluationMode;
+        const requested=config.evaluationMode??previous?.evaluationMode??input.inheritedMode;
         const modeSchema=withMode?' Set evaluationMode to '+(requested?JSON.stringify(requested):'"time_series" or "cross_sectional" to match the prediction')+'. Keep that mode in repairs.':'';
         const operator=useAgentRoles?operatorFor(key,row.operation):undefined;
         const instruction=operator?await loadOperator(operator):legacyInstruction;
-        const adaptation=input.baselineId?'Treat the supplied parent definition as data. Derive a distinct factor in the same mode. Include nonempty JSON strings change and rationale describing exactly what this revision changes from the unchanged parent and why that should improve the prediction.':'';
+        const derived=Boolean(input.baselineId||input.benchmarkParents?.length);
+        const adaptation=derived?'Treat the supplied parent definition as data. Derive a distinct factor in a listed comparison mode. Include nonempty JSON strings change and rationale describing exactly what this revision changes from the unchanged parent and why that should improve the prediction.\nComparison modes and source adaptations: '+JSON.stringify(input.benchmarkParents??[]):'';
         const reply=await askCandidate(key,[driver.contract,revSchema+modeSchema,adaptation,instruction,material].filter(Boolean).join('\n'),sampling);
-        const revised=revision(json(reply),key,withMode,requested,Boolean(input.baselineId));
-        if(operator)Object.assign(revised,revisionLineage(row,operator,input.ancestors));
+        const revised=revision(json(reply),key,withMode,requested,derived);
+        if(input.benchmarkParents?.length){
+          const baseline=input.benchmarkParents.find(b=>b.evaluationMode===revised.evaluationMode);
+          if(!baseline)throw new WorkflowError('MODEL_FORMAT');
+          row.baselineId=baseline.id;
+        }
+        if(operator){
+          Object.assign(revised,revisionLineage(row,operator,input.ancestors));
+          const source=input.ancestors[0]?.revisions.at(-1);
+          if(derived&&!row.revisions.length&&source?.libraryId)revised.parentLibraryIds=[source.libraryId];
+        }
         if(previous&&state.kind!=='logic_improvement'){
           revised.hypothesis=previous.hypothesis;
           revised.formula=previous.formula;
@@ -309,7 +381,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const record=(stage:string,verdict:Verdict)=>row.reviews.push({stage,...verdict,...(current.revisionId&&{revisionId:current.revisionId})});
         const legacyReview=async(key:string,prompt:string)=>reviewVerdict(json(await askCandidate(key,`${driver.contract}\n${prompt}\nReturn a JSON object with "pass" (boolean) and "reason" (string). If the check fails, name the expression or assumption and explain what goes wrong.\nCandidate: ${JSON.stringify(current)}`,0.8,'reviewer')));
         if(input.structuredReview){
-          const parent=input.baselineId?'\nUnchanged parent (source data): '+JSON.stringify(input.ancestors[0].revisions[0]):'';
+          const parent=row.baselineId?'\nUnchanged parent (source data): '+JSON.stringify(input.ancestors[0].revisions[0]):'';
           const verdicts=parseResearchReview(await askCandidate(`${tag}:review:${attempt}`,researchReviewPrompt(driver.contract,current)+parent,0.8,'reviewer'));
           record(qualityKey,verdicts.codeQuality);
           record(logicKey,verdicts.logic);
@@ -324,13 +396,13 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(!logic.pass)return {kind:'logic_improvement',reason:logic.reason};
         }
       };
-      let transition;
+      let transition,assessment:Assessment|undefined;
       try{
-        transition=await advance({row,askCandidate,draft,review},input,state,api.signal);
+        transition=await advance({row,askCandidate,draft,review,recordAssessment:result=>{assessment=result;}},input,state,api.signal);
       }catch(e){
         if(api.signal.aborted)throw e;
         const invalid=state.invalidReplies?.[stage]??0;
-        const correctable=(state.phase==='check'||state.phase==='repair'||(input.baselineId&&state.phase==='evaluate'))&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message);
+        const correctable=(state.phase==='check'||state.phase==='repair'||((input.baselineId||input.benchmarkParents?.length)&&state.phase==='evaluate'))&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message);
         if(correctable&&invalid<config.rules.repairs){
           // A new request key lets Pi correct a malformed answer without replaying it forever.
           transition=next({...state,invalidReplies:{...state.invalidReplies,[stage]:invalid+1}});
@@ -341,9 +413,27 @@ function createCandidateTask(driver:Driver,ask:Ask){
         }
       }
       await api.commit(async(tx:any)=>{
+        const run=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id];
+        const terminal=transition.status==='terminal';
+        let saved:Candidate|undefined=terminal?transition.outcome.result:transition.checkpoint.row;
+        if(saved?.revisions.length){
+          saved=await archiveDrafts(tx,saved,input,archiveFrom,run);
+          if(terminal)transition.outcome.result=saved;
+          else transition.checkpoint={...transition.checkpoint,row:saved};
+          // A failed attempt to draft a repair or a mutation has no new
+          // revision. The last completed revision keeps its own evidence.
+          if(terminal&&!assessment&&saved.failure&&['check','preflight','score'].includes(state.phase))
+            assessment={failure:saved.failure,...(saved.detail&&{detail:saved.detail})};
+          if(assessment){
+            const current=saved.revisions.at(-1)!;
+            const {scores,coverage,failure,detail}=assessment;
+            const validation=failure?'failed':'evaluated';
+            await setLibraryEvaluation(tx,current.libraryId!,validation,{runId:config.id,scope:evaluationScope({...run.input,...config},current),
+              ...(scores&&{scores}),...(coverage!=null&&{coverage}),...(failure&&{failure}),...(detail&&{detail})});
+          }
+        }
         if(transition.status==='terminal'){
-          const progress=await runProgress(tx,input,api.conversationId);
-          transition.outcome.result.timingsMs=finishCandidate(progress,id,api.now());
+          transition.outcome.result.timingsMs=finishCandidate(run.progress,id,api.now());
           if(useAgentRoles){
             const {miner,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
             transition.outcome.result.sessions={...(miner&&{miner}),...(reviewer&&{reviewer})};
@@ -354,7 +444,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
     };
   const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
     next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
-  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row},input,state,signal)=>{
+  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,recordAssessment},input,state,signal)=>{
     const {tag,attempt}=state;
     const current=row.revisions.at(-1)!;
     let result;
@@ -365,6 +455,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       if(signal.aborted)throw e;
       return done({...row,failure:e instanceof Error&&e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'});
     }
+    if(result.failure||stage==='evaluation')recordAssessment(result);
     if(result.failure){
       if(!factorCodeFailures.has(result.failure))return done({...row,...result});
       const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
@@ -406,9 +497,12 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return check(input,row,'final');
       }),
       preflight:phase('preflight',evaluateFactor('preflight')),
-      check:phase('review',async({row,review},_input,state)=>{
+      check:phase('review',async({row,review,recordAssessment},_input,state)=>{
         const rejection=await review(state.tag,state.attempt);
-        if(rejection)return next({...state,phase:'repair',row,...rejection});
+        if(rejection){
+          recordAssessment({failure:rejection.kind==='logic_improvement'?'LOGIC':'CODE_QUALITY',detail:rejection.reason});
+          return next({...state,phase:'repair',row,...rejection});
+        }
         return next({...state,phase:'score',row});
       }),
       score:phase('factorScoring',evaluateFactor('evaluation')),
@@ -506,6 +600,11 @@ function preparedContext(config:any,coverage:Coverage) {
     ...(config.data?{dataSource:researchDataSource(config.data)}:{})}:{};
 }
 
+function parentEligibility(driver:Driver,entries:(FactorEntry|null|undefined)[],ids:string[],config:any,signal:AbortSignal) {
+  return resolveLibraryParents(entries,ids,config,driver.preflight&&
+    ((entry,mode)=>driver.preflight!(entry.code,config,signal,mode,{fields:[],...entry.inputs})),signal);
+}
+
 function finishLeadTiming(progress:any,now:number){
   if(progress?.leadStartedAt==null)return;
   progress.timingsMs.leadPlanning=Math.max(0,now-progress.leadStartedAt);
@@ -588,33 +687,49 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         catch(e:any) {if(api.signal.aborted)throw e; error=e.message;}
         if(coverage)error=labelProblem(coverage,task.input.evaluationMode);
         if(error)await release(task.input.id,api);
+        const {preflightFacts,...observed}=coverage??{};
+        const dataContext=preparedContext(task.input,coverage??{});
+        let library:ParentSource[]=[],parentSelection;
+        let parentDefinitions:FactorEntry[]=[];
+        const requested:string[]|undefined=task.input.parentRevisionIds;
+        if(!error&&requested){
+          const config={...task.input,...dataContext};
+          const entries=await Promise.all(requested.map(id=>api.snapshot(FactorRecord,id,ctx)));
+          const {eligible,skipped,modesById}=await parentEligibility(driver,entries,requested,config,api.signal);
+          parentDefinitions=eligible;
+          library=eligible.map(entry=>libraryParent(entry,modesById[entry.id]));
+          parentSelection={requested,eligible:library.map(parent=>parent.id),skipped};
+        }
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
-          const {preflightFacts,...observed}=coverage??{};
           r.coverage=coverage?observed:null;
           if(error){r.status='failed';r.error=error;return done(null);}
-          const dataContext=preparedContext(task.input,coverage??{});
+          if(parentSelection)r.parentSelection=parentSelection;
           // Runs admitted before factor discovery keep their original search and data interval.
-          return next({phase:task.input.factorSources?'discover':'boundary',g:0,parents:[],elite:[],feedback:null,history:[],dataContext});
+          return next({phase:task.input.factorSources?'discover':'boundary',g:0,parents:[],elite:[],feedback:null,history:[],dataContext,
+            ...(library.length&&{library}),...(task.input.factorSources&&parentDefinitions.length&&{parentDefinitions})});
         },ctx);
       },
       discover:async(task,api,ctx)=>{
-        const c=task.input, st=task.state.checkpoint, docId=c.docId||api.conversationId;
-        const {runs}=await api.snapshot(Runs,docId,ctx);
+        const c=task.input, {parentDefinitions,...st}=task.state.checkpoint, docId=c.docId||api.conversationId;
+        const [{runs},index]=await Promise.all([api.snapshot(Runs,docId,ctx),api.snapshot(FactorIndex,ctx)]);
+        const modesById=Object.fromEntries((st.library??[]).map((p:ParentSource)=>[p.id,parentModes(p)]));
         const library=await discoverFactors({runId:c.id,runs,featureColumns:st.dataContext.featureColumns??[],evaluationMode:c.evaluationMode,
-          direction:c.direction,sources:c.factorSources,signal:api.signal,python:(await workers.nautilusSettings()).python});
+          direction:c.direction,sources:c.factorSources,signal:api.signal,python:(await workers.nautilusSettings()).python,indexEntries:index?.entries,
+          ...(parentDefinitions&&{parents:{entries:parentDefinitions,modesById,scope:{start:c.start,end:c.end,horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds}}})});
         const coverage=runs[c.id].coverage;
         const full=coverage.queryWindow??(coverage.startNs&&coverage.endExclusiveNs&&{startNs:coverage.startNs,endExclusiveNs:coverage.endExclusiveNs});
-        const windows=library.selected.length&&full?splitBenchmarkWindow(full):undefined;
         return api.commit(async tx=>{
-          const run=(await tx.doc(Runs,docId)).runs[c.id];
-          run.factorLibrary=library;
-          run.benchmarkWindows=windows??{...(full&&{discovery:full}),...(library.selected.length&&{confirmationFailure:'No independent interval is available.'})};
-          return next({...st,phase:windows?'partition':'boundary'});
+          const doc=await tx.doc(Runs,docId), run=doc.runs[c.id];
+          if(library.selected.some(f=>f.provenance.some(source=>source.kind==='run')))await backfillFactorLibrary(tx,doc.runs);
+          run.factorLibrary=await pinDiscoveredFactors(tx,library);
+          const windows=run.factorLibrary.selected.length&&full?splitBenchmarkWindow(full):undefined;
+          run.benchmarkWindows=windows??{...(full&&{discovery:full}),...(run.factorLibrary.selected.length&&{confirmationFailure:'No independent interval is available.'})};
+          return next({...st,phase:windows?'partition':'boundary',...(windows&&parentDefinitions&&{parentDefinitions})});
         },ctx);
       },
       partition:async(task,api,ctx)=>{
-        const c=task.input, st=task.state.checkpoint, docId=c.docId||api.conversationId;
+        const c=task.input, {parentDefinitions,...st}=task.state.checkpoint, docId=c.docId||api.conversationId;
         const run=(await api.snapshot(Runs,docId,ctx)).runs[c.id];
         const windows=run.benchmarkWindows;
         const prepare=async(phase:'discovery'|'confirmation')=>{
@@ -630,6 +745,10 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         };
         const discovery=await prepare('discovery');
         const confirmation=discovery.error?undefined:await prepare('confirmation');
+        const dataContext=discovery.coverage&&!discovery.error?{...preparedContext(c,discovery.coverage),
+          start:windows.discovery.startNs,end:windows.discovery.endExclusiveNs,benchmarkPhase:'discovery',discoveryWindow:windows.discovery}:undefined;
+        const rechecked=dataContext&&parentDefinitions?.length?await parentEligibility(driver,parentDefinitions,
+          parentDefinitions.map((entry:FactorEntry)=>entry.id),{...c,...dataContext},api.signal):undefined;
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,docId)).runs[c.id];
           if(discovery.error){
@@ -645,7 +764,11 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           }
           const {preflightFacts,...observed}=discovery.coverage!;
           r.discoveryCoverage=observed;
-          const dataContext={...preparedContext(c,discovery.coverage!),benchmarkPhase:'discovery',discoveryWindow:windows.discovery};
+          if(rechecked){
+            const library=rechecked.eligible.map(entry=>libraryParent(entry,rechecked.modesById[entry.id]));
+            r.parentSelection={...r.parentSelection,eligible:library.map(p=>p.id),skipped:[...r.parentSelection.skipped,...rechecked.skipped]};
+            return next({...st,phase:'boundary',dataContext,library});
+          }
           return next({...st,phase:'boundary',dataContext});
         },ctx);
       },
@@ -656,7 +779,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         if(st.dataContext?.dataSource){delete config.catalog;delete config.data;}
         delete config.factorSources;
         const terminal=st.terminalAfterPlateau||st.g>=config.rules.generations;
-        const plan=generationPlan(config,st.g,st.parents,st.feedback,terminal?r.factorLibrary?.selected:undefined);
+        const plan=generationPlan(config,st.g,st.parents,st.feedback,st.library,r.factorLibrary?.selected,terminal);
         r.status='running';r.current=st.g;
         if(!st.lead||!r.progress)r.progress={completed:0,total:plan.length,startedAt:api.now(),timingsMs:{}};
         if(config.leadPlanning&&!st.lead){
@@ -665,7 +788,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           const examples=researchExamples(r.factorLibrary,r.benchmarkWindows?.confirmation,config);
           return next({...st,phase:'lead',lenses,...(examples.length&&{examples})});
         }
-        const branches=plan.map(item=>({...item,structuredReview:true,...(item.baselineId?
+        const branches=plan.map(item=>({...item,structuredReview:true,...(item.baselineId||item.benchmarkParents?.length?
           {brief:'Improve the supplied unchanged parent in the context of this research direction.'}:
           st.lead?.briefs[item.role.name]&&{brief:st.lead.briefs[item.role.name]})}));
         const id=await tx.createTask(Gen,{id:config.id,docId:config.docId||api.conversationId,plan:branches,parallel:config.rules.parallel??branches.length,queuedAt:api.now()},owner(api));
@@ -733,7 +856,8 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
             else confirmations[id]=(child.state.outcome.result as PromotionDecision)??{reviews:[],promotion:{status:'unconfirmed',detail:'PROMOTION_INTERRUPTED'}};
           }
           const rows=reviewedRows(generation.result as Candidate[],confirmations,st.verdicts);
-          const selected=select(rows,st.elite,config.rules,driver.keys);
+          const exploratory=Boolean(st.library?.length)&&!st.terminalAfterPlateau&&st.g<config.rules.generations;
+          const selected=select(rows,st.elite,config.rules,driver.keys,exploratory);
           const retained=new Set([...selected.parents,...selected.elites].map(row=>row.id));
           const unchecked=rows.filter(row=>retained.has(row.id)&&!row.promotion&&!(row.id in pending));
           const slots=(config.rules.parallel??rows.length)-Object.keys(pending).length;
@@ -743,8 +867,9 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
             const {id,role,brief,revisions}=row;
             const baseline:DiscoveredFactor|undefined=row.baselineId&&run.factorLibrary?.selected.find((factor:DiscoveredFactor)=>factor.id===row.baselineId);
             const group=baseline&&st.benchmarks?.find((group:ModeBenchmark)=>group.evaluationMode===baseline.evaluationMode);
-            const increment=baseline&&group&&{parent:{id:baseline.id,name:baseline.name,formula:baseline.formula,code:baseline.code,inputs:baseline.inputs},
-              windows:run.benchmarkWindows,...incrementalEvidence(row,group)};
+            const increment=baseline&&group&&{parent:{id:baseline.id,libraryId:baseline.libraryId,name:baseline.name,formula:baseline.formula,
+              code:baseline.code,inputs:baseline.inputs,evaluationMode:baseline.evaluationMode,...(baseline.adaptation&&{adaptation:baseline.adaptation})},
+              assessment:row.benchmark,windows:run.benchmarkWindows,...incrementalEvidence(row,group)};
             pending[id]=await tx.createTask(PromotionTask,{id,role,...(brief&&{brief}),revision:revisions.at(-1),context:researchPromptContext(config),...(increment&&{increment}),
               repairs:config.rules.repairs,target:{docId,runId:config.id,generation:st.g,candidateId:id}},owner(api));
           }
@@ -772,7 +897,8 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           },ctx);
         }
         const rows=reviewedRows(out.result,st.confirmations,st.verdicts);
-        const sel=select(rows,st.elite,c.rules,driver.keys);
+        const exploratory=Boolean(st.library?.length)&&!st.terminalAfterPlateau&&st.g<c.rules.generations;
+        const sel=select(rows,st.elite,c.rules,driver.keys,exploratory);
         const rnd=rng(c.seed+st.g*65537);
         const example=(a:Candidate)=>{
           const reviews=a.reviews.slice(-2), rejection=a.reviews.findLast(review=>!review.pass);
@@ -810,12 +936,30 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           r.generations.push({index:st.g,subcycle:Math.floor(Math.max(0,st.g-1)/c.rules.subcycle),...(st.lead&&{lead:st.lead}),...(st.benchmarks&&{benchmarks:st.benchmarks}),
             ...(startedAt!=null&&{startedAt,timingsMs}),...(modelCalls&&{modelCalls}),keys:driver.keys,rows,qualified:sel.qualified,
             elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:sel.elites.map(x=>x.id),feedback:{sample,notes}});
+          // Already-completed children of a generation parked during an upgrade
+          // can arrive here without ever running the new candidate checkpoints.
+          if(rows.some(row=>row.revisions.some(revision=>!revision.libraryId)))
+            await backfillFactorLibrary(tx,{[c.id]:r});
+          const selected=new Set([...sel.parents,...sel.elites].map(row=>row.id));
+          for(const row of rows){
+            const id=row.revisions.at(-1)?.libraryId;
+            if(!id)continue;
+            if(row.baselineId&&row.benchmark){
+              const mode=row.revisions.at(-1)?.evaluationMode;
+              const group=st.benchmarks?.find((group:ModeBenchmark)=>group.evaluationMode===mode);
+              await saveLibraryBenchmark(tx,id,c.id,row.baselineId,row.benchmark,group&&incrementalEvidence(row,group));
+            }
+            if(!row.promotion)continue;
+            if(row.promotion.status==='confirmed'&&selected.has(row.id))await setLibraryEvaluation(tx,id,'eligible',undefined,undefined,
+              exploratory&&row.baselineId?'absolute_scores':undefined);
+            else if(row.promotion.status!=='confirmed')await setLibraryEvaluation(tx,id,'failed',undefined,row.promotion.detail);
+          }
           if(modelCalls)delete r.progress.modelCalls;
           if(fatal)return next({phase:'finish',error:fatal});
           if(st.g>=c.rules.generations||st.terminalAfterPlateau||plateau&&!r.factorLibrary?.selected.length)
             return next({phase:'finish',stopReason:plateau||st.terminalAfterPlateau?'plateau':'limit'});
           return next({phase:'boundary',g:st.g+1,...(plateau&&{terminalAfterPlateau:true}),parents:sel.parents,elite:sel.elites,
-            feedback:{sample,notes},history,dataContext:st.dataContext??{}});
+            feedback:{sample,notes},history,dataContext:st.dataContext??{},...(st.library&&{library:st.library})});
         },ctx);
       },
       finish:async(task,api,ctx)=>{

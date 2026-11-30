@@ -3,12 +3,13 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
+import {libraryPath,libraryRef,libraryRoute,parentArgument,runLibraryId} from '../web/factor-library.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
-  const scripts=await Promise.all(['app','factor-benchmarks','method-stage','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
+  const scripts=await Promise.all(['app','factor-benchmarks','factor-library','method-stage','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
   assert.deepEqual(Object.keys(packs.en).sort(),Object.keys(packs['zh-CN']).sort());
   for(const match of template.matchAll(/data-(?:i|placeholder)="([^"]+)"/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
@@ -16,6 +17,22 @@ test('English and Simplified Chinese cover every static and runtime UI label',as
   for(const match of scripts.join('\n').matchAll(/\bt\('([^']+)'\)/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
   }
+});
+
+test('library links and CLI parent selection preserve the exact local and public revisions',()=>{
+  const run='00000000-0000-4000-8000-000000000042',local='local:'+run+':0.1@2',publicId='public:series/v1?#%';
+  assert.equal(runLibraryId(run,{id:'0.1',revisions:[{},{}]},1),local);
+  assert.deepEqual(libraryRoute('library'),{});
+  assert.equal(libraryRoute('settings'),undefined);
+  for(const id of [local,publicId]){
+    assert.deepEqual(libraryRoute(libraryPath(id).slice(1)),{id});
+    for(const labels of Object.values(packs)){
+      const ref=libraryRef(id,(key:string)=>labels[key],(title:string,href:string)=>({title,href}));
+      assert.equal(ref.href,libraryPath(id));
+      assert.equal(ref.title,(id===local?labels.localFactor:labels.publicFactor)+' · '+id);
+    }
+  }
+  assert.equal(parentArgument([local,publicId]),"--parent-revisions '"+JSON.stringify([local,publicId])+"'");
 });
 
 test('elapsed time preserves subsecond stages and hours across day boundaries',()=>{

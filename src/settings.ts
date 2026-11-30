@@ -5,7 +5,7 @@ import {join,resolve} from 'node:path';
 import {arr,bool,compile,int,obj,oneOf,opt,str,unknown} from '@earendil-works/pi-schema';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import type {ModelState} from './model-settings.ts';
-import {isPublicManifestUrl,MAX_FACTOR_SOURCES,MAX_SOURCE_LENGTH,type FactorSources} from './factor-library.ts';
+import {isPublicManifestUrl,MAX_FACTOR_SOURCES,MAX_SOURCE_LENGTH,type FactorSources} from './factor-discovery.ts';
 import {validateTargets,type ReceiverSettings} from './strategy.ts';
 
 export type ReviewSettings={enabled:boolean;time:string;language:'zh-CN'|'en';objective:string};

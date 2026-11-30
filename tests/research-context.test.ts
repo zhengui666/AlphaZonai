@@ -51,6 +51,16 @@ test('cross-sectional clock settings are positive integer seconds and part of a 
   assert.throws(()=>runAdmission({maxQuoteAgeSeconds:1.5}),/BAD_REQUEST/);
 });
 
+test('run admission keeps exact parent selections across retries and deduplicates repeated IDs',()=>{
+  const ids=['local:first:0.0@1','public:example:v1'];
+  const chose=runAdmission({parentRevisionIds:ids});
+  assert.ok(sameRunAdmission(chose,runAdmission({parentRevisionIds:[...ids,ids[0]]})));
+  assert.ok(!sameRunAdmission(chose,runAdmission({parentRevisionIds:ids.slice(1)})));
+  assert.ok(sameRunAdmission(runAdmission({}),runAdmission({parentRevisionIds:[]})));
+  for(const invalid of [null,ids.join(','),[{}],[' '],Array(33).fill(ids[0])])
+    assert.throws(()=>runAdmission({parentRevisionIds:invalid}),/BAD_REQUEST/);
+});
+
 test('walk-forward fold requests are retired and historical request IDs remain idempotent',()=>{
   const discovery=runAdmission({});
   assert.deepEqual(runAdmission({walkForwardFolds:0}),discovery);

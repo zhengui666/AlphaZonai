@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/method-stage.css">
   <link rel="stylesheet" href="/assets/report.css">
+  <link rel="stylesheet" href="/assets/factor-library.css">
   <link rel="stylesheet" href="/assets/performance.css">
   <link rel="stylesheet" href="/assets/settings.css">
   <script type="module" src="/assets/app.js"></script>
@@ -18,6 +19,7 @@
     <a class="brand" id="brand" href="#overview"><span class="brand-mark" aria-hidden="true">α</span>AlphaZonai</a>
     <nav id="navigation" aria-labelledby="brand">
       <a href="#overview" id="overviewLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#layout-dashboard"></use></svg><span data-i="overview"></span></a>
+      <a href="#library" id="libraryLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#layers"></use></svg><span data-i="library"></span></a>
       <a href="#performance/paper" id="performanceLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#chart-no-axes-combined"></use></svg><span data-i="performance"></span></a>
       <a href="#settings" id="settingsLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#settings-2"></use></svg><span data-i="settings"></span></a>
     </nav>
@@ -61,6 +63,29 @@
       </section>
     </section>
     <section id="detail" hidden></section>
+    <section id="library" aria-labelledby="libraryTitle" hidden>
+      <header class="mast overview-heading">
+        <h1 id="libraryTitle" data-i="library"></h1>
+        <a id="libraryBack" href="#library" class="button" data-i="backToLibrary" hidden></a>
+        <button id="libraryRefresh" type="button"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#refresh-cw"></use></svg><span data-i="refreshLibrary"></span></button>
+      </header>
+      <section id="librarySelection" class="panel" aria-labelledby="parentSelectionTitle" hidden></section>
+      <div id="libraryBody" class="register">
+        <div id="libraryFilters" class="register-head">
+          <label class="report-search"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#search"></use></svg><span class="visually-hidden" data-i="searchFactors"></span><input id="factorQuery" type="search" data-placeholder="searchFactors"></label>
+          <div class="register-tools">
+            <label><span class="visually-hidden" data-i="factorOrigin"></span><select id="factorOrigin">
+              <option value="" data-i="allOrigins"></option><option value="local" data-i="localFactor"></option><option value="public" data-i="publicFactor"></option>
+            </select></label>
+            <label><span class="visually-hidden" data-i="factorValidation"></span><select id="factorValidation">
+              <option value="" data-i="allValidations"></option><option value="eligible" data-i="parentEligible"></option><option value="evaluated" data-i="parentEvaluated"></option>
+              <option value="draft" data-i="factorDraft"></option><option value="failed" data-i="failed"></option>
+            </select></label>
+          </div>
+        </div>
+        <div id="libraryResults" aria-busy="true"></div>
+      </div>
+    </section>
     <section id="performance" aria-labelledby="performanceTitle" hidden>
       <header class="mast review-mast">
         <h1 id="performanceTitle" data-i="performanceTitle"></h1>

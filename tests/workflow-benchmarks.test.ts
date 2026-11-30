@@ -9,7 +9,9 @@ import {Harness,createRegistry} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult} from '../src/factor-benchmark.ts';
 import {createCogAlpha,Resume,Runs,type Driver} from '../src/extension.ts';
-import type {DiscoveredFactor} from '../src/factor-library.ts';
+import type {DiscoveredFactor} from '../src/factor-discovery.ts';
+import {FactorRecord} from '../src/factor-library.ts';
+import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
 import {minute,type Candidate} from '../src/method.ts';
 
 const parent={id:'change-parent',name:'Price change',formula:'price',hypothesis:'Price change predicts returns.',
@@ -168,5 +170,69 @@ test('unusable discovery dates keep ordinary candidates on the full snapshot and
     assert.equal(generation.rows[1].benchmark.status,'unconfirmed');
     assert.equal(generation.rows[0].scores.quality,1);
     assert.equal(measured.length,2);
+  }finally{await h.close(ctx);}
+});
+
+test('an explicitly selected public translation stays a canonical parent through exploratory selection and frozen confirmation',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-manual-benchmark-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const pin=publicFactorPins[0], id='manual-benchmark';
+  const {Run,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Python factor',prepare:async c=>({...c.benchmarkWindow??span,rows:50,labelRows:40,
+      columns:['open','high','low','close'],targetField:'close'}),
+    score:async(code)=>({scores:{quality:1+Number(code.split('#').at(-1))}}),
+    compare:async(factors,c,_signal,mode)=>{
+      assert.equal(mode,'time_series');
+      const original=factors.find(f=>f.kind==='baseline')!;
+      assert.equal(original.code,pin.code);
+      return {scope:{},standalone:controls.map(id=>({id,kind:'control'})),comparisons:factors.filter(f=>f.kind==='candidate')
+        .flatMap(f=>[original.id,...controls].map(referenceId=>({candidateId:f.id,referenceId,
+          referenceKind:referenceId===original.id?'baseline':'control',status:'better'})))};
+    },
+  },async(_api,_ctx,key)=>{
+    if(key.includes(':guidance'))return '{"guidance":"Check OHLC."}';
+    if(key.includes(':review:')||key.includes(':promotion'))return '{"logic":{"pass":true,"reason":"Measured"},"codeQuality":{"pass":true,"reason":"Current observations"}}';
+    if(key.startsWith('feedback:'))return '{"summary":"Discovery scores."}';
+    return JSON.stringify({name:'Adaptation',code:'def factor(df): return df.close #'+key.split(':')[0],formula:'close',
+      hypothesis:'The current close predicts returns.',inputs:{fields:['close']},evaluationMode:'time_series',
+      change:'Use the current close.',rationale:'Test variation in levels.'});
+  });
+  const registry=createRegistry();registry.install(extension);
+  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      await installPublicFactors(tx);
+      (await tx.doc(Runs,root.id)).runs[id]={id,generations:[],status:'queued'};
+      return tx.createTask(Run,{id,seed:42,horizon:5,decisionIntervalSeconds:60,evaluationMode:'time_series',factorSources:{},
+        parentRevisionIds:[pin.id],rules:{...minute,generations:1,initial:2,children:3,parents:1}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(report.status,'completed');
+    const [baseline]=report.factorLibrary.selected, [first,last]=report.generations;
+    assert.equal(baseline.libraryId,pin.id);
+    assert.match(baseline.adaptation,/local translation/i);
+    assert.deepEqual(report.parentSelection.eligible,[pin.id]);
+    const earlier=first.rows[1];
+    assert.deepEqual(earlier.parents,[pin.id]);
+    assert.deepEqual(earlier.revisions[0].parentRevisionIds,[pin.id]);
+    assert.equal(earlier.baselineId,baseline.id);
+    assert.equal(earlier.benchmark.status,'unconfirmed');
+    assert.deepEqual(first.parents,[earlier.id]);
+    const recorded=await h.snapshot(FactorRecord,earlier.revisions[0].libraryId,ctx);
+    assert.equal(recorded?.validation,'eligible');
+    assert.equal(recorded?.qualification,'absolute_scores');
+    assert.equal(recorded?.benchmark?.status,'unconfirmed');
+    assert.deepEqual(last.rows[0].parents,[earlier.id]);
+    assert.equal(last.rows[1].operation,'crossover');
+    assert.equal(last.rows[1].parents.length,2);
+    assert.ok(last.rows[1].revisions[0].parentLibraryIds.includes(pin.id));
+    const terminal=last.rows.find(row=>row.baselineId===baseline.id);
+    assert.deepEqual(terminal.parents,[pin.id]);
+    assert.deepEqual(terminal.revisions[0].parentLibraryIds,[pin.id]);
+    assert.equal(terminal.benchmark.status,'supported');
+    assert.equal(terminal.promotion.status,'confirmed');
+    assert.equal((await h.snapshot(FactorRecord,terminal.revisions[0].libraryId,ctx))?.benchmark?.status,'supported');
   }finally{await h.close(ctx);}
 });
