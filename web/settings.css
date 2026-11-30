@@ -1,0 +1,168 @@
+#settings {
+  container-type: inline-size;
+  --settings-pad: clamp(18px, 2.2vw, 30px);
+}
+
+#settingsNav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 clamp(14px, 3vw, 34px);
+  margin: 0 0 22px;
+  border-bottom: 1px solid var(--line);
+}
+#settingsNav a {
+  padding: 9px 0 13px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  font-size: .9rem;
+  font-weight: 600;
+}
+#settingsNav a:hover, #settingsNav [aria-current] { color: var(--ink) }
+#settingsNav [aria-current] { border-bottom-color: var(--accent) }
+
+.settings-model-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.13fr) minmax(0, 1fr);
+  gap: 16px;
+}
+#settings .settings-card {
+  display: block;
+  min-width: 0;
+  padding: var(--settings-pad);
+  margin: 0;
+}
+#settings .section-heading, .provider-heading, .settings-actions, .settings-save {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+#settings .section-heading, .provider-heading { justify-content: space-between }
+#settings .section-heading button { display: inline-flex; align-items: center; gap: 7px }
+#settings .section-heading, #settings .settings-card > h2 { margin: 0 0 20px }
+#settings .section-heading :is(h2,h3), #settings h3, #settings .settings-card p { margin: 0 }
+.provider-heading h3, .settings-group h3 { color: var(--ink); font-size: 1rem; font-weight: 650 }
+.provider-row + .provider-row { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line) }
+.provider-heading { margin-bottom: 12px }
+.provider-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: .8rem;
+}
+.provider-status::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+}
+.provider-status.is-connected { color: var(--accent) }
+.provider-status.is-connected::before { background: currentColor }
+#settings #chatGPTDevice { margin-top: 12px; line-height: 1.65; overflow-wrap: anywhere }
+#chatGPTCode { padding: 3px 7px; background: var(--surface); font-family: var(--mono); user-select: all }
+
+#settings form, .settings-secret, #targetList { display: grid; gap: 16px; min-width: 0 }
+#settings .settings-card label { display: grid; align-content: start; min-width: 0; gap: 7px; font-size: .84rem; font-weight: 550 }
+#settings :is(input,select,textarea):not([type=checkbox]) {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  margin: 0;
+  padding: 9px 11px;
+  color: var(--ink);
+  background-color: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 450;
+}
+#settings textarea { line-height: 1.5; resize: vertical }
+#settings :is(select,input):disabled { color: var(--muted); background: var(--surface) }
+#settings [spellcheck=false]:not([type=password]), #settings input:is([type=number],[type=time]) { font-family: var(--mono) }
+.settings-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px 20px }
+.settings-wide { grid-column: 1 / -1 }
+.settings-secret { gap: 8px }
+#settings .settings-card .check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-weight: 450 }
+#settings .check input { margin: 0; accent-color: var(--accent) }
+#settings #modelKeyForm { gap: 10px }
+
+#settings #modelUsage { grid-column: 1 / -1 }
+#settings #modelUsageSummary { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin-block: 0 10px; color: var(--muted); font-size: .86rem }
+#modelUsageTokens { color: var(--ink); font-weight: 550; font-size: clamp(1.9rem, 4vw, 3rem); line-height: 1.1; letter-spacing: -.05em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere }
+#modelUsageTable { margin-top: 16px; min-width: 0 }
+#modelUsageTable table { white-space: nowrap }
+#modelUsageTable tr > :nth-child(n+3) { text-align: right }
+
+#settings .settings-sheet { max-width: 64rem }
+#settings .settings-sheet form { gap: 20px }
+.settings-group, .settings-save { border-top: 1px solid var(--line); padding-top: 20px }
+.settings-group { display: grid; gap: 14px }
+#settings .settings-group .section-heading { margin: 0 }
+.settings-group .subtle, #modelUsageNotice { line-height: 1.55; font-size: .85rem }
+#targetList:empty, #targetList:not(:empty) + .target-empty { display: none }
+.target { min-width: 0; margin: 0; padding: 14px 16px 16px; border: 1px solid var(--line); border-radius: 7px }
+.target legend { padding-inline: 5px; color: var(--muted); font-size: .81rem; font-weight: 600 }
+.target button { margin-top: 13px }
+#settings .settings-card .settings-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  cursor: pointer;
+}
+.settings-switch strong, .settings-switch small { display: block }
+.settings-switch strong { font-weight: 650; font-size: .94rem }
+.settings-switch small { margin-top: 4px; color: var(--muted); font-size: .8rem; font-weight: 450 }
+.settings-switch input {
+  appearance: none;
+  flex: none;
+  width: 36px;
+  height: 22px;
+  margin: 0;
+  padding: 2px;
+  border: 1px solid var(--muted);
+  border-radius: 20px;
+  background: var(--muted);
+  cursor: pointer;
+}
+.settings-switch input::before { content: ""; display: block; width: 16px; height: 16px; border-radius: 50%; background: white }
+.settings-switch input:checked { border-color: var(--accent); background: var(--accent) }
+.settings-switch input:checked::before { transform: translateX(14px) }
+@media (prefers-reduced-motion: no-preference) {
+  .settings-switch input::before { transition: transform 150ms ease }
+}
+@media (forced-colors: active) {
+  .settings-switch input { appearance: auto }
+  .settings-switch input::before { content: none }
+}
+
+#settingsNotice, #settingsFeedback {
+  padding: 12px 16px;
+  color: var(--ink);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: 6px;
+}
+#settingsFeedback { position: sticky; bottom: 12px; width: fit-content; max-width: 100%; margin-block: 12px 0 }
+#settings :is(#settingsNotice,#settingsFeedback).problem { border-inline-start-color: #a54138 }
+#settings [hidden] { display: none }
+
+@container (max-width: 760px) {
+  .settings-model-grid { grid-template-columns: minmax(0, 1fr) }
+}
+@container (max-width: 480px) {
+  #settingsNav { gap: 0 16px; margin-bottom: 16px }
+  #settingsNav a { font-size: .81rem }
+  .settings-fields { grid-template-columns: minmax(0, 1fr) }
+  .settings-model-grid { gap: 12px }
+  #settings :is(input,select,textarea):not([type=checkbox]) { font-size: 1rem }
+}

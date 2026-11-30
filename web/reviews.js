@@ -1,5 +1,15 @@
 const lastReview=new Map();
 
+export function nearestCurvePoint(positions,x){
+  let start=0,end=positions.length-1;
+  while(start<end){
+    const mid=Math.floor((start+end)/2);
+    if(x<(positions[mid]+positions[mid+1])/2)end=mid;
+    else start=mid+1;
+  }
+  return start;
+}
+
 export function reviewPath(mode,id,reference=''){
   return '#performance/'+mode+(id?'/'+encodeURIComponent(id):'')+(reference?'?ref='+encodeURIComponent(reference):'');
 }
@@ -22,7 +32,7 @@ export function aiReview(mode,report,reports,ui,signal){
   history.hidden=true;history.setAttribute('aria-label',t('reviewHistory'));
   heading.append(node('h2',t('aiReview')),history);
   const schedule=node('div',undefined,'daily-schedule'),manual=detailPanel(t('manualReview'),form);
-  schedule.setAttribute('role','status');manual.hidden=true;
+  schedule.hidden=true;manual.hidden=true;
   section.append(heading,schedule);
   const message=node('p',t('loading'),'subtle'),output=node('div',undefined,'review-result');
   message.setAttribute('role','status');section.append(message,output,manual);
@@ -59,9 +69,11 @@ export function aiReview(mode,report,reports,ui,signal){
     history.value=selected||'';
   }
   function drawSchedule(){
-    schedule.replaceChildren(node('strong',t('dailyReview')));
+    schedule.hidden=!daily;
     if(!daily)return;
-    schedule.append(node('p',daily.enabled?t('dailySchedule').replace('{time}',daily.time):t('dailyDisabled'),'subtle'));
+    const heading=node('div',undefined,'section-heading');
+    heading.append(node('h3',t('dailyReview')),link(t('reviewSettings'),'#settings/review','record'));
+    schedule.replaceChildren(heading,node('p',daily.enabled?t('dailySchedule').replace('{time}',daily.time):t('dailyDisabled')));
     const rows=[];
     const local=new Intl.DateTimeFormat(lang,{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Shanghai',hourCycle:'h23'});
     if(daily.nextAt)rows.push([t('nextDaily'),local.format(new Date(daily.nextAt))]);
@@ -131,6 +143,7 @@ export function aiReview(mode,report,reports,ui,signal){
     }
     output.append(steps);
     if(job.objective)output.append(properties([[t('reviewObjective'),job.objective]]));
+    let snapshots,findings;
     if(job.reportIds?.length){
       const refs=node('div',undefined,'review-source-data');
       const period=job.context?.commonWindow;
@@ -145,28 +158,29 @@ export function aiReview(mode,report,reports,ui,signal){
           refs.append(properties(rows));
         }
       }
-      output.append(detailPanel(t('reviewInputs')+' · '+job.reportIds.length,refs));
+      snapshots=detailPanel(t('reviewInputs')+' · '+job.reportIds.length,refs);
     }
     if(job.diagnosis?.findings?.length){
-      const findings=node('div',undefined,'review-findings');findings.append(node('h3',t('reviewDiagnosis')));
+      findings=node('div',undefined,'review-findings');findings.append(node('h3',t('reviewDiagnosis')));
       for(const f of job.diagnosis.findings){
         const block=node('div');block.append(node('p',f.observation),sources(f.refs,job.context));
         if(f.uncertainty)block.append(node('p',t('reviewUncertainty')+' · '+f.uncertainty,'subtle'));
         findings.append(block);
       }
-      output.append(findings);
     }
     if(job.decisions){
       const cards=node('div',undefined,'review-decisions');
       for(const key of ['strategy','portfolio','parameters']){
         const d=job.decisions[key];if(!d)continue;
         const article=node('article'),header=node('div',undefined,'section-heading');
-        header.append(node('h4',t('decision_'+key)),node('span',t('decision_'+d.action),'state'));
+        header.append(node('h4',t('decision_'+key)),node('span',t('decision_'+d.action),'state decision-'+d.action));
         article.append(header,node('p',d.reason),sources(d.refs,job.context),properties([[t('reviewUncertainty'),d.uncertainty],[t('reviewNextStep'),d.nextStep]]));
         cards.append(article);
       }
       output.append(node('h3',t('reviewDecisions')),cards);
     }
+    if(findings)output.append(findings);
+    if(snapshots)output.append(snapshots);
     if(job.error)notice(job.error,true);
   }
   async function read(id){
@@ -207,7 +221,7 @@ export function aiReview(mode,report,reports,ui,signal){
       scheduleTimer=setTimeout(refresh,delay);
     }
     if(selected)await read(selected);
-    else notice();
+    else notice('emptyReviewHistory');
   }
   function refresh(){void list().catch(e=>{if(!signal.aborted){notice(e.message,true);scheduleTimer=setTimeout(refresh,15000);}});}
   history.onchange=()=>{lastReview.set(historyKey,history.value);lastDrawn=undefined;output.replaceChildren();notice('loading');refresh();};

@@ -39,9 +39,10 @@ async function syncDailySchedule(){
 await syncDailySchedule();
 
 const site=fileURLToPath(new URL('../web/',import.meta.url));
-const assets:Record<string,string>={'/':'index.html','/assets/style.css':'style.css','/assets/app.js':'app.js',
-  '/assets/locale.js':'locale.js','/assets/feedback.js':'feedback.js','/assets/reviews.js':'reviews.js','/assets/settings.js':'settings.js'};
-const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript'};
+const assetFiles=['style.css','report.css','performance.css','settings.css','method-stage.css','icons.svg',
+  'app.js','locale.js','feedback.js','reviews.js','settings.js','method-stage.js'];
+const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
+const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const snapshot=async()=>((await harness.snapshot(Runs,root.id,ctx))?.runs||{}) as Record<string,any>;
 const send=(res:any,status:number,result:any)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
 function parseRunBody(text:string){

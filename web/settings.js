@@ -106,9 +106,10 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     const current=settings.model.models.find(m=>modelKey(m)===f.model.value);
     const levels=current?.thinking||['off'],speeds=current?.speed||[];
     const effort=preference?.thinking??f.thinking.value,speed=preference?preference.speed:f.speed.value;
-    f.thinking.replaceChildren(...levels.map(k=>makeOption(k,k.slice(0,1).toUpperCase()+k.slice(1))));
+    f.thinking.replaceChildren(...levels.map(level=>makeOption(level,t('effort_'+level))));
+    f.thinking.disabled=!current;
     if(levels.includes(effort))f.thinking.value=effort;
-    f.speed.replaceChildren(makeOption('',t('providerDefault')),...speeds.map(k=>makeOption(k,k==='priority'?'Fast':'Standard')));
+    f.speed.replaceChildren(makeOption('',t('providerDefault')),...speeds.map(tier=>makeOption(tier,t('speed_'+tier))));
     if(speeds.includes(speed))f.speed.value=speed;
     f.speed.disabled=!speeds.length;
   }
@@ -116,16 +117,20 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     const model=settings.model,{models,chatGPT:login}=model,select=defaults.elements.model;
     const saved=model.defaults&&modelKey(model.defaults),old=select.value;
     select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+providerName(m.provider))));
+    select.disabled=!models.length;
+    if(select.disabled)select.append(makeOption('',t('noAvailableModels')));
     const preferred=preferSaved?saved:old||saved;
     if(models.some(m=>modelKey(m)===preferred))select.value=preferred;
     modelOptions(preferSaved&&select.value===saved?model.defaults:undefined);
     defaults.querySelector('[type=submit]').disabled=!models.length;
-    $('modelConnection').textContent=t(model.connected?'modelConnected':'modelDisconnected');
+    $('modelConnection').textContent=t(model.connected?'providerOn':'providerOff');
+    $('modelConnection').classList.toggle('is-connected',model.connected);
     $('disconnectModel').disabled=!model.connected;
     const pending=['starting','waiting'].includes(login?.status),code=login?.status==='waiting'?login.code:'';
     $('chatGPTStart').hidden=pending||model.chatGPTConnected;
     $('chatGPTCancel').hidden=!pending;$('chatGPTDisconnect').hidden=!model.chatGPTConnected;
-    $('chatGPTStatus').textContent=model.chatGPTConnected?t('chatGPTConnected'):login?.status==='failed'?t('chatGPTFailed'):'';
+    $('chatGPTStatus').textContent=t(model.chatGPTConnected?'providerOn':pending?'signInPending':login?.status==='failed'?'chatGPTFailed':'providerOff');
+    $('chatGPTStatus').classList.toggle('is-connected',model.chatGPTConnected);
     $('chatGPTDevice').hidden=!code;$('chatGPTCode').textContent=code;
     if(code)$('chatGPTLink').href=login.url;else $('chatGPTLink').removeAttribute('href');
     clearTimeout(poll);
@@ -228,7 +233,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
         const result=await api('/settings');
         if(current!==visit)return;
         settings=result;
-        message('settingsNotice',settings.writable?null:'SETTINGS_ACCESS',!settings.writable);
+        message('settingsNotice',settings.writable?null:'SETTINGS_ACCESS');
         if(settings.writable){
           keyForm.elements.key.value='';showModel(true);
           for(const group of Object.keys(forms))fillForm(group);
