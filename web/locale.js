@@ -69,6 +69,29 @@ Object.assign(zh, {
   methodSelectDetail:'结合评分和独立评审，选出亲代与精英因子。',
 });
 export const packs={'en':en,'zh-CN':zh};
+
+export function catalogSourceRows(query,t){
+  if(!query)return [];
+  if(typeof query==='string')return [[t('dataSource'),query]];
+  const {data_cls='Bar',...filters}=query;
+  const labels={identifiers:'catalogIdentifiers',instrumentOrBarTypeCount:'catalogIdentifierCount',bar_types:'sourceBars',files:'catalogFiles'};
+  const rows=[];
+  if(data_cls){
+    const kind=String(data_cls).split(/[:.]/).at(-1),key='catalogType_'+kind;
+    rows.push([t('dataSource'),t(key)===key?String(data_cls):t(key)]);
+  }
+  function field(label,value){
+    if(value==null)return;
+    if(Array.isArray(value)&&value.every(item=>typeof item!=='object')){
+      if(value.length)rows.push([label,value.join(', ')]);
+    }else if(typeof value==='object'){
+      for(const [key,item] of Object.entries(value))field(label+' › '+key,item);
+    }else rows.push([label,String(value)]);
+  }
+  for(const [key,value] of Object.entries(filters))field(Object.hasOwn(labels,key)?t(labels[key]):key,value);
+  return rows;
+}
+
 Object.assign(en,{
   importReport:'Import a snapshot',emptyReviewHistory:'No AI reviews recorded yet.',inspectCloses:'Inspect the curve',
 });
@@ -350,7 +373,11 @@ Object.assign(en,{
   sourceRun:'Source run',publicSource:'Public source',sourceVersion:'Pinned version',factorRevisions:'Versions of this factor',
   noRecordedParents:'No parent revisions recorded.',requiredInputs:'Required inputs',inputFields:'Fields',minHistory:'Minimum observations',
   windowSeconds:'History window · seconds',maxAgeSeconds:'Maximum age · seconds',noRecordedInputs:'Input requirements were not recorded.',
-  noDeclaredInputs:'No additional input requirements declared.',dataSource:'Data source',discoveryWindow:'Discovery window · Unix nanoseconds',
+  noDeclaredInputs:'No additional input requirements declared.',dataSource:'Data source',
+  catalogIdentifiers:'Instruments or bar types',catalogIdentifierCount:'Instrument or bar type count',catalogFiles:'Catalog files',
+  catalogType_Bar:'NautilusTrader · Candlesticks',catalogType_TradeTick:'NautilusTrader · Trades',catalogType_QuoteTick:'NautilusTrader · Quotes',
+  catalogType_OrderBookDelta:'NautilusTrader · Order book updates',catalogType_OrderBookDeltas:'NautilusTrader · Order book updates',
+  catalogType_OrderBookDepth10:'NautilusTrader · Order book snapshots',catalogType_FundingRateUpdate:'NautilusTrader · Funding rates',discoveryWindow:'Discovery window · Unix nanoseconds',
   recordedEvaluation:'Recorded evaluation',noRecordedEvaluation:'No evaluation recorded for this revision.',evaluationRun:'Evaluation run',
   evaluationScope:'Evaluation scope',selectedParents:'Selected parent revisions',useAsParent:'Use as parent',removeParent:'Remove from selection',
   useParentsHint:'Add this argument to alphazonai runs start. The planner checks the selected revisions against the new run’s data.',
@@ -369,7 +396,11 @@ Object.assign(zh,{
   sourceRun:'来源运行',publicSource:'公开来源',sourceVersion:'固定来源版本',factorRevisions:'此因子的历次修订',
   noRecordedParents:'没有记录父修订。',requiredInputs:'所需输入',inputFields:'字段',minHistory:'最少历史观测数',
   windowSeconds:'历史窗口 · 秒',maxAgeSeconds:'最长有效时间 · 秒',noRecordedInputs:'未记录输入要求。',
-  noDeclaredInputs:'未声明额外输入要求。',dataSource:'数据来源',discoveryWindow:'发现期窗口 · Unix 纳秒',
+  noDeclaredInputs:'未声明额外输入要求。',dataSource:'数据来源',
+  catalogIdentifiers:'标的或 K 线类型',catalogIdentifierCount:'标的或 K 线类型数',catalogFiles:'数据文件',
+  catalogType_Bar:'NautilusTrader · K 线',catalogType_TradeTick:'NautilusTrader · 逐笔成交',catalogType_QuoteTick:'NautilusTrader · 买卖报价',
+  catalogType_OrderBookDelta:'NautilusTrader · 盘口更新',catalogType_OrderBookDeltas:'NautilusTrader · 盘口更新',
+  catalogType_OrderBookDepth10:'NautilusTrader · 盘口快照',catalogType_FundingRateUpdate:'NautilusTrader · 资金费率',discoveryWindow:'发现期窗口 · Unix 纳秒',
   recordedEvaluation:'已记录的评估',noRecordedEvaluation:'此修订尚无评估记录。',evaluationRun:'评估运行',
   evaluationScope:'评估范围',selectedParents:'已选亲代修订',useAsParent:'选作亲代',removeParent:'移出选择',
   useParentsHint:'启动研究时，将此参数加入 alphazonai runs start 命令。规划器会检查所选修订能否用于新运行的数据。',

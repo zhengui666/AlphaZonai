@@ -1,3 +1,5 @@
+import {catalogSourceRows} from './locale.js';
+
 export function libraryPath(id){
   return '#library'+(id?'/'+encodeURIComponent(id):'');
 }
@@ -24,7 +26,7 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
   const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
   const selected=new Map();
   const validationLabels={eligible:'parentEligible',evaluated:'parentEvaluated',draft:'factorDraft',failed:'failed'};
-  const scopeLabels={start:'startDate',end:'endExclusive',data:'catalogQuery',barSpec:'sourceBars'};
+  const scopeLabels={start:'startDate',end:'endExclusive',barSpec:'sourceBars'};
   let id,offset=0,data,error,controller,debounce;
 
   function validationMark(value){
@@ -94,10 +96,11 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     const scores=Object.entries(record.scores??{});
     if(scores.length)box.append(properties(scores.map(([key,value])=>[lookup(key),number(value)])));
     else box.append(node('p',t('noScores'),'subtle'));
-    const scope=Object.entries(record.scope??{}).filter(([,value])=>value!=null).map(([key,value])=>{
+    const scope=Object.entries(record.scope??{}).filter(([,value])=>value!=null).flatMap(([key,value])=>{
+      if(key==='dataSource'||key==='data')return catalogSourceRows(value,t);
       const display=key==='evaluationMode'?t(value):Array.isArray(value)&&value.every(v=>typeof v==='string')?value.join(', '):
         typeof value==='object'?JSON.stringify(value,null,2):String(value);
-      return [t(scopeLabels[key]??key),display];
+      return [[t(scopeLabels[key]??key),display]];
     });
     if(scope.length)box.append(node('h3',t('evaluationScope')),properties(scope));
     return box;

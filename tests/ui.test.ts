@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
+import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
 import {libraryPath,libraryRef,libraryRoute,parentArgument,runLibraryId} from '../web/factor-library.js';
 import {nativeStatValue} from '../web/portfolios.js';
@@ -17,6 +17,18 @@ test('English and Simplified Chinese cover every static and runtime UI label',as
   }
   for(const match of scripts.join('\n').matchAll(/\bt\('([^']+)'\)/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
+  }
+});
+
+test('catalog data source displays localized rows without dropping custom selectors',()=>{
+  for(const labels of Object.values(packs)){
+    const t=(key:string)=>labels[key]??key;
+    assert.deepEqual(catalogSourceRows({data_cls:'nautilus_trader.model.data:Bar'},t),[[labels.dataSource,labels.catalogType_Bar]]);
+    assert.deepEqual(catalogSourceRows({data_cls:'my_feed:CustomBook',identifiers:['ABC','DEF'],
+      instrumentOrBarTypeCount:2,projection:{field:'mid'},files:[]},t),[
+      [labels.dataSource,'my_feed:CustomBook'],[labels.catalogIdentifiers,'ABC, DEF'],
+      [labels.catalogIdentifierCount,'2'],['projection › field','mid'],
+    ]);
   }
 });
 

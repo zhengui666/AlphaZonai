@@ -1,4 +1,4 @@
-import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from './locale.js';
+import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
 import {factorBenchmarks} from './factor-benchmarks.js';
 import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
@@ -797,7 +797,7 @@ function render(){
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
     ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
     ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
-    ...(input.data?[[t('catalogQuery'),JSON.stringify(input.data,null,2)]]:input.barSpec?[[t('sourceBars'),input.barSpec]]:[]),
+    ...(input.data?catalogSourceRows(input.data,t):input.barSpec?[[t('sourceBars'),input.barSpec]]:[]),
     ...(input.instrumentField?[[t('instrumentField'),input.instrumentField]]:[]),
     ...(input.targetField||cov?.targetField?[[t('targetField'),cov?.targetField??input.targetField]]:[]),
     ...(cov?[[t('firstObservation'),cov.from],[t('lastObservation'),cov.through]]:[]),
