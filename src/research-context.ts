@@ -3,7 +3,6 @@ import {isDeepStrictEqual} from 'node:util';
 import type {EvaluationMode} from './method.ts';
 
 export const MAX_DIRECTION_LENGTH=4000;
-export const defaultWalkForwardFolds=3;
 const settings=['preset','start','end','horizon','seed','provider','model','thinking','speed','parallel','generations','plateauWindow'] as const;
 export function isEvaluationMode(value:unknown):value is EvaluationMode{
   return value==='time_series'||value==='cross_sectional';
@@ -13,7 +12,7 @@ export function researchDirection(raw:unknown){
   if(typeof raw!=='string'||raw.length>MAX_DIRECTION_LENGTH)throw Error('INVALID_RESEARCH_DIRECTION');
   return raw.trim();
 }
-export function runAdmission(raw:Record<string,unknown>){
+export function runAdmission(raw:Record<string,unknown>,existingRun=false){
   const result:Record<string,unknown>={direction:researchDirection(raw.direction)};
   if(raw.evaluationMode!==undefined){
     if(!isEvaluationMode(raw.evaluationMode))throw Error('BAD_REQUEST');
@@ -38,7 +37,8 @@ export function runAdmission(raw:Record<string,unknown>){
   if(raw.walkForwardFolds!==undefined){
     const n=raw.walkForwardFolds;
     if(typeof n!=='number'||!Number.isSafeInteger(n)||n<0||n>1000)throw Error('BAD_REQUEST');
-    result.walkForwardFolds=n;
+    if(existingRun)result.walkForwardFolds=n;
+    else if(n!==0)throw Error('WALK_FORWARD_REMOVED');
   }
   for(const key of settings){
     const val=raw[key];
@@ -50,7 +50,11 @@ export function runAdmission(raw:Record<string,unknown>){
 }
 export function sameRunAdmission(a:Record<string,unknown>|undefined,b:Record<string,unknown>){
   // Older runs have no stored request. Keep their IDs reserved and never restart them.
-  return !a||isDeepStrictEqual(a,a.walkForwardFolds===undefined?b:{walkForwardFolds:defaultWalkForwardFolds,...b});
+  if(!a)return true;
+  const {walkForwardFolds:previousFolds=0,...previous}=a;
+  // A retry of a historical validation run may have relied on its three-fold default.
+  const {walkForwardFolds:requestedFolds=previousFolds?3:0,...request}=b;
+  return previousFolds===requestedFolds&&isDeepStrictEqual(previous,request);
 }
 type CatalogSelection={data_cls?:string;identifiers?:unknown[]};
 export function researchDataSource(data:CatalogSelection){

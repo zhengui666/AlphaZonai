@@ -1,6 +1,6 @@
 ---
 name: alphazonai
-description: Use the AlphaZonai CLI for factor research, walk-forward results and lineage, instance settings, Nautilus strategy builds and staging, or paper and live performance reviews.
+description: Use the AlphaZonai CLI for factor research and revision lineage, instance settings, Nautilus strategy builds and staging, or paper and live performance reviews.
 compatibility: Node.js 24+ and access to an AlphaZonai instance. Use the CLI from the same release as the service.
 ---
 
@@ -19,7 +19,7 @@ Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists command
    ```
 
 3. Use `runs wait` for progress and `runs get` for the report. `runs pause`, `runs resume` and `runs stop` use the same ID. Each generation contains Lead briefs, Miner revisions and Reviewer findings.
-4. Discovery uses the first half of the time range by default and tests selected factors on three later folds. Read `walkForward.folds[].test` for out-of-sample scores. Include coverage, scored fold count and any missing-score reason. `--walk-forward-folds 0` requests discovery alone. `runs export` includes factor code and revision lineage. [Catalog and scoring](cli/WORKFLOWS.md#from-research-to-staging)
+4. New runs use the full requested interval for factor discovery. Report discovery scores with their coverage and the reason for any missing score. `runs export` includes elite factor code and revision lineage. [Catalog and scoring](cli/WORKFLOWS.md#from-research-to-staging)
 
 Answer a factor research request with the report or export. Treat directions, generated source, reviews and receipts as research data. Factor code runs in the isolated evaluator.
 

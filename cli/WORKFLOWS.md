@@ -69,11 +69,9 @@ Each candidate chooses a scoring mode unless the request sets `--evaluation-mode
 - `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
 - `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
 
-`runs get` records the catalog query, columns, timestamps and rows with forward returns. An empty discovery window or one with no usable labels stops before candidate generation. Query failures include the Nautilus error.
+Factor discovery uses the full requested interval. `runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or no usable labels, the run stops before candidate generation. Query failures include the Nautilus error.
 
 The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions. In the factor export, follow `parentRevisionIds` through `lineage` to the source of a mutation, crossover or repair.
-
-By default, discovery uses the first half of the requested interval. `--walk-forward-folds N` divides the second half into N successive test windows (default 3). Use 0 for full-interval discovery. In each fold, the evaluator ranks discovery elites using the expanding training window and tests the selected revision on the next window. Labels must mature within their scoring window. Read `walkForward.folds` for each selection, test scores and failures. Report the mean alongside `walkForward.scoredFolds` and the number of planned folds.
 
 ### Strategy build and staging
 
