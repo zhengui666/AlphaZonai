@@ -1,4 +1,4 @@
-import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from './locale.js';
+import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,signalDirection,utcNanos} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
 import {factorBenchmarks} from './factor-benchmarks.js';
 import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
@@ -47,7 +47,7 @@ const runTitle=r=>{
   return dir?([...dir].length>150?[...dir].slice(0,150).join('')+'…':dir):t(r.preset);
 };
 const hashFor=(id,revisionId)=>'#run/'+encodeURIComponent(id)+(revisionId?'?revision='+encodeURIComponent(revisionId):'');
-const library=factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,state,blank,hashFor});
+const library=factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,scoreTable,coverageRows:c=>candidateCoverage(c,lang),state,blank,hashFor});
 const runUrl=id=>'/api/runs/'+encodeURIComponent(id);
 const onAir=new Set(['queued','running','pausing']);
 const timingLabel=stage=>t('timing_'+stage);
@@ -94,6 +94,12 @@ function table(headers,rows){
   const body=node('tbody');
   for(const row of rows){const line=node('tr');for(const val of row){const cell=node('td');if(val instanceof Node)cell.append(val);else cell.textContent=val??'—';line.append(cell);}body.append(line);}
   el.append(body);const wrapper=node('div',undefined,'table-scroll');wrapper.tabIndex=0;wrapper.append(el);return wrapper;
+}
+function scoreTable(result,format=number){
+  const {scores,rawScores,direction}=result;
+  const heading=rawScores?t('orientedScore')+' · '+signalDirection(direction,t):t('scores');
+  return table([t('statistic'),...(rawScores?[t('rawScore')]:[]),heading],Object.entries(scores).map(([key,value])=>
+    [lookup(key),...(rawScores?[format(rawScores[key])]:[]),format(value)]));
 }
 function candidateTable(headers,rows){
   const wrapper=table(headers,rows);
@@ -667,6 +673,13 @@ function sourcePanel(row){
     ...(row.benchmark?[[t('improvementEvidence'),t('derivative_'+row.benchmark.status)],...(row.benchmark.detail?[[t('reason'),row.benchmark.detail]]:[])]:[]),
   ]));
   if(row.failure)content.append(properties([[t('runStopReason'),[t(row.failure),row.detail].filter(Boolean).join('\n')]]));
+  if(row.rawScores&&row.scores)content.append(node('h3',t('discoveryScores')),scoreTable(row));
+  if(row.confirmation){
+    const result=row.confirmation;
+    content.append(node('h3',t('phase_confirmation')),properties([[t('status'),t('confirmation_'+result.status)],
+      ...(result.detail?[[t('reason'),result.detail]]:[])]));
+    if(result.scores)content.append(scoreTable(result));
+  }
   if(row.coverage){
     const rows=candidateCoverage(row.coverage,lang);
     if(rows.length)content.append(node('h3',t('coverage')),properties(rows));
@@ -761,13 +774,13 @@ function render(){
   if(direction)head.append(node('p',direction,'report-direction'));
   head.append(meta);output.push(head);
   if(r.error)output.push(node('p',t(r.error),'problem'));
-  const cov=r.coverage;
+  const cov=r.discoveryCoverage??r.coverage;
   const stats=node('div',undefined,'stat-grid report-stats');
   const observations=cov?.observedMinutes!=null && cov.observedTimestamps==null
     ?stat(t('observedMinutes'),number(cov.observedMinutes,0),cov.expectedMinutes!=null?t('expectedMinutes')+' · '+number(cov.expectedMinutes,0):null)
     :stat(t('observedTimestamps'),number(cov?.observedTimestamps,0));
   const labeled=cov?.labelRows==null?null:t('labelRows')+' · '+number(cov.labelRows,0);
-  stats.append(stat(t('assetCount'),number(cov?.instruments,0)),observations,stat(t('rows'),number(cov?.rows,0),labeled),stat(t('generations'),number(generations.length,0)));
+  stats.append(stat(t('assetCount'),number(cov?.instruments,0)),observations,stat(t(r.discoveryCoverage?'discoveryRows':'rows'),number(cov?.rows,0),labeled),stat(t('generations'),number(generations.length,0)));
   output.push(stats);
   const summary=node('section',undefined,'report-section'),analysis=node('section',undefined,'report-section');
   const sections=[['overview',summary]];
@@ -797,6 +810,7 @@ function render(){
     [t('horizon'),number(input.horizon,0)],[t('startDate'),input.start],[t('endExclusive'),input.end],
     ...(cov?.walkForward?.discoveryEndNs!=null?[[t('discoveryEnd'),utcNanos(cov.walkForward.discoveryEndNs)]]:[]),
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
+    ...(input.benchmarkComparisons==='all'?[[t('factorBenchmarks'),t('allBenchmarkComparisons')]]:[]),
     ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
     ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
     ...(input.data?catalogSourceRows(input.data,t):input.barSpec?[[t('sourceBars'),input.barSpec]]:[]),
@@ -807,6 +821,10 @@ function render(){
     ...(r.stopReason?[[t('runStopReason'),t(r.stopReason==='limit'?'limit':r.stopReason)]]:[]),
     [t('runId'),r.id],...(direction?[[t('direction'),direction]]:[])]);
   if(direction)settings.lastElementChild.className='parameter-direction';
+  const shortlist=r.confirmationShortlist??generations.at(-1)?.confirmationShortlist;
+  if(shortlist)summary.append(detailPanel(t('confirmationShortlist')+' · '+number(shortlist.length,0),shortlist.length?
+    table([t('revision'),t('factorDirection')],shortlist.map(item=>[factorLink(item.revisionId),signalDirection(item.direction,t)])):
+    node('p',t('emptyShortlist'))));
   if(generations.length){
     sections.push(['factorAnalysis',analysis]);
     summary.append(panel(t('generationProgress'),generationChart(generations),'generation-history'));
@@ -817,7 +835,7 @@ function render(){
     sel.onchange=()=>{inspectGeneration(Number(sel.value));$('generationPicker').focus();};
     sel.id='generationPicker';
     const chartHeader=node('div',undefined,'section-heading');
-    chartHeader.append(node('h2',cov?.walkForward?t('discoveryScores'):t('scores')),sel);
+    chartHeader.append(node('h2',current.rows?.some(c=>c.direction)?t('orientedScore'):t(cov?.walkForward?'discoveryScores':'scores')),sel);
     const score=node('section',undefined,'panel score-panel');
     const plots=node('div',undefined,'distributions');
     plots.append(...take(current.keys).map(k=>distribution(current,k)));
@@ -863,7 +881,7 @@ function render(){
   }
   summary.append(parameters);
   if(r.factorLibrary||r.webSearches?.length||generations.some(g=>g.benchmarks?.length)){
-    sections.push(['factorBenchmarks',factorBenchmarks(r,benchmarkSelection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table})]);
+    sections.push(['factorBenchmarks',factorBenchmarks(r,benchmarkSelection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table,scoreTable})]);
   }
   if(r.walkForward?.folds?.length||cov?.walkForward?.folds?.length)sections.push(['foldAnalysis',walkForwardReport(r)]);
   if(Object.keys(r.strategies||{}).length){

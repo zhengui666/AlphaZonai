@@ -1,33 +1,21 @@
 """Local checks shared by research review and scoring. Never execute the candidate."""
 
-import ast
 import json
 from pathlib import Path
 import sys
 
+FACTOR_RUNTIME_VERSION = "causal-v1"
+
 
 def source_problem(source):
+    # The compiler has only standard-library dependencies, including during early review.
+    if __name__ == "__main__" and sys.flags.isolated:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from causal import FactorSyntax, compile_factor
     try:
-        tree = ast.parse(source)
-        # Parsing alone accepts constructs such as return outside a function.
-        compile(tree, "candidate.py", "exec", dont_inherit=True)
-    except SyntaxError as exc:
-        where = f" at line {exc.lineno}, column {exc.offset}" if exc.lineno is not None else ""
-        return {"failure":"FACTOR_INPUT", "detail":f"SyntaxError{where}: {exc.msg[:200]}"}
-    except UnicodeEncodeError:
-        return {"failure":"FACTOR_INPUT", "detail":"The submitted Python source contains invalid Unicode."}
-    if not any(isinstance(n, ast.FunctionDef) and n.name == "factor" for n in tree.body):
-        return {"failure":"FACTOR_ENTRY", "detail":"Define a top-level Python function named factor(df)."}
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
-            continue
-        method = node.func.attr
-        if method in {"bfill", "backfill"}:
-            return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {method}() fills earlier rows from future observations."}
-        if method in {"shift", "diff", "pct_change"}:
-            arguments = [*node.args, *(kw.value for kw in node.keywords if kw.arg == "periods")]
-            if any(isinstance(arg, ast.UnaryOp) and isinstance(arg.op, ast.USub) for arg in arguments):
-                return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {method}() with a negative lag reads future observations."}
+        compile_factor(source)
+    except FactorSyntax as exc:
+        return exc.problem
     return None
 
 
@@ -85,22 +73,31 @@ def input_eligibility(features, inputs, labels, decisions):
     return eligible
 
 
-def scoring_inputs(data, max_nan, evaluation_mode, inputs):
+def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
     import pandas as pd
     from score import evaluate
+    from score_cache import cache_entry, label_file, read_entry, save_entry
 
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
-    labels = pd.read_parquet(data / ("decision_labels.parquet" if decisions else "labels.parquet"))
-    decision_coverage = {}
-    if decisions:
-        decision_coverage = {"decisionRows": len(labels), "decisionLabelRows": int(labels.target.count()), **labels.attrs}
-    if inputs and not labels.empty:
-        labels["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
-    estimate = evaluate(labels, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
-    if "failure" in estimate:
-        estimate["coverage"].update(decision_coverage)
-        return labels, decision_coverage, estimate
-    return labels, decision_coverage, None
+    with cache_entry(data, "inputs", evaluation_mode, inputs, max_nan) as path:
+        if path.exists():
+            (coverage, failure), cached = read_entry(path)
+            labels = pd.read_parquet(data / label_file(evaluation_mode)) if with_labels else None
+            if labels is not None and cached.schema_arrow.names:
+                labels["inputEligible"] = cached.read().column("inputEligible").to_numpy()
+            return labels, coverage, failure
+        labels = pd.read_parquet(data / label_file(evaluation_mode))
+        coverage = {"decisionRows": len(labels), "decisionLabelRows": int(labels.target.count()), **labels.attrs} if decisions else {}
+        columns = {}
+        if inputs and not labels.empty:
+            columns["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
+            labels["inputEligible"] = columns["inputEligible"]
+        estimate = evaluate(labels, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
+        failure = estimate if "failure" in estimate else None
+        if failure:
+            failure["coverage"].update(coverage)
+        save_entry(path, columns, [coverage, failure])
+        return labels if with_labels else None, coverage, failure
 
 
 def snapshot_facts(native, mode_labels):
@@ -130,7 +127,7 @@ def preflight(data, source, max_nan, evaluation_mode=None, inputs=None, facts=No
     # If eligibility is unknown, preserve the evaluator's terminal diagnosis
     # before spending a model call on review or repair. Old snapshots have no facts.
     if not known_eligible and (inputs or (problem and evaluation_mode)):
-        _, _, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs)
+        _, _, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs, with_labels=False)
         if infeasible:
             return infeasible
     return problem or {}

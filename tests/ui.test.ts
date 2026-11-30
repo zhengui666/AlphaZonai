@@ -132,6 +132,12 @@ test('candidate coverage shows the original and eligible denominators and only m
     assert.deepEqual(candidateCoverage({periods:8,miPeriods:0,missing:0},lang),[
       [t.testedPeriods,'8'],[t.miPeriods,'0'],[t.missingValues,'0%'],
     ]);
+    assert.deepEqual(candidateCoverage({eligibleRows:100,abstained:60,outputMissing:2,abstentionRate:0.6,
+      outputMissingRate:0.05,independentBlocks:3,sufficientSupport:false,supportedDirection:-1},lang),[
+      [t.eligibleRows,'100'],[t.abstained,'60 / 100'],[t.outputMissing,'2 / 40'],[t.independentBlocks,'3'],
+      [t.abstentionRate,'60%'],[t.outputMissingRate,'5%'],[t.activeSupport,t.supportInsufficient],
+      [t.supportedDirection,t.inverseDirection],
+    ]);
   }
 });
 

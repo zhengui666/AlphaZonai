@@ -1,12 +1,12 @@
-import type {Candidate,EvaluationMode,FactorInputs} from './method.ts';
-import {isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary,type FactorSource} from './factor-discovery.ts';
+import type {Candidate,EvaluationMode,FactorInputs,Scores,SignalDirection} from './method.ts';
+import {independentSources,isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary} from './factor-discovery.ts';
 import type {Driver} from './extension.ts';
 
 export type Window={startNs:string;endExclusiveNs:string};
-export type BenchmarkFactor={id:string;kind:'baseline'|'candidate';code:string;inputs?:FactorInputs;parentId?:string;
+export type BenchmarkFactor={id:string;kind:'baseline'|'candidate';code:string;inputs?:FactorInputs;parentId?:string;parentIds?:string[];direction?:SignalDirection;
   unavailable?:string;failure?:string;coverage?:unknown};
 type Comparison={candidateId:string;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string};
-export type BenchmarkResult={scope:Record<string,unknown>;standalone:{id:string;kind:string}[];comparisons:Comparison[];failure?:string};
+export type BenchmarkResult={scope:Record<string,unknown>;standalone:{id:string;kind:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:unknown;failure?:string}[];comparisons:Comparison[];failure?:string};
 export type ModeBenchmark={evaluationMode:EvaluationMode;discovery:BenchmarkResult;confirmation?:BenchmarkResult};
 type Windows={discovery?:Window;confirmation?:Window;confirmationFailure?:string};
 
@@ -18,56 +18,63 @@ export function splitBenchmarkWindow(window:Window) {
     confirmation:{startNs:String(boundary),endExclusiveNs:window.endExclusiveNs}};
 }
 
-export async function benchmarkGeneration(driver:Driver,config:any,rows:Candidate[],baselines:DiscoveredFactor[],
-  windows:Windows,confirmationCoverage:Record<string,any>|undefined,terminal:boolean,signal:AbortSignal) {
-  const definitions=baselines.map(b=>({mode:b.evaluationMode,factor:{kind:'baseline' as const,id:b.id,code:b.code,inputs:b.inputs}}));
-  const candidates=rows.flatMap(row=>{
-    const revision=row.revisions.at(-1);
-    if(!revision?.evaluationMode)return [];
-    return [{mode:revision.evaluationMode,factor:{kind:'candidate' as const,id:row.id,code:revision.code,inputs:revision.inputs,
-      ...(row.baselineId&&{parentId:row.baselineId}),...(row.failure&&{failure:row.failure,unavailable:row.detail||row.failure,coverage:row.coverage})}}];
+type Parent=Pick<Candidate,'id'|'revisions'>;
+export function benchmarkParents(row:Candidate,baselines:DiscoveredFactor[],parents:Parent[]){
+  const mode=row.revisions.at(-1)?.evaluationMode;
+  const ids=row.parents.flatMap(id=>{
+    const baseline=baselines.find(b=>b.evaluationMode===mode&&(b.id===id||b.requestedParentIds?.includes(id)));
+    return baseline?[baseline.id]:parents.some(p=>p.id===id)?[id]:[];
   });
-  const entries=[...definitions,...candidates];
+  return [...new Set([...(row.baselineId?[row.baselineId]:[]),...ids])];
+}
+
+export async function benchmarkGeneration(driver:Driver,config:any,rows:Candidate[],baselines:DiscoveredFactor[],parents:Parent[],
+  phase:'discovery'|'confirmation',windows:Windows,signal:AbortSignal,discovered:ModeBenchmark[]=[]) {
   const results:ModeBenchmark[]=[];
-  for(const mode of new Set(entries.map(entry=>entry.mode))){
-    const factors:BenchmarkFactor[]=entries.filter(entry=>entry.mode===mode).map(entry=>entry.factor);
-    const measure=async(phase:'discovery'|'confirmation'):Promise<BenchmarkResult>=>{
-      const window=windows[phase], heldOut=phase==='confirmation';
-      const context=heldOut?{...config,...confirmationCoverage,benchmarkPhase:'confirmation'}:config;
-      const scope={benchmarkWindow:window,evaluationMode:mode,horizon:config.horizon,targetField:mode==='cross_sectional'?'quote_mid':context.targetField,
-        decisionIntervalSeconds:config.decisionIntervalSeconds,maxQuoteAgeSeconds:config.maxQuoteAgeSeconds};
-      const unavailable=(failure:string)=>({scope,failure,standalone:[],comparisons:[]});
-      if(heldOut&&windows.confirmationFailure)return unavailable(windows.confirmationFailure);
-      if(!driver.compare)return unavailable('COMPARISON_UNAVAILABLE');
-      try{
-        const selected=heldOut?factors.map(f=>f.failure?{...f,coverage:undefined,unavailable:'Not confirmed after discovery failed. '+f.unavailable}:f):factors;
-        const result=await driver.compare(selected,{...context,benchmarkWindow:window},signal,mode);
-        return {...result,scope:{...scope,...result.scope}};
-      }catch(error){
-        signal.throwIfAborted();
-        return unavailable(error instanceof Error?error.message:'COMPARISON_FAILED');
-      }
-    };
-    const discovery=await measure('discovery');
-    results.push({evaluationMode:mode,discovery,...(terminal&&windows.confirmation&&{confirmation:await measure('confirmation')})});
+  const all=config.benchmarkComparisons==='all';
+  for(const mode of new Set(rows.map(row=>row.revisions.at(-1)?.evaluationMode))){
+    if(!mode)continue;
+    const candidates:BenchmarkFactor[]=rows.filter(row=>row.revisions.at(-1)?.evaluationMode===mode).flatMap(row=>{
+      const revision=row.revisions.at(-1)!;
+      const parentIds=benchmarkParents(row,baselines,parents);
+      if(!all&&(row.failure||!parentIds.length))return [];
+      return [{kind:'candidate',id:row.id,code:revision.code,inputs:revision.inputs,...(row.direction&&{direction:row.direction}),
+        ...(parentIds.length&&{parentId:parentIds[0],parentIds}),
+        ...(row.failure&&{failure:row.failure,unavailable:row.detail||row.failure,coverage:row.coverage})}];
+    });
+    if(!candidates.length)continue;
+    const needed=new Set(candidates.flatMap(f=>f.parentIds??[]));
+    const definitions:BenchmarkFactor[]=baselines.filter(b=>b.evaluationMode===mode&&(all||needed.has(b.id))).map(b=>
+      ({kind:'baseline',id:b.id,code:b.code,inputs:b.inputs}));
+    for(const p of parents){
+      if(!all&&!needed.has(p.id)||definitions.some(b=>b.id===p.id))continue;
+      const revision=p.revisions.at(-1);
+      if(revision&&(!revision.evaluationMode||revision.evaluationMode===mode))
+        definitions.push({kind:'baseline',id:p.id,code:revision.code,inputs:revision.inputs});
+    }
+    const previous=discovered.find(group=>group.evaluationMode===mode);
+    const directions=Object.fromEntries((previous?.discovery.standalone??[]).filter(f=>f.direction).map(f=>[f.id,f.direction]));
+    const window=windows[phase],scope={benchmarkWindow:window,evaluationMode:mode,horizon:config.horizon,
+      targetField:mode==='cross_sectional'?'quote_mid':config.targetField,decisionIntervalSeconds:config.decisionIntervalSeconds,maxQuoteAgeSeconds:config.maxQuoteAgeSeconds};
+    let result:BenchmarkResult;
+    try{
+      if(!driver.compare)throw Error('COMPARISON_UNAVAILABLE');
+      const measured=await driver.compare([...definitions,...candidates],{...config,benchmarkWindow:window,directions},signal,mode);
+      result={...measured,scope:{...scope,...measured.scope}};
+    }catch(error){
+      signal.throwIfAborted();
+      result={scope,failure:error instanceof Error?error.message:'COMPARISON_FAILED',standalone:[],comparisons:[]};
+    }
+    if(phase==='discovery')results.push({evaluationMode:mode,discovery:result});
+    else if(previous)results.push({...previous,confirmation:result});
   }
-  return results;
+  return phase==='discovery'?results:discovered.map(group=>results.find(r=>r.evaluationMode===group.evaluationMode)??group);
 }
 
-export function incrementalEvidence(row:Candidate,group:ModeBenchmark) {
+export function incrementalEvidence(row:Candidate,group:ModeBenchmark,parents:string[]=row.baselineId?[row.baselineId]:[]) {
   const references=(result:BenchmarkResult)=>result.comparisons.filter(pair=>pair.candidateId===row.id&&
-    (pair.referenceKind==='control'||pair.referenceId===row.baselineId));
+    (pair.referenceKind==='control'||parents.includes(pair.referenceId)));
   return {discovery:references(group.discovery),confirmation:group.confirmation?references(group.confirmation):[]};
-}
-
-function independentSources(provenance:FactorSource[],startNs:string) {
-  const references=provenance.flatMap(source=>[source,...(source.derivedFrom?.sources??[])]);
-  return references.every(source=>{
-    if(source.invalidEnd)return false;
-    if(source.endExclusiveNs!==undefined)
-      return /^-?\d+$/.test(source.endExclusiveNs)&&BigInt(source.endExclusiveNs)<=BigInt(startNs);
-    return source.kind!=='run'&&!source.originRun&&source.end===undefined;
-  });
 }
 
 export function researchExamples(library:FactorLibrary|undefined,window:Window|undefined,config:any,preferredUrls:string[]=[]) {
@@ -89,27 +96,27 @@ export function researchExamples(library:FactorLibrary|undefined,window:Window|u
   });
 }
 
-export function improvementVerdict(row:Candidate,baseline:DiscoveredFactor,group:ModeBenchmark|undefined,windows:Windows):NonNullable<Candidate['benchmark']> {
+export function improvementVerdict(row:Candidate,baseline:DiscoveredFactor|undefined,group:ModeBenchmark|undefined,windows:Windows,
+  parents=baseline?[baseline.id]:[],discoveryOnly=false):NonNullable<Candidate['benchmark']> {
   const unavailable=(detail:string)=>({status:'unconfirmed' as const,detail});
   if(row.failure)return unavailable(row.detail??row.failure);
   if(!group)return unavailable('No comparison was available for the parent’s evaluation mode.');
   if(!windows.confirmation||windows.confirmationFailure)
     return unavailable(windows.confirmationFailure??'No independent confirmation window was available.');
-  // An implementation rediscovered in an old run may have already been chosen on the reserved dates.
-  if(!independentSources(baseline.provenance,windows.confirmation.startNs))
+  if(baseline&&!independentSources(baseline.provenance,windows.confirmation.startNs))
     return unavailable('The recorded source research overlaps the confirmation window or has no known end.');
-  const evidence=incrementalEvidence(row,group);
-  for(const phase of ['discovery','confirmation'] as const){
-    const result=group[phase], pairs=evidence[phase];
-    if(phase==='confirmation'&&!result)return unavailable('This exploratory revision was measured on discovery only. The holdout is reserved for the terminal batch.');
-    if(result?.failure)return unavailable(phase+' · '+result.failure);
-    const controls=result?.standalone.filter(item=>item.kind==='control').map(item=>item.id)??[];
+  const phases=discoveryOnly?['discovery'] as const:['discovery','confirmation'] as const;
+  for(const phase of phases){
+    const result=group[phase];
+    if(!result)return unavailable('This revision was measured on discovery only.');
+    if(result.failure)return unavailable(phase+' · '+result.failure);
+    const controls=result.standalone.filter(item=>item.kind==='control').map(item=>item.id);
     if(controls.length<2)return unavailable(phase+' · The two simple controls were unavailable.');
-    for(const id of [baseline.id,...controls]){
-      const comparison=pairs.find(pair=>pair.referenceId===id);
+    for(const id of [...parents,...controls]){
+      const comparison=result.comparisons.find(pair=>pair.candidateId===row.id&&pair.referenceId===id);
       if(!comparison||comparison.status==='unavailable')return unavailable(phase+' · '+id+' · '+(comparison?.reason??'Common-support evidence unavailable.'));
       if(comparison.status!=='better')return {status:'unsupported',detail:phase+' · '+id+' · '+(comparison.reason??comparison.status)};
     }
   }
-  return {status:'supported',detail:'The derivative improved common-support Rank IC over the unchanged parent and both controls in discovery and confirmation.'};
+  return {status:'supported',detail:'The derivative improved common-support oriented Rank IC over its parents and both controls in '+phases.join(' and ')+'.'};
 }

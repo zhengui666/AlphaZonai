@@ -47,6 +47,10 @@ test('cross-sectional clock settings are positive integer seconds and part of a 
   assert.equal(sameRunAdmission(admitted,runAdmission({...clock,maxQuoteAgeSeconds:3})),false);
   assert.equal(sameRunAdmission(admitted,runAdmission({...clock,evaluationMode:'time_series'})),false);
   assert.throws(()=>runAdmission({evaluationMode:'guess'}),/BAD_REQUEST/);
+  const exhaustive=runAdmission({...clock,benchmarkComparisons:'all'});
+  assert.equal(exhaustive.benchmarkComparisons,'all');
+  assert.equal(sameRunAdmission(admitted,exhaustive),false);
+  assert.throws(()=>runAdmission({benchmarkComparisons:'unknown'}),/BAD_REQUEST/);
   assert.throws(()=>runAdmission({decisionIntervalSeconds:0}),/BAD_REQUEST/);
   assert.throws(()=>runAdmission({maxQuoteAgeSeconds:1.5}),/BAD_REQUEST/);
 });

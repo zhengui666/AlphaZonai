@@ -89,7 +89,7 @@ use the catalog's regular query. The evaluator orders all selected observations
 in each research window before computing labels and scoring factors, so history
 and forward returns can span batches within that window.
 
-The evaluator snapshots returned features for the isolated factor worker,
+The evaluator snapshots the selected native features,
 using `ts_init` as the time each observation became available. The report
 includes the observed columns, counts of rows and distinct timestamps, and
 the number of rows with a forward-return label. Native labels use the bar close,
@@ -97,6 +97,8 @@ trade price, quote midpoint, or a numeric field selected by `targetField`.
 For a custom series, `instrumentField` selects the source field that identifies
 the instrument. Native fields that collide with the evaluator index names
 `ts` and `instrument` keep their values under a `native.` prefix.
+For external data, each publication or revision needs its actual receipt
+timestamp in the catalog so earlier decisions retain the version known then.
 
 Each candidate revision declares how it predicts returns. The optional run
 input `evaluationMode` fixes the mode for every candidate. A `time_series`
@@ -128,18 +130,18 @@ requires both fields on the current observation and 20 valid observations
 from the same series in the preceding 60 seconds, including the current one.
 The age limit applies to receipt and exchange time when exchange time is
 available. At a cross-sectional decision the evaluator counts native events
-as of the decision. It can end the candidate before executing its code when
-even perfect output on these inputs would exceed the missing-data limit.
+as of the decision. Preflight can reject a declaration when the available
+inputs cannot support a score. Scoring reuses its eligibility mask.
 
 A factor with an explicit no-signal condition can return a DataFrame with
 the input index and two columns, numeric `factor` and boolean `abstain`.
 A true flag requires a missing factor value. A Series remains valid and
 leaves missing values unmarked. The report counts input-unavailable rows,
 intentional abstentions on eligible input, unexpected missing outputs on
-eligible input, and usable factor/return pairs. All three sources of missing
-scores count toward the same 30% limit. Statistical support is checked on
-the remaining pairs. The selection and generation report keep unscored
-candidates separate from below-threshold scored examples.
+eligible input, and usable factor/return pairs. The missing-output limit
+applies to eligible rows on which the factor was expected to emit a value.
+A sparse signal can qualify when its active labeled observations span enough
+instruments for its mode and enough independent time blocks.
 
 The worker keeps the event, decision and label files while the run is active or
 paused so retries use the same observations. It removes them when the
@@ -148,13 +150,40 @@ and factor evidence. NautilusTrader retains the source data. The report
 preserves Nautilus query errors and distinguishes an empty result from a
 successful read with no usable return labels.
 
-The Python process that loads the Catalog and labels never imports model
-output. Only the candidate worker executes generated code, using Bubblewrap
-with a clean environment, dedicated process/network namespaces, read-only
-feature snapshots and a temporary directory. It does not receive labels, the live
-catalog, or keys. The pinned runtime is NautilusTrader 1.231.0. Data and
-execution belong to Nautilus throughout; the candidate export is a research
-handoff, not a Nautilus strategy ready to trade without integration.
+### Writing a causal factor
+
+The evaluator compiles the body of `factor(df)` into a plan of supported
+operators. A column reference means the value available at this observation.
+Local assignments name expressions. Per-series lags and trailing windows follow
+receipt order, including repeated timestamps. At a cross-sectional decision,
+`cs_rank` ranks the instruments eligible at that instant. An optional
+`event_signal(events)` computes a feature on native events before alignment.
+The trusted scorer joins the resulting values and abstentions to forward labels
+by observation position. Research agents receive the schema and summary counts.
+
+```python
+def factor(df):
+    previous = lag(df.close, 1)
+    change = df.close / previous.where(previous != 0) - 1
+    active = change.abs() > 0.005
+    return pd.DataFrame({"factor": change.where(active), "abstain": ~active & change.notna()})
+```
+
+Existing definitions using supported column operations compile through the same
+path. Definitions that depend on arbitrary Python need to be rewritten using
+causal operators. For example, translate a backward price reference to
+`lag(df.price, 1)` and a trailing average to `rolling_mean(df.price, 20)`.
+Whole-window normalization, forward shifts and file access fail validation.
+The source compiler runs in a Bubblewrap namespace containing the submitted
+source and Python runtime. The trusted numerical worker reads only columns
+referenced by the compiled plan and writes row-aligned float64 values and
+optional boolean abstentions. Its deadline is 30 seconds plus one second
+for every 50,000 input rows, rounding up and counting both native events and
+decision rows. Cancellation stops the worker. Capacity failures and timeouts
+end the evaluation without spending a model repair attempt.
+The 90-day Hyperliquid measurements include independent window preparation,
+population scores and the effect of reusing factors across generations.
+[Scoring measurements](scoring-performance.md)
 
 ## Factor libraries and comparisons
 
@@ -197,26 +226,27 @@ inspiration-only leads separately from executable baselines and skipped sources.
 Automatic discovery fills up to four benchmark slots. Explicitly requested
 compatible library revisions are retained even when they exceed that limit.
 The report labels a pinned translation evaluated in a run-specific scoring
-mode as an adaptation. A run with a usable baseline before the first generation
-is scored reserves the last quarter
-of its effective query interval for confirmation. Discovery and confirmation prepare separate feature and label
-snapshots so a discovery return cannot cross into the later period.
-The final generation can modify each selected baseline and must record the
-change and rationale. Confirmation is used after the revisions are frozen.
-An overlapping recorded source-research interval leaves the derivative
-unconfirmed. The report records the window and hashes of its evaluation files.
-If scoring begins without a usable baseline, ordinary research uses the full
-interval. A baseline found after that generation can be compared on those
-observations. Its comparison has no independent confirmation window.
+mode as an adaptation. New native research reserves the last quarter of its
+effective query interval for confirmation before reading the discovery data.
+Each window constructs its own forward labels. Discovery chooses the factor
+direction from the sign of raw Rank IC. The run records the qualifying
+terminal-generation revisions and directions before it prepares confirmation.
+Earlier generations supply discovery parents. An empty shortlist requires
+no confirmation read. A run that uses its full interval for
+exploration cannot independently confirm a revision on those dates.
 
-Each factor is scored independently first. The paired comparison recomputes
+Standalone scoring caches the aligned values, abstentions and input eligibility
+inside each window. Repeated generations and comparisons can reuse them.
+The paired comparison recomputes
 scores for the candidate and reference on the same labeled observations and
 viable scoring groups. For a derivative, the unchanged parent and two controls
 (current price and one-step return) share the comparison. `delta` is the
 candidate's common-support score minus that reference's common-support score.
-An improvement requires a signed Rank IC gain above 0.000001 over each
+An improvement requires an oriented Rank IC gain above 0.000001 over each
 reference in both windows, sufficient coverage, and a distinct signal ranking.
-The usual elite thresholds and independent promotion review still apply.
+Use `benchmarkComparisons: "all"` for additional comparisons. The reports
+retain raw scores and scores in the discovery direction. Both intervals must
+support the chosen direction and an independent reviewer assesses promotion.
 When the operator selects parent revisions for an exploratory generation,
 its discovery scores can qualify offspring for further mutation or crossover.
 The separate improvement verdict records whether the held-out comparison

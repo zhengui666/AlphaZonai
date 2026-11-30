@@ -52,6 +52,9 @@ test('discovers and groups unmodified run, local and public definitions while ke
   assert.equal(baseline.provenance[2].reference,publicFactor.source);
   assert.equal(baseline.provenance[2].codeSha256,createHash('sha256').update(alternative).digest('hex'));
   assert.equal((await discoverFactors({...context,sources:{public:[url]}})).selected[0].id,baseline.id);
+  const reserved=await discoverFactors({...context,runs,sources:{local:[path]},confirmationStartNs:'1685577599999999999'});
+  assert.deepEqual(reserved.selected.flatMap(f=>f.provenance.map(p=>p.kind)),['local']);
+  assert.ok(reserved.skipped.some(f=>f.reason.includes('overlaps confirmation')&&f.provenance[0].location==='previous'));
 });
 
 test('reports unavailable sources, adaptations, incomplete citations and incompatible fields without touching unrelated scores',async t=>{

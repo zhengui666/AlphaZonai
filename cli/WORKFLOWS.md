@@ -85,7 +85,7 @@ New runs search public papers and repositories even with empty manifest lists. T
 }
 ```
 
-`runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. When a usable baseline is available before the first generation is scored, the last quarter of the query interval is reserved for confirmation. The report records the available windows and any confirmation failure.
+`runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. Native research reserves the last quarter of the effective query interval for independent confirmation. The report records the actual windows and any confirmation failure. Discovery determines the `confirmationShortlist` of revisions and their signal directions before any confirmation measurement. An empty shortlist leaves the reserved interval unread.
 
 The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions.
 
@@ -109,7 +109,9 @@ In `factors.json`, `webSearches` lists each query, any gap that triggered it and
 
 In each `benchmarks` generation, `candidates` links a derivative to its parent, measured revision and verdict, including derivatives that did not enter the elite pool. The revision records the change and rationale. For offspring of two parents, follow both `parentLibraryIds` in the lineage. The factor library detail shows the recorded improvement verdict separately from the revision’s validation state.
 
-Each entry in `evaluations` records one scoring mode. Its `discovery` and available `confirmation` results contain the evaluation scope, `standalone` scores and coverage, and `comparisons` on shared observations. A comparison’s `delta` subtracts the matched reference score from the matched candidate score. To inspect held-out differences and their denominators, run the following command. [Scoring and promotion criteria](../docs/design.md#factor-libraries-and-comparisons)
+Each entry in `evaluations` records one scoring mode. Its `discovery` and available `confirmation` results contain the evaluation scope, `standalone` scores and coverage, and `comparisons` on shared observations. By default, derivatives are compared with their parents and the simple controls. To include all compatible baselines, add `--benchmark-comparisons all` to `runs start`.
+
+`rawScores` measures the factor as written. `scores` measures it after multiplying its output by the recorded `direction` (+1 or −1). A comparison’s `delta` subtracts the oriented reference score from the oriented candidate score on the same observations. To inspect held-out differences and their denominators, use the following query. [Scoring and promotion criteria](../docs/design.md#factor-libraries-and-comparisons)
 
 ```sh
 jq '.benchmarks[]?.evaluations[]?.confirmation.comparisons[]? |

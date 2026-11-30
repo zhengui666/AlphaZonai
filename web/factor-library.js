@@ -39,7 +39,7 @@ export function researchSourceRows(source,t,link){
   ].filter(([,value])=>value);
 }
 
-export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,state,blank,hashFor}){
+export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,scoreTable,coverageRows,state,blank,hashFor}){
   const results=$('libraryResults'),picked=$('librarySelection');
   const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
   const selected=new Map();
@@ -104,9 +104,10 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     if(!record){box.append(node('p',t('noRecordedEvaluation'),'subtle'));return box;}
     if(record.runId)box.append(properties([[t('evaluationRun'),link(record.runId,hashFor(record.runId))]]));
     if(record.failure||record.detail)box.append(node('p',[record.failure&&t(record.failure),record.detail].filter(Boolean).join(' · '),'problem'));
-    const scores=Object.entries(record.scores??{});
-    if(scores.length)box.append(properties(scores.map(([key,value])=>[lookup(key),number(value)])));
+    if(record.scores)box.append(scoreTable(record));
     else box.append(node('p',t('noScores'),'subtle'));
+    const coverage=record.coverage&&coverageRows(record.coverage);
+    if(coverage?.length)box.append(node('h3',t('coverage')),properties(coverage));
     const scope=Object.entries(record.scope??{}).filter(([,value])=>value!=null).flatMap(([key,value])=>{
       if(key==='dataSource'||key==='data')return catalogSourceRows(value,t);
       const display=key==='evaluationMode'?t(value):Array.isArray(value)&&value.every(v=>typeof v==='string')?value.join(', '):

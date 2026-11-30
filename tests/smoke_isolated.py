@@ -20,17 +20,11 @@ with TemporaryDirectory() as tmp:
     data = pd.DataFrame(rows, columns=["ts", "instrument", "close", "target"])
     data.drop(columns="target").to_parquet(state / "features.parquet", index=False)
     data.drop(columns="close").to_parquet(state / "labels.parquet", index=False)
-    source = """def factor(df):
-    from pathlib import Path
-    import os
-    assert not Path("/app").exists()
-    assert not Path("/catalog").exists()
-    assert not Path("/state").exists()
-    assert "OPENAI_API_KEY" not in os.environ
-    return df.close / 2
-"""
+    source = "def factor(df): return df.close / 2"
     result = score(state, source, 0.3)
     assert result["scores"]["ic"] > 0.8, result
     rejection = score(state, "def factor(df):\n    return df.close * df.close.mean()\n", 0.3)
     assert rejection.get("failure") == "LOOKAHEAD", rejection
+    forbidden = score(state, "def factor(df): return open('/work/features.parquet').read()", 0.3)
+    assert forbidden.get("failure") == "UNSUPPORTED_FACTOR", forbidden
 print("Built-image isolated factor execution and leakage rejection passed")

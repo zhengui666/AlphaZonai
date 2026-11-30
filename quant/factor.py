@@ -1,140 +1,220 @@
-"""Trusted entry point inside the candidate sandbox."""
+"""Trusted columnar executor. The generated source only enters the data-free compiler."""
 import json
+import operator
+import os
+from pathlib import Path
+import signal
 import sys
+
+
+if __name__ == "__main__":
+    import ctypes
+    # Cancel the numerical worker when Pi cancels its bridge, including during a native kernel.
+    if ctypes.CDLL(None).prctl(1, signal.SIGKILL) or os.getppid() != int(sys.argv[3]):
+        sys.exit(1)
+
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
-source, data, *decision_file = sys.argv[1:]
-scope = {}
+
+class FactorOutput(ValueError):
+    pass
 
 
-def candidate_error(exc):
-    # Return the location in the submitted code. Exception messages and logs
-    # can contain feature values and are not part of the repair protocol.
-    line = 0
-    tb = exc.__traceback__
-    while tb is not None:
-        if tb.tb_frame.f_code.co_filename == "<factor>":
-            line = tb.tb_lineno
-        tb = tb.tb_next
-    raise SystemExit(f"FACTOR_RUNTIME {type(exc).__name__} {line}")
+ARITHMETIC = {"add": operator.add, "sub": operator.sub, "mul": operator.mul, "div": operator.truediv,
+              "mod": operator.mod, "pow": operator.pow, "neg": operator.neg, "pos": operator.pos,
+              "abs": np.abs, "sqrt": np.sqrt, "log": np.log, "log1p": np.log1p, "sign": np.sign}
+ELEMENTWISE = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "le": operator.le,
+               "gt": operator.gt, "ge": operator.ge, "and": operator.and_, "or": operator.or_,
+               "invert": operator.invert, "isfinite": np.isfinite, "notna": pd.notna, "isna": pd.isna}
 
 
-table = pq.read_table(data)
-frame = table.to_pandas()
-packed = json.loads((table.schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
-if packed:
-    import msgspec
-    for name in packed:
-        frame[name] = frame[name].map(msgspec.msgpack.decode)
-del table
-frame = frame.set_index(["ts", "instrument"])
+def fields(steps, stream):
+    columns = set()
+
+    def visit(node):
+        if not isinstance(node, list) or not node:
+            return
+        if node[0] == "field":
+            columns.add(node[1])
+        elif node[0] == "history":
+            columns.update(["ts", "instrument"])
+            if stream and node[2] == "stream":
+                columns.add("bar_type")
+        elif node[0] == "cs_rank":
+            columns.add("ts")
+        for child in node[1:]:
+            visit(child)
+    for _, value in steps:
+        visit(value)
+    return columns
 
 
-def run(fn, df, allow_abstain):
-    with np.errstate(over="raise", invalid="raise", divide="raise", under="ignore"):
+def read_columns(file, names):
+    schema = pq.read_schema(file)
+    columns = [name for name in schema.names if name in names]
+    grouped = [name for name in ("instrument", "bar_type") if name in columns]
+    table = pq.read_table(file, columns=columns, read_dictionary=grouped)
+    frame = table.to_pandas()
+    packed = json.loads((schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
+    if packed:
+        import msgspec
+        for name in set(packed).intersection(columns):
+            frame[name] = frame[name].map(msgspec.msgpack.decode)
+    return frame
+
+
+def evaluate_entry(steps, frame, panel, name):
+    saved = []
+
+    def series(value):
+        return value if isinstance(value, pd.Series) else pd.Series(value, index=frame.index)
+
+    def apply(node):
+        op, *args = node
+        if op == "ref":
+            return saved[args[0]]
+        if op == "field":
+            return frame[args[0]]
+        if op == "literal":
+            return np.nan if args[0] is None else args[0]
+        if op == "history":
+            method, group, child, options = args
+            keys = [frame.instrument]
+            if not panel and group == "stream" and "bar_type" in frame:
+                keys.append(frame.bar_type)
+            by_stream = series(apply(child)).groupby(keys, observed=True, sort=False)
+            if method == "lag":
+                return by_stream.shift(options[0])
+            if method == "diff":
+                return by_stream.diff(options[0])
+            if method == "pct_change":
+                # Division on the original row order avoids sorting a second copy of every stream.
+                current = by_stream.obj
+                return current / by_stream.shift(options[0]) - 1
+            if method == "cumsum":
+                return by_stream.cumsum()
+            return by_stream.transform(lambda s: s.rolling(options[0], min_periods=options[1]).agg(method[8:]))
+        if op == "cs_rank":
+            if not panel:
+                raise FactorOutput("CROSS_SECTION_ONLY")
+            return series(apply(args[0])).groupby(frame.ts, sort=False).rank(**args[1])
+        if op == "cast":
+            return series(apply(args[0])).astype(args[1])
+        if op in ("frame", "group"):
+            raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
+        values = [apply(v) for v in args]
+        if op in ARITHMETIC:
+            if any(not pd.api.types.is_numeric_dtype(v.dtype if isinstance(v, pd.Series) else type(v)) for v in values):
+                raise TypeError
+            if op == "pow" and all(type(v) is int for v in values):
+                values[0] = np.float64(values[0])
+            return ARITHMETIC[op](*values)
+        if op in ELEMENTWISE:
+            return ELEMENTWISE[op](*values)
+        if op == "output":
+            return tuple(map(series, values))
+        if op == "copy":
+            return values[0]
+        if op in ("where", "mask"):
+            return getattr(series(values[0]), op)(series(values[1]), *values[2:])
+        if op == "fillna":
+            return series(values[0]).fillna(values[1])
+        if op == "clip":
+            return series(values[0]).clip(*values[1:])
+        raise ValueError("Invalid compiled operator")
+
+    # All historical operators walk receipt order. Equal-time events keep their original positions.
+    ordered = "ts" not in frame or frame.ts.is_monotonic_increasing
+    if not ordered:
+        frame = frame.sort_values("ts", kind="stable")
+    flags = None
+    try:
+        for line, expression in steps:
+            saved.append(apply(expression))
+        values = saved[-1]
+        if isinstance(values, tuple):
+            if name != "factor":
+                raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
+            values, flags = values
+            if not pd.api.types.is_bool_dtype(flags.dtype) or flags.hasnans:
+                raise FactorOutput("ABSTAIN_TYPE")
+            flags = (flags if ordered else flags.sort_index()).to_numpy(dtype=bool)
+        if not isinstance(values, pd.Series):
+            raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
         try:
-            output = fn(df.copy(deep=True))
-        except (Exception, SystemExit) as exc:
-            candidate_error(exc)
-    abstain = None
-    if allow_abstain and isinstance(output, pd.DataFrame):
-        if len(output.columns) != 2 or set(output.columns) != {"factor", "abstain"}:
-            raise SystemExit("OUTPUT_ALIGNMENT_TYPE")
-        flags = output["abstain"]
-        if not pd.api.types.is_bool_dtype(flags.dtype) or flags.isna().any():
-            raise SystemExit("ABSTAIN_TYPE")
-        abstain = flags.to_numpy(dtype=bool)
-        output = output["factor"]
-    if not isinstance(output, pd.Series):
-        raise SystemExit("OUTPUT_ALIGNMENT_TYPE")
-    if not output.index.equals(df.index):
-        raise SystemExit("OUTPUT_ALIGNMENT_INDEX")
-    try:
-        if output.dtype == object:
-            output = output.mask(output.isna(), np.nan)
-        output = output.astype(float).to_numpy()
-    except (TypeError, ValueError, OverflowError):
-        raise SystemExit("FACTOR_NONNUMERIC")
-    if np.isinf(output).any():
-        raise SystemExit("NON_FINITE")
-    if abstain is not None:
-        if np.isfinite(output[abstain]).any():
-            raise SystemExit("ABSTAIN_VALUE")
-        return np.column_stack((output, abstain))
-    return output
+            values = (values if ordered else values.sort_index()).to_numpy(dtype=float, na_value=np.nan)
+        except (TypeError, ValueError, OverflowError):
+            raise FactorOutput("FACTOR_NONNUMERIC") from None
+        if np.isinf(values).any():
+            raise FactorOutput("NON_FINITE")
+        if flags is not None and np.isfinite(values[flags]).any():
+            raise FactorOutput("ABSTAIN_VALUE")
+        return values, flags
+    except FactorOutput as exc:
+        raise FactorOutput(f"{name}: {exc}") from None
+    except (ValueError, TypeError, OverflowError, KeyError, ZeroDivisionError, FloatingPointError, ArithmeticError) as exc:
+        raise FactorOutput(f"{name}: FACTOR_RUNTIME {type(exc).__name__} {line}") from None
 
 
-def same_output(before, after):
-    return before.shape == after.shape and np.allclose(before, after, rtol=1e-8, atol=1e-10, equal_nan=True)
+def execute_plan(plan, features, decisions=None, eligible=None):
+    factor = plan["factor"]
+    requested = fields(factor, stream=decisions is None)
+    if decisions is None:
+        native = read_columns(features, requested)
+        return evaluate_entry(factor, native, False, "factor")
 
-
-def checked(fn, df, allow_abstain):
-    base = run(fn, df, allow_abstain)
-    ts = df.index.get_level_values("ts")
-    cutoffs = ts.unique().sort_values()
-    if len(cutoffs) < 2:
-        return base
-    idx = sorted({int((len(cutoffs)-1)*x) for x in (.25, .5, .75)})
-    for i in idx:
-        keep = ts <= cutoffs[i]
-        prefix = base[keep]
-        if not same_output(prefix, run(fn, df[keep], allow_abstain)):
-            raise SystemExit("LOOKAHEAD_PREFIX")
-        changed = df.copy()
-        future = ~keep
-        for name, values in df.items():
-            later = values[future]
-            # Preserve native types, including nested metadata and integer timestamps.
-            perturbed = later * 1.11 if pd.api.types.is_float_dtype(values) else later.iloc[::-1]
-            changed.loc[future, name] = perturbed.array
-        if not same_output(prefix, run(fn, changed, allow_abstain)[keep]):
-            raise SystemExit("LOOKAHEAD_PERTURBATION")
-    return base
-
-
-def checked_entry(entry, df):
-    try:
-        fn = scope.get(entry)
-        if not callable(fn):
-            raise SystemExit("FACTOR_ENTRY")
-        return checked(fn, df, allow_abstain=entry == "factor")
-    except SystemExit as exc:
-        raise SystemExit(f"{entry}: {exc}") from None
-
-
-if decision_file:
-    quotes = pd.read_parquet(decision_file[0]).set_index(["ts", "instrument"]).sort_index()
-    rows = quotes.pop("source_row").to_numpy(dtype=int)
-    # Source positions refer to the full, stably ordered native snapshot.
-    panel = frame.iloc[rows].copy()
-    panel.index = quotes.index
-else:
-    frame = frame.sort_index()
-
-with open(source, encoding="utf8") as f:
-    program = f.read()
-# At this point the trusted worker has loaded its dependencies and snapshot.
-print("ALPHA_FACTOR_READY", file=sys.stderr, flush=True)
-try:
-    exec(compile(program, "<factor>", "exec"), scope)
-except (Exception, SystemExit) as exc:
-    candidate_error(exc)
-
-if decision_file:
-    if "event_signal" in scope:
-        quotes["event_signal"] = checked_entry("event_signal", frame)[rows]
-    for name in quotes.columns.intersection(panel.columns):
+    event = plan.get("event_signal", [])
+    native_names = pq.read_schema(features).names
+    decision_names = set(pq.read_schema(decisions).names) - {"source_row"}
+    derived = decision_names | ({"event_signal"} if event else set())
+    aliases = {name: name for name in native_names}
+    for name in derived & aliases.keys() - {"ts", "instrument"}:
         alias = "native." + name
-        while alias in panel.columns:
+        while alias in aliases:
             alias = "native." + alias
-        panel.rename(columns={name: alias}, inplace=True)
-    frame = pd.concat([panel, quotes], axis=1)
-values = checked_entry("factor", frame)
-abstain = None
-if values.ndim == 2:
-    abstain = values[:, 1].astype(bool).tolist()
-    values = values[:, 0]
-result = [float(x) if np.isfinite(x) else None for x in values]
-print(json.dumps(result if abstain is None else {"values": result, "abstain": abstain}, allow_nan=False))
+        aliases[alias] = aliases.pop(name)
+    needed = {name: aliases[name] for name in requested - derived if name in aliases}
+    native = read_columns(features, fields(event, stream=True) | set(needed.values())) if needed or event else None
+    panel = read_columns(decisions, {"source_row"} | (requested & decision_names))
+    rows = panel.pop("source_row").to_numpy(dtype=int)
+    if needed:
+        for name, field in needed.items():
+            panel[name] = native[field].array.take(rows)
+    if event:
+        signal, _ = evaluate_entry(event, native, False, "event_signal")
+        panel["event_signal"] = signal[rows]
+    del native
+    if eligible is None or np.all(eligible):
+        return evaluate_entry(factor, panel, True, "factor")
+    # This universe uses only input availability. Forward-label availability never enters a decision.
+    values, flags = evaluate_entry(factor, panel.loc[eligible], True, "factor")
+    aligned = np.full(len(panel), np.nan)
+    aligned[eligible] = values
+    if flags is not None:
+        abstain = np.zeros(len(panel), dtype=bool)
+        abstain[eligible] = flags
+        flags = abstain
+    return aligned, flags
+
+
+if __name__ == "__main__":
+    features, directory, _, *decision = sys.argv[1:]
+    directory = Path(directory)
+    eligible = directory / "eligible.npy"
+    try:
+        values, flags = execute_plan(json.load(sys.stdin), features, decision[0] if decision else None,
+                                     np.load(eligible, mmap_mode="r") if eligible.exists() else None)
+        np.save(directory / "values.npy", values, allow_pickle=False)
+        if flags is not None:
+            np.save(directory / "abstain.npy", flags, allow_pickle=False)
+    except MemoryError:
+        sys.exit("EVALUATOR_RESOURCE")
+    except OSError as exc:
+        import errno
+        if exc.errno in (errno.ENOSPC, errno.ENOMEM, errno.EDQUOT, errno.EFBIG):
+            sys.exit("EVALUATOR_RESOURCE")
+        raise
+    except FactorOutput as exc:
+        sys.exit(str(exc))

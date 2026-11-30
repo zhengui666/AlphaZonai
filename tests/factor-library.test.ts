@@ -49,7 +49,7 @@ test('Pi preserves independent, immutable factor revisions and source-scoped evi
 test('historical runs recover exact revision edges and score qualification without rewriting prior outcomes',async()=>{
   const session=createSession(new MemoryStorage());
   const row={...seed,revisions:[...seed.revisions,{...seed.revisions[0],stage:'final:code_repair:0'}],scores:{quality:0.8}};
-  const partial={...seed,id:'0.1',scores:{quality:null,ic:0.15}};
+  const partial={...seed,id:'0.1',scores:{quality:null,ic:0.15},rawScores:{ic:-0.15},direction:-1 as const};
   const generation={rows:[row,partial],keys:['quality'],parents:[row.id]};
   const folds={discoveryEndNs:'1700080000000000000',folds:[{trainStartNs:'1700000000000000000'}]};
   const run={input:{start:1700000000,end:1700100000},coverage:{columns:['price','volume'],targetField:'price',walkForward:folds},generations:[generation]};
@@ -58,6 +58,9 @@ test('historical runs recover exact revision edges and score qualification witho
     const read=(id:string)=>session.snapshot(FactorRecord,'local:source:'+id,ctx);
     assert.equal((await read('0.0@1'))?.validation,'draft');
     assert.equal((await read('0.1@1'))?.validation,'evaluated');
+    const inverse=(await read('0.1@1'))?.evaluation;
+    assert.equal(inverse?.direction,-1);
+    assert.equal(inverse?.rawScores?.ic,-0.15);
     assert.deepEqual((await read('0.0@2'))?.parentRevisionIds,['local:source:0.0@1']);
     assert.equal((await read('0.0@2'))?.validation,'eligible');
     assert.deepEqual((await read('0.0@2'))?.evaluation,{runId:'source',scope:{...run.input,featureColumns:run.coverage.columns,
@@ -75,6 +78,12 @@ test('historical runs recover exact revision edges and score qualification witho
     const original={...generation,rows:[{...row,scores:{quality:0.1}}]};
     await session.commit(tx=>backfillFactorLibrary(tx,{source:{...run,generations:[original,nextGeneration]}}),ctx);
     assert.deepEqual(await read('0.0@2'),before);
+    const window={startNs:'100',endExclusiveNs:'175'};
+    await session.commit(tx=>backfillFactorLibrary(tx,{split:{...run,benchmarkWindows:{discovery:window},discoveryCoverage:{columns:['price']},
+      generations:[{...generation,exploratory:true}]}}),ctx);
+    const exploratory=await session.snapshot(FactorRecord,'local:split:0.0@2',ctx);
+    assert.equal(exploratory?.validation,'evaluated');
+    assert.equal(exploratory?.evaluation?.scope.end,window.endExclusiveNs);
   }finally{await session.close(ctx);}
 });
 

@@ -25,6 +25,10 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
     if(!isEvaluationMode(raw.evaluationMode))throw Error('BAD_REQUEST');
     result.evaluationMode=raw.evaluationMode;
   }
+  if(raw.benchmarkComparisons!==undefined){
+    if(raw.benchmarkComparisons!=='all')throw Error('BAD_REQUEST');
+    result.benchmarkComparisons='all';
+  }
   if(raw.data!==undefined){
     if(raw.data===null||typeof raw.data!=='object'||Array.isArray(raw.data))throw Error('BAD_REQUEST');
     result.data=raw.data;

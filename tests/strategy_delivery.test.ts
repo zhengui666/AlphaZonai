@@ -34,6 +34,8 @@ test('strategy holdout starts at or after the catalog query end, including sub-m
   assert.equal(strategyWindow(research(midnight+1n),requested),null);
   assert.deepEqual(strategyWindow(research(midnight-1n),requested),expected);
   assert.deepEqual(strategyWindow(research(midnight),requested),expected);
+  assert.equal(strategyWindow({...research(midnight-1n),benchmarkWindows:{confirmation:{endExclusiveNs:String(midnight+1n)}}},requested),null);
+  assert.equal(strategyWindow({...research(midnight+1n),benchmarkWindows:{confirmation:{endExclusiveNs:String(midnight-1n)}}},requested),null);
   assert.deepEqual(strategyWindow({input:{end:'2026-10-08'}},requested),expected);
 });
 
@@ -62,12 +64,14 @@ test('receiver settings accept local and SSH targets and restrict each target to
 });
 
 test('strategy generation receives shortlisted factors and their discovery scores',()=>{
-  const r={generations:[{elites:['1.2'],rows:[{id:'1.2',scores:{ic:0.2},coverage:{scoredRows:20},revisions:[{name:'One',formula:'some formula',code:'factor source',evaluationMode:'time_series',inputs:{minHistory:5}}]},{id:'1.3',revisions:[]}]}]};
+  const r={generations:[{elites:['1.2'],rows:[{id:'1.2',scores:{ic:0.2},rawScores:{ic:-0.2},direction:-1,coverage:{scoredRows:20},revisions:[{name:'One',formula:'some formula',code:'factor source',evaluationMode:'time_series',inputs:{minHistory:5}}]},{id:'1.3',revisions:[]}]}]};
   const e=strategyEvidence(r);
   assert.equal(e.length,1);
   assert.equal(e[0].id,'1.2');
   assert.equal(e[0].source,'factor source');
   assert.deepEqual(e[0].scores,{ic:0.2});
+  assert.deepEqual(e[0].rawScores,{ic:-0.2});
+  assert.equal(e[0].direction,-1);
   assert.ok(!Object.hasOwn(e[0],'walkForward'));
   assert.equal(e[0].evaluationMode,'time_series');
   assert.deepEqual(e[0].inputs,{minHistory:5});
