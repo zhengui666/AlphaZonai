@@ -208,18 +208,23 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
   }
 });
 
-test('code defects stay with the same candidate through repairs and a Pi restart',async()=>{
+test('repeated code quality rejections keep the same candidate active beyond the repair budget and across a restart',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-repair-'));
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const codes=[
     'def factor(df) return df.price',
+    'def factor(df) return df.price.copy()',
     'def factor(df): return df.unknown',
     'def factor(df): return df.price.reset_index(drop=True)',
+    'def factor(df): return df.price.copy().reset_index(drop=True)',
     'def factor(df): return -df.price',
     'def factor(df): return df.price'
   ];
-  const reasons=['SyntaxError on line 1, missing colon','unknown is absent from the feature columns'];
+  const syntaxError='SyntaxError on line 1, missing colon';
+  const reasons=[syntaxError,syntaxError,'unknown is absent from the feature columns'];
   const detail='The returned RangeIndex differs from the input MultiIndex (ts, instrument).';
+  const diagnostics=[...reasons,detail,detail], logicAttempt=diagnostics.length;
+  const misalignedCodes=codes.slice(reasons.length,logicAttempt);
   const logicReason='Negating price reverses the direction specified by the formula.';
   const hypothesis='The latest price ranks instruments by observed price level.';
   const inputs={fields:['price'],minHistory:5};
@@ -236,7 +241,7 @@ test('code defects stay with the same candidate through repairs and a Pi restart
       assert.equal(mode,'cross_sectional');
       assert.deepEqual(requirements,inputs);
       scored.push(code);
-      return code===codes[2]?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
+      return misalignedCodes.includes(code)?{failure:'OUTPUT_ALIGNMENT',detail}:{scores:{quality:0.9}};
     }
   },async(api,_ctx,id,prompt)=>{
     prompts.set(id,prompt);
@@ -245,8 +250,8 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     if(id.startsWith('feedback:'))return '{"summary":"Price level evaluated"}';
     const attempt=Number(id.split(':').at(-1));
     if(id.includes(':code_quality:'))return JSON.stringify({pass:attempt>=reasons.length,reason:reasons[attempt]??'OK'});
-    if(id.includes(':judge:'))return JSON.stringify({pass:attempt!==3,reason:attempt===3?logicReason:'Formula matches code'});
-    if(id.includes(':runtime_repair:')&&interruptRepair){
+    if(id.includes(':judge:'))return JSON.stringify({pass:attempt!==logicAttempt,reason:attempt===logicAttempt?logicReason:'Formula matches code'});
+    if(id.includes(':runtime_repair:')&&attempt===logicAttempt-1&&interruptRepair){
       repairing.resolve();
       await delay(30_000,undefined,{signal:api.signal});
     }
@@ -259,7 +264,7 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs.repair={id:'repair',status:'queued',generations:[],current:0,limit:0};
       return tx.createTask(Run,{id:'repair',seed:1,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,
-        rules:{...paper,initial:1,generations:0,repairs:3}},{ownership:{kind:'conversation'}});
+        rules:{...paper,initial:1,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();
     const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
@@ -283,9 +288,10 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     assert.deepEqual(row.revisions.map(r=>r.code),codes);
     assert.ok(row.revisions.every(r=>r.evaluationMode==='cross_sectional'));
     assert.ok(row.revisions.every(r=>r.hypothesis===hypothesis&&r.formula==='price'));
-    assert.deepEqual(scored,[codes[2],codes[4]]);
-    assert.ok(row.reviews.some(r=>r.pass===false&&r.reason.includes(detail)));
-    for(const [attempt,reason] of [...reasons,detail].entries()){
+    assert.deepEqual(scored,[...misalignedCodes,codes.at(-1)]);
+    assert.deepEqual(row.reviews.filter(r=>r.stage.includes(':code_quality:')&&!r.pass).map(r=>r.reason),reasons);
+    assert.equal(row.reviews.filter(r=>!r.pass&&r.reason.includes(detail)).length,misalignedCodes.length);
+    for(const [attempt,reason] of diagnostics.entries()){
       const stage=attempt<reasons.length?'code_repair':'runtime_repair';
       const prompt=prompts.get(`0.0:final:${stage}:${attempt}`)!;
       assert.ok(prompt.includes(reason),prompt);
@@ -295,8 +301,8 @@ test('code defects stay with the same candidate through repairs and a Pi restart
     for(const [attempt,code] of codes.entries()){
       assert.ok(prompts.get(`0.0:final:code_quality:${attempt}`)?.includes(code));
     }
-    assert.ok(prompts.get('0.0:final:logic_improvement:3')?.includes(logicReason));
-    assert.ok(prompts.get('0.0:final:judge:4')?.includes(codes[4]));
+    assert.ok(prompts.get(`0.0:final:logic_improvement:${logicAttempt}`)?.includes(logicReason));
+    assert.ok(prompts.get(`0.0:final:judge:${codes.length-1}`)?.includes(codes.at(-1)!));
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
@@ -314,7 +320,10 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
         rescoring.resolve();
         await delay(30_000,undefined,{signal});
       }
-      const outputMissing=counts[id][Number(attempt)];
+      // Two evaluator-detected code defects precede this candidate's first coverage check.
+      const coverageAttempt=id==='0.1'?Number(attempt)-2:Number(attempt);
+      if(coverageAttempt<0)return {failure:'OUTPUT_ALIGNMENT',detail:'Preserve the input index.'};
+      const outputMissing=counts[id][coverageAttempt];
       assert.ok(Number.isFinite(outputMissing),`Unexpected scoring attempt ${code}`);
       const coverage={scoringRows:1000,inputUnavailable:0,eligibleRows:1000,abstained:0,scoredRows:1000-outputMissing,
         outputMissing,missing:outputMissing/1000};
@@ -350,7 +359,7 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
     assert.match(stalled.detail,/895 eligible rows.*10%/);
     assert.equal(stalled.coverage.outputMissing,895);
     assert.deepEqual(fixed.scores,{quality:0.9});
-    assert.equal(fixed.revisions.length,3);
+    assert.equal(fixed.revisions.length,5);
     assert.equal(fixed.coverage.scoredRows,1000);
     assert.equal(exhausted.failure,'MISSING_VALUES');
     assert.match(exhausted.detail,/600 eligible rows.*repair limit \(2\)/);
