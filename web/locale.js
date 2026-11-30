@@ -52,7 +52,27 @@ Object.assign(zh,{
 });
 Object.assign(en,{"strategyDelivery":"Strategy delivery","strategyToken":"Strategy access token","strategyBacktestTarget":"Backtest target","strategyBacktestStart":"Backtest start (UTC)","strategyBacktestEnd":"Backtest end (UTC)","strategyDeployTarget":"Deployment target","strategyBuild":"Generate and backtest","strategyBrief":"Strategy brief (optional)","strategyPackage":"Strategy package","strategyFills":"Filled orders","strategyBacktestMetrics":"Native backtest metrics","strategyDownload":"Download package","strategyPush":"Push inactive package","strategy_generating":"Generating","strategy_backtesting":"Backtesting","strategy_validated":"Backtest completed","strategy_failed":"Failed","strategy_pushing":"Pushing","strategy_staged":"Staged, not running","STRATEGY_AUTH_REQUIRED":"A strategy access token is required.","STRATEGY_TARGET_MISSING":"Target unavailable.","STRATEGY_RUN_INCOMPLETE":"Finish factor research first.","STRATEGY_NO_ELITES":"This run has no eligible elite factors.","STRATEGY_BACKTEST_DATES":"Choose a later, non-overlapping backtest window.","STRATEGY_ID_CONFLICT":"This request ID already has different settings.","STRATEGY_NOT_VALIDATED":"Complete a qualifying backtest before pushing.","STRATEGY_PLAN_INVALID":"The model returned an invalid strategy plan.","STRATEGY_BUILD_FAILED":"Strategy generation stopped.","STRATEGY_BACKTEST_FAILED":"The backtest target could not complete this job.","STRATEGY_PUSH_FAILED":"The deployment target could not stage the package.","STRATEGY_CONFIG_MISMATCH":"The package differs from the source or configuration that was backtested.","STRATEGY_NO_FILLS":"The backtest produced no executed orders.","STRATEGY_RECEIPT_INVALID":"The target returned an invalid receipt."});
 Object.assign(zh,{"strategyDelivery":"策略交付","strategyToken":"策略访问令牌","strategyBacktestTarget":"回测实例","strategyBacktestStart":"回测开始日期（UTC）","strategyBacktestEnd":"回测结束日期（UTC）","strategyDeployTarget":"部署实例","strategyBuild":"生成并回测","strategyBrief":"策略要求（可选）","strategyPackage":"策略包","strategyFills":"有成交的订单数","strategyBacktestMetrics":"原生回测指标","strategyDownload":"下载策略包","strategyPush":"推送未启用策略","strategy_generating":"生成中","strategy_backtesting":"回测中","strategy_validated":"回测已完成","strategy_failed":"失败","strategy_pushing":"推送中","strategy_staged":"已就绪，未启动","STRATEGY_AUTH_REQUIRED":"需要策略访问令牌。","STRATEGY_TARGET_MISSING":"目标实例不可用。","STRATEGY_RUN_INCOMPLETE":"请先完成因子研究。","STRATEGY_NO_ELITES":"这次研究没有合格的精英因子。","STRATEGY_BACKTEST_DATES":"请选择更晚且不重叠的回测区间。","STRATEGY_ID_CONFLICT":"这个请求编号已用于不同的配置。","STRATEGY_NOT_VALIDATED":"请先完成符合条件的回测。","STRATEGY_PLAN_INVALID":"模型返回的策略不符合格式。","STRATEGY_BUILD_FAILED":"策略生成已中止。","STRATEGY_BACKTEST_FAILED":"回测实例未能完成本次任务。","STRATEGY_PUSH_FAILED":"部署实例未能接收策略包。","STRATEGY_CONFIG_MISMATCH":"策略源码或配置与回测记录不一致。","STRATEGY_NO_FILLS":"本次回测没有任何成交。","STRATEGY_RECEIPT_INVALID":"实例返回的凭据无效。"});
+Object.assign(en, {
+  methodLabel:'Research method', methodTitle:'Factor evolution',
+  methodGenerate:'Generate', methodReview:'Review', methodSelect:'Select',
+  methodGenerateDetail:'Miners draft candidate factors from research hypotheses.',
+  methodReviewDetail:'Miners revise factors after code and logic review.',
+  methodSelectDetail:'Scores and a fresh review select parents and elites.',
+});
+Object.assign(zh, {
+  methodLabel:'研究方法', methodTitle:'因子演化',
+  methodGenerate:'生成', methodReview:'评审', methodSelect:'筛选',
+  methodGenerateDetail:'挖掘代理根据研究假设编写候选因子。',
+  methodReviewDetail:'评审代码与逻辑，再根据反馈修订候选因子。',
+  methodSelectDetail:'结合评分和独立评审，选出亲代与精英因子。',
+});
 export const packs={'en':en,'zh-CN':zh};
+Object.assign(en,{
+  importReport:'Import a snapshot',emptyReviewHistory:'No AI reviews recorded yet.',inspectCloses:'Inspect the curve',
+});
+Object.assign(zh,{
+  importReport:'导入快照',emptyReviewHistory:'暂无 AI 复盘记录。',inspectCloses:'查看曲线上的记录',
+});
 export function utcNanos(ns){
   const time=BigInt(ns),second=1_000_000_000n;
   const fraction=(time%second+second)%second;
@@ -69,6 +89,24 @@ export function foldReason(fold,locale){
   const failures=new Set(fold.train.filter(row=>row.failure).map(row=>reason(row.failure)));
   return [fold.train.length?labels.noTrainingScores:labels.noDiscoveryElites,...failures].join(' ');
 }
+Object.assign(en,{
+  settingsModelsTab:'Models',settingsReviewsTab:'Reviews',settingsDataTab:'Data & access',
+  modelProviders:'Model providers',providerOn:'Connected',providerOff:'Disconnected',signInPending:'Awaiting sign-in',
+  effort_off:'Off',effort_minimal:'Minimal',effort_low:'Low',effort_medium:'Medium',effort_high:'High',effort_xhigh:'Extra high',effort_max:'Maximum',
+  speed_default:'Standard',speed_priority:'Fast',
+  noAvailableModels:'No models available',nautilusRuntime:'NautilusTrader runtime',noStrategyTargets:'No strategy targets configured.',
+  reviewSchedule:'Daily review schedule',reviewDayHint:'Each review covers the previous calendar day in Shanghai time.',
+  dataStorage:'Data storage',serviceConnection:'Service connection',
+});
+Object.assign(zh,{
+  settingsModelsTab:'模型',settingsReviewsTab:'复盘',settingsDataTab:'数据与访问',
+  modelProviders:'模型提供方',providerOn:'已连接',providerOff:'未连接',signInPending:'等待登录',
+  effort_off:'关闭',effort_minimal:'最低',effort_low:'低',effort_medium:'中',effort_high:'高',effort_xhigh:'极高',effort_max:'最高',
+  speed_default:'标准',speed_priority:'快速',
+  noAvailableModels:'暂无可用模型',nautilusRuntime:'NautilusTrader 运行环境',noStrategyTargets:'尚未配置策略目标实例。',
+  reviewSchedule:'每日复盘计划',reviewDayHint:'每次复盘覆盖北京时间的上一个自然日。',
+  dataStorage:'数据存储',serviceConnection:'服务连接',
+});
 export function duration(ms,locale){
   if(ms<1000)return new Intl.NumberFormat(locale,{style:'unit',unit:'millisecond',maximumFractionDigits:0}).format(ms);
   const seconds=Math.floor(ms/1000),minutes=Math.floor(seconds/60);
@@ -91,6 +129,19 @@ export function providerAttempts(modelCalls){
   }
   return {callCount:calls.length,attempts,failedMs,backoffMs};
 }
+
+Object.assign(en,{
+  workspace:'Workspace',overviewTitle:'Research overview',recentReports:'Recent reports',latestReport:'Open latest report',
+  totalRuns:'Total runs',searchReports:'Search reports',allStatuses:'All statuses',createdUtc:'Created · UTC',
+  noMatchingReports:'No matching reports',clearFilters:'Clear filters',startResearchHint:'Start a research run from the CLI to see its report here.',
+  reportsUnavailable:'Could not load the research reports.',retry:'Try again',filteredCount:'Showing {shown} of {total}',
+});
+Object.assign(zh,{
+  workspace:'工作区',overviewTitle:'研究总览',recentReports:'最近报告',latestReport:'打开最新报告',
+  totalRuns:'研究总数',searchReports:'搜索报告',allStatuses:'全部状态',createdUtc:'创建时间 · UTC',
+  noMatchingReports:'没有匹配的报告',clearFilters:'清除筛选',startResearchHint:'通过 CLI 启动研究后，即可在这里查看报告。',
+  reportsUnavailable:'研究报告加载失败。',retry:'重试',filteredCount:'显示 {shown} / {total} 份',
+});
 
 export function candidateCoverage(c,locale){
   const labels=packs[locale], count=new Intl.NumberFormat(locale);
@@ -238,4 +289,15 @@ Object.assign(zh,{
   NO_RESEARCH_OBSERVATIONS:'目录查询未返回任何记录。',
   NO_RESEARCH_LABELS:'本次评分没有可用的未来收益。请核对查询时段、预测窗口和数据覆盖。',
   skip:'跳至内容',overview:'总览',research:'研究',reports:'研究报告',report:'研究报告',loading:'加载中',noReports:'暂无研究报告',noGenerations:'暂无已完成代次',noScores:'暂无评分',activeRuns:'进行中',created:'创建日期',direction:'研究方向',researchParameters:'研究参数',generationProgress:'代次进展',retainedParents:'保留亲代',chartData:'图表数据',qualifiedThreshold:'合格阈值',eliteThreshold:'精英阈值',minScore:'最低',maxScore:'最高',scores:'因子评分',feedback:'本代反馈',hypothesis:'假设',formula:'公式',testedPeriods:'评估期数',miPeriods:'互信息期数',missingValues:'总缺失率',researchRole:'研究视角',stage:'阶段',reason:'原因',passed:'通过',evaluated:'已评估',endExclusive:'请求终点（不含）',sourceBars:'K 线规格',firstObservation:'首条记录时间',lastObservation:'末条记录时间',runStopReason:'结束原因',runId:'运行编号',orders:'订单数',positions:'仓位数',simulatedEvents:'模拟事件数',pnl:'盈亏统计',returns:'收益统计',statistic:'统计项',value:'数值',sourceFactors:'来源因子',deploymentReceipts:'部署回执',instance:'实例',defaultModel:'默认模型',metric_ic:'IC',metric_rank_ic:'秩 IC',metric_icir:'ICIR',metric_rank_icir:'秩 ICIR',metric_mi:'互信息',
+});
+
+Object.assign(en,{
+  factorAnalysis:'Factor analysis',foldAnalysis:'Walk-forward',reportSections:'Report sections',
+  plannedFoldWindows:'Planned training and test windows',noRecordedFolds:'No fold results were recorded.',
+  inspectGeneration:'Select a generation to inspect its factors.',backToCandidates:'Back to candidates',
+});
+Object.assign(zh,{
+  factorAnalysis:'因子分析',foldAnalysis:'滚动验证',reportSections:'报告章节',
+  plannedFoldWindows:'原计划训练和测试窗口',noRecordedFolds:'此报告未记录滚动验证结果。',
+  inspectGeneration:'选择代次以查看候选因子。',backToCandidates:'返回候选列表',
 });

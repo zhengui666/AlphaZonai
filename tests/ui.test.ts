@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
-import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
+import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
-  const scripts=await Promise.all(['app','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
+  const scripts=await Promise.all(['app','method-stage','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
   assert.deepEqual(Object.keys(packs.en).sort(),Object.keys(packs['zh-CN']).sort());
-  for(const match of template.matchAll(/data-i="([^"]+)"/g)){
+  for(const match of template.matchAll(/data-(?:i|placeholder)="([^"]+)"/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
   }
   for(const match of scripts.join('\n').matchAll(/\bt\('([^']+)'\)/g)){
@@ -129,4 +129,10 @@ test('history identifies daily reviews by trading day and existing manual review
   const manual={created:'2026-11-27',status:'completed'};
   assert.equal(reviewLabel(manual,t,String),'手动复盘 · 2026-11-27 UTC · 复盘完成');
   assert.equal(reviewLabel({...manual,trigger:'daily',period:{date:'2026-11-26'}},t,String),'每日自动复盘 · 2026-11-26 · 复盘完成');
+});
+
+test('the P&L cursor picks the closest recorded close on an uneven timeline',()=>{
+  const xs=[8,80,80,600,992];
+  assert.deepEqual([-1,36,80,339,340,1100].map(x=>nearestCurvePoint(xs,x)),[0,0,2,2,3,4]);
+  assert.equal(nearestCurvePoint([500],0),0);
 });
