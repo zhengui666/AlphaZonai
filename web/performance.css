@@ -30,7 +30,7 @@
 .snapshot-guidance p { margin: .65rem 0 .8rem; color: var(--muted); font-size: .88rem; line-height: 1.55; overflow-wrap: anywhere }
 .snapshot-guidance a { font-size: .84rem }
 .import-command {
-  min-width: 0; border-radius: 10px; background: #efebe0; color: var(--ink); padding: 1.2rem 1.35rem;
+  min-width: 0; border-radius: 10px; background: var(--code-bg); color: var(--ink); padding: 1.2rem 1.35rem;
 }
 .import-command strong { display: block; color: var(--muted); font-weight: 600; font-size: .82rem }
 .import-command pre, .import-command code {

@@ -3,8 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>AlphaZonai</title>
+  <script src="/assets/theme.js"></script>
   <link rel="stylesheet" href="/assets/style.css">
   <link rel="stylesheet" href="/assets/method-stage.css">
   <link rel="stylesheet" href="/assets/report.css">
@@ -26,7 +27,10 @@
       <a href="#settings" id="settingsLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#settings-2"></use></svg><span data-i="settings"></span></a>
     </nav>
     <div class="rail-reports" id="recentReports" hidden><h2 id="recentTitle" data-i="recentReports"></h2><nav id="runs" aria-labelledby="recentTitle"></nav></div>
-    <label class="locale"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#languages"></use></svg><span class="visually-hidden" data-i="language"></span><select id="lang"><option value="en">English</option><option value="zh-CN">简体中文</option></select></label>
+    <div class="preferences">
+      <label class="locale"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#languages"></use></svg><span class="visually-hidden" data-i="language"></span><select id="lang"><option value="en">English</option><option value="zh-CN">简体中文</option></select></label>
+      <label class="theme-choice"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M20.9 13.35A9 9 0 0 1 10.65 3.1 9 9 0 1 0 20.9 13.35Z"/></svg><span class="visually-hidden" data-i="appearance"></span><select id="theme"><option value="system" data-i="themeSystem">System</option><option value="light" data-i="themeLight">Light</option><option value="dark" data-i="themeDark">Dark</option></select></label>
+    </div>
   </aside>
   <div class="workspace">
   <div class="topbar"><div class="topbar-inner">
