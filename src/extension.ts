@@ -254,8 +254,8 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return transition;
       },ctx);
     };
-  const check=(row:Candidate,tag:string,attempt=0,logicRepairs=0,previousMissing?:number)=>
-    next({phase:'check',row,tag,attempt,logicRepairs,...(previousMissing!==undefined&&{previousMissing})});
+  const check=(row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
+    next({phase:'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
   return defineTask<any,any,any>({
     name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),
     abort:(task,api,ctx)=>api.commit(async tx=>{
@@ -310,27 +310,29 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return done({...row,...result});
       }),
       repair:phase('reviewRepair',async({row,draft},input,state)=>{
-        const {tag,attempt,logicRepairs,kind,reason,evaluation,previousMissing}=state;
+        const {tag,attempt,kind,reason,evaluation,previousMissing}=state;
         const {repairs,nanLimit}=input.config.rules;
-        const logic=kind==='logic_improvement', used=logic?logicRepairs:attempt-logicRepairs;
-        const reviewStage=logic?'judge':kind==='code_repair'?'code_quality':'evaluation';
-        const repeated=row.reviews.slice(0,-1).some(r=>!r.pass&&r.stage.startsWith(`${tag}:${reviewStage}:`)&&r.reason===reason);
-        const missing=evaluation?.failure==='MISSING_VALUES'?evaluation.coverage?.missing:undefined;
-        const gain=previousMissing-missing;
-        let stop;
-        if(Number.isFinite(missing)&&Number.isFinite(previousMissing)&&(gain<=0||gain<0.1*(previousMissing-nanLimit))){
-          stop=previousMissing>nanLimit?'The repair did not close 10% of the previous excess over the missing-value limit.':
-            'The repair did not reduce missing output enough to form a supported sample.';
-        }else if(repeated)stop='The same failure persisted after repair.';
-        else if(used>=repairs)stop=`The ${logic?'logic':'code'} repair limit (${repairs}) was reached.`;
-        if(stop){
-          const failure=logic?'LOGIC':kind==='code_repair'?'CODE_QUALITY':evaluation?.failure??reason.split(' · ')[0];
-          return done({...row,...evaluation,failure,detail:`${evaluation?.detail??reason} ${stop}`});
+        const logic=kind==='logic_improvement';
+        // Older evaluator checkpoints carry the failure code only in the diagnostic.
+        const coverage=kind==='runtime_repair'&&(evaluation?.failure??reason.split(' · ',1)[0])==='MISSING_VALUES';
+        const missing=coverage?evaluation?.coverage?.missing:undefined;
+        if(logic||coverage){
+          const stage=logic?`${tag}:judge:`:`${tag}:evaluation:`;
+          const prior=row.reviews.slice(0,-1).filter(r=>!r.pass&&r.stage.startsWith(stage)
+            &&(logic||r.reason.split(' · ',1)[0]==='MISSING_VALUES'));
+          const gain=previousMissing-missing;
+          let stop;
+          if(Number.isFinite(missing)&&Number.isFinite(previousMissing)&&(gain<=0||gain<0.1*(previousMissing-nanLimit))){
+            stop=previousMissing>nanLimit?'The repair did not close 10% of the previous excess over the missing-value limit.':
+              'The repair did not reduce missing output enough to form a supported sample.';
+          }else if(prior.some(r=>r.reason===reason))stop='The same failure persisted after repair.';
+          else if(prior.length>=repairs)stop=`The ${logic?'logic':'coverage'} repair limit (${repairs}) was reached.`;
+          if(stop)return done({...row,...evaluation,failure:logic?'LOGIC':'MISSING_VALUES',detail:`${evaluation?.detail??reason} ${stop}`});
         }
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
           'Fix the reported error. Keep the hypothesis, formula, required inputs and abstention rule. Leave unavailable values missing.';
         await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason}),0.8,instruction);
-        return check(row,tag,attempt+1,logicRepairs+Number(logic),logic?undefined:missing??previousMissing);
+        return check(row,tag,attempt+1,logic?undefined:missing??previousMissing);
       }),
       mutate:phase('generation',async({row,draft},input)=>{
         await draft('mutation',`Change the crossover below, keeping at least one parent’s contribution.\n${JSON.stringify(row.revisions.at(-1))}`,input.sampling);
