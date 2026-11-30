@@ -14,6 +14,8 @@ The workflow records the prompt family in Pi before submitting a candidate or pr
 | `family` | The production default. A SHA-256 digest of the routing version, model, research role and leading system/developer instructions. A change to the fixed prefix produces a new digest. |
 | `omit` | The body omits `prompt_cache_key`. Transport identity and cache retention follow the adapter defaults. |
 
+Candidate prompts put the shared research context and stage rules before the branch ID, brief, code, parent evidence and repair feedback. Promotion prompts use the same layout without sharing the candidate Reviewer’s conversation. An identical prefix gives the provider a chance to reuse it; routing keys alone do not guarantee a hit.
+
 The Lead, strategy and performance-review workflows use the adapter's session key. Only the fixed leading instructions contribute to the prefix digest. Research questions, candidate IDs, user messages, prior answers and run identifiers never enter it. The public prompt-caching guide describes prefix matching and routing on the API. ChatGPT OAuth reuse and quota consumption require evidence from that service. [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ## Fixed workload
