@@ -49,13 +49,15 @@ test('Pi preserves independent, immutable factor revisions and source-scoped evi
 test('historical runs recover exact revision edges and score qualification without rewriting prior outcomes',async()=>{
   const session=createSession(new MemoryStorage());
   const row={...seed,revisions:[...seed.revisions,{...seed.revisions[0],stage:'final:code_repair:0'}],scores:{quality:0.8}};
-  const generation={rows:[row],keys:['quality'],parents:[row.id]};
+  const partial={...seed,id:'0.1',scores:{quality:null,ic:0.15}};
+  const generation={rows:[row,partial],keys:['quality'],parents:[row.id]};
   const folds={discoveryEndNs:'1700080000000000000',folds:[{trainStartNs:'1700000000000000000'}]};
   const run={input:{start:1700000000,end:1700100000},coverage:{columns:['price','volume'],targetField:'price',walkForward:folds},generations:[generation]};
   try{
     await session.commit(tx=>backfillFactorLibrary(tx,{source:run}),ctx);
     const read=(id:string)=>session.snapshot(FactorRecord,'local:source:'+id,ctx);
     assert.equal((await read('0.0@1'))?.validation,'draft');
+    assert.equal((await read('0.1@1'))?.validation,'evaluated');
     assert.deepEqual((await read('0.0@2'))?.parentRevisionIds,['local:source:0.0@1']);
     assert.equal((await read('0.0@2'))?.validation,'eligible');
     assert.deepEqual((await read('0.0@2'))?.evaluation,{runId:'source',scope:{...run.input,featureColumns:run.coverage.columns,

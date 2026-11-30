@@ -5,7 +5,7 @@ import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {factorInputs, hasScores, metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
+import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
 import {routePromptCache,type CacheArm,type CacheFamily} from './prompt-cache.ts';
 import {interruptResearchCalls,recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCall,type ResearchCallTarget} from './provider-timings.ts';
@@ -379,7 +379,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(assessment){
             const current=saved.revisions.at(-1)!;
             const {scores,coverage,failure,detail}=assessment;
-            const validation=failure?'failed':hasScores(assessment,driver.keys)?'evaluated':'draft';
+            const validation=failure?'failed':'evaluated';
             await setLibraryEvaluation(tx,current.libraryId!,validation,{runId:config.id,scope:evaluationScope({...run.input,...config},current),
               ...(scores&&{scores}),...(coverage!=null&&{coverage}),...(failure&&{failure}),...(detail&&{detail})});
           }

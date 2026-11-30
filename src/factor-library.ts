@@ -163,7 +163,7 @@ export async function backfillFactorLibrary(tx:Tx,runs:Record<string,SavedRun>){
           const measured=hasScores(row,generation.keys??metrics);
           const promotion=row.promotion?.status;
           const denied=Boolean(row.failure||rejected||promotion==='rejected'||promotion==='unconfirmed');
-          const status=denied?'failed':measured&&selected.has(row.id)?'eligible':measured?'evaluated':'draft';
+          const status=denied?'failed':measured&&selected.has(row.id)?'eligible':row.scores?'evaluated':'draft';
           const scope=evaluationScope(input,definition);
           const evaluation:FactorEvaluation|undefined=row.scores||row.failure?{runId,scope,...(row.scores&&{scores:row.scores}),
             ...(row.coverage!=null&&{coverage:row.coverage as JsonValue}),...(row.failure&&{failure:row.failure}),...(row.detail&&{detail:row.detail})}:undefined;

@@ -46,6 +46,7 @@ test('a restarted library supplies exact parents to later research and exports b
     score:async(code,c)=>{
       checks.get(code)!.push('score');
       const branch=Number(code.match(/# branch 0\.(\d+)/)![1]);
+      if(c.id===fallback&&branch===0)return {scores:{ic:null}};
       return {scores:{ic:(c.id===source?0.7:0.1)+branch/10}};
     }
   },async(_api,_ctx,key,prompt,_sampling,_role,target)=>{
@@ -135,6 +136,9 @@ test('a restarted library supplies exact parents to later research and exports b
     assert.deepEqual(await get(detail(saved.id)),saved);
     assert.deepEqual(await get(detail(pinned.id)),pinned);
     const {parentSelection}=await get(getExport(fallback));
+    const partial=await get(detail(fresh.generations[0].rows[0].revisions[0].libraryId));
+    assert.equal(partial.validation,'evaluated');
+    assert.deepEqual(partial.evaluation.scores,{ic:null});
     for(const id of [saved.id,pinned.id,missing]){
       assert.ok(parentSelection.skipped.some(item=>item.id===id&&item.reason));
     }
