@@ -280,6 +280,103 @@ test('the Lead searches once per distinct gap and later generations use the disc
   }finally{await h.close(ctx);}
 });
 
+test('a manifest-free research run keeps arXiv citations on resume and completes a targeted search through an arXiv outage',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-arxiv-run-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const gap='Bid-ask bounce as an alternative to price momentum', doi='10.1234/bounce';
+  const preprint='https://arxiv.org/abs/2401.03151v2', unique='https://arxiv.org/abs/2401.04237v1';
+  const publication='https://doi.org/'+doi, repo='authors/momentum', sha='19d02af';
+  const githubSource='https://github.com/'+repo+'/blob/'+sha+'/README.md';
+  const feed=`<feed xmlns="http://www.w3.org/2005/Atom" xmlns:arxiv="http://arxiv.org/schemas/atom">
+    <title>arXiv Query</title><id>urn:research-results</id><updated>2024-03-07T00:00:00Z</updated>
+    <entry><id>${preprint}</id><updated>2024-03-07T00:00:00Z</updated><published>2024-01-06T00:00:00Z</published>
+      <title>Price momentum and bid-ask bounce</title><author><name>Maya Lee</name></author>
+      <summary>Bid-ask bounce can explain price momentum.</summary><arxiv:doi>${doi}</arxiv:doi></entry>
+    <entry><id>${unique}</id><updated>2024-01-08T00:00:00Z</updated><published>2024-01-08T00:00:00Z</published>
+      <title>Momentum in cryptocurrency trades</title><author><name>Lin Chen</name></author>
+      <summary>Trade prices reflect temporary liquidity shocks and price momentum.</summary></entry></feed>`;
+  const requests:URL[]=[];
+  t.mock.method(globalThis,'fetch',async(input:string|URL|Request)=>{
+    const url=new URL(input instanceof Request?input.url:input);
+    requests.push(url);
+    if(url.hostname==='export.arxiv.org')return requests.filter(u=>u.hostname===url.hostname).length===1
+      ?new Response(feed,{headers:{'content-type':'application/atom+xml'}}):new Response('',{status:503});
+    if(url.hostname==='api.crossref.org')return Response.json({message:{items:url.searchParams.get('query.bibliographic')?.includes(gap)?
+      [{DOI:doi,type:'journal-article',title:['Published study of bid-ask bounce'],author:[{given:'Maya',family:'Lee'}],
+        published:{'date-parts':[[2025,2,4]]}}]:[]}});
+    if(url.pathname==='/search/repositories')return Response.json({items:[{full_name:repo,description:'Price momentum in trade ticks.'}]});
+    if(url.pathname.endsWith('/commits'))return Response.json([{sha}]);
+    if(url.pathname.endsWith('/trees/'+sha))return Response.json({tree:[{type:'blob',path:'README.md'}]});
+    if(url.href==='https://raw.githubusercontent.com/'+repo+'/'+sha+'/README.md')return new Response('Momentum factor = price * 2');
+    throw Error('Unexpected test request '+url);
+  });
+  const plans=new Map<string,string>();
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Return a Python factor.',prepare:async()=>({...span,rows:100,labelRows:99,columns:['price'],targetField:'price'}),
+    score:async()=>({scores:{quality:1}}),compare:async factors=>({scope:{},standalone:factors.map(({id,kind})=>({id,kind})),comparisons:[]}),
+  },async(_api,_ctx,key,prompt)=>{
+    if(key.startsWith('lead:')){
+      plans.set(key,prompt);
+      return JSON.stringify({briefs:Object.fromEntries(roles.map(r=>[r.name,'Test trade price momentum.'])),...(key!=='lead:0'&&{evidenceGap:gap})});
+    }
+    if(key.includes(':guidance'))return '{"guidance":"Check price changes."}';
+    if(key.includes(':review:')||key.endsWith(':promotion'))return '{"logic":{"pass":true,"reason":"Causal"},"codeQuality":{"pass":true,"reason":"Aligned"}}';
+    if(key.startsWith('feedback:'))return '{"summary":"Check the bounce mechanism."}';
+    return JSON.stringify({...parent,change:'Compare tick changes.',rationale:'Test price momentum.'});
+  });
+  const registry=createRegistry();registry.install(extension);
+  const open=()=>openNodeSqliteStorage(join(dir,'pi.db')).then(store=>Harness.open(store,{registry,models:createModels()},ctx));
+  let h=await open();
+  try{
+    const id='arxiv-research',root=await h.root(ctx);
+    const input={id,direction:'Intraday price momentum',data:{data_cls:'TradeTick',identifiers:['BTCUSDT.BINANCE']},
+      horizon:5,decisionIntervalSeconds:60,evaluationMode:'time_series',seed:42,leadPlanning:true,webResearch:true,
+      rules:{...minute,initial:2,children:1,generations:2,inject:0}};
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,input,status:'queued',pause:true,generations:[]};
+      return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    const run=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    await t.waitFor(async()=>assert.equal((await run()).status,'paused'),{timeout:10_000});
+    assert.ok((await run()).webSearches[0].urls.includes(unique));
+    await h.close(ctx);
+    h=await open();
+    const resumed=await h.root(ctx);
+    await resumed.commit(async tx=>{
+      (await tx.doc(Runs,resumed.id)).runs[id].pause=false;
+      await tx.signal(task,Resume,'generation:0',{action:'resume'});
+    },ctx);
+    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(20_000),ctx));
+    const report=await run();
+    assert.equal(report.status,'completed',report.error);
+    assert.deepEqual(report.webSearches.map(({generation,gap})=>[generation,gap]),[[0,undefined],[1,gap]]);
+    for(const endpoint of ['export.arxiv.org','api.crossref.org','/search/repositories']){
+      const searches=requests.filter(u=>u.hostname===endpoint||u.pathname===endpoint);
+      assert.equal(searches.length,2,endpoint);
+      assert.notEqual(searches[0].search,searches[1].search,endpoint);
+    }
+    assert.ok(plans.get('lead:0')?.includes(unique));
+    const {selected,skipped}=report.factorLibrary;
+    const leads=skipped.filter(f=>f.status==='inspiration');
+    const linked=leads.filter(f=>f.provenance.some(p=>[preprint,publication].includes(p.location)));
+    assert.equal(linked.length,1);
+    assert.deepEqual(linked[0].provenance.map(p=>p.location).sort(),[preprint,publication].sort());
+    const arxiv=leads.flatMap(f=>f.provenance).find(p=>p.location===unique);
+    assert.equal(arxiv?.publication?.arxivId,'2401.04237');
+    assert.equal(arxiv?.revision,'v1');
+    assert.ok(arxiv?.publication?.published.startsWith('2024-01-08'));
+    assert.match(arxiv?.citation??'',/Chen/);
+    assert.ok(arxiv?.fitReason);
+    assert.ok(skipped.some(f=>f.status==='unavailable'&&f.name==='arXiv'&&f.reason.includes('503')));
+    assert.deepEqual(selected.map(f=>f.provenance[0].location),[githubSource]);
+    assert.ok(selected[0].adaptation);
+    const measured=report.generations.at(-1).benchmarks[0].discovery.standalone;
+    assert.deepEqual(measured.filter(f=>f.kind==='baseline').map(f=>f.id),[selected[0].id]);
+    assert.ok(plans.get('lead:1:research')?.includes(publication));
+  }finally{await h.close(ctx);}
+});
+
 test('an explicitly selected public translation stays a canonical parent through exploratory selection and frozen confirmation',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-manual-benchmark-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));

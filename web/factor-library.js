@@ -31,8 +31,10 @@ export function sourceLink(address,link,label=address){
 
 export function researchSourceRows(source,t,link){
   if(!source.citation)return [];
+  const publication=source.publication;
   return [
     [t('sourceCitation'),sourceLink(source.reference??source.location,link,source.citation)],
+    [t(publication?.provider==='arxiv'?'arxivSubmitted':'publicationDate'),publication?.published?.split('T',1)[0]],
     [t('sourceFit'),source.fitReason],[t('sourceMechanism'),source.mechanism],
     [t('sourceInputs'),source.requiredInputs?.join(', ')],[t('originalMarket'),source.originalMarket],
     [t('originalHorizon'),source.originalHorizon],

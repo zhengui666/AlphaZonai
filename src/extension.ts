@@ -791,6 +791,8 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
             record.query=result.query;
             record.urls=[...new Set(findings.map(f=>f.url))];
             record.found=new Set(findings.filter(f=>f.status==='source').map(f=>f.url)).size;
+            const failures=findings.filter(f=>f.status==='unavailable'&&!f.empty);
+            if(failures.length)record.error=failures.map(f=>f.name+' — '+f.reason).join('\n');
           }catch(error){
             api.signal.throwIfAborted();
             record.error=error instanceof Error?error.message:'Public search unavailable.';
@@ -826,8 +828,12 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           }
           let focused;
           if(previous){
-            const known=new Map(previous.selected.map(f=>[f.id,f.provenance.length]));
-            const additions={selected:pinned.selected.filter(f=>known.get(f.id)!==f.provenance.length),skipped:pinned.skipped.slice(previous.skipped.length)};
+            // A follow-up can enrich an existing lead with a journal citation or replace a preprint version.
+            const identity=(f:DiscoveredFactor|DiscoverySkip)=>JSON.stringify([f.id,f.name,'status' in f&&f.status,
+              f.provenance.map(p=>[p.location,p.factorId,p.revision])]);
+            const known=new Set([...previous.selected,...previous.skipped].map(identity));
+            const added=(f:DiscoveredFactor|DiscoverySkip)=>!known.has(identity(f));
+            const additions={selected:pinned.selected.filter(added),skipped:pinned.skipped.filter(added)};
             focused=researchExamples(additions,run.benchmarkWindows.confirmation,{...c,...st.dataContext},record?.urls);
             if(!focused.length){
               finishLeadTiming(run.progress,api.now());

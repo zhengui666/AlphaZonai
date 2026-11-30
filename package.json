@@ -16,7 +16,8 @@
     "@earendil-works/pi-durable": "1.6.0",
     "@earendil-works/pi-schema": "1.6.0",
     "bignumber.js": "9.3.1",
-    "jose": "6.2.18"
+    "jose": "6.2.18",
+    "saxes": "6.0.0"
   },
   "bin": {
     "alphazonai": "cli/alphazonai.mjs"

@@ -88,9 +88,11 @@ export function researchExamples(library:FactorLibrary|undefined,window:Window|u
   return examples.slice(0,8).map(f=>{
     const source=recent(f)??f.provenance[0];
     const citation=isPublicManifestUrl(source.reference)?source.reference:source.kind==='public'?source.location:source.factorId;
+    const publications=f.provenance.filter(p=>p.publication&&isPublicManifestUrl(p.location));
     return {use:'status' in f?'inspiration only':f.adaptation?'run-specific adaptation':'unchanged baseline',id:f.id,
       ...('adaptation' in f&&{adaptation:f.adaptation}),name:f.name?.slice(0,120),formula:f.formula?.slice(0,300),
       hypothesis:f.hypothesis?.slice(0,300),fields:(f.inputs?.fields??source.requiredInputs)?.slice(0,20),citation:citation?.slice(0,2048),
+      ...(publications.length>1&&{publicationLinks:[...new Set(publications.map(p=>p.location))].slice(0,4)}),
       ...(source.citation&&{sourceCitation:source.citation.slice(0,300),fit:source.fitReason?.slice(0,300),
         mechanism:source.mechanism?.slice(0,500),originalMarket:source.originalMarket,originalHorizon:source.originalHorizon})};
   });

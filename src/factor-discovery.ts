@@ -10,6 +10,7 @@ import type {Tx} from '@earendil-works/pi-durable';
 import {FactorIndex,saveLibraryRevision,type FactorDefinition,type FactorEntry,type FactorSummary} from './factor-library.ts';
 import {localRevisionId} from './evolution.ts';
 import type {PublicFinding} from './public-research.ts';
+import {isPublication,reconcilePublications,refreshPublicationMetadata,type Publication} from './publication.ts';
 
 export const MAX_FACTOR_SOURCES=16;
 export const MAX_SOURCE_LENGTH=2048;
@@ -24,6 +25,7 @@ type SourceReference={kind:SourceKind;location:string;reference?:string;factorId
 export type FactorSource=SourceReference & {
   formula?:string;codeSha256?:string;parentRevisionIds?:string[];adaptation?:string;change?:string;rationale?:string;
   citation?:string;fitReason?:string;mechanism?:string;requiredInputs?:string[];originalMarket?:string;originalHorizon?:string;
+  publication?:Publication;relatedPublication?:true;
   derivedFrom?:{id:string;sources?:SourceReference[]};
 };
 export type DiscoveredFactor={
@@ -116,6 +118,10 @@ function publicSourceDetails(raw:Partial<FactorSource>){
   for(const key of ['citation','fitReason','mechanism','originalMarket','originalHorizon'] as const)
     if(nonempty(raw[key]))research[key]=raw[key];
   if(Array.isArray(raw.requiredInputs))research.requiredInputs=raw.requiredInputs.filter(nonempty);
+  if(isPublication(raw.publication)){
+    research.publication=raw.publication;
+    if(raw.relatedPublication===true)research.relatedPublication=true;
+  }
   return research;
 }
 function sourceReference(raw:any):FactorSource|null {
@@ -171,7 +177,8 @@ function entrySource(record:any,base:FactorSource):FactorSource{
 }
 function publicInventory(findings:PublicFinding[],previous?:FactorLibrary):Inventory{
   const entries:Entry[]=[],skipped:DiscoverySkip[]=[];
-  const key=(p:FactorSource,unavailable:boolean)=>JSON.stringify([p.location,p.factorId,p.factorId&&p.revision,unavailable]);
+  const key=(p:FactorSource,unavailable:boolean)=>JSON.stringify([p.location,p.factorId,p.factorId&&p.revision,unavailable,
+    p.publication&&p.codeSha256]);
   const seen=new Set([...(previous?.selected??[]),...(previous?.skipped??[])].flatMap(row=>
     row.provenance.filter(p=>p.citation).map(p=>key(p,'status' in row&&row.status==='unavailable'))));
   for(const finding of findings){
@@ -352,6 +359,7 @@ type DiscoveryInput={
 };
 export async function discoverFactors({runId,runs,direction='',featureColumns,evaluationMode,sources={},python='python3',signal,parents,indexEntries,findings=[],previous,confirmationStartNs}:DiscoveryInput){
   signal?.throwIfAborted();
+  if(previous)previous=refreshPublicationMetadata(previous,findings);
   const entries=previous?[]:[...requestedEntries(parents,runs),...priorEntries(runs,runId,indexEntries)];
   const skipped:DiscoverySkip[]=[...(previous?.skipped??[])];
   const configured=previous?[]:(['local','public'] as const).flatMap(kind=>
@@ -441,7 +449,7 @@ export async function discoverFactors({runId,runs,direction='',featureColumns,ev
     reason:`Ranked below the ${shortlistSize} benchmark slots. `+factor.reason});
   const selectedFactors=[...retained.values(),...ranked.filter(item=>selected.has(item.factor)).map(item=>item.factor)];
   const needed=new Set(selectedFactors.map(f=>f.id));
-  return {selected:selectedFactors,skipped,pins:[...pins.values()].filter(pin=>needed.has(pin.benchmarkId!)),retainedIds:[...retained.keys()]};
+  return {...reconcilePublications({selected:selectedFactors,skipped}),pins:[...pins.values()].filter(pin=>needed.has(pin.benchmarkId!)),retainedIds:[...retained.keys()]};
 }
 
 /** Pin exact manifest definitions without inheriting qualification or scores from another observation. */

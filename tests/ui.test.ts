@@ -62,6 +62,21 @@ test('public research citations link to the publication and keep its own market 
   }
 });
 
+test('a preprint and its journal publication show their own citation links and dates',()=>{
+  const preprint={location:'https://arxiv.org/abs/2501.01234v3',citation:'Lee. Quote imbalance. arXiv:2501.01234v3',
+    revision:'v3',publication:{provider:'arxiv',arxivId:'2501.01234',published:'2025-01-03T11:12:13Z'}};
+  const journal={location:'https://doi.org/10.1234/quotes',citation:'Lee. Quote imbalance. doi:10.1234/quotes',
+    publication:{provider:'crossref',published:'2026-03'}};
+  const link=(label:string,href:string)=>({label,href});
+  for(const pack of Object.values(packs)){
+    const rows=[preprint,journal].map(source=>researchSourceRows(source,(key:string)=>pack[key],link));
+    assert.deepEqual(rows,[
+      [[pack.sourceCitation,link(preprint.citation,preprint.location)],[pack.arxivSubmitted,'2025-01-03']],
+      [[pack.sourceCitation,link(journal.citation,journal.location)],[pack.publicationDate,'2026-03']],
+    ]);
+  }
+});
+
 test('Nautilus P&L percentages, fractional statistics and missing values retain their units',()=>{
   const number=(value:number|null,digits:number)=>value==null?'—':new Intl.NumberFormat('en',{maximumFractionDigits:digits}).format(value);
   assert.equal(nativeStatValue('PnL% (total)',2.5,number),'2.5%');

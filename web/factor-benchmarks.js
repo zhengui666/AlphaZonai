@@ -28,7 +28,7 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         ...(source.libraryId&&source.libraryId!==factor.libraryId?[[t('libraryId'),link(source.libraryId,libraryPath(source.libraryId),'factor-ref')]]:[]),
         ...researchSourceRows(source,t,link),
         ...(source.reference&&source.reference!==source.location?[[t('sourceReference'),source.reference]]:[]),
-        ...(source.revision&&source.revision!==source.citation?[[t('revision'),source.revision]]:[]),
+        ...(source.revision&&source.revision!==source.citation&&source.publication?.provider!=='arxiv'?[[t('revision'),source.revision]]:[]),
         ...(source.adaptation&&source.adaptation!==factor.adaptation?[[t('factorRole_adapted'),source.adaptation]]:[]),
         ...(source.formula&&source.formula!==factor.formula?[[t('formula'),source.formula]]:[]),
         ...(source.codeSha256?[[t('codeHash'),source.codeSha256]]:[]),
