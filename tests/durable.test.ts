@@ -121,10 +121,12 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
   try {
     const root=await h.root(ctx);
     const id='run',rules={...paper,initial:4,children:3,generations:0,parallel:2,repairs:1};
+    // This saved configuration predates Lead planning and keeps the original conversations.
+    const legacyRun=defineTask({...Run.definition,version:1});
     const task=await root.commit(async tx=>{
       const doc=await tx.doc(Runs,root.id);
       doc.runs[id]={id,status:'queued',generations:[],current:0,limit:0,pause:true};
-      return tx.createTask(Run,{id,seed:1,rules,direction,horizon:5,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,data:{data_cls:'nautilus_trader.model.data:TradeTick'}},{ownership:{kind:'conversation'}});
+      return tx.createTask(legacyRun,{id,seed:1,rules,direction,horizon:5,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,data:{data_cls:'nautilus_trader.model.data:TradeTick'}},{ownership:{kind:'conversation'}});
     },ctx);
     const wait=async (p:(r:any)=>boolean,reason='Run did not reach the expected state')=>{
       for(let i=0;i<260;i++){
