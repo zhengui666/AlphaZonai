@@ -10,10 +10,10 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {AgentDoc, createRegistry, defineExtension, GenerationTask, Harness, hook, ProviderDoc} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createCogAlpha, Runs} from '../src/extension.ts';
+import {createCogAlpha, type Driver, Runs} from '../src/extension.ts';
 import {minute} from '../src/method.ts';
+import {type CacheArm, routePromptCache} from '../src/prompt-cache.ts';
 import {observations, reply} from './fixtures/candidate-generation.mjs';
-import {type CacheArm, promptCacheExtension, routePromptCache} from './prompt-cache-routing.ts';
 
 const modelId = 'gpt-6.2-astra';
 const model = {id:modelId, provider:'openai-codex', api:'openai-codex-responses'};
@@ -55,7 +55,6 @@ async function exercise(arm:CacheArm) {
   const dir = await mkdtemp(join(tmpdir(), 'az-cache-contract-'));
   const nativeSocket = globalThis.WebSocket;
   const active = new Map<string,FullRequest>();
-  const byConversation = new Map<string,Family>();
   const frames = new Map<string,any[]>();
   const familyKeys = new Map<Family,string>();
   const continuations = new Set<string>();
@@ -95,7 +94,7 @@ async function exercise(arm:CacheArm) {
       rendered.input = expected.input;
       continuations.add(full.label);
     }
-    assert.deepEqual(rendered, expected, 'Only the body cache key can differ from the application-rendered request');
+    assert.deepEqual(rendered, expected, 'Only the body cache key can differ from the adapter-rendered request');
     const normalizedHeaders = Object.fromEntries(headers);
     // Each arm runs a fresh Pi database. Compare the identities by their verified conversation memberships.
     normalizedHeaders['session-id'] = normalizedHeaders['x-client-request-id'] = full.label;
@@ -157,14 +156,14 @@ async function exercise(arm:CacheArm) {
   const jwt = 'fixture.'+btoa(JSON.stringify({'https://api.openai.com/auth':{chatgpt_account_id:'local-fixture'}}))+'.fixture';
   models.setProvider({...provider, auth:{apiKey:{name:'Local transport',resolve:async()=>({auth:{apiKey:jwt},source:'fixture'})}},
     streamSimple:(m, transcript, options) => provider.streamSimple(m, transcript, {...options, transport:'auto', fetch:fetchFixture})});
-  const {Run, extension} = createCogAlpha({stateDir:dir, nautilusSettings:async()=>({python:'python3',targets:[]})}, {
+  const workers = {stateDir:dir, nautilusSettings:async()=>({python:'python3',targets:[]}),
+    ...(arm === 'family' ? {} : {promptCacheArm:arm})};
+  const driver:Driver = {
     keys:['quality'], contract:'Use a native price or size.', prepare:async()=>({rows:120,labelRows:119,columns:['size','price']}),
     score:async code => ({scores:{quality:code.includes('+') ? 3 : code.includes('price') ? 2 : 1}}),
-  });
-  const registry = createRegistry();
-  registry.install(extension);
-  // Capture a copy after all application hooks, before the experiment touches the rendered body.
-  registry.install(defineExtension({name:'test.rendered-request', hooks:[hook(GenerationTask, {
+  };
+  // A read-only observer captures the actual Codex payload before the application hook.
+  const observe = defineExtension({name:'test.rendered-request', hooks:[hook(GenerationTask, {
     beforeProviderRequest:async (request,api,context) => {
       const body = JSON.parse(JSON.stringify(request.payload));
       const users = body.input.filter((item:any) => item.role === 'user').map(userText);
@@ -189,40 +188,47 @@ async function exercise(arm:CacheArm) {
       const session = (await api.snapshot(ProviderDoc, api.conversationId, context))!.sessionId;
       assert.equal(active.get(session)?.label ?? label, label);
       active.set(session, {family, label, session, conversation:api.conversationId, prompt, turn:users.length, body});
-      byConversation.set(api.conversationId, family);
     },
-  })]}));
-  registry.install(promptCacheExtension(arm, api => byConversation.get(api.conversationId)));
-  const open = () => openNodeSqliteStorage(join(dir,'pi.db')).then(storage => Harness.open(storage,
-    {models, registry, onReport:r=>reports.push(String(r.error)), settings:{stream:{maxRetries:1}}}, ctx));
+  })]});
+  const open = async () => {
+    const {extension, Run} = createCogAlpha(workers, driver);
+    const registry = createRegistry();
+    registry.install(observe);
+    registry.install(extension);
+    const harness = await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),
+      {models, registry, onReport:r=>reports.push(String(r.error)), settings:{stream:{maxRetries:1}}}, ctx);
+    return {harness, Run};
+  };
   globalThis.WebSocket = FixtureSocket as unknown as typeof WebSocket;
   let harness:Harness | undefined;
   try {
-    harness = await open();
+    const first = await open();
+    harness = first.harness;
     const root = await harness.root(ctx, {agent:{model:{provider:model.provider, modelId}, thinkingLevel:'medium'}});
     const task = await root.commit(async tx => {
       (await tx.doc(Runs,root.id)).runs.contract = {id:'contract',status:'queued',generations:[]};
-      return tx.createTask(Run, {...observations,id:'contract',seed:17,leadPlanning:true,
-        rules:{...minute,initial:3,generations:0,parents:1,qualified:0.75,elite:0.75,floors:[-1],eliteFloors:[-1]}},
+      return tx.createTask(first.Run, {...observations,id:'contract',seed:17,leadPlanning:true,
+        rules:{...minute,initial:3,generations:0,parents:2,qualified:0.25,elite:0.75,floors:[-1],eliteFloors:[-1]}},
       {ownership:{kind:'conversation'}});
     }, ctx);
     const timeout = withAbortSignal(AbortSignal.timeout(10_000), ctx);
     await Promise.race([heldRetry.promise, harness.waitForTask(task, timeout).then(() =>
       assert.fail(reports[0] || 'Missing SSE fallback and retry'))]);
     await harness.close(ctx);
-    harness = await open();
+    harness = (await open()).harness;
     await harness.waitForTask(task, timeout);
     const run = (await harness.snapshot(Runs,root.id,ctx))!.runs.contract;
     assert.equal(run.status, 'completed', run.error);
     const [generation] = run.generations;
     assert.deepEqual(generation.elites, ['0.2']);
+    assert.deepEqual(generation.parents, ['0.2','0.1']);
     assert.deepEqual(generation.rows.map((row:any) => row.revisions.length), [1,1,2]);
     const expected = new Map([[generation.lead.sessionId, 'lead']]);
     for (const row of generation.rows) {
       for (const family of ['miner','reviewer']) expected.set(row.sessions[family], `${row.id}-${family}`);
       if (row.promotion) expected.set(row.promotion.sessionId, `${row.id}-promotion`);
     }
-    assert.equal(expected.size, 8, 'The Lead, six candidate conversations and fresh promotion must be distinct');
+    assert.equal(expected.size, 9, 'The Lead, six candidate conversations and two fresh promotion reviewers must be distinct');
     assert.equal(active.size, expected.size, 'Pi must keep each provider session across retry and reopen');
     for (const full of active.values()) assert.equal(expected.get(full.conversation), full.label);
     assert.equal(fetches, 3);
@@ -242,7 +248,7 @@ async function exercise(arm:CacheArm) {
   }
 }
 
-test('Codex wire contracts preserve candidate histories, sockets, retries, promotion and SQLite resume across cache arms', async () => {
+test('default Codex cache routing shares keys and preserves candidate histories, sockets, retries, promotion and SQLite resume', async () => {
   const baseline = await exercise('session');
   for (const arm of ['family','omit'] as const) assert.deepEqual(await exercise(arm), baseline);
 });

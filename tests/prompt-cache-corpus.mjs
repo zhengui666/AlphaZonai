@@ -6,13 +6,12 @@ import {zstdDecompressSync} from 'node:zlib';
 import {BACKGROUND_CONTEXT as ctx, withAbortSignal} from '@earendil-works/chord/context';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
-import {createRegistry, Harness, ProviderDoc} from '@earendil-works/pi-durable';
+import {createRegistry, Harness} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createCogAlpha, Runs, setModelSpeed} from '../src/extension.ts';
 import {minute} from '../src/method.ts';
 import {choice, modelView} from '../src/model-settings.ts';
 import {makeCatalog, observations, reply} from './fixtures/candidate-generation.mjs';
-import {promptCacheExtension} from './prompt-cache-routing.ts';
 
 // The local Codex renderer needs an account-shaped claim. The fetch below always
 // returns fixture SSE in memory. An optional caller runs the measured request.
@@ -39,14 +38,14 @@ function lastPrompt(context) {
 // the sessions. Its requests use the current role instructions, tools and history.
 // Identical scripted answers keep every subsequent request comparable across arms.
 export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = null, python = process.env.PYTHON || 'python3',
-  promptCacheArm = 'session', onCall, signal = AbortSignal.timeout(5 * 60_000)}) {
+  promptCacheArm, onCall, signal = AbortSignal.timeout(5 * 60_000)}) {
   signal.throwIfAborted();
   const directory = await mkdtemp(join(tmpdir(), 'az-cache-'));
   const abort = new AbortController();
   const active = AbortSignal.any([abort.signal, signal]);
   const provider = openaiCodexProvider();
   const models = createModels();
-  const families = new Map(), transcripts = new Map(), repairs = new Map();
+  const sessions = new Set(), transcripts = new Map(), repairs = new Map();
   const entries = [];
   const fanOut = minute.initial;
   let harness;
@@ -65,9 +64,9 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
         const sessionId = options.sessionId;
         assert.ok(sessionId);
         if (!transcripts.has(conversation)) {
-          assert.ok(!families.has(sessionId), 'Different conversations shared a provider session');
+          assert.ok(!sessions.has(sessionId), 'Different conversations shared a provider session');
           transcripts.set(conversation, {sessionId, turns:0});
-          families.set(sessionId, family);
+          sessions.add(sessionId);
         }
         const transcript = transcripts.get(conversation);
         assert.equal(sessionId, transcript.sessionId);
@@ -98,13 +97,9 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
       }
     });
 
-    const {extension, Run} = createCogAlpha({stateDir:directory, nautilusSettings:async () => ({python, targets:[]})});
+    const {extension, Run} = createCogAlpha({stateDir:directory, nautilusSettings:async () => ({python, targets:[]}), promptCacheArm});
     const registry = createRegistry();
     registry.install(extension);
-    registry.install(promptCacheExtension(promptCacheArm, async (api, hookContext) => {
-      const state = await api.snapshot(ProviderDoc, api.conversationId, hookContext);
-      return families.get(state.sessionId);
-    }));
     const catalog = join(directory, 'catalog');
     makeCatalog(catalog, python);
     harness = await Harness.open(await openNodeSqliteStorage(join(directory, 'pi.sqlite')), {registry, models}, ctx);

@@ -7,7 +7,7 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {cleanupSessionResources} from '@earendil-works/pi-ai/session-resources';
 import {missingEvidence, observeSockets, requestBudget, runMeasuredCall} from './bench-prompt-cache.mjs';
-import {routePromptCache} from './prompt-cache-routing.ts';
+import {routePromptCache} from '../src/prompt-cache.ts';
 
 const provider = openaiCodexProvider();
 const claims = {'https://api.openai.com/auth':{chatgpt_account_id:'fixture'}};

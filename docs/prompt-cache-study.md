@@ -1,20 +1,20 @@
 # Prompt-cache routing in the research swarm
 
-**Production uses Pi's session-derived cache key.** The maintainer deferred the live ChatGPT OAuth measurement. The local contract checks exercise the pinned Codex adapter. The 207 responses from v0.3.2 reported in issue #20 predate the independent promotion reviewer and the current request sequence. [Issue #20](https://github.com/zhengui666/AlphaZonai/issues/20)
+**Codex research uses a shared cache key across candidates with the same model, role and fixed prompt prefix.** Miners share one key for a compatible prefix, candidate Reviewers share another, and independent promotion Reviewers have their own key. The maintainer enabled this routing and deferred the live ChatGPT OAuth measurement. Its effect on cache hits and latency is unmeasured. The 207 responses from v0.3.2 predate the current workflow. [Issue #20](https://github.com/zhengui666/AlphaZonai/issues/20)
 
 ## Request contract
 
 Pi Durable 1.6.0 assigns each conversation its own provider session ID. Pi AI 1.6.0 builds the Codex Responses body with that ID in `prompt_cache_key`, then calls the Durable `GenerationTask.beforeProviderRequest` hook. The adapter builds the `session-id` and `x-client-request-id` headers from the original ID. It also uses that identity for WebSocket reuse and continuation. An SSE fallback sends the full body with the same session headers.
 
-The experiment installs an extra generation hook in its own Pi registry. It measures three arms.
+The workflow records the prompt family in Pi before submitting a candidate or promotion request. The generation hook reads the family on every attempt, including retries and recovery. An in-flight request saved before this field existed can still use its original session key. Subsequent submissions record their family. The experiment exercises the same hook with three choices.
 
 | Arm | Codex request body |
 | --- | --- |
-| `session` | The adapter's original key. |
-| `family` | A SHA-256 digest of the experiment version, model, research role and leading system/developer instructions. A change to the fixed prefix produces a new digest. |
+| `session` | The adapter's original session key, used as the control. |
+| `family` | The production default. A SHA-256 digest of the routing version, model, research role and leading system/developer instructions. A change to the fixed prefix produces a new digest. |
 | `omit` | The body omits `prompt_cache_key`. Transport identity and cache retention follow the adapter defaults. |
 
-The Miner, candidate Reviewer and promotion Reviewer have separate families. The Lead uses the default key in all arms. Only the fixed leading instructions contribute to the prefix digest. Research questions, candidate IDs, user messages, prior answers and run identifiers never enter it. The public prompt-caching guide describes prefix matching and routing on the API. ChatGPT OAuth reuse and quota consumption require evidence from that service. [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+The Lead, strategy and performance-review workflows use the adapter's session key. Only the fixed leading instructions contribute to the prefix digest. Research questions, candidate IDs, user messages, prior answers and run identifiers never enter it. The public prompt-caching guide describes prefix matching and routing on the API. ChatGPT OAuth reuse and quota consumption require evidence from that service. [OpenAI prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
 
 ## Fixed workload
 
@@ -40,7 +40,7 @@ First-token latency starts at request dispatch and ends at the first nonempty st
 
 The live runner counts WebSocket reconnects, fallbacks and HTTP retries made by Pi's Codex adapter. When the adapter returns a terminal failure the run stops. Pi Durable can ordinarily retry a failed generation and include that failure in its subsequent history. That recovery path is covered by the contract test. A partial live run cannot establish the latency or reliability of recovered generations.
 
-The JSON report records `dispatchComplete` when the required arms finish. It records `evidenceComplete` when their expected role and turn measurements are also present. `missingEvidence` identifies missing observations. Compare the per-repetition first-turn gains with later-turn cache rates, tail latency and reliability. A first-turn gain that disappears when arm order changes, sparse promotion data, or an incomplete arm leaves the adoption decision open.
+The JSON report records `dispatchComplete` when the required arms finish. It records `evidenceComplete` when their expected role and turn measurements are also present. `missingEvidence` identifies missing observations. Compare the per-repetition first-turn gains with later-turn cache rates, tail latency and reliability. Check whether the first-turn gain persists when arm order changes and how many promotion requests support the comparison.
 
 ## Reproduce
 
