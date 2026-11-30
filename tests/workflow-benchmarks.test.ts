@@ -188,6 +188,8 @@ test('the Lead searches once per distinct gap and later generations use the disc
   const paper:PublicFinding={status:'source',url:'https://doi.org/10.1234/reversal',citation:'Intraday Reversals (2020)',
     name:'Intraday reversals',reason:'The study examines short-horizon reversal in traded prices.',
     mechanism:'Temporary liquidity shocks reverse.',requiredInputs:['price'],originalMarket:'US equities',originalHorizon:'Five minutes'};
+  const earlierLeads=Array.from({length:9},(_,i)=>({...paper,url:'https://example.org/handbook',name:'Handbook hypothesis '+i}));
+  const alternative={...paper,name:'Bid-ask bounce',url:'https://doi.org/10.1234/bounce'};
   const comparator:PublicFinding={...paper,name:'Published bounce proxy',url:'https://github.com/lab/bounce/blob/v1/factors.json',
     citation:'Bounce implementation, v1',version:'v1',reason:'Price changes can isolate the competing bounce explanation.',definition:parent};
   const adapted:PublicFinding={...comparator,name:'One-tick bounce',url:'https://github.com/lab/tick-bounce/blob/v2/factors.json',
@@ -214,7 +216,7 @@ test('the Lead searches once per distinct gap and later generations use the disc
     assert.deepEqual(context.featureColumns,['price']);
     assert.deepEqual(context.dataSource,data);
     assert.equal(context.horizon,5);
-    return {query:evidenceGap??direction,findings:evidenceGap?[paper,comparator,adapted]:[paper]};
+    return {query:evidenceGap??direction,findings:[paper,...earlierLeads,...(evidenceGap?[comparator,adapted,alternative]:[])]};
   });
   const registry=createRegistry();registry.install(extension);
   const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
@@ -233,6 +235,7 @@ test('the Lead searches once per distinct gap and later generations use the disc
     assert.deepEqual(report.webSearches.map(({generation,query})=>[generation,query]),[[0,direction],[1,gap]]);
     assert.ok(plans.get('lead:0')?.includes(paper.url));
     assert.ok(plans.get('lead:1:research')?.includes(comparator.url));
+    assert.ok(plans.get('lead:1:research')?.includes(alternative.url));
     assert.ok(plans.get('lead:2')?.includes(adapted.url));
     assert.equal(report.generations[0].benchmarks,undefined);
     const {selected,skipped}=report.factorLibrary;

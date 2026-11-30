@@ -281,14 +281,19 @@ test('web and configured archive imports preserve the same confirmation exclusio
   const archived={...original,baselineId:'p',parentRevisionIds:['p@1']};
   const older={kind:'public',location:'first-paper',derivedFrom:{id:'second',sources:[
     {kind:'public',location:'second-paper',derivedFrom:{id:'third',sources:[{kind:'run',location:'later-run',end:'2025'}]}}]}};
+  const cached={...original,parentRevisionIds:['p@1'],provenance:[older]};
   const confirmation={startNs:String(BigInt(Date.parse('2024-07-01'))*1000000n),endExclusiveNs:String(BigInt(Date.parse('2026'))*1000000n)};
   const empty={scope:{},standalone:[],comparisons:[]};
   const group={evaluationMode:'time_series' as const,discovery:empty,confirmation:empty};
-  for(const metadata of [{input:{end:'2025'}},{},{input:{end:'2023'},factorLibrary:{selected:[{id:'p',provenance:[older]}]}}]){
-    const archive={...metadata,run:'source-run',factors:[archived]};
+  for(const {metadata,record} of [
+    {metadata:{input:{end:'2025'}},record:archived},{metadata:{},record:archived},
+    {metadata:{input:{end:'2023'},factorLibrary:{selected:[{id:'p',provenance:[older]}]}},record:archived},
+    {metadata:{input:{end:'2023'},factorLibrary:{selected:[cached]}},record:cached},
+  ]){
+    const archive={...metadata,run:'source-run',factors:record===cached?[]:[record]};
     const path=await local(t,archive);
     const finding:PublicFinding={status:'source',url:'https://example.org/archive/factors.json',citation:'Archive v1',reason:'Matches price.',
-      name:original.name,definition:{...archived,evaluationMode:'time_series'},manifestOrigin:manifestOrigin(archive,archived)};
+      name:original.name,definition:{...record,evaluationMode:'time_series'},manifestOrigin:manifestOrigin(archive,record)};
     const [configured,web]=await Promise.all([discoverFactors({...context,sources:{local:[path]}}),discoverFactors({...context,findings:[finding]})]);
     for(const library of [configured,web]){
       const factor=library.selected[0],source=factor.provenance[0];
@@ -296,6 +301,8 @@ test('web and configured archive imports preserve the same confirmation exclusio
       assert.deepEqual(source.parentRevisionIds,['p@1']);
       if(metadata.factorLibrary)assert.ok(source.derivedFrom?.sources?.some(p=>p.location==='later-run'&&p.end==='2025'));
       assert.deepEqual(researchExamples(library,confirmation,context),[]);
+      const pinned={...factor,provenance:[library.pins[0].sourceProvenance!]};
+      assert.deepEqual(researchExamples({selected:[pinned],skipped:[]},confirmation,context),[]);
       const verdict=improvementVerdict({id:'candidate'} as Candidate,factor,group,{confirmation});
       assert.equal(verdict.status,'unconfirmed');
       assert.match(verdict.detail,/overlaps the confirmation window or has no known end/);
