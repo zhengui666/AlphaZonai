@@ -11,6 +11,7 @@ import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"quant"))
 from bridge import make_labels, sandbox_available, score
+from preflight import preflight, snapshot_facts
 from score import decision_frames, evaluate
 
 HAS_FACTOR_SANDBOX = sandbox_available()
@@ -221,7 +222,10 @@ class CandidateRunner(unittest.TestCase):
             for inputs, feasible in [({"fields":["price"], "minHistory":2, "windowSeconds":1.25, "maxAgeSeconds":0.75}, 2),
                                      ({"fields":["absent"]}, 0)]:
                 with self.subTest(inputs=inputs):
-                    result = score(path, "def factor(df): return df.price", 0.3, "cross_sectional", inputs)
+                    source = "def factor(df): return df.price"
+                    result = score(path, source, 0.3, "cross_sectional", inputs)
+                    self.assertEqual(preflight(path, source, 0.3, "cross_sectional", inputs), result)
+                    self.assertEqual(preflight(path, "def factor(", 0.3, "cross_sectional", inputs), result)
                     self.assertEqual(result["failure"], "INSUFFICIENT_INPUT_COVERAGE")
                     self.assertIn(f"{feasible} of 8", result["detail"])
                     self.assertIn(str(inputs), result["detail"])
@@ -244,9 +248,17 @@ class CandidateRunner(unittest.TestCase):
             path = Path(tmp)
             native.to_parquet(path / "features.parquet", index=False)
             labels.to_parquet(path / "labels.parquet", index=False)
+            inputs = {"fields":["required"], "minHistory":2}
+            self.assertEqual(preflight(path, source, 0.24, "time_series", inputs), {})
+            facts = snapshot_facts(native, [("time_series", labels)])
+            self.assertNotIn("required", facts["completeFields"])
+            for requirements in [{"fields":["required"]}, {"fields":["value"], "minHistory":20}]:
+                expected = score(path, source, 0.03, "time_series", requirements)
+                self.assertEqual(expected["failure"], "INSUFFICIENT_INPUT_COVERAGE")
+                self.assertEqual(preflight(path, source, 0.03, "time_series", requirements, facts), expected)
             for limit, failure in [(0.30, None), (0.26, "MISSING_VALUES"), (0.24, "INSUFFICIENT_SIGNAL_COVERAGE")]:
                 with self.subTest(limit=limit):
-                    result = score(path, source, limit, "time_series", {"fields":["required"], "minHistory":2})
+                    result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
@@ -259,13 +271,26 @@ class CandidateRunner(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for source, code, cause in [
                 ("def factor(df)\n    pass", "FACTOR_INPUT", "line 1"),
+                ("return 1\ndef factor(df): pass", "FACTOR_INPUT", "outside function"),
                 ("def signal(df): pass", "FACTOR_ENTRY", "factor(df)"),
                 ("def factor(df):\n    return df.close.shift(-1)", "LOOKAHEAD", "Line 2: shift()"),
             ]:
                 with self.subTest(code=code):
                     failure = score(Path(tmp), source, 0.3)
+                    self.assertEqual(preflight(Path(tmp), source, 0.3), failure)
                     self.assertEqual(failure["failure"], code)
                     self.assertIn(cause, failure["detail"])
+
+    def test_clean_preflight_never_executes_source_or_requires_scoring_dependencies(self):
+        worker = Path(__file__).resolve().parents[1] / "quant" / "preflight.py"
+        code = "raise RuntimeError('draft was executed')\ndef factor(df): return df.price"
+        with tempfile.TemporaryDirectory() as tmp:
+            for declaration in [{}, {"inputs":{"fields":["price"]}, "preflightFacts":{
+                    "supportedModes":["time_series"], "completeFields":["price","size"]}}]:
+                result = subprocess.run([sys.executable, "-IS", worker, tmp], text=True, capture_output=True,
+                                        input=json.dumps({"code":code, "evaluationMode":"time_series", "nanLimit":0.3, **declaration}))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout), {})
 
     def test_timeout_is_returned_to_the_factor_author(self):
         timeout = subprocess.TimeoutExpired("bwrap", 120, stderr=b"ALPHA_FACTOR_READY\n")

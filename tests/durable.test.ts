@@ -11,14 +11,47 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
 import {minute,paper} from '../src/method.ts';
 
-async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension']){
+async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension'],models=createModels()){
   const registry=createRegistry();registry.install(extension);
-  return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models:createModels(),registry},ctx);
+  return Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{models,registry},ctx);
+}
+
+function reviewReply(codeQualityReason?:string,logicReason?:string){
+  return JSON.stringify({
+    codeQuality:{pass:!codeQualityReason,reason:codeQualityReason??'Implementation matches the declared inputs.'},
+    logic:{pass:!logicReason,reason:logicReason??'Formula matches the hypothesis.'},
+  });
+}
+
+async function scriptedModels(reply:(users:string[],signal:AbortSignal,serviceTier:unknown)=>Promise<string>|string){
+  const {openaiProvider}=await import('@earendil-works/pi-ai/providers/openai');
+  const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
+  const provider=openaiProvider(),model=provider.getModels().find(x=>x.id==='gpt-5.4')!;
+  const stream=(m:any,transcript:any,options:any)=>{
+    const users=transcript.messages.filter((x:any)=>x.role==='user').map((x:any)=>
+      typeof x.content==='string'?x.content:x.content.map((part:any)=>part.text).join(''));
+    const message={role:'assistant',api:m.api,provider:m.provider,model:m.id,timestamp:Date.now(),
+      usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}} as const;
+    const channel=createAssistantMessageEventStream();
+    void (async()=>{
+      try{
+        const payload=await options.onPayload?.({model:m.id},m);
+        const text=await reply(users,options.signal,payload?.service_tier);
+        channel.push({type:'done',reason:'stop',message:{...message,stopReason:'stop',content:[{type:'text',text}]}});
+      }catch(error){
+        channel.push({type:'error',reason:'error',error:{...message,stopReason:'error',content:[],errorMessage:String(error)}});
+      }
+    })();
+    return channel;
+  };
+  const models=createModels();
+  models.setProvider({...provider,auth:{apiKey:{name:'Test transport',resolve:async()=>({auth:{apiKey:'test-transport'},source:'test'})}},stream,streamSimple:stream});
+  return {models,model};
 }
 
 test('Pi starts the entire seed and injected generations by default and keeps plan order',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-full-generation-'));
-  const rules={...minute,initial:10,parents:1,children:9,inject:3,injectEvery:1,generations:1};
+  const rules={...minute,initial:10,parents:2,children:9,inject:3,injectEvery:1,generations:1};
   const planned=[rules.initial,rules.children+rules.inject].map((size,g)=>
     Array.from({length:size},(_,i)=>`${g}.${i}`));
   const gates=new Map(planned.flat().map(id=>[id,Promise.withResolvers<void>()]));
@@ -39,7 +72,7 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
     const [candidate,stage,action]=id.split(':');
     if(candidate==='feedback')return '{"summary":"Scoring finished"}';
     if(stage==='guidance')return '{"guidance":"Rank by price."}';
-    if(action==='code_quality'||action==='judge')return '{"pass":true,"reason":"Valid"}';
+    if(action==='review'||stage==='promotion')return reviewReply();
     return JSON.stringify({name:candidate,hypothesis:'Price rank',formula:'price',code:candidate});
   });
   const h=await openHarness(dir,extension);
@@ -78,6 +111,10 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
     const offspring=run.generations[1].rows;
     assert.deepEqual(offspring.filter(row=>row.operation==='inject').map(row=>row.id),planned[1].slice(rules.children));
     assert.deepEqual(offspring.filter(row=>row.failure).map(row=>[row.id,row.failure]),[[failed,'INSUFFICIENT_INPUT_COVERAGE']]);
+    const crossed=offspring.find(row=>row.operation==='crossover_mutation');
+    assert.deepEqual(crossed.revisions.map(r=>r.stage),['crossover','mutation']);
+    assert.deepEqual(crossed.reviews.filter(r=>!r.stage.startsWith('promotion:')).map(r=>r.stage),
+      ['crossover:code_quality:0','crossover:judge:0','final:code_quality:0','final:judge:0']);
   }finally{
     for(const gate of gates.values())gate.resolve();
     await h.close(ctx);await rm(dir,{recursive:true,force:true});
@@ -112,8 +149,8 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
     prompts.push(text);
     if(id.includes('feedback:'))return '{"summary":"Recorded outcomes"}';
     if(id.includes('guidance'))return '{"guidance":"Improve evidence selection."}';
-    if(id.startsWith('0.3:final:judge:'))return '{"pass":false,"reason":"The formula contradicts the hypothesis"}';
-    if(id.includes('code_quality:')||id.includes('judge:'))return '{"pass":true,"reason":"Valid text"}';
+    if(id.startsWith('0.3:final:review:'))return reviewReply(undefined,'The formula contradicts the hypothesis');
+    if(id.includes(':review:')||id.endsWith(':promotion'))return reviewReply();
     const code=id.split(':')[0];
     return JSON.stringify({name:id,hypothesis:'Evidence ranking',formula:'example',code,evaluationMode:code==='0.1'?'time_series':'cross_sectional'});
   });
@@ -121,7 +158,7 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
   try {
     const root=await h.root(ctx);
     const id='run',rules={...paper,initial:4,children:3,generations:0,parallel:2,repairs:1};
-    // This saved configuration predates Lead planning and keeps the original conversations.
+    // A run saved before Lead planning resumes at the boundary with its explicit slot limit.
     const legacyRun=defineTask({...Run.definition,version:1});
     const task=await root.commit(async tx=>{
       const doc=await tx.doc(Runs,root.id);
@@ -171,7 +208,9 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
     const rows=run.generations[0].rows;
     assert.deepEqual(rows.map(row=>row.id),planned);
     assert.equal(counts.get('0.1'),1);
-    assert.deepEqual(Object.keys(rows[1].timingsMs).sort(),['factorScoring','generation','queue','reviewRepair']);
+    for(const stage of ['factorScoring','generation','queue','review'])
+      assert.ok(Number.isFinite(rows[1].timingsMs[stage]),stage);
+    assert.equal(rows[1].timingsMs.reviewRepair,undefined);
     assert.ok(Object.values(rows[1].timingsMs).every(ms=>Number.isFinite(ms)&&ms>=0));
     assert.ok(rows[1].timingsMs.factorScoring>=heldMs);
     assert.ok(rows[2].timingsMs.queue>=heldMs);
@@ -215,13 +254,16 @@ test('repeated code quality rejections keep the same candidate active beyond the
     'def factor(df) return df.price',
     'def factor(df) return df.price.copy()',
     'def factor(df): return df.unknown',
+    'def factor(df): return df.unknown.copy()',
     'def factor(df): return df.price.reset_index(drop=True)',
     'def factor(df): return df.price.copy().reset_index(drop=True)',
     'def factor(df): return -df.price',
     'def factor(df): return df.price'
   ];
   const syntaxError='SyntaxError on line 1, missing colon';
-  const reasons=[syntaxError,syntaxError,'unknown is absent from the feature columns'];
+  const unknownField='unknown is absent from the feature columns';
+  const syntaxCodes=codes.slice(0,2);
+  const reasons=[syntaxError,syntaxError,unknownField,unknownField];
   const detail='The returned RangeIndex differs from the input MultiIndex (ts, instrument).';
   const diagnostics=[...reasons,detail,detail], logicAttempt=diagnostics.length;
   const misalignedCodes=codes.slice(reasons.length,logicAttempt);
@@ -237,6 +279,7 @@ test('repeated code quality rejections keep the same candidate active beyond the
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Return a factor aligned to the input index.',
     prepare:async()=>({rows:30,instruments:6,columns:['price'],labelRows:0,decisionLabelRows:20}),
+    preflight:async code=>syntaxCodes.includes(code)?{failure:'FACTOR_INPUT',detail:syntaxError}:{},
     score:async(code,_config,_signal,mode,requirements)=>{
       assert.equal(mode,'cross_sectional');
       assert.deepEqual(requirements,inputs);
@@ -249,8 +292,7 @@ test('repeated code quality rejections keep the same candidate active beyond the
     if(id.endsWith(':generation'))return draft(codes[0]);
     if(id.startsWith('feedback:'))return '{"summary":"Price level evaluated"}';
     const attempt=Number(id.split(':').at(-1));
-    if(id.includes(':code_quality:'))return JSON.stringify({pass:attempt>=reasons.length,reason:reasons[attempt]??'OK'});
-    if(id.includes(':judge:'))return JSON.stringify({pass:attempt!==logicAttempt,reason:attempt===logicAttempt?logicReason:'Formula matches code'});
+    if(id.includes(':review:'))return reviewReply(reasons[attempt],attempt===logicAttempt?logicReason:undefined);
     if(id.includes(':runtime_repair:')&&attempt===logicAttempt-1&&interruptRepair){
       repairing.resolve();
       await delay(30_000,undefined,{signal:api.signal});
@@ -272,7 +314,7 @@ test('repeated code quality rejections keep the same candidate active beyond the
     const pending=(await h.snapshot(Runs,root.id,ctx))!.runs.repair;
     assert.equal(pending.progress.completed,0);
     assert.equal(pending.progress.total,1);
-    assert.equal(pending.progress.active['0.0'].stage,'reviewRepair');
+    assert.equal(pending.progress.active['0.0'].stage,'repair');
     assert.equal(pending.generations.length,0);
     await h.close(ctx);
     interruptRepair=false;
@@ -289,20 +331,24 @@ test('repeated code quality rejections keep the same candidate active beyond the
     assert.ok(row.revisions.every(r=>r.evaluationMode==='cross_sectional'));
     assert.ok(row.revisions.every(r=>r.hypothesis===hypothesis&&r.formula==='price'));
     assert.deepEqual(scored,[...misalignedCodes,codes.at(-1)]);
-    assert.deepEqual(row.reviews.filter(r=>r.stage.includes(':code_quality:')&&!r.pass).map(r=>r.reason),reasons);
+    assert.deepEqual(row.reviews.filter(r=>r.stage.includes(':code_quality:')&&!r.pass).map(r=>r.reason),reasons.slice(syntaxCodes.length));
+    assert.equal(row.reviews.filter(r=>r.stage.includes(':preflight:')&&!r.pass&&r.reason.includes(syntaxError)).length,syntaxCodes.length);
     assert.equal(row.reviews.filter(r=>!r.pass&&r.reason.includes(detail)).length,misalignedCodes.length);
     for(const [attempt,reason] of diagnostics.entries()){
-      const stage=attempt<reasons.length?'code_repair':'runtime_repair';
+      const stage=attempt>=syntaxCodes.length&&attempt<reasons.length?'code_repair':'runtime_repair';
       const prompt=prompts.get(`0.0:final:${stage}:${attempt}`)!;
       assert.ok(prompt.includes(reason),prompt);
       assert.ok(prompt.includes(codes[attempt]),prompt);
       assert.ok(prompt.includes(hypothesis),prompt);
     }
     for(const [attempt,code] of codes.entries()){
-      assert.ok(prompts.get(`0.0:final:code_quality:${attempt}`)?.includes(code));
+      const prompt=prompts.get(`0.0:final:review:${attempt}`);
+      if(syntaxCodes.includes(code))assert.equal(prompt,undefined,'Invalid syntax must skip the model reviewer');
+      else assert.ok(prompt?.includes(code));
     }
     assert.ok(prompts.get(`0.0:final:logic_improvement:${logicAttempt}`)?.includes(logicReason));
-    assert.ok(prompts.get(`0.0:final:judge:${codes.length-1}`)?.includes(codes.at(-1)!));
+    for(const stage of ['preflight','review','repair','factorScoring'])
+      assert.ok(Number.isFinite(row.timingsMs[stage]),stage);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
@@ -334,7 +380,7 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
     const [candidate,stage,action,attempt]=id.split(':');
     if(candidate==='feedback')return '{"summary":"Recorded outcomes"}';
     if(stage==='guidance')return '{"guidance":"Score the price."}';
-    if(action==='code_quality'||action==='judge')return '{"pass":true,"reason":"Valid"}';
+    if(action==='review'||stage==='promotion')return reviewReply();
     return JSON.stringify({name:candidate,hypothesis:'Price predicts returns.',formula:'price',
       code:`${candidate}:${stage==='generation'?0:Number(attempt)+1}`,evaluationMode:'time_series'});
   });
@@ -370,46 +416,222 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
+test('a partial Lead plan, both review criteria and independent promotion gate a generation',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-candidate-review-'));
+  const prompts=new Map<string,string>(),scored:string[]=[];
+  const qualityByCandidate=new Map([['0.0',0.1],['0.1',0.95],['0.2',0.5],['0.4',0.5]]);
+  let missingLens='',planningStarted=0,planningEnded=0;
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Use the observed value.',
+    prepare:async()=>({rows:30,labelRows:20,columns:['value']}),
+    score:async code=>{
+      scored.push(code);
+      const candidate=code.split(':')[0];
+      assert.ok(qualityByCandidate.has(candidate),'Rejected candidate reached scoring: '+candidate);
+      return {scores:{quality:qualityByCandidate.get(candidate)}};
+    }
+  },async(_api,_ctx,id,prompt)=>{
+    assert.ok(!prompts.has(id),'Duplicate model call '+id);
+    prompts.set(id,prompt);
+    if(id==='lead:0'){
+      planningStarted=Date.now();
+      const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
+      missingLens=lenses[1].name;
+      return JSON.stringify({briefs:Object.fromEntries(lenses.filter(r=>r.name!==missingLens).map(r=>[r.name,'Use value for '+r.name]))});
+    }
+    if(id.startsWith('lead:')){
+      await delay(15);
+      planningEnded=Date.now();
+      return JSON.stringify({briefs:{[missingLens]:'   '}});
+    }
+    if(id.startsWith('feedback:'))return '{"summary":"Recorded outcomes"}';
+    const [candidate,phase,action,index]=id.split(':');
+    if(phase==='guidance')return '{"guidance":"Fallback guidance using value"}';
+    if(phase==='promotion')return reviewReply(undefined,'Independent reviewer found a circular prediction.');
+    if(action==='review'){
+      if(candidate==='0.5')return '{"codeQuality":{"pass":true,"reason":"OK"}}';
+      const codeFailure=(candidate==='0.2'&&Number(index)<2)||(candidate==='0.4'&&index==='0');
+      const logicFailure=candidate==='0.3'||(candidate==='0.4'&&index!=='2');
+      return reviewReply(codeFailure?'Index alignment will fail.':undefined,logicFailure?'Formula reverses the predicted direction.':undefined);
+    }
+    return JSON.stringify({name:candidate,hypothesis:'Value predicts an increase.',formula:'value',code:id});
+  });
+  const h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx),id='review';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
+      return tx.createTask(Run,{id,seed:1,leadPlanning:true,rules:{...paper,initial:6,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(8_000),ctx));
+    const run=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(run.status,'completed',run.error);
+    const [gen]=run.generations,[clean,top,fixedCode,badLogic,both,malformed]=gen.rows;
+    assert.ok(gen.timingsMs.leadPlanning>=planningEnded-planningStarted);
+    for(const row of gen.rows){
+      const candidateMs=Object.values<number>(row.timingsMs).reduce((a,b)=>a+b,0);
+      assert.ok(gen.timingsMs.wall>=gen.timingsMs.leadPlanning+candidateMs,'Lead planning precedes the candidate timers');
+    }
+    const ids=[...prompts.keys()];
+    assert.deepEqual(ids.filter(id=>id.startsWith('0.0:')),['0.0:generation','0.0:final:review:0']);
+    assert.ok(prompts.get('0.0:generation')!.includes('Use value for '+clean.role));
+    assert.deepEqual(ids.filter(id=>id.endsWith(':guidance')),['0.1:guidance']);
+    assert.ok(prompts.get('0.1:generation')!.includes('Fallback guidance using value'));
+    assert.deepEqual([fixedCode.failure,badLogic.failure,malformed.failure],[undefined,'LOGIC','MODEL_FORMAT']);
+    assert.equal(fixedCode.reviews.filter(r=>r.stage.includes(':code_quality:')&&!r.pass).length,2);
+    assert.ok(ids.includes('0.5:final:review:0:format:1'));
+    assert.equal(malformed.reviews.length,0,'An incomplete reply cannot commit a single passing verdict');
+    assert.deepEqual(both.reviews.filter(r=>r.stage.endsWith(':0')).map(r=>[r.stage,r.pass]),[
+      ['final:code_quality:0',false],['final:judge:0',false]]);
+    assert.ok(ids.includes('0.4:final:code_repair:0'));
+    assert.ok(ids.includes('0.4:final:logic_improvement:1'),'Both findings receive a repair opportunity');
+    assert.deepEqual(scored.sort(),['0.0:generation','0.1:generation','0.2:final:code_repair:1','0.4:final:logic_improvement:1']);
+    assert.deepEqual(ids.filter(id=>id.endsWith(':promotion')),['0.1:promotion']);
+    assert.equal(top.promotion.status,'rejected');
+    assert.equal(top.scores.quality,0.95);
+    assert.ok(top.reviews.some(r=>r.stage==='promotion:judge'&&!r.pass));
+    assert.ok(!gen.elites.includes(top.id)&&!gen.parents.includes(top.id));
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('a parked candidate with the old review contract resumes with the original request keys',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-legacy-review-'));
+  const calls:string[]=[];
+  const {extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Use the supplied field.',
+    prepare:async()=>assert.fail('Already prepared'),
+    preflight:async()=>assert.fail('A persisted v1 review uses its existing steps'),
+    score:async()=>({scores:{quality:0.8}}),
+  },async(_api,_ctx,id)=>{
+    calls.push(id);return '{"pass":true,"reason":"Matches the observations."}';
+  });
+  const candidate=extension.tasks!.find(t=>t.definition.name==='alphazonai.candidate')!;
+  const role={name:'Liquidity',tier:3,guide:'Test observations.'};
+  const row={id:'0.0',operation:'seed',role:role.name,mode:'Light rewrite.',parents:[],reviews:[],
+    revisions:[{stage:'generation',code:'saved code',name:'Saved',hypothesis:'Test observations',formula:'price'}]};
+  const old=defineTask({
+    ...candidate.definition,initial:()=>({phase:'check',row,tag:'final',attempt:0,logicRepairs:0}),
+    phases:{check:async(task,api,ctx)=>api.commit(()=>({status:'sleeping',checkpoint:task.state.checkpoint,signals:[Resume.key('review')]}),ctx)}
+  });
+  let h=await openHarness(dir,{...extension,tasks:[old]});
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs.legacy={id:'legacy',generations:[],progress:{completed:0,total:1,
+        active:{'0.0':{since:Date.now(),stage:'reviewRepair',timingsMs:{generation:20}}}}};
+      return tx.createTask(old,{id:row.id,config:{id:'legacy',rules:paper},role,mode:row.mode,ancestors:[],operation:'seed',sampling:1},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await t.waitFor(async()=>assert.equal((await h.commit(tx=>tx.task(task),ctx))!.state.status,'sleeping'),{timeout:5_000});
+    await h.close(ctx);
+    h=await openHarness(dir,extension);
+    await h.commit(tx=>tx.signal(task,Resume,'review',{action:'resume'}),ctx);
+    h.resume();
+    const settled=await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(5_000),ctx));
+    assert.equal(settled.state.outcome.status,'completed');
+    const result=settled.state.outcome.result;
+    assert.deepEqual(calls,['0.0:final:code_quality:0','0.0:final:judge:0']);
+    assert.deepEqual(result.scores,{quality:0.8});
+    assert.equal(result.timingsMs.generation,20);
+    assert.ok(Number.isFinite(result.timingsMs.reviewRepair));
+    assert.equal((await h.commit(tx=>tx.scanTasks({kind:'alphazonai.candidate'},10),ctx)).items.length,1);
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('promotion resumes the same submissions, respects the slot limit and backfills above the original cutoff',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-promotion-resume-'));
+  const started=new Set<string>();
+  let holdPromotions=true;
+  const {models,model}=await scriptedModels(async(users,signal)=>{
+    const prompt=users.at(-1)!;
+    const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
+    if(plan)return JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map(r=>[r.name,'Rank the observed value.']))});
+    if(prompt.includes('{"summary":"..."}'))return '{"summary":"Compared all candidates."}';
+    const id=prompt.match(/\nBranch (\d+\.\d+) · /)![1];
+    if(prompt.includes('Independently confirm this revision for promotion.')){
+      started.add(id);
+      if(holdPromotions)await delay(30_000,undefined,{signal});
+      return id==='0.7'?'{}':reviewReply();
+    }
+    if(prompt.includes('codeQuality'))return reviewReply();
+    return JSON.stringify({name:id,hypothesis:'Value ranks the samples.',formula:'value',code:id});
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Rank by value.',
+    prepare:async()=>({rows:30,labelRows:20,columns:['value']}),
+    score:async code=>({scores:{quality:Number(code.split('.')[1])}}),
+  });
+  let h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
+    const rules={...paper,initial:8,parents:3,parallel:2,qualified:0.25,elite:0.95,generations:0,repairs:0};
+    const id='backfill';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
+      return tx.createTask(Run,{id,seed:1,leadPlanning:true,rules},{ownership:{kind:'conversation'}});
+    },ctx);
+    const promotions=async()=>(await h.commit(tx=>tx.scanTasks({kind:'alphazonai.confirm_promotion'},20),ctx)).items;
+    h.resume();
+    await t.waitFor(()=>assert.equal(started.size,rules.parallel),{timeout:8_000,interval:10});
+    const before=await promotions();
+    const admitted=(await h.inspect(ctx)).submissions.filter(s=>s.requestId?.endsWith(':promotion'));
+    assert.equal(before.length,rules.parallel);
+    assert.equal(admitted.length,rules.parallel);
+    await h.close(ctx);
+    holdPromotions=false;
+    h=await openHarness(dir,extension,models);
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+    const [gen]=(await h.snapshot(Runs,root.id,ctx))!.runs[id].generations;
+    assert.deepEqual(gen.parents,['0.6','0.5','0.4']);
+    assert.deepEqual(gen.elites,[]);
+    assert.equal(gen.qualified[0],1.75);
+    assert.ok(Math.abs(gen.elite[0]-6.65)<1e-9);
+    assert.equal(gen.rows[7].promotion.status,'unconfirmed');
+    assert.equal(gen.rows[7].scores.quality,7);
+    const after=await promotions();
+    assert.deepEqual(after.map(t=>t.input.id).sort(),['0.4','0.5','0.6','0.7']);
+    for(const prior of before)assert.ok(after.some(t=>t.id===prior.id&&t.input.revision.revisionId===prior.input.revision.revisionId));
+    for(const {startedAt,input} of after){
+      const concurrent=after.filter(t=>t.startedAt! <= startedAt! && t.endedAt! > startedAt!);
+      assert.ok(concurrent.length<=rules.parallel);
+      const row=gen.rows.find(r=>r.id===input.id);
+      const history=await (await h.conversation(row.promotion.sessionId,ctx))!.context(ctx);
+      assert.equal(history.messages.filter(m=>m.role==='user').length,1,'Each promoted revision has one submitted prompt');
+    }
+    for(const first of admitted){
+      const submission=await h.commit(tx=>tx.submission(first.id),ctx);
+      assert.equal(submission?.status,'done');
+      const row=gen.rows.find(r=>r.id+':promotion'===first.requestId);
+      assert.equal(submission?.conversationId,row.promotion.sessionId);
+    }
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
 test('Pi native conversations return generation, review, and repair responses',async()=>{
-  const {openaiProvider}=await import('@earendil-works/pi-ai/providers/openai');
-  const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
-  const provider=openaiProvider();
-  const model=provider.getModels().find(x=>x.id==='gpt-5.4')!;
   const seen:string[]=[], speed:unknown[]=[], histories:string[][]=[];
   const isGuidance=(prompt:string)=>prompt.includes('{"guidance":"..."}');
-  const isReview=(prompt:string)=>prompt.includes('"pass" (boolean)')&&prompt.includes('"reason" (string)');
-  const isRepair=(prompt:string)=>prompt.includes('\n{"candidate":');
+  const isPromotion=(prompt:string)=>prompt.includes('Independently confirm this revision for promotion.');
+  const isReview=(prompt:string)=>!isPromotion(prompt)&&prompt.includes('codeQuality')&&prompt.includes('logic');
+  const isRepair=(prompt:string)=>!isPromotion(prompt)&&prompt.includes('\n{"candidate":');
   let repairCalls=0;
-  const stream=(m:any,transcript:any,opts:any)=>{
-    const users=transcript.messages.filter((x:any)=>x.role==='user').map((x:any)=>
-      typeof x.content==='string'?x.content:x.content.map((part:any)=>part.text).join(''));
-    const prompt=users.at(-1);
+  const {models,model}=await scriptedModels((users,_signal,serviceTier)=>{
+    const prompt=users.at(-1)!;
     histories.push(users);
     seen.push(prompt);
+    speed.push(serviceTier);
     const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
     const branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
     const code=prompt.includes('Restore the last observation')?'aligned-code':isRepair(prompt)?'actual-code':'incomplete-code';
-    const text=plan?JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map((r:any)=>[r.name,'Examine '+r.name]))}):
+    return plan?JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map((r:any)=>[r.name,'Examine '+r.name]))}):
       isRepair(prompt)&&(++repairCalls===1||prompt.includes('"researchDirection":"malformed repairs"'))?'{"code":"actual-code"}':
       isGuidance(prompt)?'{"guidance":"Independent signals."}':
-      isReview(prompt)&&prompt.includes('"code":"incomplete-code')?'{"pass":false,"reason":"The generated function is missing its body."}':
-      isReview(prompt)?'{"pass":true,"reason":"Evidence reviewed"}':
+      isReview(prompt)&&prompt.includes('"code":"incomplete-code')?reviewReply('The generated function is missing its body.'):
+      isReview(prompt)||isPromotion(prompt)?reviewReply():
       prompt.includes('{"summary":"..."}')?'{"summary":"Validation complete"}':
       JSON.stringify({name:'Candidate',hypothesis:'Effect',formula:'x',code:code+(branch?':'+branch:''),
         ...(prompt.includes('"researchDirection":"conflict"')?{evaluationMode:'cross_sectional'}:{})});
-    const r={role:'assistant',content:[{type:'text',text}],api:m.api,provider:m.provider,model:m.id,usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},stopReason:'stop',timestamp:Date.now()};
-    const channel=createAssistantMessageEventStream();
-    void (async()=>{
-      try{
-        const transformed=await opts?.onPayload?.({model:m.id},m);
-        speed.push(transformed?.service_tier);
-        channel.push({type:'done',reason:'stop',message:r});
-      }catch(e){channel.push({type:'error',reason:'error',error:{...r,stopReason:'error',errorMessage:String(e)}});}
-    })();
-    return channel;
-  };
-  const models=createModels();
-  models.setProvider({...provider,auth:{apiKey:{name:'Test transport',resolve:async()=>({auth:{apiKey:'test-transport'},source:'test'})}},stream,streamSimple:stream});
+  });
   const dir=await mkdtemp(join(tmpdir(),'az-role-'));
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const scoredModes:(string|undefined)[]=[];
@@ -458,8 +680,10 @@ test('Pi native conversations return generation, review, and repair responses',a
     }
     assert.ok(repairs[1].includes('required field'));
     assert.equal(run.generations[0].rows[0].revisions.length,2);
-    assert.equal(seen.length,8);
-    assert.deepEqual(speed,Array(8).fill('priority'));
+    assert.equal(seen.filter(isGuidance).length,1);
+    assert.equal(seen.filter(isReview).length,2);
+    assert.equal(seen.length,7);
+    assert.deepEqual(speed,Array(7).fill('priority'));
     const clock={decisionIntervalSeconds:60,maxQuoteAgeSeconds:60};
     const series=await exercise('single',{...clock,evaluationMode:'time_series'});
     assert.deepEqual(series.generations[0].rows[0].revisions.map(r=>r.evaluationMode),['time_series','time_series']);
@@ -472,6 +696,7 @@ test('Pi native conversations return generation, review, and repair responses',a
     const cross=await exercise('cross',{...clock,evaluationMode:'cross_sectional'});
     assert.equal(cross.error,'NO_RESEARCH_LABELS');
     assert.deepEqual(scoredModes,[undefined,'time_series']);
+    const beforeSwarm=seen.length;
     const swarm=await exercise('swarm',{...clock,evaluationMode:'time_series',leadPlanning:true,
       rules:{...paper,initial:2,children:2,parallel:2,generations:1}},scoreStarted.promise);
     assert.equal(swarm.status,'completed',swarm.error);
@@ -485,6 +710,11 @@ test('Pi native conversations return generation, review, and repair responses',a
       assert.equal(row.brief,gen.lead.briefs[row.role]);
       assert.ok(row.sessions.miner&&row.sessions.reviewer);
       sessions.push(row.sessions.miner,row.sessions.reviewer);
+      if(gen.elites.includes(row.id)){
+        assert.equal(row.promotion.status,'confirmed');
+        assert.ok(row.promotion.sessionId);
+        sessions.push(row.promotion.sessionId);
+      }
       assert.equal(row.revisions[0].operator,gen===first?'factor-seed':'factor-mutate');
       for(const [i,repair] of row.revisions.slice(1).entries()){
         assert.equal(repair.operator,'factor-repair');
@@ -493,13 +723,17 @@ test('Pi native conversations return generation, review, and repair responses',a
       assert.equal(row.reviews[0].revisionId,row.revisions[0].revisionId);
     }
     assert.equal(new Set(sessions).size,sessions.length);
+    assert.equal(seen.slice(beforeSwarm).filter(isGuidance).length,0);
+    const confirmations=histories.filter(turns=>isPromotion(turns.at(-1)!));
+    assert.equal(confirmations.length,2,'Each promoted parent/elite is confirmed once');
+    assert.ok(confirmations.every(turns=>turns.length===1),'A confirmation starts a fresh reviewer conversation');
     assert.deepEqual(second.rows[0].revisions[0].parentRevisionIds,[first.rows[1].revisions[1].revisionId]);
     const lead=histories.findLast(turns=>turns[0].includes('\n{"lenses":'));
     assert.equal(lead?.length,4);
     assert.ok(lead[2].includes('Validation complete')&&lead[2].includes('The generated function is missing its body.'));
     const branchHistory=(stage:(prompt:string)=>boolean)=>histories.findLast(turns=>turns.at(-1)!.includes('Branch 0.0 ·')&&stage(turns.at(-1)!))!;
     const miner=branchHistory(isRepair), reviewer=branchHistory(isReview);
-    assert.ok(miner.some(isGuidance)&&miner.some(p=>p.includes('name: factor-seed')));
+    assert.ok(miner.some(p=>p.includes('name: factor-seed')));
     assert.equal(miner.filter(p=>p.includes('name: factor-repair')).length,2);
     assert.ok(miner.some(p=>p.includes('The generated function is missing its body.'))&&miner.at(-1)!.includes('Restore the last observation.'));
     assert.ok(first.rows[0].reviews.some(r=>r.stage.includes(':code_quality:'))&&first.rows[0].reviews.some(r=>r.stage.includes(':judge:')));

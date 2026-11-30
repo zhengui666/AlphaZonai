@@ -7,9 +7,21 @@ The Lead uses one Pi conversation per run. At the beginning of each generation
 it assigns a brief to each research lens. Parallel candidate tasks each use
 their own Miner and Reviewer conversations. The Miner keeps its drafting and
 repair history. The Reviewer sees the brief, the revisions and its own prior
-judgments. Pi persists the conversation IDs and deduplicates submissions on
-retry. The Lead receives a sample of measured outcomes and reviewer notes,
-then uses this session memory to plan the next generation.
+judgments. A seed or injection takes its hypothesis directly from the Lead
+brief. A lens without a usable brief requests guidance in its selected
+paraphrasing style. Pi persists conversation IDs and deduplicates submissions
+on retry. The Lead receives measured outcomes and reviewer notes when planning
+the next generation.
+
+Before requesting a review, the Nautilus research driver checks Python
+syntax, the factor entry point, known lookahead patterns and declared native
+inputs locally. The candidate Reviewer returns two verdicts in a single
+response. Code quality covers the implementation against the data contract.
+Logic covers the connection between the evidence, hypothesis, formula and
+prediction. Both must pass before scoring. A repair goes through the checks
+again. A candidate selected as a new parent or elite also needs both verdicts
+from a fresh reviewer session. The report retains the measured scores and the
+promotion verdict even when promotion fails.
 
 A run owns a generation, which submits all planned candidate tasks together,
 including injections. Each candidate records its progress in Pi as it finishes.
@@ -26,12 +38,26 @@ set for the Python runtimes and input snapshots. When a worker exits, queued
 scores can start immediately. Candidates can keep drafting and reviewing while
 other candidates are scoring.
 
-The run report shows each active candidate's stage and elapsed wall time.
-Candidate timings separate the wait to start from model generation,
-review and repair, and factor scoring (including the wait for local resources).
-A stage interrupted by a restart includes the time until it resumes. A
-strategy backtest reports Nautilus replay time from the engine's start and
-finish timestamps.
+The run report measures generation wall time from the start of the generation
+through settlement, including Lead planning, parallel candidate work, promotion
+review and feedback. Lead planning has its own timer. Each candidate reports
+queue wait, drafting, local checks, review, repair and local factor scoring.
+Local scoring includes the wait for evaluator resources. A stage interrupted
+by a restart includes the time until it resumes. Saved runs keep the timing
+fields they recorded, including the older combined review and repair total.
+
+Open **Provider attempts** for the selected or active generation to inspect
+each model request. Each attempt shows its outcome, measured duration and time
+to the first observable response event when available. The retry columns
+distinguish Pi Durable's scheduled backoff from the observed gap between
+transport attempts inside a provider adapter. A blank value means that
+measurement was unavailable. Concurrent attempts can overlap across
+candidates, so the sum of failed attempt durations can exceed generation wall
+time. Provider queueing is unmeasured. Strategy backtests report Nautilus
+replay time from the engine's start and finish timestamps.
+
+The [fixed development workload](candidate-latency.md) compares candidate and
+generation wall time, model calls and review outcomes on the same inputs.
 
 The domain interface supplies the artifact contract, data preparation, metric
 keys and scoring. Its test implementation uses a non-financial candidate and

@@ -27,7 +27,7 @@ const seconds=opt(num({exclusiveMinimum:0}));
 const inputsSchema=obj({fields:opt(arr(str({minLength:1}))),minHistory:opt(int({minimum:1,maximum:Number.MAX_SAFE_INTEGER})),windowSeconds:seconds,maxAgeSeconds:seconds});
 export const factorInputs=compile(inputsSchema);
 export type FactorInputs=Static<typeof inputsSchema>;
-export type CandidateTimings = Partial<Record<'queue'|'generation'|'reviewRepair'|'factorScoring',number>>;
+export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflight'|'review'|'repair'|'reviewRepair'|'factorScoring',number>>;
 export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'factor-crossover'|'factor-repair'|'factor-improve';
 export type Revision = {
   stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;
@@ -36,6 +36,7 @@ export type Revision = {
 export type Candidate = {
   id:string; parents:string[]; operation:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
+  promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   scores?:Record<string,number|null>; failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;
 };
 type ScoreResult = Pick<Candidate,'scores'|'failure'>;
@@ -47,13 +48,16 @@ export function scoringOrder(a:ScoreResult&{id:string},b:ScoreResult&{id:string}
 }
 export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics) {
   const scored=(a:Candidate)=>hasScores(a,keys);
-  const eligible=rows.filter(scored);
-  const bands=(q:number)=>keys.map(k=>quantile(eligible.map(a=>a.scores![k]!),q));
+  const measured=rows.filter(scored);
+  const promotable=(a:Candidate)=>!a.promotion||a.promotion.status==='confirmed';
+  const eligible=measured.filter(promotable);
+  // Confirmation can veto a measured revision without moving the generation's cutoffs.
+  const bands=(q:number)=>keys.map(k=>quantile(measured.map(a=>a.scores![k]!),q));
   const qualified=bands(config.qualified), elite=bands(config.elite);
   const pass=(a:Candidate,b:(number|null)[],floors:number[])=>keys.every((k,i)=>b[i]!==null && a.scores![k]!>b[i]! && a.scores![k]!>=floors[i]);
   const compare=(a:Candidate,b:Candidate)=>scoringOrder(a,b,keys);
   const elites=eligible.filter(a=>pass(a,elite,config.eliteFloors)).sort(compare);
-  const carry=prior.filter(scored).sort(compare).slice(0,2);
+  const carry=prior.filter(a=>scored(a)&&promotable(a)).sort(compare).slice(0,2);
   const parents=[...new Map([...carry,...eligible.filter(a=>pass(a,qualified,config.floors)).sort(compare)].map(a=>[a.id,a])).values()].slice(0,config.parents);
   const unscored=rows.filter(a=>!scored(a)).sort((a,b)=>Number(!a.failure)-Number(!b.failure) || a.id.localeCompare(b.id)).slice(0,2);
   const negative=eligible.filter(a=>!pass(a,qualified,config.floors)).sort((a,b)=>compare(b,a)).slice(0,2-unscored.length);

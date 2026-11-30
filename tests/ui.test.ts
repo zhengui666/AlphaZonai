@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {candidateCoverage,duration,foldReason,packs,utcNanos} from '../web/locale.js';
+import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
 import {feedbackParagraphs} from '../web/feedback.js';
 import {reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {modelUsageSummary,settingsPatch} from '../web/settings.js';
@@ -23,8 +23,27 @@ test('elapsed time preserves subsecond stages and hours across day boundaries',(
     assert.match(duration(125,lang),/125/);
     assert.equal(duration(1_000,lang),'0:00:01');
     assert.equal(duration(100_923_000,lang),'28:02:03');
-    for(const stage of ['queue','generation','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
+    for(const stage of ['queue','generation','preflight','review','repair','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
   }
+});
+
+test('candidate timing columns use measured stages, including the combined stage in saved runs',()=>{
+  assert.deepEqual(candidateTimingStages([{stage:'review',timingsMs:{queue:0,generation:4,preflight:1}},
+    {stage:'repair',timingsMs:{review:2,factorScoring:0}}]),['queue','generation','preflight','review','repair','factorScoring']);
+  assert.deepEqual(candidateTimingStages([{timingsMs:{generation:5,reviewRepair:7}}]),['generation','reviewRepair']);
+  assert.deepEqual(candidateTimingStages([{}]),[]);
+});
+
+test('attempt report preserves observed events and totals only measured failed work and scheduled backoff',()=>{
+  const first={number:1,status:'failed',durationMs:32,retryGapMs:74,reason:'overload'};
+  const second={number:2,status:'failed',durationMs:70,firstResponseMs:10,backoffMs:200,reason:'stream_interrupted'};
+  const third={number:3,status:'succeeded',durationMs:71,firstResponseMs:18};
+  const interrupted={number:1,status:'interrupted'};
+  const report=providerAttempts({'lead:0':{attempts:[first,second,third]},'0.0:generation':{attempts:[interrupted]}});
+  assert.deepEqual(report,{callCount:2,attempts:[
+    ...[first,second,third].map(a=>({id:'lead:0',...a})),{id:'0.0:generation',...interrupted}
+  ],failedMs:102,backoffMs:200});
+  assert.deepEqual(providerAttempts(),{callCount:0,attempts:[],failedMs:undefined,backoffMs:undefined});
 });
 
 test('UTC fold boundaries retain differences of one nanosecond',()=>{

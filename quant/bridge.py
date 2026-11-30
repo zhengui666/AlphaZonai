@@ -1,6 +1,5 @@
 """Catalog adapter and trusted coordinator; never imports candidate code."""
 import argparse
-import ast
 import builtins
 from contextlib import redirect_stdout
 from decimal import Decimal
@@ -15,6 +14,7 @@ import tempfile
 
 import numpy as np
 import pandas as pd
+from preflight import scoring_inputs, snapshot_facts, source_problem
 from score import decision_frames, evaluate
 
 HERE = Path(__file__).resolve().parent
@@ -320,6 +320,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     else:
         labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar))
     snapshots = [("features",frame), ("labels",labels)]
+    native_mode = "time_series" if decision_interval_seconds is not None else None
+    mode_labels = [] if evaluation_mode == "cross_sectional" else [(native_mode, labels)]
     decision_coverage = {}
     if decision_interval_seconds is not None and evaluation_mode != "time_series":
         age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
@@ -330,6 +332,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),
                              "decisionLabelRows":int(decision_labels.target.count())}
         decision_labels.attrs["quoteRows"] = len(quotes)
+        mode_labels.append(("cross_sectional", decision_labels))
         snapshots.extend([("decisions",decisions), ("decision_labels",decision_labels)])
         del quotes
     ts = pd.to_datetime(frame.ts, unit="ns", utc=True)
@@ -342,7 +345,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             df.to_parquet(tmp,index=False)
         tmp.replace(out / (name + ".parquet"))
     # A narrower catalog selection still reserves the whole research interval for discovery.
-    return {"rows":len(frame), "instruments":frame.instrument.nunique(),
+    return {"rows":len(frame), "instruments":frame.instrument.nunique(), "preflightFacts":snapshot_facts(frame, mode_labels),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field,
@@ -389,87 +392,17 @@ def factor_failure(process, source):
     return {"failure":"FACTOR_RUNTIME", "detail":f"The isolated factor process exited with status {process.returncode} before returning its output."}
 
 
-def input_eligibility(features, inputs, labels, decisions):
-    import pyarrow.parquet as pq
-
-    schema = pq.read_schema(features)
-    fields = inputs.get("fields", [])
-    if any(name not in schema.names for name in fields):
-        return np.zeros(len(labels), dtype=bool)
-    keys = ["instrument", "bar_type"] if "bar_type" in schema.names else ["instrument"]
-    columns = {"ts", *keys, *fields}
-    age = inputs.get("maxAgeSeconds")
-    if age is not None and "ts_event" in schema.names:
-        columns.add("ts_event")
-    native = pd.read_parquet(features, columns=list(columns))
-    received = native.ts.to_numpy(dtype=np.int64)
-    valid = native.instrument.notna().to_numpy(copy=True)
-    packed = json.loads((schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
-    for name in fields:
-        values = native[name]
-        if name in packed:
-            import msgspec
-            values = values.map(msgspec.msgpack.decode)
-        valid &= (np.isfinite(values.to_numpy(dtype=float, na_value=np.nan)) if pd.api.types.is_numeric_dtype(values)
-                  else values.notna().to_numpy())
-    if age is not None:
-        event = native.get("ts_event", native.ts)
-        observed = event.to_numpy(dtype=np.int64, na_value=pd.NaT.value)
-        delay = received - observed
-        valid &= event.notna().to_numpy() & (delay >= 0) & (delay <= age * 1_000_000_000)
-
-    oldest = received
-    minimum = inputs.get("minHistory", 1)
-    if minimum > 1:
-        # The snapshot retains receipt order within each stream, including ties.
-        oldest = received.copy()
-        enough = np.zeros(len(native), dtype=bool)
-        for indices in native.groupby(keys, sort=False).indices.values():
-            history = indices[valid[indices]]
-            if len(history) >= minimum:
-                ready = history[minimum-1:]
-                enough[ready] = True
-                oldest[ready] = received[history[:len(ready)]]
-        valid = enough
-    rows = pd.read_parquet(decisions, columns=["source_row"]).source_row.to_numpy(dtype=int) if decisions else slice(None)
-    scoring_ts = labels.ts.to_numpy(dtype=np.int64)
-    eligible = valid[rows]
-    if age is not None:
-        eligible &= scoring_ts - observed[rows] <= age * 1_000_000_000
-    if "windowSeconds" in inputs:
-        eligible &= scoring_ts - oldest[rows] <= inputs["windowSeconds"] * 1_000_000_000
-    return eligible
-
-
 def score(data, source, max_nan, evaluation_mode=None, inputs=None):
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
     labels = None
     decision_coverage = {}
     if evaluation_mode or inputs:
-        labels = pd.read_parquet(data / ("decision_labels.parquet" if decisions else "labels.parquet"))
-        if decisions:
-            decision_coverage = {"decisionRows":len(labels), "decisionLabelRows":int(labels.target.count()), **labels.attrs}
-        if inputs and not labels.empty:
-            labels["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
-        estimate = evaluate(labels, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
-        if "failure" in estimate:
-            estimate["coverage"].update(decision_coverage)
-            return estimate
-    try:
-        tree = ast.parse(source)
-    except SyntaxError as exc:
-        where = f" at line {exc.lineno}, column {exc.offset}" if exc.lineno is not None else ""
-        return {"failure":"FACTOR_INPUT", "detail":f"SyntaxError{where}: {exc.msg[:200]}"}
-    except UnicodeEncodeError:
-        return {"failure":"FACTOR_INPUT", "detail":"The submitted Python source contains invalid Unicode."}
-    if not any(isinstance(n, ast.FunctionDef) and n.name=="factor" for n in tree.body):
-        return {"failure":"FACTOR_ENTRY", "detail":"Define a top-level Python function named factor(df)."}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-            if node.func.attr in {"bfill","backfill"}:
-                return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {node.func.attr}() fills earlier rows from future observations."}
-            if node.func.attr in {"shift","diff","pct_change"} and any(isinstance(a,ast.UnaryOp) and isinstance(a.op,ast.USub) for a in [*node.args,*[k.value for k in node.keywords if k.arg=="periods"]]):
-                return {"failure":"LOOKAHEAD", "detail":f"Line {node.lineno}: {node.func.attr}() with a negative lag reads future observations."}
+        labels, decision_coverage, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs)
+        if infeasible:
+            return infeasible
+    problem = source_problem(source)
+    if problem:
+        return problem
     with tempfile.TemporaryDirectory(dir=data) as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")

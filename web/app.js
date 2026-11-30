@@ -1,4 +1,4 @@
-import {candidateCoverage,duration,foldReason,packs,utcNanos} from './locale.js';
+import {candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from './locale.js';
 import {feedbackParagraphs} from './feedback.js';
 import {settingsPage} from './settings.js';
 import {aiReview,reviewPath,reviewRoute} from './reviews.js';
@@ -40,14 +40,12 @@ const runTitle=r=>{
 const hashFor=id=>'#run/'+encodeURIComponent(id);
 const runUrl=id=>'/api/runs/'+encodeURIComponent(id);
 const onAir=new Set(['queued','running','pausing']);
-const timingStages=['queue','generation','reviewRepair','factorScoring'];
 const timingLabel=stage=>t('timing_'+stage);
 
-function activeTiming(activity,stage){
-  const elapsed=activity.timingsMs?.[stage];
-  if(stage!==activity.stage)return Number.isFinite(elapsed)?duration(elapsed,lang):null;
-  const timer=node('span');
-  timer.dataset.since=activity.since;
+function timingValue(elapsed,since){
+  if(!Number.isFinite(since))return Number.isFinite(elapsed)?duration(elapsed,lang):null;
+  const timer=node('span',duration((elapsed??0)+Math.max(0,Date.now()-since),lang));
+  timer.dataset.since=since;
   timer.dataset.elapsed=elapsed??0;
   return timer;
 }
@@ -65,7 +63,10 @@ function stat(label,value,detail){
 }
 function properties(rows){
   const dl=node('dl',undefined,'properties');
-  for(const [label,value] of rows){const group=node('div');group.append(node('dt',label),node('dd',value==null?'—':value));dl.append(group);}
+  for(const [label,value] of rows){
+    const group=node('div'),dd=node('dd');dd.append(value??'—');
+    group.append(node('dt',label),dd);dl.append(group);
+  }
   return dl;
 }
 function detailPanel(title,content){
@@ -83,6 +84,31 @@ function table(headers,rows){
   const body=node('tbody');
   for(const row of rows){const line=node('tr');for(const val of row){const cell=node('td');if(val instanceof Node)cell.append(val);else cell.textContent=val??'—';line.append(cell);}body.append(line);}
   el.append(body);const wrapper=node('div',undefined,'table-scroll');wrapper.tabIndex=0;wrapper.append(el);return wrapper;
+}
+function appendGenerationTiming(container,g,index,live=false){
+  const wall=timingValue(g.timingsMs?.wall,live&&g.timingsMs?.wall==null?g.startedAt:undefined);
+  const lead=timingValue(g.timingsMs?.leadPlanning,live?g.leadStartedAt:undefined);
+  const rows=[];
+  if(wall!==null)rows.push([t('generationWall'),wall]);
+  if(lead!==null)rows.push([t('leadPlanning'),lead]);
+  const report=providerAttempts(g.modelCalls);
+  if(g.modelCalls)rows.push([t('modelCalls'),number(report.callCount,0)]);
+  if(Number.isFinite(report.failedMs))rows.push([t('failedAttemptTime'),duration(report.failedMs,lang)]);
+  if(Number.isFinite(report.backoffMs))rows.push([t('totalBackoff'),duration(report.backoffMs,lang)]);
+  if(rows.length)container.append(properties(rows));
+  if(!report.attempts.length)return;
+  const details=node('details',undefined,'disclosure');
+  details.append(node('summary',t('generation')+' '+number(index,0)+' · '+t('providerAttempts')));
+  details.ontoggle=()=>{
+    if(!details.open||details.children.length>1)return;
+    const attempts=report.attempts.map(a=>[
+      a.id,number(a.number,0),[t('attempt_'+a.status),a.reason&&t('attempt_'+a.reason),a.httpStatus&&'HTTP '+a.httpStatus].filter(Boolean).join(' · '),
+      timingValue(a.durationMs,live&&a.status==='running'?a.startedAt:undefined),
+      timingValue(a.firstResponseMs),timingValue(a.backoffMs),timingValue(a.retryGapMs),
+    ]);
+    details.append(table([t('modelRequest'),t('attemptNumber'),t('status'),t('attemptDuration'),t('firstResponse'),t('retryBackoff'),t('retryGap')],attempts));
+  };
+  container.append(details);
 }
 function mast(tag,title){
   const header=node('header',undefined,'mast');header.append(node('div',tag,'eyebrow'),node('h1',title));return header;
@@ -415,7 +441,12 @@ function sourcePanel(row){
     ...(row.sessions.miner?[[t('minerSession'),row.sessions.miner]]:[]),
     ...(row.sessions.reviewer?[[t('reviewerSession'),row.sessions.reviewer]]:[]),
   ]));
-  const timings=timingStages.filter(stage=>Number.isFinite(row.timingsMs?.[stage]));
+  if(row.promotion)content.append(properties([
+    [t('promotion'),t('promotion_'+row.promotion.status)],
+    ...(row.promotion.detail?[[t('reason'),Object.hasOwn(packs[lang],row.promotion.detail)?t(row.promotion.detail):row.promotion.detail]]:[]),
+    ...(row.promotion.sessionId?[[t('promotionSession'),row.promotion.sessionId]]:[]),
+  ]));
+  const timings=candidateTimingStages([row]);
   if(timings.length)content.append(properties(timings.map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)])));
   if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
   if(row.failure)content.append(properties([[t('runStopReason'),[t(row.failure),row.detail].filter(Boolean).join('\n')]]));
@@ -500,16 +531,23 @@ function render(){
   const labeled=cov?.labelRows==null?null:t('labelRows')+' · '+number(cov.labelRows,0);
   stats.append(stat(t('assetCount'),number(cov?.instruments,0)),observations,stat(t('rows'),number(cov?.rows,0),labeled),stat(t('generations'),number(generations.length,0)));
   output.push(stats);
-  if(r.progress?.total>0&&onAir.has(r.status)){
-    const progress=node('progress');progress.max=r.progress.total;progress.value=r.progress.completed;
-    progress.setAttribute('aria-label',t('generationProgress'));
+  if(r.progress?.total>0&&!generations.some(g=>g.index===r.current)){
+    const live=onAir.has(r.status);
     const info=node('div',undefined,'run-progress');
-    info.append(node('span',t('generation')+' '+number(r.current,0)+' · '+number(r.progress.completed,0)+' / '+number(r.progress.total,0)),progress);
+    info.append(node('span',t('generation')+' '+number(r.current,0)+' · '+number(r.progress.completed,0)+' / '+number(r.progress.total,0)));
+    if(live){
+      const progress=node('progress');progress.max=r.progress.total;progress.value=r.progress.completed;
+      progress.setAttribute('aria-label',t('generationProgress'));info.append(progress);
+    }
+    if(r.progress.promotion)info.append(node('span',t('promotion')+' · '+number(r.progress.promotion.completed,0)+' / '+number(r.progress.promotion.total,0)));
+    appendGenerationTiming(info,r.progress,r.current,live);
     output.push(info);
     const working=Object.entries(r.progress.active||{});
-    if(working.length){
-      const rows=working.map(([id,activity])=>[id,timingLabel(activity.stage),...timingStages.map(stage=>activeTiming(activity,stage))]);
-      output.push(panel(t('activeCandidates'),table([t('candidate'),t('stage'),...timingStages.map(timingLabel)],rows),'table-panel'));
+    if(live&&working.length){
+      const stages=candidateTimingStages(working.map(([,activity])=>activity));
+      const rows=working.map(([id,activity])=>[id,timingLabel(activity.stage),
+        ...stages.map(stage=>timingValue(activity.timingsMs?.[stage],stage===activity.stage?activity.since:undefined))]);
+      output.push(panel(t('activeCandidates'),table([t('candidate'),t('stage'),...stages.map(timingLabel)],rows),'table-panel'));
     }
   }
   const input=r.input||{};
@@ -542,7 +580,8 @@ function render(){
     const score=node('section',undefined,'panel');
     const plots=node('div',undefined,'distributions');
     plots.append(...take(current.keys).map(k=>distribution(current,k)));
-    score.append(chartHeader,plots);output.push(score);
+    score.append(chartHeader);appendGenerationTiming(score,current,current.index);
+    score.append(plots);output.push(score);
     if(current.lead){
       const plan=node('div');
       if(current.lead.sessionId)plan.append(properties([[t('leadSession'),current.lead.sessionId]]));
@@ -561,7 +600,8 @@ function render(){
         b.type='button';b.onclick=()=>{candidate=c.id;render();$('candidate-result')?.focus();};
         if(c.id===candidate)b.setAttribute('aria-pressed','true');
         const failureStyle=c.failure?.startsWith('INSUFFICIENT_')||c.failure==='MISSING_VALUES'?'':'failed';
-        const status=c.failure?state(c.failure,failureStyle):current.elites.includes(c.id)?state('elite'):current.parents.includes(c.id)?state('retainedParents','qualified'):Number.isFinite(c.scores?.ic)?state('evaluated','evaluated'):state('noScores','');
+        const status=c.failure?state(c.failure,failureStyle):c.promotion&&c.promotion.status!=='confirmed'?state('promotion_'+c.promotion.status):
+          current.elites.includes(c.id)?state('elite'):current.parents.includes(c.id)?state('retainedParents','qualified'):Number.isFinite(c.scores?.ic)?state('evaluated','evaluated'):state('noScores','');
         return [b,status,...take(current.keys).map(k=>number(c.scores?.[k]))];
       });
       output.push(panel(t('candidates'),table([t('candidate'),t('status'),...take(current.keys).map(lookup)],rows),'table-panel'));

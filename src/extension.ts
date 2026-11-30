@@ -1,4 +1,4 @@
-import {AssistantEntry, GenerationTask, hook, configure, defineDoc, defineExtension, defineSignal, defineTask, type ConversationId, type Tx} from '@earendil-works/pi-durable';
+import {AssistantEntry, GenerationTask, LiveDoc, ProviderDoc, hook, configure, defineDoc, defineExtension, defineSignal, defineTask, type ConversationId, type TaskId, type Tx} from '@earendil-works/pi-durable';
 import {obj, str} from '@earendil-works/pi-schema';
 import {spawn} from 'node:child_process';
 import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {factorInputs, metrics, modes, roles, rng, select, shuffle, type Candidate, type CandidateTimings, type EvaluationMode, type FactorInputs, paper} from './method.ts';
 import {providerSpeed,type ServiceTier} from './model-settings.ts';
+import {interruptResearchCalls,recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCall,type ResearchCallTarget} from './provider-timings.ts';
 import {loadOperator,operatorFor,revisionLineage} from './evolution.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {callTarget,planInstructions,validateStrategyPlan,type ReceiverSettings} from './strategy.ts';
@@ -26,22 +27,27 @@ const owner=(api:any)=>({ownership:{kind:'task' as const,taskId:api.taskId}});
 const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
 const done=(result:any)=>({status:'terminal' as const,outcome:{status:'completed' as const,result}});
 const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),c);
+type FactorCheck=(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs)=>Promise<any>;
 export type Driver = {
   keys:readonly string[];
   contract:string;
-  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null}>;
-  score:(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs)=>Promise<any>;
+  prepare:(config:any,signal:AbortSignal)=>Promise<{rows?:number;instruments?:number;labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
+    preflightFacts?:{supportedModes:(EvaluationMode|null)[];completeFields:string[]}|null}>;
+  preflight?:FactorCheck;
+  score:FactorCheck;
   release?:(id:string)=>Promise<void>;
 };
 const internalSkill=new URL('../skills/cogalpha/SKILL.md', import.meta.url);
 const strategySkill=new URL('../skills/strategy/SKILL.md',import.meta.url);
 const bridge=fileURLToPath(new URL('../quant/bridge.py',import.meta.url));
+const preflightWorker=fileURLToPath(new URL('../quant/preflight.py',import.meta.url));
 type Workers={stateDir:string;nautilusSettings:()=>Promise<ReceiverSettings>};
 const localScores=new ScoreResources();
 function python(executable:string,phase:string,directory:string,body:unknown,signal:AbortSignal) {
   signal.throwIfAborted();
   return new Promise<any>((resolve,reject)=>{
-    const proc=spawn(executable,[bridge,phase,directory],{
+    const args=phase==='preflight'?[preflightWorker,directory]:[bridge,phase,directory];
+    const proc=spawn(executable,args,{
       signal,env:{...(phase==='prepare'?process.env:{PATH:process.env.PATH}),LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'},stdio:['pipe','pipe','pipe']});
     let out='', err='';
     let processError:Error|undefined;
@@ -64,17 +70,20 @@ function python(executable:string,phase:string,directory:string,body:unknown,sig
   });
 }
 export function nautilusDriver(workers:Workers):Driver {
+  const check=(phase:'preflight'|'score'):FactorCheck=>async(code,c,signal,evaluationMode,inputs)=>{
+    const directory=join(workers.stateDir,c.id);
+    const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
+    const body={code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,...(phase==='preflight'&&{preflightFacts:c.preflightFacts})};
+    return localScores.run(bytes,signal,()=>python(settings.python,phase,directory,body,signal));
+  };
   return {
     keys:metrics,contract:`Write a complete Python function factor(df). Keep the input MultiIndex (ts, instrument), including its order and repeated rows. ts is UTC in integer nanoseconds. It marks receipt time for native events and decision time for aligned rows.
 Return a numeric Series. If the hypothesis sometimes calls for no signal on usable input, return a DataFrame with columns factor and abstain. On those rows set factor to NaN and abstain to True. Set abstain to False on all other rows, including unexpected missing values.
 List required native columns in inputs.fields. Use minHistory for the minimum number of valid observations per series, counting the current one. Use windowSeconds for the lookback in receipt time and maxAgeSeconds for the maximum age of an observation. Counts are positive integers and durations are positive seconds. Use inputs={} when nothing is required.
 Only use data available by ts. Account for gaps and read instrument IDs and fields from the supplied frame. Do not use BTC returns as a proxy for the whole market. Keep file access, network calls and orders out of the factor.`,
     prepare:async(c,s)=>python((await workers.nautilusSettings()).python,'prepare',join(workers.stateDir,c.id),c,s),
-    score:async(code,c,s,evaluationMode,inputs)=>{
-      const directory=join(workers.stateDir,c.id);
-      const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
-      return localScores.run(bytes,s,()=>python(settings.python,'score',directory,{code,nanLimit:c.rules.nanLimit,evaluationMode,inputs},s));
-    },
+    preflight:check('preflight'),
+    score:check('score'),
     release:async id=>{
       // Only the isolated evaluator uses these per-run inputs. Reports and exports live in Pi.
       for(const name of ['features.parquet','labels.parquet','decisions.parquet','decision_labels.parquet','features.tmp','labels.tmp','decisions.tmp','decision_labels.tmp']){
@@ -91,16 +100,26 @@ const researchRoles={
   miner:'Miner\nUse the Lead’s brief and the supplied operator to write this branch’s factor. Use the Reviewer’s findings when revising it.',
   reviewer:'Reviewer\nReview the Miner’s revision independently. Check what the code knew at prediction time and whether it implements the hypothesis.'
 };
-export type Ask=(api:any,ctx:any,id:string,prompt:string,sampling?:number,role?:keyof typeof researchRoles)=>Promise<string>;
-const piAsk:Ask=async (api,ctx,id,prompt,sampling,role)=>{
+export type Ask=(api:any,ctx:any,id:string,prompt:string,sampling?:number,role?:keyof typeof researchRoles,target?:ResearchCallTarget)=>Promise<string>;
+const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
   const skill=id.startsWith('review:')?reviewInstructions:
     (await readFile(id==='strategy:plan'?strategySkill:internalSkill,'utf8')).replace(/^---[\s\S]*?---\s*/, '').trim();
-  let cid;
+  let cid,session:string|undefined;
+  const callRecord=async(tx:Tx)=>{
+    if(!target)return;
+    const run=(await tx.doc(Runs,target.docId)).runs[target.runId];
+    if(run?.current!==target.generation||!run.progress)return;
+    run.progress.modelCalls??={};
+    const calls=run.progress.modelCalls as Record<string,ResearchCall>;
+    calls[id]??={id,...(target.candidateId&&{candidateId:target.candidateId}),attempts:[]};
+    return calls[id];
+  };
   const parentRequest=await api.snapshot(Request,api.conversationId,ctx);
   await api.commit(async (tx:any)=>{
     const calls=await tx.doc(Calls,api.taskId);
     const key=role??id;
     cid=calls.byKey[key];
+    const prior=target&&cid?await tx.submissionByRequest(cid,id):undefined;
     if(!cid){
       const child=await tx.createConversation(owner(api));
       await configure(tx,child.id,{instructions:role?researchRoles[role]+'\n'+skill:skill,tools:[],maxTurns:1});
@@ -110,11 +129,31 @@ const piAsk:Ask=async (api,ctx,id,prompt,sampling,role)=>{
     request.maxTokens=id==='strategy:plan'||id.startsWith('review:')?16000:4096;
     request.temperature=sampling??null;
     request.speed=parentRequest?.speed??null;
+    const call=await callRecord(tx);
+    if(call&&prior?.status==='placed'){
+      // A reopened parent can reattach after Pi has already re-sent the interrupted request.
+      const last=call.attempts.at(-1);
+      if(last?.status==='running')last.status='interrupted';
+    }
+    if(target&&prior?.status!=='done'&&prior?.status!=='unanswered'){
+      session=(await tx.doc(ProviderDoc,cid)).sessionId;
+      await tx.doc(LiveDoc,cid);
+    }
   },ctx);
   const conversation=await api.conversation(cid,ctx);
-  const s=await (await conversation.submit({type:'input',content:prompt,requestId:id},ctx)).wait(ctx);
+  const stop=target&&session?await recordResearchCall(api,ctx,cid,session,change=>api.commit(async(tx:Tx)=>{
+    const call=await callRecord(tx);
+    if(call)change(call);
+  },ctx)):undefined;
+  let s;
+  try{s=await (await conversation.submit({type:'input',content:prompt,requestId:id},ctx)).wait(ctx);}
+  finally{await stop?.();}
+  let e; await api.commit(async (tx:any)=>{
+    if(s.status==='done'&&s.type==='input')e=await tx.entry(AssistantEntry,s.answer);
+    const call=await callRecord(tx);
+    if(call)settleResearchCall(call,e?.model?.[0],s.reason);
+  },ctx);
   if(s.status!=='done'||s.type!=='input')throw new WorkflowError('MODEL_UNANSWERED');
-  let e; await api.commit(async (tx:any)=>{e=await tx.entry(AssistantEntry,s.answer);},ctx);
   const answer=e?.model?.[0]?.content?.filter((x:any)=>x.type==='text').map((x:any)=>x.text).join('').trim();
   if(!answer)throw new WorkflowError('MODEL_EMPTY');
   return answer;
@@ -149,11 +188,29 @@ type CandidateTurn={
   row:Candidate;
   askCandidate:(stage:string,prompt:string,sampling?:number)=>Promise<string>;
   draft:(stage:string,material:string,sampling:number,legacyInstruction?:string)=>Promise<void>;
-  review:(stage:string,prompt:string)=>Promise<Candidate['reviews'][number]>;
+  review:(tag:string,attempt:number)=>Promise<{kind:'code_repair'|'logic_improvement';reason:string}|undefined>;
 };
-type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number;brief?:string};
+type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number;brief?:string;structuredReview?:true};
+type Verdict=Pick<Candidate['reviews'][number],'pass'|'reason'>;
+
+function reviewVerdict(value:any):Verdict {
+  if(typeof value?.pass!=='boolean'||typeof value.reason!=='string'||(!value.pass&&!value.reason.trim()))throw new WorkflowError('MODEL_FORMAT');
+  return {pass:value.pass,reason:value.reason};
+}
+function parseResearchReview(text:string) {
+  const reply=json(text);
+  return {codeQuality:reviewVerdict(reply?.codeQuality),logic:reviewVerdict(reply?.logic)};
+}
+const logicCriterion='Trace the prediction through the formula and code. Check whether the inputs, abstentions and evaluation mode fit the hypothesis. Flag circular reasoning or a missing explanation for the predicted relationship.';
+function researchReviewPrompt(contract:string,revision:Candidate['revisions'][number]):string {
+  return [contract,'Assess both criteria independently, even when one fails.',
+    'Code quality: inspect column use, index alignment, possible runtime errors, information leakage, and agreement with declared input requirements.',
+    `Logic: ${logicCriterion}`,
+    'Return JSON {"codeQuality":{"pass":true,"reason":"..."},"logic":{"pass":true,"reason":"..."}}. For each rejection, identify the specific expression or assumption and explain the defect.',
+    `Candidate: ${JSON.stringify(revision)}`].join('\n');
+}
 function initialCandidate({id,role,mode,operation,ancestors,brief}:CandidateInput):Candidate {
-  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(brief&&{brief}),reviews:[],revisions:[]};
+  return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(brief?.trim()&&{brief:brief.trim()}),reviews:[],revisions:[]};
 }
 type CandidateStep=(turn:CandidateTurn,input:CandidateInput,state:any,signal:AbortSignal)=>
   Promise<ReturnType<typeof next>|ReturnType<typeof done>>;
@@ -175,11 +232,12 @@ function createCandidateTask(driver:Driver,ask:Ask){
     return timingsMs;
   }
   // Keep the original phase and request keys so in-flight v1 tasks can resume.
-  const phase=(timingStage:ActiveStage,advance:CandidateStep)=>
+  const phase=(phaseStage:ActiveStage,advance:CandidateStep)=>
     async (task:any,api:any,ctx:any)=>{
       const state=task.state.checkpoint;
       const input:CandidateInput=task.input;
       const {id,config}=input;
+      const timingStage=!input.structuredReview&&(phaseStage==='review'||phaseStage==='repair')?'reviewRepair':phaseStage;
       await api.commit(async(tx:any)=>{
         const progress=await runProgress(tx,input,api.conversationId);
         progress.active??={};
@@ -191,14 +249,16 @@ function createCandidateTask(driver:Driver,ask:Ask){
         active[id]={stage:timingStage,since,timingsMs};
       },ctx);
       const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:initialCandidate(input);
+      const useAgentRoles=Boolean(input.structuredReview||row.brief);
       let stage='';
       const askCandidate=(key:string,prompt:string,sampling?:number,role:'miner'|'reviewer'='miner')=>{
         stage=key;
         const retry=state.invalidReplies?.[key]??0;
         const correction=retry?'\nThe previous reply did not match the requested JSON. Include every required field. If the review fails, give the reason.':'';
-        const brief=input.brief?`\nBranch ${id} · ${input.role.name}\nLead brief: ${input.brief}`:'';
+        const brief=row.brief?`\nBranch ${id} · ${input.role.name}\nLead brief: ${row.brief}`:'';
         const memory=brief&&role==='reviewer'&&!row.reviews.length&&input.feedback?'\nPrevious generation: '+JSON.stringify(input.feedback):'';
-        return ask(api,ctx,`${id}:${key}${retry?`:format:${retry}`:''}`,researchPromptContext(config)+brief+memory+'\n'+prompt+correction,sampling,input.brief?role:undefined);
+        return ask(api,ctx,`${id}:${key}${retry?`:format:${retry}`:''}`,researchPromptContext(config)+brief+memory+'\n'+prompt+correction,sampling,
+          useAgentRoles?role:undefined,{docId:config.docId||api.conversationId,runId:config.id,generation:Number(id.split('.')[0]),candidateId:id});
       };
       const draft:CandidateTurn['draft']=async(key,material,sampling,legacyInstruction)=>{
         // Older durable runs use the original evaluation contract.
@@ -206,7 +266,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const previous=state.phase==='repair'?row.revisions.at(-1):undefined;
         const requested=config.evaluationMode??previous?.evaluationMode;
         const modeSchema=withMode?' Set evaluationMode to '+(requested?JSON.stringify(requested):'"time_series" or "cross_sectional" to match the prediction')+'. Keep that mode in repairs.':'';
-        const operator=input.brief?operatorFor(key,row.operation):undefined;
+        const operator=useAgentRoles?operatorFor(key,row.operation):undefined;
         const instruction=operator?await loadOperator(operator):legacyInstruction;
         const reply=await askCandidate(key,[driver.contract,revSchema+modeSchema,instruction,material].filter(Boolean).join('\n'),sampling);
         const revised=revision(json(reply),key,withMode,requested);
@@ -218,13 +278,25 @@ function createCandidateTask(driver:Driver,ask:Ask){
         }
         row.revisions.push(revised);
       };
-      const review:CandidateTurn['review']=async(key,prompt)=>{
+      const review:CandidateTurn['review']=async(tag,attempt)=>{
         const current=row.revisions.at(-1)!;
-        const reply=json(await askCandidate(key,`${driver.contract}\n${prompt}\nReturn a JSON object with "pass" (boolean) and "reason" (string). If the check fails, name the expression or assumption and explain what goes wrong.\nCandidate: ${JSON.stringify(current)}`,0.8,'reviewer'));
-        if(typeof reply?.pass!=='boolean'||typeof reply.reason!=='string'||(!reply.pass&&!reply.reason.trim()))throw new WorkflowError('MODEL_FORMAT');
-        const record={stage:key,pass:reply.pass,reason:reply.reason,...(current.revisionId&&{revisionId:current.revisionId})};
-        row.reviews.push(record);
-        return record;
+        const qualityKey=`${tag}:code_quality:${attempt}`,logicKey=`${tag}:judge:${attempt}`;
+        const record=(stage:string,verdict:Verdict)=>row.reviews.push({stage,...verdict,...(current.revisionId&&{revisionId:current.revisionId})});
+        const legacyReview=async(key:string,prompt:string)=>reviewVerdict(json(await askCandidate(key,`${driver.contract}\n${prompt}\nReturn a JSON object with "pass" (boolean) and "reason" (string). If the check fails, name the expression or assumption and explain what goes wrong.\nCandidate: ${JSON.stringify(current)}`,0.8,'reviewer')));
+        if(input.structuredReview){
+          const verdicts=parseResearchReview(await askCandidate(`${tag}:review:${attempt}`,researchReviewPrompt(driver.contract,current),0.8,'reviewer'));
+          record(qualityKey,verdicts.codeQuality);
+          record(logicKey,verdicts.logic);
+          if(!verdicts.codeQuality.pass)return {kind:'code_repair',reason:verdicts.codeQuality.reason};
+          if(!verdicts.logic.pass)return {kind:'logic_improvement',reason:verdicts.logic.reason};
+        }else{
+          const quality=await legacyReview(qualityKey,'Check syntax, column access, index alignment and runtime errors. Compare the declared input requirements with the code.');
+          record(qualityKey,quality);
+          if(!quality.pass)return {kind:'code_repair',reason:quality.reason};
+          const logic=await legacyReview(logicKey,logicCriterion);
+          record(logicKey,logic);
+          if(!logic.pass)return {kind:'logic_improvement',reason:logic.reason};
+        }
       };
       let transition;
       try{
@@ -246,7 +318,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         if(transition.status==='terminal'){
           const progress=await runProgress(tx,input,api.conversationId);
           transition.outcome.result.timingsMs=finishCandidate(progress,id,api.now());
-          if(input.brief){
+          if(useAgentRoles){
             const {miner,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
             transition.outcome.result.sessions={...(miner&&{miner}),...(reviewer&&{reviewer})};
           }
@@ -254,8 +326,29 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return transition;
       },ctx);
     };
-  const check=(row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
-    next({phase:'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
+  const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
+    next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
+  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row},input,state,signal)=>{
+    const {tag,attempt}=state;
+    const current=row.revisions.at(-1)!;
+    let result;
+    try{
+      const operation=stage==='preflight'?'preflight':'score';
+      result=await driver[operation]!(current.code,input.config,signal,current.evaluationMode,current.inputs);
+    }catch(e){
+      if(signal.aborted)throw e;
+      return done({...row,failure:e instanceof Error&&e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'});
+    }
+    if(result.failure){
+      if(!factorCodeFailures.has(result.failure))return done({...row,...result});
+      const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
+      row.reviews.push({stage:`${tag}:${stage}:${attempt}`,pass:false,reason,...(current.revisionId&&{revisionId:current.revisionId})});
+      return next({...state,phase:'repair',row,kind:'runtime_repair',reason,evaluation:result});
+    }
+    if(stage==='preflight')return next({...state,phase:'check',row});
+    if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row});
+    return done({...row,...result});
+  };
   return defineTask<any,any,any>({
     name:'alphazonai.candidate',version:1,initial:()=>({phase:'evaluate'}),
     abort:(task,api,ctx)=>api.commit(async tx=>{
@@ -270,46 +363,30 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const last=ancestors.map(x=>x.revisions.at(-1));
         if(operation.startsWith('crossover')){
           await draft('crossover',JSON.stringify({parents:last,feedback}),sampling,'Combine a contribution from each parent into one factor.');
-          return check(row,'crossover');
+          return check(input,row,'crossover');
         }
         if(operation==='mutation'){
           await draft('mutation',JSON.stringify({parent:last[0],feedback}),sampling,'Change one part of the parent’s calculation, such as its lookback or trigger.');
         }else{
-          const guide=await askCandidate('guidance',`${driver.contract}\nRewrite the research idea below for the available data, using the given style. Return JSON {"guidance":"..."}.\n${role.guide}\n${mode}`,sampling);
-          const guidance=json(guide)?.guidance;
-          if(typeof guidance!=='string')throw new WorkflowError('MODEL_FORMAT');
-          await draft('generation',JSON.stringify({lens:role.name,tier:role.tier,guidance,feedback}),sampling,'Write a factor for this research idea. Use the prior results when available.');
+          let guidance;
+          if(!input.structuredReview||!row.brief){
+            const guide=await askCandidate('guidance',`${driver.contract}\nRewrite the research idea below for the available data, using the given style. Return JSON {"guidance":"..."}.\n${role.guide}\n${mode}`,sampling);
+            guidance=json(guide)?.guidance;
+            if(typeof guidance!=='string'||(input.structuredReview&&!guidance.trim()))throw new WorkflowError('MODEL_FORMAT');
+          }
+          // askCandidate already supplies the Lead's brief with the research context.
+          await draft('generation',JSON.stringify({lens:role.name,tier:role.tier,...(guidance!==undefined?{guidance}:{style:mode}),feedback}),sampling,'Write a factor for this research idea. Use the prior results when available.');
         }
-        return check(row,'final');
+        return check(input,row,'final');
       }),
-      check:phase('reviewRepair',async({row,review},_input,state)=>{
-        const {tag,attempt}=state;
-        const repair=(kind:string,reason:string)=>next({...state,phase:'repair',row,kind,reason});
-        const quality=await review(`${tag}:code_quality:${attempt}`,'Check syntax, column access, index alignment and runtime errors. Compare the declared input requirements with the code.');
-        if(!quality.pass)return repair('code_repair',quality.reason);
-        const logic=await review(`${tag}:judge:${attempt}`,'Trace the prediction through the formula and code. Check whether the inputs, abstentions and evaluation mode fit the hypothesis. Flag circular reasoning or a missing explanation for the predicted relationship.');
-        if(!logic.pass)return repair('logic_improvement',logic.reason);
+      preflight:phase('preflight',evaluateFactor('preflight')),
+      check:phase('review',async({row,review},_input,state)=>{
+        const rejection=await review(state.tag,state.attempt);
+        if(rejection)return next({...state,phase:'repair',row,...rejection});
         return next({...state,phase:'score',row});
       }),
-      score:phase('factorScoring',async({row},input,state,signal)=>{
-        const {tag,attempt}=state;
-        let result;
-        const current=row.revisions.at(-1)!;
-        try{result=await driver.score(current.code,input.config,signal,current.evaluationMode,current.inputs);}
-        catch(e){
-          if(signal.aborted)throw e;
-          return done({...row,failure:e instanceof Error&&e.message==='SANDBOX_UNAVAILABLE'?'SANDBOX_UNAVAILABLE':'EVALUATION_FAILED'});
-        }
-        if(result.failure){
-          if(!factorCodeFailures.has(result.failure))return done({...row,...result});
-          const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
-          row.reviews.push({stage:`${tag}:evaluation:${attempt}`,pass:false,reason,...(current.revisionId&&{revisionId:current.revisionId})});
-          return next({...state,phase:'repair',row,kind:'runtime_repair',reason,evaluation:result});
-        }
-        if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row});
-        return done({...row,...result});
-      }),
-      repair:phase('reviewRepair',async({row,draft},input,state)=>{
+      score:phase('factorScoring',evaluateFactor('evaluation')),
+      repair:phase('repair',async({row,draft},input,state)=>{
         const {tag,attempt,kind,reason,evaluation,previousMissing}=state;
         const {repairs,nanLimit}=input.config.rules;
         const logic=kind==='logic_improvement';
@@ -317,9 +394,13 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const coverage=kind==='runtime_repair'&&(evaluation?.failure??reason.split(' · ',1)[0])==='MISSING_VALUES';
         const missing=coverage?evaluation?.coverage?.missing:undefined;
         if(logic||coverage){
-          const stage=logic?`${tag}:judge:`:`${tag}:evaluation:`;
-          const prior=row.reviews.slice(0,-1).filter(r=>!r.pass&&r.stage.startsWith(stage)
-            &&(logic||r.reason.split(' · ',1)[0]==='MISSING_VALUES'));
+          const repairStages=new Set(row.revisions.map(revision=>revision.stage));
+          const prior=row.reviews.filter(review=>{
+            const [stage,criterion,index]=review.stage.split(':');
+            // A joint verdict can reject logic while the Miner is still repairing the code.
+            if(review.pass||stage!==tag||!repairStages.has(`${tag}:${kind}:${index}`))return false;
+            return logic?criterion==='judge':(criterion==='evaluation'||criterion==='preflight')&&review.reason.split(' · ',1)[0]==='MISSING_VALUES';
+          });
           const gain=previousMissing-missing;
           let stop;
           if(Number.isFinite(missing)&&Number.isFinite(previousMissing)&&(gain<=0||gain<0.1*(previousMissing-nanLimit))){
@@ -332,20 +413,73 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
           'Fix the reported error. Keep the hypothesis, formula, required inputs and abstention rule. Leave unavailable values missing.';
         await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason}),0.8,instruction);
-        return check(row,tag,attempt+1,logic?undefined:missing??previousMissing);
+        return check(input,row,tag,attempt+1,logic?undefined:missing??previousMissing);
       }),
       mutate:phase('generation',async({row,draft},input)=>{
         await draft('mutation',`Change the crossover below, keeping at least one parent’s contribution.\n${JSON.stringify(row.revisions.at(-1))}`,input.sampling);
-        return check(row,'final');
+        return check(input,row,'final');
       })
     }
   });
 }
+type PromotionDecision={promotion:NonNullable<Candidate['promotion']>;reviews:Candidate['reviews']};
+function createPromotionTask(driver:Driver,ask:Ask){
+  return defineTask<any,any,PromotionDecision>({
+    name:'alphazonai.confirm_promotion',version:1,initial:()=>({phase:'confirm',attempt:0}),abort,
+    phases:{confirm:async(task,api,ctx)=>{
+      const {context,target,repairs,id,role,brief,revision}=task.input;
+      const {attempt}=task.state.checkpoint;
+      const prompt=context+'\nIndependently confirm this revision for promotion.'+
+        `\nBranch ${id} · ${role}`+(brief?'\nLead brief: '+brief:'')+'\n'+researchReviewPrompt(driver.contract,revision);
+      const key=id+':promotion'+(attempt?`:format:${attempt}`:'');
+      let decision:PromotionDecision;
+      try{
+        const verdicts=parseResearchReview(await ask(api,ctx,key,prompt+(attempt?'\nReturn both required verdicts and explain each rejection.':''),0.8,'reviewer',target));
+        const reviews=[{stage:'promotion:code_quality',...verdicts.codeQuality},{stage:'promotion:judge',...verdicts.logic}]
+          .map(review=>({...review,...(revision.revisionId&&{revisionId:revision.revisionId})}));
+        const objections=reviews.filter(review=>!review.pass).map(review=>review.reason);
+        decision={reviews,promotion:objections.length?{status:'rejected',detail:objections.join(' · ')}:{status:'confirmed'}};
+      }catch(error){
+        if(api.signal.aborted)throw error;
+        if(error instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(error.message)&&attempt<repairs)
+          return api.commit(()=>next({phase:'confirm',attempt:attempt+1}),ctx);
+        if(!(error instanceof WorkflowError))api.report(error);
+        decision={reviews:[],promotion:{status:'unconfirmed',detail:error instanceof WorkflowError?error.message:'PROMOTION_UNCONFIRMED'}};
+      }
+      return api.commit(async tx=>{
+        const reviewer=(await tx.doc(Calls,api.taskId)).byKey.reviewer;
+        if(reviewer)decision.promotion.sessionId=reviewer;
+        return done(decision);
+      },ctx);
+    }},
+  });
+}
+
+function reviewedRows(rows:Candidate[],confirmations:Record<string,PromotionDecision>={}):Candidate[]{
+  return rows.map(row=>{
+    const result=confirmations[row.id];
+    return result?{...row,promotion:result.promotion,reviews:[...row.reviews,...result.reviews]}:row;
+  });
+}
+
+function finishLeadTiming(progress:any,now:number){
+  if(progress?.leadStartedAt==null)return;
+  progress.timingsMs.leadPlanning=Math.max(0,now-progress.leadStartedAt);
+  delete progress.leadStartedAt;
+}
+function finishGenerationTiming(progress:any,now:number){
+  interruptResearchCalls(progress?.modelCalls);
+  if(progress?.startedAt==null)return;
+  finishLeadTiming(progress,now);
+  progress.timingsMs.wall??=Math.max(0,now-progress.startedAt);
+}
+
 export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(workers),ask:Ask=piAsk){
   const release=async(id:string,api:any)=>{
     try{await driver.release?.(id);}catch(e){api.report(e);}
   };
   const CandidateTask=createCandidateTask(driver,ask);
+  const PromotionTask=createPromotionTask(driver,ask);
   const Gen=defineTask<any,any,any>({
     name:'alphazonai.generation',version:1,
     initial:()=>({phase:'dispatch',rows:[],ids:[]}),abort,
@@ -360,6 +494,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           const child=(await tx.task(childId))!;
           if(child.state.status!=='terminal'){pending.push(childId);continue;}
           const item=child.input as CandidateInput, outcome=child.state.outcome;
+          if(outcome.status!=='completed')interruptResearchCalls(progress.modelCalls,item.id);
           const activity=progress.active?.[item.id];
           rows.push((outcome.result as Candidate|undefined)??{
             ...initialCandidate(item),failure:'CANDIDATE_INTERRUPTED',
@@ -396,6 +531,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
       return api.commit(async tx=>{
         const run=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
         run.status='stopped';
+        finishGenerationTiming(run.progress,api.now());
         if(run.progress)delete run.progress.active;
         return {status:'terminal',outcome:{status:'aborted'}};
       },ctx);
@@ -412,10 +548,12 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         if(error)await release(task.input.id,api);
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,(task.input.docId||api.conversationId))).runs[task.input.id];
-          r.coverage=coverage??null;
+          const {preflightFacts,...observed}=coverage??{};
+          r.coverage=coverage?observed:null;
           if(error){r.status='failed';r.error=error;return done(null);}
           const dataContext=coverage?.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
             rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
+            ...(preflightFacts&&{preflightFacts}),
             ...(task.input.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
               labelRows:coverage.labelRows??null,decisionLabelRows:coverage.decisionLabelRows??null}:{}),
             ...(task.input.data?{dataSource:researchDataSource(task.input.data)}:{})}:{};
@@ -428,38 +566,79 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         const config={...task.input,...st.dataContext};
         if(st.dataContext?.dataSource){delete config.catalog;delete config.data;}
         const plan=generationPlan(config,st.g,st.parents,st.feedback);
-        r.status='running';r.current=st.g;r.progress={completed:0,total:plan.length};
+        r.status='running';r.current=st.g;
+        if(!st.lead||!r.progress)r.progress={completed:0,total:plan.length,startedAt:api.now(),timingsMs:{}};
         if(config.leadPlanning&&!st.lead){
           const lenses=[...new Map(plan.map(({role})=>[role.name,role])).values()];
+          r.progress.leadStartedAt=api.now();
           return next({...st,phase:'lead',lenses});
         }
-        const branches=st.lead?plan.map(item=>({...item,brief:st.lead.briefs[item.role.name]})):plan;
+        const branches=plan.map(item=>({...item,structuredReview:true,...(st.lead?.briefs[item.role.name]&&{brief:st.lead.briefs[item.role.name]})}));
         const id=await tx.createTask(Gen,{id:config.id,docId:config.docId||api.conversationId,plan:branches,parallel:config.rules.parallel??branches.length,queuedAt:api.now()},owner(api));
-        return {status:'waiting',checkpoint:{...st,phase:'settle',child:id},on:[id],policy:'allSettled'};
+        return {status:'waiting',checkpoint:{...st,phase:'promote',child:id},on:[id],policy:'allSettled'};
       },ctx),
       lead:async(task,api,ctx)=>{
-        const {lenses,planAttempt=0,...st}=task.state.checkpoint;
+        const {lenses,planAttempt=0,partialBriefs,...st}=task.state.checkpoint;
         const c={...task.input,...st.dataContext};
+        const docId=c.docId||api.conversationId;
+        const briefs:Record<string,string>={...partialBriefs};
+        const missing=lenses.filter(({name}:{name:string})=>!briefs[name]);
         const prompt=researchPromptContext(c)+'\nGive each lens a different one-sentence hypothesis. Which change in the available data predicts higher or lower returns? Use prior scores and review notes to choose the tests. Return JSON {"briefs":{"<lens name>":"<hypothesis>"}}.\n'+
-          JSON.stringify({lenses,previousGeneration:st.feedback});
-        let briefs;
+          JSON.stringify({lenses:missing,previousGeneration:st.feedback});
         try{
-          const response=json(await ask(api,ctx,`lead:${st.g}${planAttempt?`:format:${planAttempt}`:''}`,prompt+(planAttempt?'\nInclude every listed lens name in briefs, with a hypothesis for each.':''),0.8,'lead'));
-          briefs=Object.fromEntries(lenses.map(({name}:{name:string})=>{
+          const response=json(await ask(api,ctx,`lead:${st.g}${planAttempt?`:format:${planAttempt}`:''}`,prompt+(planAttempt?'\nInclude every listed lens name in briefs, with a hypothesis for each.':''),0.8,'lead',{docId,runId:c.id,generation:st.g}));
+          for(const {name} of missing){
             const brief=response?.briefs?.[name];
-            if(typeof brief!=='string'||!brief.trim())throw new WorkflowError('MODEL_FORMAT');
-            return [name,brief.trim().slice(0,600)];
-          }));
+            if(typeof brief==='string'&&brief.trim())briefs[name]=brief.trim().slice(0,600);
+          }
         }catch(e){
           if(api.signal.aborted)throw e;
-          if(e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message)&&planAttempt<c.rules.repairs)
-            return api.commit(()=>next({...st,phase:'lead',lenses,planAttempt:planAttempt+1}),ctx);
-          if(!(e instanceof WorkflowError))api.report(e);
-          return api.commit(()=>next({phase:'finish',error:e instanceof WorkflowError?e.message:'GENERATION_FAILED'}),ctx);
+          if(!(e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message))){
+            if(!(e instanceof WorkflowError))api.report(e);
+            return api.commit(async tx=>{
+              finishLeadTiming((await tx.doc(Runs,docId)).runs[c.id].progress,api.now());
+              return next({phase:'finish',error:e instanceof WorkflowError?e.message:'GENERATION_FAILED'});
+            },ctx);
+          }
         }
+        if(Object.keys(briefs).length<lenses.length&&planAttempt<c.rules.repairs)
+          return api.commit(()=>next({...st,phase:'lead',lenses,partialBriefs:briefs,planAttempt:planAttempt+1}),ctx);
         return api.commit(async tx=>{
+          finishLeadTiming((await tx.doc(Runs,docId)).runs[c.id].progress,api.now());
           const sessionId=(await tx.doc(Calls,api.taskId)).byKey.lead;
           return next({...st,phase:'boundary',lead:{briefs,...(sessionId&&{sessionId})}});
+        },ctx);
+      },
+      promote:async(task,api,ctx)=>{
+        const st=task.state.checkpoint, config={...task.input,...st.dataContext};
+        const [generation]=await api.outcomes([st.child],ctx);
+        if(generation.status!=='completed')return api.commit(()=>next({...st,phase:'settle'}),ctx);
+        return api.commit(async tx=>{
+          const confirmations:Record<string,PromotionDecision>={...st.confirmations};
+          const pending:Record<string,TaskId<PromotionDecision>>={};
+          for(const [id,taskId] of Object.entries<TaskId<PromotionDecision>>(st.pendingConfirmations??{})){
+            const child=(await tx.task(taskId))!;
+            if(child.state.status!=='terminal')pending[id]=child.id;
+            else confirmations[id]=(child.state.outcome.result as PromotionDecision)??{reviews:[],promotion:{status:'unconfirmed',detail:'PROMOTION_INTERRUPTED'}};
+          }
+          const rows=reviewedRows(generation.result as Candidate[],confirmations);
+          const selected=select(rows,st.elite,config.rules,driver.keys);
+          const retained=new Set([...selected.parents,...selected.elites].map(row=>row.id));
+          const unchecked=rows.filter(row=>retained.has(row.id)&&!row.promotion&&!(row.id in pending));
+          const slots=(config.rules.parallel??rows.length)-Object.keys(pending).length;
+          const docId=config.docId||api.conversationId;
+          for(const {id,role,brief,revisions} of unchecked.slice(0,Math.max(0,slots))){
+            pending[id]=await tx.createTask(PromotionTask,{id,role,...(brief&&{brief}),revision:revisions.at(-1),context:researchPromptContext(config),
+              repairs:config.rules.repairs,target:{docId,runId:config.id,generation:st.g,candidateId:id}},owner(api));
+          }
+          const waiting=Object.values(pending);
+          const progress=(await tx.doc(Runs,docId)).runs[config.id].progress;
+          const completed=Object.keys(confirmations).length;
+          if(completed||waiting.length)progress.promotion={completed,total:completed+waiting.length+Math.max(0,unchecked.length-slots)};
+          if(waiting.length)return {status:'waiting',checkpoint:{...st,confirmations,pendingConfirmations:pending},
+            on:waiting,policy:unchecked.length>slots?'any':'allSettled'};
+          const {pendingConfirmations,...settlement}=st;
+          return next({...settlement,phase:'settle',confirmations});
         },ctx);
       },
       settle:async(task,api,ctx)=>{
@@ -470,11 +649,12 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           return api.commit(async tx=>{
             const r=(await tx.doc(Runs,(c.docId||api.conversationId))).runs[c.id];
             r.status='failed';r.error='GENERATION_FAILED';
+            finishGenerationTiming(r.progress,api.now());
             if(r.progress)delete r.progress.active;
             return done(null);
           },ctx);
         }
-        const rows:Candidate[]=out.result;
+        const rows=reviewedRows(out.result,st.confirmations);
         const sel=select(rows,st.elite,c.rules,driver.keys);
         const rnd=rng(c.seed+st.g*65537);
         const example=(a:Candidate)=>{
@@ -484,14 +664,17 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
           // Parallel branches exchange short observations; parents carry their full implementations.
           const revision=st.lead&&last?{revisionId:last.revisionId,hypothesis:last.hypothesis.slice(0,600),formula:last.formula.slice(0,300)}:last;
           return {id:a.id,...(a.brief&&{brief:a.brief}),revision:revision??null,failure:a.failure??null,scores:a.scores??null,
-            ...(a.detail&&{detail:st.lead?a.detail.slice(0,600):a.detail}),...(a.coverage&&{coverage:a.coverage}),
+            ...(a.detail&&{detail:st.lead?a.detail.slice(0,600):a.detail}),...(a.promotion&&{promotion:a.promotion.status}),...(a.coverage&&{coverage:a.coverage}),
             reviews:st.lead?reviews.map(r=>({...r,reason:r.reason.slice(0,400)})):reviews};
         };
-        const sample={positive:shuffle(sel.eligible,rnd).slice(0,2).map(example),negative:sel.negative.map(example),unscored:sel.unscored.map(example)};
+        const vetoed=rows.filter(row=>row.promotion&&row.promotion.status!=='confirmed').slice(0,2);
+        const sample={positive:shuffle(sel.eligible,rnd).slice(0,2).map(example),negative:sel.negative.map(example),unscored:sel.unscored.map(example),
+          ...(vetoed.length&&{unpromoted:vetoed.map(example)})};
         let notes='';
         if(rows.length){
           try{
-            const answer=await ask(api,ctx,`feedback:${st.g}`,`${researchPromptContext(c)}\nWrite a note for the next generation. Compare hypotheses using the scores shown. For each unscored example, explain what prevented scoring. Return JSON {"summary":"..."}.\n${JSON.stringify(sample)}`,undefined,st.lead?'lead':undefined);
+            const answer=await ask(api,ctx,`feedback:${st.g}`,`${researchPromptContext(c)}\nWrite a note for the next generation. Compare hypotheses using the scores shown. For each unscored example, explain what prevented scoring. Return JSON {"summary":"..."}.\n${JSON.stringify(sample)}`,undefined,st.lead?'lead':undefined,
+              {docId:c.docId||api.conversationId,runId:c.id,generation:st.g});
             const summary=st.lead?json(answer)?.summary:answer;
             if(typeof summary==='string')notes=st.lead?summary.trim().slice(0,1600):summary;
           }
@@ -506,7 +689,12 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         const finished=st.g>=c.rules.generations||plateau;
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,(c.docId||api.conversationId))).runs[c.id];
-          r.generations.push({index:st.g,subcycle:Math.floor(Math.max(0,st.g-1)/c.rules.subcycle),...(st.lead&&{lead:st.lead}),keys:driver.keys,rows,qualified:sel.qualified,elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:sel.elites.map(x=>x.id),feedback:{sample,notes}});
+          finishGenerationTiming(r.progress,api.now());
+          const {startedAt,timingsMs,modelCalls}=r.progress??{};
+          r.generations.push({index:st.g,subcycle:Math.floor(Math.max(0,st.g-1)/c.rules.subcycle),...(st.lead&&{lead:st.lead}),
+            ...(startedAt!=null&&{startedAt,timingsMs}),...(modelCalls&&{modelCalls}),keys:driver.keys,rows,qualified:sel.qualified,
+            elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:sel.elites.map(x=>x.id),feedback:{sample,notes}});
+          if(modelCalls)delete r.progress.modelCalls;
           if(fatal)return next({phase:'finish',error:fatal});
           if(finished)return next({phase:'finish',stopReason:plateau?'plateau':'limit'});
           return next({phase:'boundary',g:st.g+1,parents:sel.parents,elite:sel.elites,feedback:{sample,notes},history,dataContext:st.dataContext??{}});
@@ -518,6 +706,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
         return api.commit(async tx=>{
           const r=(await tx.doc(Runs,task.input.docId||api.conversationId)).runs[task.input.id];
           const {error,stopReason}=task.state.checkpoint;
+          finishGenerationTiming(r.progress,api.now());
           delete r.waitingFor;
           if(error){r.status='failed';r.error=error;}
           else{r.status='completed';r.stopReason=stopReason;}
@@ -587,7 +776,7 @@ export function createCogAlpha(workers:Workers,driver:Driver=nautilusDriver(work
     }},
   });
   const PerformanceReview=createPerformanceReview(ask,json);
-  return {Run,StrategyBuild,StrategyPush,PerformanceReview,extension:defineExtension({name:'alphazonai',tasks:[Run,Gen,CandidateTask,StrategyBuild,StrategyPush,PerformanceReview],hooks:[hook(GenerationTask,{beforeProviderRequest:async (request,api,ctx)=>{
+  return {Run,StrategyBuild,StrategyPush,PerformanceReview,extension:defineExtension({name:'alphazonai',tasks:[Run,Gen,CandidateTask,PromotionTask,StrategyBuild,StrategyPush,PerformanceReview],hooks:[hook(GenerationTask,{...researchAttemptHooks,beforeProviderRequest:async (request,api,ctx)=>{
     const options=await api.snapshot(Request,api.conversationId,ctx);
     if(!options||!['openai-responses','openai-codex-responses'].includes(request.model.api)||!request.payload||typeof request.payload!=='object')return;
     const payload=providerSpeed({...request.payload,...(request.model.api==='openai-responses'&&options.maxTokens?{max_output_tokens:options.maxTokens}:{})},request.model,options.speed);
