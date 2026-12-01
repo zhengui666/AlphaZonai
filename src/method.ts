@@ -1,4 +1,5 @@
 import {arr,compile,int,num,obj,opt,str,type Static} from '@earendil-works/pi-schema';
+import type {ResearchEvaluationPlan} from './design-feasibility.ts';
 
 export const metrics = ['ic','rank_ic','icir','rank_icir','mi'] as const;
 export const paper = {initial:80, parents:32, children:96, generations:24, subcycle:8, injectEvery:2, inject:8, repairs:2, plateauWindow:0, plateauDelta:0.001, nanLimit:0.3, qualified:0.65, elite:0.8, floors:[0.005,0.005,0.05,0.05,0.02], eliteFloors:[0.01,0.01,0.1,0.1,0.02]};
@@ -34,7 +35,7 @@ export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'fact
 export type Revision = {
   stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;
   revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[]; libraryId?:string; parentLibraryIds?:string[];
-  change?:string; rationale?:string;
+  change?:string; rationale?:string; evaluationPlan?:ResearchEvaluationPlan;
 };
 export type Candidate = {
   id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'research'|'coder'|'reviewer',string>>;

@@ -329,3 +329,17 @@ Node 24 and Python 3.12 are required. Install npm dependencies and
 persistence, selection and time alignment with test observations, never model
 billing or market returns. Use the actual browser and Linux sandbox for release
 acceptance. A protocol test is not a live model validation.
+### Research design and review
+
+New research records the accepted field list, clock, mode and evaluation
+method on each factor revision. Research receives unavailable field or mode
+feedback before the Coder runs. Current time-series IC tests a predictive
+association; an assigned benchmark comparison uses common observations, not
+arbitrarily matched control cohorts. An unavailable test is a design limit,
+not a malformed code response.
+
+Keep the initial Lead brief for audit. Candidate and promotion review use
+the accepted revision rather than enforcing a superseded Lead brief. Logic
+feedback goes to Research, while isolated implementation feedback and concrete
+counterexamples go to the Coder without changing the approved design.
+Runs admitted before this contract keep their original prompts and checkpoints.
