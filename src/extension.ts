@@ -480,7 +480,8 @@ function createCandidateTask(driver:Driver,ask:Ask){
     return timingsMs;
   }
   function recordStage(progress:any,id:string,stage:ActiveStage,since:number,queuedAt?:number){
-    const active=progress.active??={}, previous=active[id];
+    progress.active??={};
+    const active=progress.active, previous=active[id];
     if(previous?.stage===stage)return;
     const timingsMs=previous?elapsedTimings(previous,since):
       queuedAt===undefined?{}:{queue:Math.max(0,since-queuedAt)};
