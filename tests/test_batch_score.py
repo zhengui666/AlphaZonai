@@ -1,8 +1,10 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -44,6 +46,12 @@ def interrupt_test_kernel(candidate, native, labels, mask):
     if key == "cancel":
         # The real coordinator observes this marker after the child starts this calculation.
         Path(candidate.cfg["testCancelMarker"]).touch()
+    if key == "stop-bridge":
+        ready = Path(candidate.cfg["testReady"])
+        writing = ready.with_suffix(".tmp")
+        writing.write_text(str(os.getpid()))
+        writing.replace(ready)
+        time.sleep(60)
     if key in ("cancel", "timeout"):
         time.sleep(15)
     if key == "exhausted":
@@ -183,10 +191,14 @@ class SharedTimeSeriesScoring(unittest.TestCase):
 
         def command(data):
             stdout = StringIO()
-            with patch.object(sys, "argv", [str(QUANT / "bridge.py"), "compare", str(data)]), \
-                 patch.object(sys, "stdin", StringIO(json.dumps(config))), redirect_stdout(stdout), \
-                 patch("batch_score.score_batch", measured_batch):
-                runpy.run_path(str(QUANT / "bridge.py"), run_name="__main__")
+            previous = signal.getsignal(signal.SIGTERM)
+            try:
+                with patch.object(sys, "argv", [str(QUANT / "bridge.py"), "compare", str(data)]), \
+                     patch.object(sys, "stdin", StringIO(json.dumps(config))), redirect_stdout(stdout), \
+                     patch("batch_score.score_batch", measured_batch):
+                    runpy.run_path(str(QUANT / "bridge.py"), run_name="__main__")
+            finally:
+                signal.signal(signal.SIGTERM, previous)
             return json.loads(stdout.getvalue())
 
         with TemporaryDirectory() as tmp:
@@ -303,3 +315,47 @@ class SharedTimeSeriesScoring(unittest.TestCase):
             pd.testing.assert_frame_equal(actual_rows, expected_rows, check_exact=True, check_like=True)
             np.testing.assert_equal(actual_rows.inputEligible.to_numpy(),
                                     (native.instrument.notna() & native.opaque.notna()).to_numpy())
+
+    def test_sigterm_reaps_an_active_worker_and_removes_private_scratch(self):
+        with TemporaryDirectory() as tmp:
+            data, ready = Path(tmp) / "discovery", Path(tmp) / "worker-ready"
+            snapshot(data, 0, 491)
+            original, original_rows = standalone(data, ROLLING)
+            cache = data / "score-cache"
+            entries = set(cache.glob("*.parquet"))
+            paused = {**INSTRUMENT, "id": "stop-bridge", "testReady": str(ready)}
+            # Use the real CLI, sandbox compiler and worker pool. Block only the trusted test
+            # kernel, after the child has opened the first read-only instrument mapping.
+            launch = ("import runpy, sys\n"
+                      "import test_batch_score as fixture\n"
+                      "fixture.batch_score._evaluate_block = fixture.interrupt_test_kernel\n"
+                      "sys.argv = sys.argv[1:]\n"
+                      "runpy.run_path(sys.argv[0], run_name='__main__')")
+            with subprocess.Popen([sys.executable, "-c", launch, str(QUANT / "bridge.py"), "score-batch", str(data)],
+                                  cwd=Path(__file__).parent, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) as proc:
+                try:
+                    proc.stdin.write(json.dumps(request(ROLLING, paused)))
+                    proc.stdin.close()
+                    deadline = time.monotonic() + 20
+                    while not ready.exists() and proc.poll() is None and time.monotonic() < deadline:
+                        time.sleep(.02)
+                    self.assertTrue(ready.exists(), proc.stderr.read() if proc.poll() is not None else "Worker never opened the block")
+                    self.assertTrue(any(cache.glob("tmp*/block-*.bin")))
+                    worker_pid = int(ready.read_text())
+                    proc.terminate()
+                    self.assertEqual(proc.wait(timeout=10), 128 + signal.SIGTERM)
+                    self.assertFalse(Path(f"/proc/{worker_pid}").exists())
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+                        proc.wait()
+            self.assertEqual(set(cache.glob("*.parquet")), entries)
+            self.assertFalse(any(p.is_dir() or p.suffix == ".tmp" for p in cache.iterdir()))
+            with patch("bridge._score_frame", side_effect=AssertionError("Lost preexisting score")):
+                result, rows = standalone(data, ROLLING)
+            self.assertEqual(result, original)
+            pd.testing.assert_frame_equal(rows, original_rows, check_exact=True, check_like=True)
+            recovered = batch_score.score_batch(data, request(ROLLING, INSTRUMENT))
+            self.assertEqual(recovered["decodedInputPasses"], 1)
+            self.assertIn("scores", recovered["results"]["instrument"])
