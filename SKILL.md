@@ -18,6 +18,7 @@ Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists command
      --horizon 5 --direction-file research-direction.txt --dry-run
    ```
 
+   Use `--field-units '{"volume":"base asset quantity"}'` only when the unit has been verified for the selected catalog. Do not infer it from the column name.
 3. Use `runs wait` for progress and `runs get` for the report. `runs pause`, `runs resume` and `runs stop` use the same ID. Each generation contains Lead briefs, Miner revisions and Reviewer findings.
 4. Check `factorLibrary` for selected originals, provenance and skipped sources. For a derivative, give its parent, what changed and why, standalone coverage, and the score difference on common observations in discovery and confirmation. `runs export` includes the benchmark evidence and revision lineage. [Catalog and scoring](cli/WORKFLOWS.md#from-research-to-staging)
 

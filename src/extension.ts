@@ -263,12 +263,12 @@ function generationPlan(c:any,g:number,retained:ParentSource[],feedback:any,libr
   return plan;
 }
 type Assessment=Omit<FactorEvaluation,'scope'|'runId'>;
-type RepairFeedback={kind:'code_repair'|'logic_improvement';reason:string;implementationReason?:string};
+type RepairFeedback={kind:'code_repair'|'logic_improvement'|'data_issue';reason:string;implementationReason?:string;inputCorrection?:FactorInputs;declarationOnly?:true};
 type CandidateTurn={
   row:Candidate;
   askCandidate:(stage:string,rules:string,material:string,sampling?:number)=>Promise<string>;
   draft:(stage:string,material:string,sampling:number,legacyInstruction?:string,designRepair?:{reason:string;implementationReason?:string})=>Promise<void>;
-  review:(tag:string,attempt:number)=>Promise<RepairFeedback|undefined>;
+  review:(tag:string,attempt:number,evidence?:string)=>Promise<RepairFeedback|undefined>;
   recordAssessment:(result:Assessment)=>void;
 };
 type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number;brief?:string;structuredReview?:true};
@@ -280,14 +280,32 @@ function reviewVerdict(value:any):Verdict {
 }
 function parseResearchReview(text:string) {
   const reply=json(text);
-  return {codeQuality:reviewVerdict(reply?.codeQuality),logic:reviewVerdict(reply?.logic)};
+  const codeQuality=reviewVerdict(reply?.codeQuality),logic=reviewVerdict(reply?.logic);
+  const inputCorrection=reply.codeQuality.inputCorrection;
+  if(inputCorrection!==undefined&&(codeQuality.pass||!factorInputs.check(inputCorrection)))throw new WorkflowError('MODEL_FORMAT');
+  return {codeQuality,logic,inputCorrection,missingUnit:reply.missingUnit};
 }
 const logicCriterion='Trace the prediction through the formula and code. Check whether the inputs, abstentions and evaluation mode fit the hypothesis. Flag circular reasoning or a missing explanation for the predicted relationship.';
 function researchReviewRules(contract:string):string {
   return [contract,'Assess both criteria independently, even when one fails. An implementation defect is a mismatch with the brief; a design defect requires a change to the hypothesis or formula.',
     'Code quality: inspect column use, index alignment, possible runtime errors, information leakage, and agreement with declared input requirements.',
     `Logic: ${logicCriterion}`,
+    'If a declaration contradicts the unchanged brief or actual code, reject code quality and include codeQuality.inputCorrection with the complete corrected inputs object. Explain why in reason. Do not loosen a legitimate requirement just to increase coverage.',
+    'If a verdict cannot be resolved without an undocumented unit of a supplied field, reject the affected criterion and name that field in top-level missingUnit. Do not infer the unit from its name or suggest guessing it in code.',
     'Return JSON {"codeQuality":{"pass":true,"reason":"..."},"logic":{"pass":true,"reason":"..."}}. For each rejection, identify the specific expression or assumption and explain the defect.'].join('\n');
+}
+function unknownUnit(field:unknown,config:any){
+  return typeof field==='string'&&config.featureColumns?.includes(field)&&!Object.hasOwn(config.fieldUnits??{},field);
+}
+function repairCount(state:any,row:Candidate){
+  return state.repairsUsed??row.revisions.filter(r=>/:(?:code_repair|runtime_repair|logic_improvement):/.test(r.stage)).length;
+}
+function unchangedImplementation(previous:Candidate['revisions'][number],revised:Candidate['revisions'][number]){
+  const inputs=(r:Candidate['revisions'][number])=>{
+    const {fields=[],...limits}=r.inputs??{};
+    return {...limits,fields:[...new Set(fields)].sort()};
+  };
+  return previous.code.trim()===revised.code.trim()&&isDeepStrictEqual(inputs(previous),inputs(revised));
 }
 function initialCandidate({id,role,mode,operation,ancestors,brief,parentFallback,baselineId}:CandidateInput):Candidate {
   return {id,parents:ancestors.map(parent=>parent.id),role:role.name,mode,operation,...(parentFallback&&{parentFallback}),...(baselineId&&{baselineId}),
@@ -391,7 +409,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
           const codeMaterial=designRepair
             ?(designRepair.implementationReason?'Previous implementation issue (address only if it applies to the approved brief): '+designRepair.implementationReason:'')
             :source+material;
-          const reply=json(await askCandidate(key,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+codeMaterial,sampling,'coder'));
+          const declaration=codeFix&&state.inputCorrection!==undefined
+            ?'\nUse the exact Reviewer-corrected declaration: '+JSON.stringify(state.inputCorrection):'';
+          const reply=json(await askCandidate(key,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+codeMaterial+declaration,sampling,'coder'));
           value={...idea,code:reply?.code,inputs:reply?.inputs,evaluationMode:reply?.evaluationMode};
         }else{
           value=json(await askCandidate(key,[driver.contract,revSchema+modeSchema,adaptation,instruction].filter(Boolean).join('\n'),source+material,sampling));
@@ -409,29 +429,34 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(derived&&!row.revisions.length&&source?.libraryId)revised.parentLibraryIds=[source.libraryId];
         }
         if(previous&&state.kind!=='logic_improvement'){
-          revised.hypothesis=previous.hypothesis;
-          revised.formula=previous.formula;
-          if(previous.inputs){
-            const fields=[...new Set([...(previous.inputs.fields??[]),...(revised.inputs?.fields??[])])];
-            revised.inputs={...previous.inputs,...(fields.length?{fields}:{})};
-          }
+          const {name,hypothesis,formula,rationale,change}=previous;
+          Object.assign(revised,{name,hypothesis,formula,...(rationale&&{rationale}),...(change&&{change})});
+          const fields=[...new Set([...(previous.inputs?.fields??[]),...(revised.inputs?.fields??[])])];
+          if(state.inputCorrection!==undefined)revised.inputs=state.inputCorrection;
+          else if(previous.inputs||fields.length)revised.inputs={...previous.inputs,...(fields.length?{fields}:{})};
+          else delete revised.inputs;
         }
         row.revisions.push(revised);
       };
-      const review:CandidateTurn['review']=async(tag,attempt)=>{
+      const review:CandidateTurn['review']=async(tag,attempt,evidence)=>{
         const current=row.revisions.at(-1)!;
-        const qualityKey=`${tag}:code_quality:${attempt}`,logicKey=`${tag}:judge:${attempt}`;
+        const qualityKey=`${tag}:${evidence?'eligibility_code_quality':'code_quality'}:${attempt}`,logicKey=`${tag}:${evidence?'eligibility_judge':'judge'}:${attempt}`;
         const record=(stage:string,verdict:Verdict)=>row.reviews.push({stage,...verdict,...(current.revisionId&&{revisionId:current.revisionId})});
         const legacyReview=async(key:string,prompt:string)=>reviewVerdict(json(await askCandidate(key,`${driver.contract}\n${prompt}\nReturn a JSON object with "pass" (boolean) and "reason" (string). If the check fails, name the expression or assumption and explain what goes wrong.`,`Candidate: ${JSON.stringify(current)}`,0.8,'reviewer')));
         if(input.structuredReview){
           const parent=row.baselineId?'\nUnchanged parent (source data): '+JSON.stringify(input.ancestors[0].revisions[0]):'';
-          const verdicts=parseResearchReview(await askCandidate(`${tag}:review:${attempt}`,researchReviewRules(driver.contract),`Candidate: ${JSON.stringify(current)}`+parent,0.8,'reviewer'));
+          const verdicts=parseResearchReview(await askCandidate(`${tag}:${evidence?'eligibility_review':'review'}:${attempt}`,researchReviewRules(driver.contract),`Candidate: ${JSON.stringify(current)}`+parent+(evidence?'\nEvaluator finding: '+evidence:''),0.8,'reviewer'));
           record(qualityKey,verdicts.codeQuality);
           record(logicKey,verdicts.logic);
+          if((!verdicts.codeQuality.pass||!verdicts.logic.pass)&&unknownUnit(verdicts.missingUnit,config))
+            return {kind:'data_issue',reason:`Unit required for ${verdicts.missingUnit}; provide verified fieldUnits for this catalog selection.`};
+          if(evidence)return !verdicts.logic.pass
+            ?{kind:'logic_improvement',reason:verdicts.logic.reason,...(!verdicts.codeQuality.pass&&{implementationReason:verdicts.codeQuality.reason})}
+            :verdicts.inputCorrection!==undefined?{kind:'code_repair',reason:verdicts.codeQuality.reason,inputCorrection:verdicts.inputCorrection,declarationOnly:true}:undefined;
           // A redesign invalidates the old implementation. Resolve it before repairing code.
           if(!verdicts.logic.pass)return {kind:'logic_improvement',reason:verdicts.logic.reason,
             ...(!verdicts.codeQuality.pass&&{implementationReason:verdicts.codeQuality.reason})};
-          if(!verdicts.codeQuality.pass)return {kind:'code_repair',reason:verdicts.codeQuality.reason};
+          if(!verdicts.codeQuality.pass)return {kind:'code_repair',reason:verdicts.codeQuality.reason,...(verdicts.inputCorrection!==undefined&&{inputCorrection:verdicts.inputCorrection})};
         }else{
           const quality=await legacyReview(qualityKey,'Check syntax, column access, index alignment and runtime errors. Compare the declared input requirements with the code.');
           record(qualityKey,quality);
@@ -448,13 +473,15 @@ function createCandidateTask(driver:Driver,ask:Ask){
         if(api.signal.aborted)throw e;
         const invalid=state.invalidReplies?.[stage]??0;
         const correctable=(config.profiles||state.phase==='check'||state.phase==='repair'||((input.baselineId||input.benchmarkParents?.length)&&state.phase==='evaluate'))&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message);
-        if(correctable&&invalid<config.rules.repairs){
+        const budget=repairCount(state,row);
+        const repairing=state.phase==='repair';
+        if(correctable&&invalid<config.rules.repairs&&(!repairing||budget+1<config.rules.repairs)){
           // A new request key lets Pi correct a malformed answer without replaying it forever.
-          transition=next({...state,invalidReplies:{...state.invalidReplies,[stage]:invalid+1}});
+          transition=next({...state,...(repairing&&{repairsUsed:budget+1}),invalidReplies:{...state.invalidReplies,[stage]:invalid+1}});
         }else{
           if(!(e instanceof WorkflowError))api.report(e);
           transition=done({...row,failure:e instanceof WorkflowError?e.message:'CANDIDATE_FAILED',
-            ...(correctable&&{detail:`The response to ${stage} was invalid after ${invalid} format corrections.`})});
+            ...(correctable&&{detail:`The response to ${stage} was invalid after ${invalid} format corrections${repairing?' within the candidate repair limit':''}.`})});
         }
       }
       await api.commit(async(tx:any)=>{
@@ -487,9 +514,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return transition;
       },ctx);
     };
-  const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number)=>
-    next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,...(previousMissing!==undefined&&{previousMissing})});
-  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,recordAssessment},input,state,signal)=>{
+  const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number,repairsUsed=0)=>
+    next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,repairsUsed,...(previousMissing!==undefined&&{previousMissing})});
+  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,recordAssessment,review},input,state,signal)=>{
     const {tag,attempt}=state;
     const current=row.revisions.at(-1)!;
     let result;
@@ -503,13 +530,27 @@ function createCandidateTask(driver:Driver,ask:Ask){
     if(result.scores&&Number.isFinite(result.scores.rank_ic))result={...result,...orientScores(result.scores)};
     if(result.failure||stage==='evaluation')recordAssessment(result);
     if(result.failure){
+      if(result.failure==='INSUFFICIENT_INPUT_COVERAGE'&&input.structuredReview&&current.inputs&&repairCount(state,row)<input.config.rules.repairs){
+        let finding;
+        try{finding=await review(tag,attempt,result.detail??result.failure);}
+        catch(error){
+          if(signal.aborted||!(error instanceof WorkflowError))throw error;
+          // An unavailable reviewer cannot turn a measured data gap into a model failure.
+          return done({...row,...result});
+        }
+        if(finding?.kind==='data_issue'){
+          recordAssessment({failure:'DATA_UNIT_UNKNOWN',detail:finding.reason});
+          return done({...row,failure:'DATA_UNIT_UNKNOWN',detail:finding.reason});
+        }
+        if(finding)return next({...state,...finding,phase:'repair',row,...(finding.declarationOnly&&{evaluation:result})});
+      }
       if(!factorCodeFailures.has(result.failure))return done({...row,...result});
       const reason=[result.failure,result.detail,result.coverage&&JSON.stringify(result.coverage)].filter(Boolean).join(' · ');
       row.reviews.push({stage:`${tag}:${stage}:${attempt}`,pass:false,reason,...(current.revisionId&&{revisionId:current.revisionId})});
       return next({...state,phase:'repair',row,kind:'runtime_repair',reason,evaluation:result});
     }
     if(stage==='preflight')return next({...state,phase:'check',row});
-    if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row});
+    if(tag==='crossover'&&input.operation==='crossover_mutation')return next({phase:'mutate',row,repairsUsed:repairCount(state,row)});
     return done({...row,...result});
   };
   return defineTask<any,any,any>({
@@ -546,19 +587,24 @@ function createCandidateTask(driver:Driver,ask:Ask){
       check:phase('review',async({row,review,recordAssessment},_input,state)=>{
         const rejection=await review(state.tag,state.attempt);
         if(rejection){
-          recordAssessment({failure:rejection.kind==='logic_improvement'?'LOGIC':'CODE_QUALITY',detail:rejection.reason});
+          const failure=rejection.kind==='data_issue'?'DATA_UNIT_UNKNOWN':rejection.kind==='logic_improvement'?'LOGIC':'CODE_QUALITY';
+          recordAssessment({failure,detail:rejection.reason});
+          if(rejection.kind==='data_issue')return done({...row,failure,detail:rejection.reason});
           return next({...state,phase:'repair',row,...rejection});
         }
         return next({...state,phase:'score',row});
       }),
       score:phase('factorScoring',evaluateFactor('evaluation')),
       repair:phase('repair',async({row,draft},input,state)=>{
-        const {tag,attempt,kind,reason,implementationReason,evaluation,previousMissing}=state;
+        const {tag,attempt,kind,reason,implementationReason,evaluation,previousMissing,inputCorrection,declarationOnly}=state;
         const {repairs,nanLimit}=input.config.rules;
         const logic=kind==='logic_improvement';
         // Older evaluator checkpoints carry the failure code only in the diagnostic.
         const coverage=kind==='runtime_repair'&&(evaluation?.failure??reason.split(' · ',1)[0])==='MISSING_VALUES';
         const missing=coverage?(evaluation?.coverage?.outputMissingRate??evaluation?.coverage?.missing):undefined;
+        const used=repairCount(state,row);
+        const failure=evaluation?.failure??(logic?'LOGIC':declarationOnly?'INSUFFICIENT_INPUT_COVERAGE':'CODE_QUALITY');
+        if(used>=repairs)return done({...row,...evaluation,failure,detail:`${evaluation?.detail??reason} Candidate repair limit (${repairs}) reached.`});
         if(logic||coverage){
           const repairStages=new Set(row.revisions.map(revision=>revision.stage));
           const prior=row.reviews.filter(review=>{
@@ -573,18 +619,28 @@ function createCandidateTask(driver:Driver,ask:Ask){
             stop=previousMissing>nanLimit?'The repair did not close 10% of the previous excess over the missing-value limit.':
               'The repair did not reduce missing output enough to form a supported sample.';
           }else if(prior.some(r=>r.reason===reason))stop='The same failure persisted after repair.';
-          else if(prior.length>=repairs)stop=`The ${logic?'logic':'coverage'} repair limit (${repairs}) was reached.`;
           if(stop)return done({...row,...evaluation,failure:logic?'LOGIC':'MISSING_VALUES',detail:`${evaluation?.detail??reason} ${stop}`});
         }
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
-          'Fix the reported error. Keep the hypothesis, formula, input history and freshness limits, and abstention rule. Add any omitted field needed by the corrected code to inputs.fields. Leave unavailable values missing.';
-        await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason,
+          'Fix the reported error. Keep the hypothesis, formula and abstention rule. Keep existing declarations unless the Reviewer supplied an exact correction. Add omitted fields needed by the corrected code. Leave unavailable values missing.';
+        const previous=row.revisions.at(-1)!;
+        const key=`${tag}:${kind}:${attempt}`;
+        if(declarationOnly){
+          const {revisionId,libraryId,parentLibraryIds,...definition}=previous;
+          row.revisions.push({...definition,stage:key,inputs:inputCorrection,...revisionLineage(row,'factor-repair',input.ancestors)});
+        }
+        else await draft(key,JSON.stringify({candidate:previous,reason,...(inputCorrection!==undefined&&{inputCorrection}),
           ...(implementationReason&&{implementationReason})}),0.8,instruction,logic?{reason,implementationReason}:undefined);
-        return check(input,row,tag,attempt+1,logic?undefined:missing??previousMissing);
+        const proposed=row.revisions.at(-1)!;
+        if((!logic||(previous.hypothesis===proposed.hypothesis&&previous.formula===proposed.formula))&&unchangedImplementation(previous,proposed)){
+          row.revisions.pop();
+          return done({...row,...evaluation,failure,detail:`${evaluation?.detail??reason} Repair did not change the implementation or its effective declarations.`});
+        }
+        return check(input,row,tag,attempt+1,logic?undefined:missing??previousMissing,used+1);
       }),
-      mutate:phase('generation',async({row,draft},input)=>{
+      mutate:phase('generation',async({row,draft},input,state)=>{
         await draft('mutation',`Change the crossover below, keeping at least one parent’s contribution.\n${JSON.stringify(row.revisions.at(-1))}`,input.sampling);
-        return check(input,row,'final');
+        return check(input,row,'final',0,undefined,repairCount(state,row));
       })
     }
   });
@@ -1206,7 +1262,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         const input=task.input;
         try{
           const plan=validateStrategyPlan(json(await ask(api,ctx,'strategy:plan',planInstructions+'\nUser brief: '+input.brief+'\nMarket notes from the operator: '+input.marketContext+
-            '\n'+researchPromptContext(input.researchContext??{barSpec:input.researchBarSpec})+'\nShortlisted factors (JSON): '+JSON.stringify(input.evidence),0.8)));
+            '\nField units in the research inputs apply only to that catalog selection. For the strategy receiver, use its market notes; never assume the units carry over.\n'+researchPromptContext(input.researchContext??{barSpec:input.researchBarSpec})+'\nShortlisted factors (JSON): '+JSON.stringify(input.evidence),0.8)));
           return api.commit(async tx=>{
             const item=(await tx.doc(Runs,input.docId)).runs[input.runId].strategies[input.id];
             item.status='backtesting';item.plan=plan;return next({phase:'backtest',plan});

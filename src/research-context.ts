@@ -33,6 +33,13 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
     if(raw.data===null||typeof raw.data!=='object'||Array.isArray(raw.data))throw Error('BAD_REQUEST');
     result.data=raw.data;
   }
+  if(raw.fieldUnits!==undefined){
+    const units=raw.fieldUnits;
+    if(!units||typeof units!=='object'||Array.isArray(units))throw Error('BAD_REQUEST');
+    const entries=Object.entries(units);
+    if(entries.some(([field,unit])=>!field.trim()||typeof unit!=='string'||!unit.trim()))throw Error('BAD_REQUEST');
+    if(entries.length)result.fieldUnits=Object.fromEntries(entries.map(([field,unit])=>[field,(unit as string).trim()]));
+  }
   for(const key of ['instrumentField','targetField']){
     const value=raw[key];
     if(value===undefined)continue;
@@ -75,7 +82,7 @@ export function researchDataSource(data:CatalogSelection){
   return {data_cls:data.data_cls??'nautilus_trader.model.data:Bar',
     ...(Array.isArray(ids)?(ids.length<=12?{identifiers:ids}:{instrumentOrBarTypeCount:ids.length}):{})};
 }
-export function researchPromptContext(input:{direction?:unknown;horizon?:unknown;barSpec?:unknown;data?:CatalogSelection;dataSource?:ReturnType<typeof researchDataSource>;featureColumns?:string[];instrumentField?:unknown;targetField?:unknown;evaluationMode?:EvaluationMode;decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;instruments?:number;labelRows?:number;decisionLabelRows?:number;discoveryWindow?:{startNs:string;endExclusiveNs:string}}={}){
+export function researchPromptContext(input:{direction?:unknown;horizon?:unknown;barSpec?:unknown;data?:CatalogSelection;dataSource?:ReturnType<typeof researchDataSource>;featureColumns?:string[];fieldUnits?:Record<string,string>;instrumentField?:unknown;targetField?:unknown;evaluationMode?:EvaluationMode;decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;instruments?:number;labelRows?:number;decisionLabelRows?:number;discoveryWindow?:{startNs:string;endExclusiveNs:string}}={}){
   const dataSource=input.dataSource??(input.data&&researchDataSource(input.data));
   const aligned=input.decisionIntervalSeconds!==undefined;
   const context={
@@ -88,6 +95,8 @@ export function researchPromptContext(input:{direction?:unknown;horizon?:unknown
       maxQuoteAgeSeconds:input.maxQuoteAgeSeconds,decisionLabelRows:input.decisionLabelRows}:{}),
     ...(dataSource?{catalogQuery:dataSource}:{sourceBars:input.barSpec??null}),
     featureColumns:input.featureColumns??(input.barSpec?barColumns:null),
+    ...(input.fieldUnits&&{fieldUnits:Object.fromEntries(Object.entries(input.fieldUnits)
+      .filter(([field])=>!input.featureColumns||input.featureColumns.includes(field)))}),
     ...(input.instrumentField?{instrumentField:input.instrumentField}:{}),
     targetField:input.targetField??null,
     researchDirection:typeof input.direction==='string'&&input.direction.trim()?input.direction.trim():null,
@@ -100,6 +109,7 @@ export function researchPromptContext(input:{direction?:unknown;horizon?:unknown
     'To calculate a feature on individual events before ranking, define event_signal(events) and return a Series with the native event index. The decision row carries its latest value in the event_signal column.\n':'')+
     'The label measures the return over predictionHorizonMinutes. A strategy’s entry and exit rules set its holding period. Trading performance also depends on fills and costs.\n'+
     (context.researchDirection?'Use researchDirection to choose what to test. Check its conditions when writing and reviewing the factor. ':'')+
+    'Field units are facts about this catalog selection only. Do not infer base quantity, quote notional, or other economic units from column names. If a formula requires a unit that is not documented, choose a unit-independent formula or report that dependency.\n'+
     'Use fields available at the time of the prediction. If a requested condition cannot be tested, explain why in the hypothesis or review. A historical market-cap filter, for example, needs market cap as it was known then.';
 }
 export function agentWriteError(headers:{origin?:string;browser?:string;authorization?:string;localHost:boolean},expected?:string){

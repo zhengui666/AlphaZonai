@@ -282,8 +282,8 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
     assert.equal(rows[1].revisions.length,1);
     assert.equal(rows[2].revisions.at(-1).evaluationMode,'cross_sectional');
     assert.equal(rows[3].failure,'LOGIC');
-    assert.match(rows[3].detail,/same failure persisted/);
-    assert.equal(rows[3].revisions.length,2);
+    assert.match(rows[3].detail,/did not change/);
+    assert.equal(rows[3].revisions.length,1);
     assert.equal(counts.has('0.3'),false);
     assert.deepEqual(run.generations[0].elites,['0.2']);
     assert.deepEqual(released,[id]);
@@ -305,7 +305,7 @@ test('Pi refills a free candidate slot and resumes the same generation in plan o
   }
 });
 
-test('repeated code quality rejections keep the same candidate active beyond the repair budget and across a restart',async()=>{
+test('bounded mixed repairs preserve declarations and continue across a restart',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-repair-'));
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const codes=[
@@ -368,7 +368,7 @@ test('repeated code quality rejections keep the same candidate active beyond the
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs.repair={id:'repair',status:'queued',generations:[],current:0,limit:0};
       return tx.createTask(Run,{id:'repair',seed:1,decisionIntervalSeconds:10,maxQuoteAgeSeconds:2,
-        rules:{...paper,initial:1,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
+        rules:{...paper,initial:1,generations:0,repairs:7}},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();
     const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
@@ -412,6 +412,62 @@ test('repeated code quality rejections keep the same candidate active beyond the
     assert.ok(prompts.get(`0.0:final:logic_improvement:${logicAttempt}`)?.includes(logicReason));
     for(const stage of ['preflight','review','repair','factorScoring'])
       assert.ok(Number.isFinite(row.timingsMs[stage]),stage);
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('reviewer corrects an exact declaration and missing data facts never become coding repairs',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-repair-declarations-'));
+  const old={fields:['price','volume'],minHistory:1801,windowSeconds:1800,maxAgeSeconds:3};
+  const corrected={fields:['price'],minHistory:1345,windowSeconds:1500,maxAgeSeconds:2};
+  const prompted:string[]=[];
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Return an aligned factor.',
+    prepare:async()=>({rows:30,labelRows:20,columns:['price','volume']}),
+    preflight:async(code,_config,_signal,_mode,inputs)=>code==='0.0'&&inputs?.minHistory===1801?
+      {failure:'INSUFFICIENT_INPUT_COVERAGE',detail:'No rows meet the erroneous lookback.'}:{},
+    score:async(code,_config,_signal,_mode,inputs)=>{
+      assert.notEqual(code,'0.1','A factor without its required data unit cannot be scored');
+      assert.deepEqual(inputs,corrected);
+      return {scores:{quality:0.9}};
+    }
+  },async(_api,_ctx,id,prompt)=>{
+    prompted.push(id);
+    const [candidate,stage]=id.split(':');
+    if(candidate==='feedback')return '{"summary":"Recorded outcomes"}';
+    if(candidate==='lead'){
+      const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
+      return JSON.stringify({briefs:Object.fromEntries(lenses.map((lens:{name:string})=>[lens.name,'Use the existing fields.']))});
+    }
+    if(stage==='guidance')return '{"guidance":"Use a native observation"}';
+    assert.ok(prompt.includes('"fieldUnits":{"price":"USD per base unit"}'));
+    if(id.includes(':eligibility_review:')){
+      assert.ok(prompt.includes('No rows meet the erroneous lookback.'));
+      return JSON.stringify({codeQuality:{pass:false,reason:'The actual formula needs 1345 rows and no volume.',inputCorrection:corrected},logic:{pass:true,reason:'Unchanged.'}});
+    }
+    if(id.includes(':review:')&&candidate==='0.1')return JSON.stringify({codeQuality:{pass:true,reason:'Syntax valid.'},logic:{pass:false,reason:'Need to know whether volume is quote notional.'},missingUnit:'volume'});
+    if(id==='0.2:final:review:0')return JSON.stringify({codeQuality:{pass:false,reason:'Wrong declared inputs and alignment.',inputCorrection:corrected},logic:{pass:true,reason:'Unchanged.'}});
+    if(id.includes(':review:')||stage==='promotion')return reviewReply();
+    if(id.includes(':code_repair:'))return JSON.stringify({name:'Coder rename',hypothesis:'Unrelated',formula:'0',code:'aligned',inputs:{minHistory:1}});
+    return JSON.stringify({name:candidate,hypothesis:'Price predicts returns.',formula:'price',code:candidate,inputs:old});
+  });
+  const h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx),id='declarations';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
+      return tx.createTask(Run,{id,seed:1,fieldUnits:{price:'USD per base unit'},leadPlanning:true,
+        rules:{...paper,initial:3,parallel:1,generations:0}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(8_000),ctx));
+    const [preflight,missing,implementation]=(await h.snapshot(Runs,root.id,ctx))!.runs[id].generations[0].rows;
+    assert.deepEqual(preflight.revisions.map(r=>[r.code,r.inputs]),[['0.0',old],['0.0',corrected]]);
+    assert.deepEqual(implementation.revisions.map(r=>[r.name,r.code,r.inputs]),[['0.2','0.2',old],['0.2','aligned',corrected]]);
+    assert.equal(missing.failure,'DATA_UNIT_UNKNOWN');
+    assert.match(missing.detail,/volume/);
+    assert.deepEqual(prompted.filter(id=>id.includes(':code_repair:')),['0.2:final:code_repair:0']);
+    assert.equal(preflight.scores.quality,0.9);
+    assert.equal(implementation.scores.quality,0.9);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
@@ -462,14 +518,15 @@ test('coverage repairs survive restart, stop on negligible progress, and respect
     interrupt=false;
     h=await openHarness(dir,extension);h.resume();
     await h.waitForTask(task,waitCtx);
-    const [stalled,fixed,exhausted,unsupported]=(await h.snapshot(Runs,root.id,ctx))!.runs.coverage.generations[0].rows;
+    const [stalled,mixed,exhausted,unsupported]=(await h.snapshot(Runs,root.id,ctx))!.runs.coverage.generations[0].rows;
     assert.equal(stalled.failure,'MISSING_VALUES');
     assert.equal(stalled.revisions.length,2);
     assert.match(stalled.detail,/895 eligible rows.*10%/);
     assert.equal(stalled.coverage.outputMissing,895);
-    assert.deepEqual(fixed.scores,{quality:0.9});
-    assert.equal(fixed.revisions.length,5);
-    assert.equal(fixed.coverage.scoredRows,1000);
+    assert.equal(mixed.failure,'MISSING_VALUES');
+    assert.equal(mixed.revisions.length,3);
+    assert.equal(mixed.coverage.outputMissing,900);
+    assert.match(mixed.detail,/repair limit \(2\)/);
     assert.equal(exhausted.failure,'MISSING_VALUES');
     assert.match(exhausted.detail,/600 eligible rows.*repair limit \(2\)/);
     assert.equal(exhausted.revisions.length,3);
@@ -524,7 +581,7 @@ test('a partial Lead plan, both review criteria and independent promotion gate a
     const root=await h.root(ctx),id='review';
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
-      return tx.createTask(Run,{id,seed:1,leadPlanning:true,rules:{...paper,initial:6,generations:0,repairs:1}},{ownership:{kind:'conversation'}});
+      return tx.createTask(Run,{id,seed:1,leadPlanning:true,rules:{...paper,initial:6,generations:0,repairs:2}},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();
     await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(8_000),ctx));
@@ -757,7 +814,7 @@ test('Pi native conversations return generation, review, and repair responses',a
     const malformed=await exercise('malformed',{direction:'malformed repairs'});
     const invalid=malformed.generations[0].rows[0];
     assert.equal(invalid.failure,'MODEL_FORMAT');
-    assert.match(invalid.detail,/after 2 format corrections/);
+    assert.match(invalid.detail,/after 1 format corrections within the candidate repair limit/);
     const cross=await exercise('cross',{...clock,evaluationMode:'cross_sectional'});
     assert.equal(cross.error,'NO_RESEARCH_LABELS');
     assert.deepEqual(scoredModes,[undefined,'time_series']);
@@ -875,7 +932,7 @@ test('research profiles reach the provider through discovery, coding, repairs, p
     const task=await root.commit(async tx=>{
       await setModelSpeed(tx,root.id,'priority');
       (await tx.doc(Runs,root.id)).runs.roles={id:'roles',profiles,status:'queued',generations:[]};
-      return tx.createTask(Run,{id:'roles',profiles,seed:1,leadPlanning:true,rules:{...paper,parallel:1,initial:2,generations:0}},
+      return tx.createTask(Run,{id:'roles',profiles,seed:1,leadPlanning:true,rules:{...paper,parallel:1,initial:2,generations:0,repairs:4}},
         {ownership:{kind:'conversation'}});
     },ctx);
     h.resume();

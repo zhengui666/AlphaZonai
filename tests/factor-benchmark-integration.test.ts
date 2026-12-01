@@ -100,7 +100,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
       plans.push(prompt);
       return JSON.stringify({briefs:Object.fromEntries(roles.map(role=>[role.name,'Test the current bar data.']))});
     }
-    if(id.includes(':review:')||id.endsWith(':promotion')){
+    if(id.includes(':review:')||id.includes(':eligibility_review:')||id.endsWith(':promotion')){
       if(id.endsWith(':promotion'))reviewed.push(prompt);
       return JSON.stringify({codeQuality:{pass:true,reason:'Aligned to source rows.'},logic:{pass:true,reason:'Only current bar data.'}});
     }
