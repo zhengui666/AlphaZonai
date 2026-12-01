@@ -1409,3 +1409,70 @@ test('new research proves a feasible plan before coding and reviews the accepted
     assert.deepEqual(coded.sort(),['0.0:lag(volume, 1):valid','0.0:volume:valid','0.1:volume:broken','0.1:volume:valid']);
   }finally{await h.close(ctx);}
 });
+
+test('Lead and Research search saved local factors without exposing the tool to implementation or review',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-local-search-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const choice:ModelChoice={provider:'openai',model:'gpt-5.4',thinking:'high',speed:null};
+  const profiles:ResearchProfiles={lead:choice,research:choice,coder:choice,reviewer:choice};
+  const consulted=new Set<string>(),other=new Set<string>(),id='local-prior:0.0@1';
+  const {models,model}=await scriptedModels((users,_signal,_choice,_session,transcript)=>{
+    const prompt=users.at(-1)??'';
+    const enabled=new Set<string>();
+    for(const m of transcript.messages){
+      for(const x of m.toolsAdded??[])enabled.add(x.name);
+      for(const x of m.toolsRemoved??[])enabled.delete(x.name);
+    }
+    const lead=prompt.includes('Give each lens'), research=prompt.includes('Use search_local_factors');
+    if(lead||research){
+      assert.ok(enabled.has('search_local_factors'));
+      assert.ok(enabled.has('search_public_research'));
+      const results=transcript.messages.filter((m:any)=>m.role==='toolResult').map((m:any)=>JSON.parse(m.content[0].text));
+      if(!results.length)return {id:'local-search',name:'search_local_factors',arguments:{query:'liquidity depth'}};
+      assert.equal(results[0].source,'local');
+      assert.equal(results[0].total,1);
+      assert.equal(results[0].results[0].id,id);
+      assert.equal(results[0].results[0].validation,'draft');
+      if(results.length===1)return {id:'read-local',name:'search_local_factors',arguments:{query:id}};
+      assert.equal(results[1].results[0].hypothesis,'Depth recovers after liquidity shocks.');
+      assert.deepEqual(results[1].results[0].parentRevisionIds,[]);
+      assert.ok(!('code' in results[1].results[0]));
+      consulted.add(lead?'lead':'research');
+      if(lead){
+        const content=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+        return JSON.stringify({briefs:Object.fromEntries(content.lenses.map((lens:any)=>[lens.name,'Test liquidity recovery.']))});
+      }
+      return '{"name":"Recovery","hypothesis":"Liquidity recovers after depleted depth.","formula":"price","rationale":"Compare the saved depth hypothesis with an alternative market."}';
+    }
+    assert.ok(!enabled.has('search_local_factors'));
+    assert.ok(!enabled.has('search_public_research'));
+    if(prompt.includes('Implementation brief:')){other.add('coder');return '{"code":"test-code","inputs":{"fields":["price"]}}';}
+    if(prompt.includes('Assess both criteria')){other.add('reviewer');return reviewReply();}
+    if(prompt.includes('summary'))return '{"summary":"Done."}';
+    assert.fail('Unexpected role.');
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Test factor',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    score:async()=>({scores:{quality:1}}),
+  });
+  const h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
+    const runId='local-reference',input={id:runId,seed:1,profiles,leadPlanning:true,webResearch:true,leadWebSearch:true,
+      localFactorSearch:true,rules:{...minute,initial:1,generations:0}};
+    const task=await root.commit(async tx=>{
+      const factor={id,name:'Liquidity depth recovery',code:'private-source',hypothesis:'Depth recovers after liquidity shocks.',
+        formula:'depth rebound',operator:'discovery',stage:'design',revisionId:'0.0@1',parentRevisionIds:[]};
+      await saveLibraryRevision(tx,{...factor,origin:'local',runId:'local-prior',candidateId:'0.0'});
+      await saveLibraryRevision(tx,{...factor,id:'public-reference',origin:'public'});
+      (await tx.doc(Runs,root.id)).runs[runId]={id:runId,input,profiles,status:'queued',generations:[]};
+      return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(12_000),ctx));
+    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[runId];
+    assert.equal(report.status,'completed',report.error);
+    assert.deepEqual([...consulted].sort(),['lead','research']);
+    assert.deepEqual([...other].sort(),['coder','reviewer']);
+  }finally{await h.close(ctx);}
+});
