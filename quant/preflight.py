@@ -85,6 +85,34 @@ def input_eligibility(features, inputs, labels, decisions):
     return block_eligibility(native, labels, inputs, rows=rows)
 
 
+def _time_series_preflight(data, path, max_nan, inputs):
+    """Build the shared input cache without loading the full native or label frame."""
+    from tempfile import TemporaryDirectory
+    import numpy as np
+    import pyarrow.parquet as pq
+    from score import TimeSeriesScore
+    from score_cache import save_aligned_entry
+    from snapshot_blocks import instrument_blocks
+
+    score = TimeSeriesScore(max_nan, inputs)
+    rows = pq.read_metadata(data / "labels.parquet").num_rows
+    with TemporaryDirectory(prefix="preflight-", dir=path.parent) as temp:
+        scratch = Path(temp)
+        mask = np.memmap(scratch / "eligible.bool", dtype=np.bool_, mode="w+", shape=rows) if inputs and rows else None
+        for ordinals, native, labels in instrument_blocks(data, eligibility_columns(inputs or {}), scratch):
+            if mask is not None:
+                eligible = block_eligibility(native, labels, inputs)
+                mask[ordinals] = eligible
+                labels["inputEligible"] = eligible
+            score.update_inputs(labels)
+            del ordinals, native, labels
+        failure = score.input_failure()
+        # The mask is already in physical order, so there is no row-sized
+        # in-memory permutation or full Arrow/Pandas frame to materialize.
+        save_aligned_entry(path, {}, {"inputEligible": mask} if mask is not None else {}, range(rows), [{}, failure])
+    return failure
+
+
 def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
     import pandas as pd
     from score import evaluate
@@ -98,6 +126,8 @@ def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
             if labels is not None and cached.schema_arrow.names:
                 labels["inputEligible"] = cached.read().column("inputEligible").to_numpy()
             return labels, coverage, failure
+        if not with_labels and evaluation_mode == "time_series":
+            return None, {}, _time_series_preflight(data, path, max_nan, inputs)
         labels = pd.read_parquet(data / label_file(evaluation_mode))
         coverage = {"decisionRows": len(labels), "decisionLabelRows": int(labels.target.count()), **labels.attrs} if decisions else {}
         columns = {}
