@@ -4,9 +4,11 @@ description: Fix an implementation defect reported by an AlphaZonai Reviewer or 
 ---
 Find the operation that caused the reported defect. Correct it and keep the
 parent's hypothesis, formula, declared fields, history and freshness limits,
-and abstention rule intact. If the corrected code needs an omitted input, add
+and intended exclusions. Fix any broken warm-up or abstention mask without
+changing those intended exclusions. If the corrected code needs an omitted input, add
 its name to the actual `inputs.fields` array. If the Reviewer supplies an exact
 corrected declaration, use it instead of the old one. Do not relax a legitimate
 requirement to make the candidate pass. Do not guess a missing data unit.
-For a missing output, trace that row through the warm-up window, source
-fields and index alignment to locate the cause.
+For a missing output, trace the receipt count, original inputs and index
+alignment. A missing input is not an observed exclusion; do not flag it unless
+warm-up or another known failed gate independently excludes the row.

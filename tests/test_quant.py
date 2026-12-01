@@ -399,6 +399,29 @@ class CandidateRunner(unittest.TestCase):
             np.testing.assert_equal(values, frame.ts)
 
 
+    def test_prompt_sparse_factor_example_distinguishes_unknown_from_observed_exclusion(self):
+        prompt = (Path(__file__).resolve().parents[1] / "src" / "extension.ts").read_text()
+        example = prompt.split("const sparseFactorExample=`", 1)[1].split("`;", 1)[0]
+        plan = compile_factor(example)
+        # Missing first close on A, infinity on a later row, a known exclusion
+        # despite missing price, and separate receipt counters for mixed streams.
+        frame = pd.DataFrame({
+            "ts": [1, 1, 1, 2, 2, 3, 4, 5, 6, 7],
+            "instrument": ["A", "A", "B", "A", "B", "A", "A", "A", "A", "A"],
+            "bar_type": ["fast", "slow", "fast", "fast", "fast", "fast", "fast", "fast", "fast", "fast"],
+            "close": [np.nan, 30., 10., 2., 11., np.nan, np.inf, 3., 4., 5.],
+            "volume": [1., 1., 1., 1., 1., 0., 1., 1., np.nan, 1.],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            features = Path(tmp) / "features.parquet"
+            frame.to_parquet(features, row_group_size=2, index=False)
+            values, flags = execute_plan(plan, features)
+        np.testing.assert_equal(values, [np.nan, np.nan, np.nan, np.nan, 1.,
+                                         np.nan, np.nan, np.nan, np.nan, 1.])
+        np.testing.assert_equal(flags, [True, True, True, False, False,
+                                        True, False, False, False, False])
+
+
     def test_cross_rank_uses_all_native_events_and_checks_both_stages(self):
         s = 1_000_000_000
         frame = pd.DataFrame([((10 * period + offset) * s, asset, amount) for period in range(4)
