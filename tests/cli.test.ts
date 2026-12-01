@@ -314,4 +314,7 @@ test('CLI previews a live run concurrency update and rejects invalid concurrency
   assert.deepEqual(JSON.parse(preview.out).data,{method:'POST',url:'http://127.0.0.1:8787/api/runs/'+run+'/actions',
     body:{action:'parallel',parallel:8},auth:'agent'});
   assert.equal((await invoke([...args,'0','--dry-run'])).code,2);
+  const defaults=await invoke([...args.slice(0,-1),'--dry-run']);
+  assert.equal(defaults.code,0,defaults.err);
+  assert.deepEqual(JSON.parse(defaults.out).data.body,{action:'parallel'});
 });

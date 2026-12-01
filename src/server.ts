@@ -397,7 +397,7 @@ const server=createServer(async (req,res)=>{
         if(['failed','completed','stopped'].includes(run.status))return send(res,409,{error:'RUN_TERMINAL'});
         if(command==='stop'){await harness.abortTask(run.task,ctx);return send(res,202,{id});}
         if(command==='parallel'){
-          const applied=await root.commit(tx=>setRunParallel(tx,root.id,id,parallel),ctx);
+          const applied=await root.commit(tx=>setRunParallel(tx,root.id,id,parallel===undefined?null:parallel),ctx);
           if(!applied)return send(res,409,{error:'RUN_TERMINAL'});
           harness.resume();
           return send(res,202,{id,parallel});

@@ -1007,14 +1007,15 @@ test('a saved run in a paused validation fold finishes on resume and preserves s
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
-test('a live increase durably refills eight slots at the next completion without replacing candidates',async()=>{
+test('restoring default scheduling refills every remaining slot and clears the score cap durably',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-live-parallel-'));
-  const first=Promise.withResolvers<void>(),scores=new Map<string,number>();
+  const first=Promise.withResolvers<void>(),scores=new Map<string,number>(),caps=new Map<string,number|undefined>();
   let hold=true;
   const {Run,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
     keys:['quality'],contract:'Preserve source alignment.',
     prepare:async()=>({rows:20,labelRows:20,columns:['price']}),
-    score:async(code,_c,signal)=>{
+    score:async(code,config,signal)=>{
+      caps.set(code,config.rules.parallel);
       scores.set(code,1+(scores.get(code)??0));
       if(hold){
         if(code==='0.0')await first.promise;
@@ -1046,15 +1047,19 @@ test('a live increase durably refills eight slots at the next completion without
     await until(()=>scores.has('0.0'));
     const [original]=await candidates();
     assert.equal(original.input.id,'0.0');
-    for(const invalid of [0,-1,1.5,'8',null])
+    for(const invalid of [0,-1,1.5,'8',undefined])
       await assert.rejects(root.commit(tx=>setRunParallel(tx,root.id,id,invalid as number),ctx),/BAD_REQUEST/);
     assert.equal(await root.commit(tx=>setRunParallel(tx,root.id,id,8),ctx),true);
     assert.equal((await run()).parallelOverride,8);
+    assert.equal(await root.commit(tx=>setRunParallel(tx,root.id,id,null),ctx),true);
+    assert.equal((await run()).parallelOverride,null);
     assert.equal((await candidates()).length,1);
     first.resolve();
-    await until(async()=>Object.keys((await run()).progress.active).length===8&&scores.size===9);
+    await until(async()=>Object.keys((await run()).progress.active).length===9&&scores.size===10);
     const running=await candidates();
-    assert.equal(running.length,9);
+    assert.equal(running.length,10);
+    assert.equal(caps.get('0.0'),1);
+    assert.ok([...caps].filter(([id])=>id!=='0.0').every(([,cap])=>cap===undefined));
     assert.equal(running[0].id,original.id);
     assert.equal(running[0].state.status,'terminal');
     assert.equal(scores.get('0.0'),1);
@@ -1065,7 +1070,7 @@ test('a live increase durably refills eight slots at the next completion without
     await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(8_000),ctx));
     const settled=await run();
     assert.equal(settled.status,'completed');
-    assert.equal(settled.parallelOverride,8);
+    assert.equal(settled.parallelOverride,null);
     assert.equal(settled.generations[0].rows.length,10);
     assert.equal(scores.get('0.0'),1);
     assert.equal((await candidates())[0].id,original.id);
