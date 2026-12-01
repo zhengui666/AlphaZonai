@@ -343,3 +343,11 @@ the accepted revision rather than enforcing a superseded Lead brief. Logic
 feedback goes to Research, while isolated implementation feedback and concrete
 counterexamples go to the Coder without changing the approved design.
 Runs admitted before this contract keep their original prompts and checkpoints.
+
+### Agent reference lookup
+
+Lead and Research can query public sources and the local factor library independently.
+Local search matches saved names, formulas, inputs and identifiers, returns validation
+status, and opens the saved hypothesis and lineage by exact ID. It does not expose
+previous outcome scores to the agent or automatically adopt a factor. Coder and
+Reviewer do not receive either search tool.
