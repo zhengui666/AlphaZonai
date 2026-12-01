@@ -3,6 +3,8 @@ import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import shutil
+import sys
 
 import pandas as pd
 from nautilus_trader.model.book import OrderBook
@@ -79,7 +81,8 @@ def source_windows(catalog, identifier, start_ns, stop_ns, chunk_ns):
         yield start, stop, [row[2] for row in active]
 
 
-def export_quotes(source, output, instruments, start_ns, stop_ns, chunk_seconds=3600):
+def export_quotes(source, output, instruments, start_ns, stop_ns, chunk_seconds=3600,
+                  *, before_write=None, on_instrument=None):
     """Read one instrument/window at a time; output is not written for empty windows."""
     if start_ns < 0 or stop_ns <= start_ns or chunk_seconds < 1:
         raise ValueError("Expected a positive chunk size and a nonempty UTC date range")
@@ -105,11 +108,15 @@ def export_quotes(source, output, instruments, start_ns, stop_ns, chunk_seconds=
             rows = (row for batch in batches for row in batch if start <= row.ts_init < stop)
             quotes = list(quotes_from_snapshots(rows, instrument, summary=stats))
             if quotes:
+                if before_write:
+                    before_write()
                 output.write_data(quotes, start=start, end=stop - 1)
                 stats["written_windows"] += 1
             else:
                 stats["empty_windows"] += 1
         totals[identifier] = dict(stats)
+        if on_instrument:
+            on_instrument(identifier, totals[identifier])
     return totals
 
 
@@ -128,6 +135,8 @@ def main():
     parser.add_argument("--start", type=utc_ns, required=True, help="UTC, inclusive.")
     parser.add_argument("--end-exclusive", type=utc_ns, required=True, help="UTC, exclusive.")
     parser.add_argument("--chunk-seconds", type=int, default=3600)
+    parser.add_argument("--min-free-gib", type=int, default=0, help="Stop writing below this free-space floor.")
+    parser.add_argument("--progress", action="store_true", help="Print a JSON progress line per completed instrument to stderr.")
     args = parser.parse_args()
     source, target = args.observed_catalog.resolve(), args.output_catalog.resolve()
     if not source.is_dir() or not (source / "data" / "order_book_deltas").is_dir():
@@ -136,8 +145,21 @@ def main():
         parser.error("The source and output catalogs must be separate.")
     if "estimated" in source.parts:
         parser.error("Estimated order-book layers are not historical snapshots.")
+    if args.min_free_gib < 0:
+        parser.error("The free-space floor must be non-negative.")
+    target.mkdir(parents=True, exist_ok=True)
+
+    def check_space():
+        if shutil.disk_usage(target).free < (args.min_free_gib << 30):
+            raise OSError("Insufficient free disk space to continue deriving quotes")
+
+    def progress(instrument, counts):
+        print(json.dumps({"instrument": instrument, **counts}), file=sys.stderr, flush=True)
+
+    check_space()
     result = export_quotes(ParquetDataCatalog.from_uri(str(source)), ParquetDataCatalog.from_uri(str(target)),
-                           list(dict.fromkeys(args.instrument)), args.start, args.end_exclusive, args.chunk_seconds)
+                           list(dict.fromkeys(args.instrument)), args.start, args.end_exclusive, args.chunk_seconds,
+                           before_write=check_space, on_instrument=progress if args.progress else None)
     print(json.dumps(result, sort_keys=True))
 
 
