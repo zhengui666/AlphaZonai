@@ -135,6 +135,7 @@ async function input(raw:any){
     ...(raw.parentRevisionIds&&{parentRevisionIds:raw.parentRevisionIds}),
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     ...(raw.benchmarkComparisons&&{benchmarkComparisons:raw.benchmarkComparisons}),
+    ...(raw.fieldUnits&&{fieldUnits:raw.fieldUnits}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
     ...(raw.targetField===undefined?{}:{targetField:raw.targetField})};

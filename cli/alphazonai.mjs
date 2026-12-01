@@ -53,6 +53,7 @@ const commands={
     'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
     'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
     'data-file':arg('file','Native Nautilus catalog query as a JSON object. Use - for stdin.'),
+    'field-units':arg('string','JSON object of verified units by field name, scoped to this catalog selection.'),
     'instrument-field':arg('string','Source field identifying the instrument for each observation.'),
     'target-field':arg('string','Numeric source field for time-series forward returns.'),
     seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Research direction, up to 4000 characters. Omit for automatic search.'),
@@ -207,6 +208,13 @@ async function requestPlan(name,spec,raw){
       try{body.data=JSON.parse(contents,(_key,value,context)=>typeof value==='number'?JSON.rawJSON(context.source):value);}
       catch{throw usage('--data-file must contain valid JSON.');}
       if(!body.data||typeof body.data!=='object'||Array.isArray(body.data)||JSON.isRawJSON(body.data))throw usage('--data-file must contain a JSON object.');
+    }
+    if(raw['field-units']!==undefined){
+      let units;
+      try{units=JSON.parse(raw['field-units']);}catch{}
+      if(!units||typeof units!=='object'||Array.isArray(units)||Object.entries(units).some(([field,unit])=>!field.trim()||typeof unit!=='string'||!unit.trim()))
+        throw usage('--field-units must be a JSON object with a nonempty unit per field.');
+      body.fieldUnits=units;
     }
     if(raw['instrument-field']!==undefined)body.instrumentField=raw['instrument-field'];
     if(raw['target-field']!==undefined)body.targetField=raw['target-field'];

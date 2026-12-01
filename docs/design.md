@@ -8,9 +8,12 @@ it assigns a direction to each research lens. In each candidate task, Research
 turns that direction into a hypothesis, formula and rationale. Coder receives
 the complete brief in its own conversation and implements it. The Reviewer
 reads the revision and the Lead's brief. Implementation findings go to Coder.
-Objections to the hypothesis or formula go to Research for a revised brief
-and then to Coder. The Lead uses measured outcomes and reviewer notes to plan
-the next generation.
+Objections to the hypothesis or formula go to Research for a revised brief.
+When both verdicts fail, Research revises the design first. Coder then receives
+the revised brief and the implementation finding, but not the design objection.
+The workflow takes the hypothesis, formula and rationale only from Research;
+it takes executable code and input declarations only from Coder. The Lead
+uses measured outcomes and reviewer notes to plan the next generation.
 
 Model settings can override the model, reasoning effort and speed for each of
 the four roles. Roles without an override inherit the run's model settings.
@@ -23,8 +26,25 @@ syntax, the factor entry point, known lookahead patterns and declared native
 inputs locally. The candidate Reviewer returns two verdicts in a single
 response. Code quality covers the implementation against the data contract.
 Logic covers the connection between the evidence, hypothesis, formula and
-prediction. Both must pass before scoring. A repair goes through the checks
-again. A candidate selected as a new parent or elite also needs both verdicts
+prediction. Both must pass before scoring. When both fail, Research revises the
+design first; Coder receives the approved brief and any still-applicable
+implementation finding. A repair goes through the checks again.
+
+Code repair cannot loosen the candidate's existing history, window or freshness
+requirements. If the declaration itself is wrong, Reviewer can supply its
+exact replacement, including removing a field that the formula does not use.
+When preflight rejects a declaration for insufficient coverage, Reviewer sees
+the evaluator's finding and can correct the declaration without a coding call.
+Code, runtime and logic repairs share one durable budget per candidate, even
+across crossover and mutation; a repair with no effective change stops.
+
+A data unit is a fact about the selected catalog, not an implementation choice.
+The run can supply verified units with `--field-units` (API: `fieldUnits`);
+these facts are not sent as Nautilus query arguments. A reviewer can report
+an undocumented unit needed by a candidate. That candidate is not scored or
+sent to Coder to guess, and other candidates can continue.
+
+A candidate selected as a new parent or elite also needs both verdicts
 from a fresh reviewer session. The report retains the measured scores and the
 promotion verdict even when promotion fails.
 

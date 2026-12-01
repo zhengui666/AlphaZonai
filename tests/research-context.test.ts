@@ -80,3 +80,14 @@ test('walk-forward fold requests are retired and historical request IDs remain i
   assert.ok(!sameRunAdmission(retry(3),retry(0)));
   assert.ok(!sameRunAdmission(discovery,retry(3)));
 });
+
+test('verified field units belong to a run selection, not to the native catalog query',()=>{
+  const request=runAdmission({data:{data_cls:'Bar'},fieldUnits:{volume:' BASE quantity ',size:'contracts'}});
+  assert.deepEqual(request,{direction:'',data:{data_cls:'Bar'},fieldUnits:{volume:'BASE quantity',size:'contracts'}});
+  assert.throws(()=>runAdmission({fieldUnits:{volume:1}}),/BAD_REQUEST/);
+  assert.equal(sameRunAdmission(request,runAdmission({data:{data_cls:'Bar'},fieldUnits:{volume:'quote notional'}})),false);
+  const prompt=researchPromptContext({...request,featureColumns:['volume']});
+  assert.match(prompt,/"fieldUnits":\{"volume":"BASE quantity"\}/);
+  assert.doesNotMatch(prompt,/"size":"contracts"/);
+  assert.doesNotMatch(researchPromptContext({featureColumns:['volume']}),/"fieldUnits"/);
+});
