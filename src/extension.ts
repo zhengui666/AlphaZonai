@@ -2,6 +2,7 @@ import {AssistantEntry, GenerationTask, LiveDoc, ProviderDoc, hook, configure, d
 import {obj, str} from '@earendil-works/pi-schema';
 import {spawn} from 'node:child_process';
 import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
+import {TimeSeriesBatches} from './score-batches.ts';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -35,7 +36,7 @@ const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
 const done=(result:any)=>({status:'terminal' as const,outcome:{status:'completed' as const,result}});
 const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),c);
 type FactorCheck=(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs)=>Promise<any>;
-type Coverage={rows?:number;instruments?:number;instrumentExamples?:string[];labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
+type Coverage={rows?:number;maxInstrumentRows?:number;instruments?:number;instrumentExamples?:string[];labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
   startNs?:string;endExclusiveNs?:string;queryWindow?:Window;snapshotId?:string;preflightFacts?:{supportedModes:(EvaluationMode|null)[];completeFields:string[]}|null};
 export type Driver = {
   keys:readonly string[];
@@ -82,10 +83,14 @@ function python(executable:string,phase:string,directory:string,body:unknown,sig
 }
 export function nautilusDriver(workers:Workers):Driver {
   const snapshotDir=(c:any)=>join(workers.stateDir,c.id,c.benchmarkPhase??'');
+  const batches=new TimeSeriesBatches(localScores,python);
   const check=(phase:'preflight'|'score'):FactorCheck=>async(code,c,signal,evaluationMode,inputs)=>{
     const directory=snapshotDir(c);
-    const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
+    const settings=await workers.nautilusSettings();
     const body={code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,horizon:c.horizon,...(phase==='preflight'&&{preflightFacts:c.preflightFacts})};
+    if(phase==='score'&&evaluationMode==='time_series'&&c.snapshotId)
+      return batches.submit(directory,settings.python,c,{...body,evaluationMode},signal);
+    const bytes=await scoreWorkingSet(directory,c,evaluationMode==='cross_sectional');
     return localScores.run(bytes,signal,()=>python(settings.python,phase,directory,body,signal));
   };
   return {
@@ -699,6 +704,7 @@ function labelProblem(coverage:Coverage,mode?:EvaluationMode) {
 function preparedContext(config:any,coverage:Coverage) {
   return coverage.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
     rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
+    ...(coverage.maxInstrumentRows!==undefined&&{maxInstrumentRows:coverage.maxInstrumentRows}),
     ...(coverage.snapshotId&&{snapshotId:coverage.snapshotId}),
     ...(coverage.preflightFacts&&{preflightFacts:coverage.preflightFacts}),
     ...(config.webResearch&&coverage.instrumentExamples&&{instrumentExamples:coverage.instrumentExamples}),
@@ -1069,6 +1075,16 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         let benchmarks:ModeBenchmark[]=st.benchmarks;
         if(valid&&admitted.length)benchmarks=await benchmarkGeneration(driver,context,admitted,baselines,parents,'confirmation',windows,api.signal,benchmarks);
         const heldOut:Record<string,Candidate['confirmation']>={},verdicts={...st.verdicts};
+        const measure=async(revision:Candidate['revisions'][number])=>{
+          try{return await driver.score(revision.code,context,api.signal,revision.evaluationMode,revision.inputs);}
+          catch(error){api.signal.throwIfAborted();return {failure:error instanceof Error?error.message:'EVALUATION_FAILED'};}
+        };
+        // Standalone, shortlisted time-series revisions are all ready on this held-out snapshot.
+        const measurements=new Map<string,any>();
+        if(valid&&context.snapshotId&&context.benchmarkComparisons!=='all'){
+          const ready=admitted.filter(row=>row.revisions.at(-1)?.evaluationMode==='time_series'&&!benchmarkParents(row,baselines,parents).length);
+          await Promise.all(ready.map(async row=>measurements.set(row.id,await measure(row.revisions.at(-1)!))));
+        }
         for(const row of rows){
           const entry=shortlist.get(row.id), revision=row.revisions.at(-1);
           if(!entry||entry.revisionId!==revisionId(row)||!valid||!revision){
@@ -1084,10 +1100,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           }
           let measurement;
           if(ids.length||context.benchmarkComparisons==='all')measurement=group?.confirmation?.standalone.find(f=>f.id===row.id);
-          else{
-            try{measurement=await driver.score(revision.code,context,api.signal,revision.evaluationMode,revision.inputs);}
-            catch(error){api.signal.throwIfAborted();measurement={failure:error instanceof Error?error.message:'EVALUATION_FAILED'};}
-          }
+          else measurement=measurements.has(row.id)?measurements.get(row.id):await measure(revision);
           const raw=measurement?.rawScores??measurement?.scores;
           if(!predictiveKeys(driver.keys)){
             const passed=measurement&&hasScores(measurement,driver.keys)&&driver.keys.every((k,i)=>measurement.scores[k]>=c.rules.floors[i]);

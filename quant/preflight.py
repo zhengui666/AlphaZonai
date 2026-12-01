@@ -19,29 +19,27 @@ def source_problem(source):
     return None
 
 
-def input_eligibility(features, inputs, labels, decisions):
+def eligibility_columns(inputs):
+    columns = {"ts", "instrument", "bar_type", *inputs.get("fields", [])}
+    if "maxAgeSeconds" in inputs:
+        columns.add("ts_event")
+    return columns
+
+
+def block_eligibility(native, labels, inputs, *, rows=slice(None)):
+    """Evaluate input availability on complete native histories in physical receipt order."""
     import numpy as np
     import pandas as pd
-    import pyarrow.parquet as pq
 
-    schema = pq.read_schema(features)
     fields = inputs.get("fields", [])
-    if any(name not in schema.names for name in fields):
+    if any(name not in native for name in fields):
         return np.zeros(len(labels), dtype=bool)
-    keys = ["instrument", "bar_type"] if "bar_type" in schema.names else ["instrument"]
-    columns = {"ts", *keys, *fields}
+    keys = ["instrument", "bar_type"] if "bar_type" in native else ["instrument"]
     age = inputs.get("maxAgeSeconds")
-    if age is not None and "ts_event" in schema.names:
-        columns.add("ts_event")
-    native = pd.read_parquet(features, columns=list(columns))
     received = native.ts.to_numpy(dtype=np.int64)
     valid = native.instrument.notna().to_numpy(copy=True)
-    packed = json.loads((schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
     for name in fields:
         values = native[name]
-        if name in packed:
-            import msgspec
-            values = values.map(msgspec.msgpack.decode)
         valid &= (np.isfinite(values.to_numpy(dtype=float, na_value=np.nan)) if pd.api.types.is_numeric_dtype(values)
                   else values.notna().to_numpy())
     if age is not None:
@@ -63,7 +61,6 @@ def input_eligibility(features, inputs, labels, decisions):
                 enough[ready] = True
                 oldest[ready] = received[history[:len(ready)]]
         valid = enough
-    rows = pd.read_parquet(decisions, columns=["source_row"]).source_row.to_numpy(dtype=int) if decisions else slice(None)
     scoring_ts = labels.ts.to_numpy(dtype=np.int64)
     eligible = valid[rows]
     if age is not None:
@@ -71,6 +68,21 @@ def input_eligibility(features, inputs, labels, decisions):
     if "windowSeconds" in inputs:
         eligible &= scoring_ts - oldest[rows] <= inputs["windowSeconds"] * 1_000_000_000
     return eligible
+
+
+def input_eligibility(features, inputs, labels, decisions):
+    import numpy as np
+    import pandas as pd
+    import pyarrow.parquet as pq
+    from factor import decode_native_fields
+
+    schema = pq.read_schema(features)
+    if any(name not in schema.names for name in inputs.get("fields", [])):
+        return np.zeros(len(labels), dtype=bool)
+    columns = eligibility_columns(inputs).intersection(schema.names)
+    native = decode_native_fields(pd.read_parquet(features, columns=list(columns)), schema.metadata)
+    rows = pd.read_parquet(decisions, columns=["source_row"]).source_row.to_numpy(dtype=int) if decisions else slice(None)
+    return block_eligibility(native, labels, inputs, rows=rows)
 
 
 def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):

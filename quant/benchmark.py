@@ -70,9 +70,51 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     return coverage, scores, copied, result.get("failure")
 
 
-def compare_snapshot(data, config, score_frame):
+def compare_snapshot(data, config, score_frame, score_batch=None):
     mode = config.get("evaluationMode")
     max_nan = config["nanLimit"]
+    directions = config.get("directions", {})
+
+    def parents(entry):
+        return entry.get("parentIds") or ([entry["parentId"]] if entry.get("parentId") else [])
+
+    candidates = [entry for entry in config["factors"] if entry["kind"] == "candidate"]
+    required = {parent for candidate in candidates for parent in parents(candidate)}
+    all_references = config.get("benchmarkComparisons") == "all"
+    references = [entry for entry in config["factors"] if entry["kind"] == "baseline" and (all_references or entry["id"] in required)]
+    simple = controls(mode, config.get("targetField"))
+    references.extend(simple)
+
+    # Score ready definitions before loading the full matched-support labels. In
+    # particular, the confirmation cache is empty on the first shortlisted group.
+    failures = {}
+    ready = []
+    for entry in [*references, *candidates]:
+        key = entry["id"]
+        if entry.get("unavailable"):
+            failures[key] = {"failure": entry.get("failure", "BASELINE_UNAVAILABLE"), "detail": entry["unavailable"]}
+            if "coverage" in entry:
+                failures[key]["coverage"] = entry["coverage"]
+        elif entry.get("evaluationMode") and entry["evaluationMode"] != mode:
+            failures[key] = {"failure": "EVALUATION_MODE_MISMATCH", "detail": "The original definition uses another scoring mode."}
+        elif config.get("benchmarkPhase") == "confirmation" and directions.get(key, entry.get("direction")) not in (1, -1):
+            failures[key] = {"failure": "MISSING_DISCOVERY_DIRECTION", "detail": "No signal direction was recorded on discovery."}
+        elif mode == "time_series" and score_batch is not None:
+            ready.append(entry)
+
+    for start in range(0, len(ready), 24):
+        group = ready[start:start + 24]
+        batch = [{"id": str(i), "code": entry.get("code"), "inputs": entry.get("inputs"),
+                  "evaluationMode": mode, "nanLimit": max_nan, "horizon": config.get("horizon")}
+                 for i, entry in enumerate(group)]
+        # The comparison bridge holds one CPU reservation. Aligned outputs go
+        # through the same cache consumed by the row-by-row comparison below.
+        results = score_batch(data, {"candidates": batch, "workers": 1})["results"]
+        for i, entry in enumerate(group):
+            result = results[str(i)]
+            if "failure" in result:
+                failures[entry["id"]] = result
+
     filename = label_file(mode)
     labels = pd.read_parquet(data / filename)
     if config.get("horizon"):
@@ -95,7 +137,6 @@ def compare_snapshot(data, config, score_frame):
     signals = {}
     abstentions = {}
     eligibility = {}
-    directions = config.get("directions", {})
 
     def orient(raw, direction):
         return {"rawScores": raw, "scores": {k: v * direction if k != "mi" and v is not None else v
@@ -104,16 +145,8 @@ def compare_snapshot(data, config, score_frame):
     def measure(entry):
         key = entry["id"]
         direction = directions.get(key, entry.get("direction"))
-        if entry.get("unavailable"):
-            result = {"failure": entry.get("failure", "BASELINE_UNAVAILABLE"), "detail": entry["unavailable"]}
-            if "coverage" in entry:
-                result["coverage"] = entry["coverage"]
-            frame = None
-        elif entry.get("evaluationMode") and entry["evaluationMode"] != mode:
-            result = {"failure": "EVALUATION_MODE_MISMATCH", "detail": "The original definition uses another scoring mode."}
-            frame = None
-        elif config.get("benchmarkPhase") == "confirmation" and direction not in (1, -1):
-            result = {"failure": "MISSING_DISCOVERY_DIRECTION", "detail": "No signal direction was recorded on discovery."}
+        if key in failures:
+            result = failures[key]
             frame = None
         else:
             try:
@@ -144,15 +177,6 @@ def compare_snapshot(data, config, score_frame):
                 abstentions[key] = frame.abstain.to_numpy()
             signals[key] = frame.factor.to_numpy(dtype=float)
 
-    def parents(entry):
-        return entry.get("parentIds") or ([entry["parentId"]] if entry.get("parentId") else [])
-
-    candidates = [entry for entry in config["factors"] if entry["kind"] == "candidate"]
-    required = {parent for candidate in candidates for parent in parents(candidate)}
-    all_references = config.get("benchmarkComparisons") == "all"
-    references = [entry for entry in config["factors"] if entry["kind"] == "baseline" and (all_references or entry["id"] in required)]
-    simple = controls(mode, config.get("targetField"))
-    references.extend(simple)
     for reference in references:
         measure(reference)
     comparisons = []

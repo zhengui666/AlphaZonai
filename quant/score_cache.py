@@ -17,8 +17,7 @@ def label_file(mode):
     return "decision_labels.parquet" if mode == "cross_sectional" else "labels.parquet"
 
 
-@contextmanager
-def cache_entry(data, kind, mode, inputs, *settings):
+def cache_path(data, kind, mode, inputs, *settings):
     names = ["features.parquet", label_file(mode)]
     if mode == "cross_sectional":
         names.append("decisions.parquet")
@@ -33,7 +32,11 @@ def cache_entry(data, kind, mode, inputs, *settings):
     key = json.dumps([runtime, mode, files, inputs or {}, settings], sort_keys=True).encode()
     directory = data / "score-cache"
     directory.mkdir(exist_ok=True)
-    path = directory / f"{kind}-{hashlib.blake2s(key, digest_size=20).hexdigest()}.parquet"
+    return directory / f"{kind}-{hashlib.blake2s(key, digest_size=20).hexdigest()}.parquet"
+
+
+@contextmanager
+def locked_entry(path):
     if path.exists():
         yield path
         return
@@ -42,11 +45,42 @@ def cache_entry(data, kind, mode, inputs, *settings):
         yield path
 
 
+def cache_entry(data, kind, mode, inputs, *settings):
+    return locked_entry(cache_path(data, kind, mode, inputs, *settings))
+
+
 def save_entry(path, columns, result):
     table = pa.table(columns).replace_schema_metadata({b"result": json.dumps(result, allow_nan=False).encode()})
     temporary = path.with_suffix(".tmp")
     try:
         pq.write_table(table, temporary, compression="zstd", compression_level=1, use_dictionary=False)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def save_aligned_entry(path, instrument_columns, physical_columns, positions, result, checkpoint=None):
+    """Write candidate signals in the original snapshot order without a full aligned copy."""
+    if not (instrument_columns or physical_columns):
+        return save_entry(path, {}, result)
+    arrays = {**physical_columns, **instrument_columns}
+    metadata = {b"result": json.dumps(result, allow_nan=False).encode()}
+    schema = pa.schema([(name, pa.from_numpy_dtype(values.dtype)) for name, values in arrays.items()],
+                       metadata=metadata)
+    temporary = path.with_suffix(".tmp")
+    try:
+        with pq.ParquetWriter(temporary, schema, compression="zstd", compression_level=1,
+                              use_dictionary=False) as writer:
+            for start in range(0, len(positions), 131_072):
+                if checkpoint is not None:
+                    checkpoint()
+                chunk = slice(start, start + 131_072)
+                order = positions[chunk]
+                columns = [pa.array(values[order] if name in instrument_columns else values[chunk])
+                           for name, values in arrays.items()]
+                writer.write_table(pa.Table.from_arrays(columns, schema=schema))
+        if checkpoint is not None:
+            checkpoint()
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)

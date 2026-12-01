@@ -5,7 +5,7 @@ import {join} from 'node:path';
 // The trusted bridge and the isolated worker each load pandas and Arrow.
 const pythonRuntimeBytes = 256 * 1024 ** 2;
 
-type SnapshotShape = {rows?: number; decisionRows?: number; featureColumns?: string[]; labelRows?: number; decisionLabelRows?: number};
+export type SnapshotShape = {rows?: number; maxInstrumentRows?: number; decisionRows?: number; featureColumns?: string[]; labelRows?: number; decisionLabelRows?: number};
 
 export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape, crossSectional: boolean) {
   const files = crossSectional
@@ -24,7 +24,25 @@ export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape
   return pythonRuntimeBytes + Math.max(snapshotBytes * 8, decodedBytes * 4);
 }
 
-type WaitingScore = {bytes: number; passed: boolean; start: () => void};
+type BatchMemory = {sharedBytes: number; workerBytes: number};
+
+export async function batchWorkingSet(directory: string, snapshot: SnapshotShape): Promise<BatchMemory> {
+  const full = await scoreWorkingSet(directory, snapshot, false) - pythonRuntimeBytes;
+  const rows = snapshot.rows ?? snapshot.labelRows ?? 0;
+  // Old snapshots have no largest-instrument count. Reserve for the whole population in that case.
+  const largest = snapshot.maxInstrumentRows ?? rows;
+  const portion = (n: number) => rows ? Math.ceil(full * Math.min(n, rows) / rows) : full;
+  return {
+    // Blocks of up to 65,536 rows are repartitioned before loading one complete instrument.
+    sharedBytes: pythonRuntimeBytes + portion(Math.max(largest, 65_536)),
+    // Each spawned interpreter loads pandas/Arrow and needs private rolling, rank and mask arrays.
+    // The evaluator refines this estimate using the compiled plan and the current block in worker_limit.
+    workerBytes: 128 * 1024 ** 2 + Math.max(portion(largest), largest * 8 * 40),
+  };
+}
+
+type Reservation = {bytes: number; workers: number};
+type WaitingScore = BatchMemory & {limit: () => number; passed: boolean; start: (reservation: Reservation) => void};
 
 export class ScoreResources {
   #active = 0;
@@ -38,12 +56,16 @@ export class ScoreResources {
     this.#resources = resources;
   }
 
-  async run<T>(bytes: number, signal: AbortSignal, score: () => Promise<T>): Promise<T> {
+  run<T>(bytes: number, signal: AbortSignal, score: () => Promise<T>): Promise<T> {
+    return this.runBatch({sharedBytes: 0, workerBytes: bytes}, () => 1, signal, score);
+  }
+
+  async runBatch<T>(memory: BatchMemory, limit: () => number, signal: AbortSignal, score: (workers: number) => Promise<T>): Promise<T> {
     signal.throwIfAborted();
-    await new Promise<void>((resolve, reject) => {
-      const request = {bytes, passed: false, start: () => {
+    const reservation = await new Promise<Reservation>((resolve, reject) => {
+      const request: WaitingScore = {...memory, limit, passed: false, start: reservation => {
         signal.removeEventListener('abort', cancel);
-        resolve();
+        resolve(reservation);
       }};
       const cancel = () => {
         this.#waiting.delete(request);
@@ -56,10 +78,10 @@ export class ScoreResources {
     });
     try {
       signal.throwIfAborted();
-      return await score();
+      return await score(reservation.workers);
     } finally {
-      this.#reserved -= bytes;
-      this.#active--;
+      this.#reserved -= reservation.bytes;
+      this.#active -= reservation.workers;
       this.#dispatch();
     }
   }
@@ -77,17 +99,20 @@ export class ScoreResources {
       if (this.#active >= cpus) break;
       // The oldest waiting score may lend idle capacity for one dispatch.
       // Further arrivals must let its memory accumulate, even on a busy host.
-      if (this.#active && request.bytes > available) {
+      if (this.#active && request.sharedBytes + request.workerBytes > available) {
         if (request.passed) break;
         blocked ??= request;
         continue;
       }
       if (blocked) blocked.passed = true;
       this.#waiting.delete(request);
-      this.#active++;
-      this.#reserved += request.bytes;
-      available -= request.bytes;
-      request.start();
+      const byMemory = request.workerBytes ? Math.floor((available - request.sharedBytes) / request.workerBytes) : Infinity;
+      const workers = Math.max(1, Math.min(cpus - this.#active, byMemory, request.limit()));
+      const bytes = request.sharedBytes + request.workerBytes * workers;
+      this.#active += workers;
+      this.#reserved += bytes;
+      available -= bytes;
+      request.start({bytes, workers});
     }
   }
 }
