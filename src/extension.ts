@@ -177,6 +177,12 @@ Use data available at the observation's receipt or decision time. Keep the natur
   };
 }
 class WorkflowError extends Error {}
+class UnsupportedDesign extends WorkflowError {
+  readonly reason:string;
+  readonly needsResearch:boolean;
+  constructor(reason:string,needsResearch:boolean){super('DESIGN_UNSUPPORTED');this.reason=reason;this.needsResearch=needsResearch;}
+}
+const profileFormatCorrections=2;
 const researchRoles={
   lead:'Lead\nPlan the Miners’ work. Use their measured scores and Reviewer notes when choosing what to test next.',
   miner:'Miner\nUse the Lead’s brief and the supplied operator to write this branch’s factor. Use the Reviewer’s findings when revising it.',
@@ -446,7 +452,9 @@ function createCandidateTask(driver:Driver,ask:Ask){
       const askCandidate=(key:string,rules:string,material:string,sampling?:number,role:'research'|'coder'|'miner'|'reviewer'='miner')=>{
         stage=key;
         const retry=state.invalidReplies?.[key]??0;
-        const correction=retry?'\nThe previous reply did not match the requested JSON. Include every required field. If the review fails, give the reason.':'';
+        const correction=retry?'\nThe previous reply did not match the requested JSON. '+(role==='coder'
+          ?'Return complete nonempty code and the declared inputs, or status="unsupported" with its reason. Do not use a placeholder.'
+          :'Include every required field. If the review fails, give the reason.'):'';
         const brief=row.brief?`\nBranch ${id} · ${input.role.name}\nLead brief: ${row.brief}`:'';
         const memory=brief&&role==='reviewer'&&!row.reviews.length&&input.feedback?'\nPrevious generation: '+JSON.stringify(input.feedback):'';
         // Keep the shared rules ahead of the first branch-specific token.
@@ -467,23 +475,38 @@ function createCandidateTask(driver:Driver,ask:Ask){
         let value;
         if(config.profiles){
           const codeFix=previous&&state.kind!=='logic_improvement';
-          let design=previous;
-          if(!codeFix){
-            const designRules=['Coder will implement your design under the following contract.',driver.contract,instruction,adaptation,requested&&'Design for '+requested+' evaluation.',
-              'Apply the operator to the hypothesis and formula. Return only the design brief as JSON with nonempty strings name, hypothesis, formula and rationale. Name the inputs and calculation in formula. Explain the predicted relationship in rationale.'];
-            const designMaterial=designRepair&&previous?JSON.stringify({design:researchBrief(previous,derived),reason:designRepair.reason}):material;
-            design=json(await askCandidate(key+':research',designRules.filter(Boolean).join('\n'),source+designMaterial,sampling,'research'));
-          }
-          const idea=researchBrief(design,derived);
           const codeRules=[driver.contract,codeFix&&instruction,
-            'Implement the supplied brief. Return one JSON object with the complete function in code and its input requirements in inputs.'+modeSchema];
+            'Implement the supplied brief without changing the hypothesis or formula. For an implementable brief, return one JSON object with the complete function in code and its input requirements in inputs.'+modeSchema,
+            'If the brief cannot be implemented under this contract, return {"status":"unsupported","reason":"<specific unavailable field, unsupported operation, or unverifiable assumption>"}. Do not return empty code, an always-missing stub, or an implementation of a different formula.',
+            'Use exactly the supported input declaration properties: fields, minHistory, windowSeconds, maxAgeSeconds. List native input columns in fields, not derived expressions.'];
           const codeMaterial=designRepair
             ?(designRepair.implementationReason?'Previous implementation issue (address only if it applies to the approved brief): '+designRepair.implementationReason:'')
             :source+material;
           const declaration=codeFix&&state.inputCorrection!==undefined
             ?'\nUse the exact Reviewer-corrected declaration: '+JSON.stringify(state.inputCorrection):'';
-          const reply=json(await askCandidate(key,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+codeMaterial+declaration,sampling,'coder'));
-          value={...idea,code:reply?.code,inputs:reply?.inputs,evaluationMode:reply?.evaluationMode};
+          let blocked:{design:ReturnType<typeof researchBrief>;reason:string}|undefined;
+          for(let attempt=0;;attempt++){
+            const round=attempt?key+':redesign:'+attempt:key;
+            let design=previous;
+            if(!codeFix){
+              const designRules=['Coder will implement your design under the following contract.',driver.contract,instruction,adaptation,requested&&'Design for '+requested+' evaluation.',
+                'Apply the operator to the hypothesis and formula. Return only the design brief as JSON with nonempty strings name, hypothesis, formula and rationale. Name the inputs and calculation in formula. Explain the predicted relationship in rationale.',
+                'Map the formula to exact featureColumns (or explicitly documented evaluator fields for the chosen mode). Name the supported operations, including literal row windows where used. Row lag counts observations, not elapsed time; do not substitute one for the other. Do not assume ts_init and an event timestamp are independent clocks or measure latency unless the data source verifies what both timestamps mean. If a requirement cannot be expressed, design a feasible alternative and describe its narrower hypothesis rather than claiming equivalence.'];
+              const designMaterial=blocked?'Revise the blocked design, addressing this feasibility feedback: '+JSON.stringify(blocked)
+                :designRepair&&previous?JSON.stringify({design:researchBrief(previous,derived),reason:designRepair.reason}):material;
+              design=json(await askCandidate(round+':research',designRules.filter(Boolean).join('\n'),source+designMaterial,sampling,'research'));
+            }
+            const idea=researchBrief(design,derived);
+            const reply=json(await askCandidate(round,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+codeMaterial+declaration,sampling,'coder'));
+            if(reply?.status!=='unsupported'){
+              value={...idea,code:reply?.code,inputs:reply?.inputs,evaluationMode:reply?.evaluationMode};
+              break;
+            }
+            const reason=typeof reply.reason==='string'?reply.reason.trim():'';
+            if(!reason)throw new WorkflowError('MODEL_FORMAT');
+            if(codeFix||attempt>=config.rules.repairs)throw new UnsupportedDesign(reason,Boolean(codeFix));
+            blocked={design:idea,reason};
+          }
         }else{
           value=json(await askCandidate(key,[driver.contract,revSchema+modeSchema,adaptation,instruction].filter(Boolean).join('\n'),source+material,sampling));
         }
@@ -546,13 +569,21 @@ function createCandidateTask(driver:Driver,ask:Ask){
         const correctable=(config.profiles||state.phase==='check'||state.phase==='repair'||((input.baselineId||input.benchmarkParents?.length)&&state.phase==='evaluate'))&&stage&&e instanceof WorkflowError&&['MODEL_FORMAT','MODEL_EMPTY'].includes(e.message);
         const budget=repairCount(state,row);
         const repairing=state.phase==='repair';
-        if(correctable&&invalid<config.rules.repairs&&(!repairing||budget+1<config.rules.repairs)){
-          // A new request key lets Pi correct a malformed answer without replaying it forever.
-          transition=next({...state,...(repairing&&{repairsUsed:budget+1}),invalidReplies:{...state.invalidReplies,[stage]:invalid+1}});
+        if(e instanceof UnsupportedDesign&&e.needsResearch&&repairing){
+          // A code repair cannot redefine the hypothesis. The same durable slot
+          // can be used for an explicit Research redesign before coding again.
+          const {inputCorrection,declarationOnly,implementationReason,evaluation,previousMissing,...repair}=state;
+          transition=next({...repair,kind:'logic_improvement',reason:'Coder could not implement the current design: '+e.reason});
+        }else if(correctable&&invalid<(config.profiles?profileFormatCorrections:config.rules.repairs)&&
+          (config.profiles||!repairing||budget+1<config.rules.repairs)){
+          // Format corrections use distinct durable request keys and do not
+          // consume business repairs when Research and Coder have separate roles.
+          transition=next({...state,...(repairing&&!config.profiles&&{repairsUsed:budget+1}),invalidReplies:{...state.invalidReplies,[stage]:invalid+1}});
         }else{
           if(!(e instanceof WorkflowError))api.report(e);
           transition=done({...row,failure:e instanceof WorkflowError?e.message:'CANDIDATE_FAILED',
-            ...(correctable&&{detail:`The response to ${stage} was invalid after ${invalid} format corrections${repairing?' within the candidate repair limit':''}.`})});
+            ...(e instanceof UnsupportedDesign&&{detail:e.reason}),
+            ...(correctable&&{detail:`The response to ${stage} was invalid after ${invalid} format corrections${repairing&&!config.profiles?' within the candidate repair limit':''}.`})});
         }
       }
       await api.commit(async(tx:any)=>{

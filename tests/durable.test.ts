@@ -964,6 +964,66 @@ test('research profiles reach the provider through discovery, coding, repairs, p
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
+test('infeasible briefs go back to Research and malformed Coder replies do not consume the repair budget',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-feasible-handoff-'));
+  const choice:ModelChoice={provider:'openai',model:'gpt-5.2',thinking:'high',speed:null};
+  const profiles:ResearchProfiles={lead:choice,research:choice,coder:choice,reviewer:choice};
+  const idea={name:'Size',hypothesis:'Large orders cluster.',formula:'size',rationale:'Order splitting.'};
+  const replacement={...idea,formula:'lag(size, 1)',hypothesis:'Previous order size predicts persistence.'};
+  const reason='No verified independent receipt clock in this catalog.';
+  const coded:string[]=[];
+  const {models}=await scriptedModels(users=>{
+    const prompt=users.at(-1)!,branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
+    const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
+    if(plan)return JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map(r=>[r.name,'Test order size.']))});
+    if(prompt.includes('{"summary":"..."}'))return JSON.stringify({summary:'Done.'});
+    if(prompt.includes('Independently confirm'))return reviewReply();
+    if(prompt.includes('Return JSON {"codeQuality"')){
+      const row=JSON.parse(prompt.split('\n').find(line=>line.startsWith('Candidate: '))!.slice('Candidate: '.length));
+      return reviewReply(row.code==='broken'?'A code defect.':undefined);
+    }
+    const brief=prompt.split('\n').find(line=>line.startsWith('Implementation brief: '));
+    if(!brief){
+      assert.match(prompt,/exact featureColumns/);
+      assert.match(prompt,/Do not assume ts_init/);
+      return JSON.stringify(prompt.includes(reason)?replacement:idea);
+    }
+    const design=JSON.parse(brief.slice('Implementation brief: '.length));
+    if(branch==='0.0'&&design.formula===idea.formula||branch==='0.2'||
+      branch==='0.3'&&prompt.includes('A code defect.'))return JSON.stringify({status:'unsupported',reason});
+    if(branch==='0.1'&&prompt.includes('A code defect.')&&!prompt.includes('The previous reply'))
+      return JSON.stringify({code:null,inputs:{}});
+    const code=branch==='0.1'&&!prompt.includes('A code defect.')||branch==='0.3'&&design.formula===idea.formula?'broken':'valid';
+    coded.push(branch+':'+code);
+    return JSON.stringify({code,inputs:{fields:['size']}});
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Use native trade size.',
+    prepare:async()=>({rows:20,labelRows:20,columns:['size']}),
+    score:async code=>{assert.equal(code,'valid');return {scores:{quality:1}};},
+  });
+  const h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs.feasibility={id:'feasibility',profiles,status:'queued',generations:[]};
+      return tx.createTask(Run,{id:'feasibility',profiles,seed:1,leadPlanning:true,rules:{...paper,initial:4,generations:0,repairs:1}},
+        {ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+    const rows=(await h.snapshot(Runs,root.id,ctx))!.runs.feasibility.generations[0].rows;
+    assert.equal(rows[0].revisions[0].formula,replacement.formula);
+    assert.equal(rows[1].revisions.at(-1).code,'valid');
+    assert.equal(rows[2].failure,'DESIGN_UNSUPPORTED');
+    assert.equal(rows[2].detail,reason);
+    assert.equal(rows[2].revisions.length,0);
+    assert.equal(rows[3].revisions.at(-1).formula,replacement.formula);
+    assert.match(rows[3].revisions.at(-1).stage,/:logic_improvement:/);
+    assert.deepEqual(coded.sort(),['0.0:valid','0.1:broken','0.1:valid','0.3:broken','0.3:valid']);
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
 test('a saved run in a paused validation fold finishes on resume and preserves scored folds',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-legacy-fold-'));
   const id='legacy',runDir=join(dir,id);
