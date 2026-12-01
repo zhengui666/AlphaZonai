@@ -87,3 +87,73 @@ input, scoring and writes. The factor and statistics timers measure the
 executor call and the final calculation on aligned outputs. Peak memory is
 Linux cgroup v2 `memory.peak` for each container, including its subprocesses
 and charged file cache.
+
+## Ready time-series factors
+
+`tests/bench-score-batch.py` times distinct cold factors at widths 1, 4, 8
+and 24. The first factor is the original four-event reversal. Each group of
+four tests explicit instrument reversal, trailing relative high-low range,
+volume deviation from its trailing mean and trailing close-return volatility.
+The six lookbacks are 4, 8, 16, 24, 32 and 48 observations. Each width uses
+the same prefix on both evaluators and keeps the original 20-minute labels.
+Each trial links the two source Parquets into a new temporary directory,
+starts the production bridge and includes process startup, decoding, scoring
+and cache publication in wall time.
+
+The release comparison uses **13,545,593 synthetic observations** across 99
+instruments, with 13,543,613 valid forward labels. A fixed seed generates
+one discovery snapshot for both evaluators. Each trial runs in a fresh
+Linux cgroup on the same four-CPU GitHub runner, with a 12 GiB memory limit.
+The v0.4.2 memory reservation admits two standalone scorers. The batch
+evaluator admits up to four simultaneous kernels. The kernel's `memory.peak`
+includes subprocesses and charged file cache. [Benchmark run and raw measurements](https://github.com/zhengui666/AlphaZonai/actions/runs/46570853739)
+
+| Ready | Feature passes, standalone / batch | Seconds, standalone / batch | Factors/s, standalone / batch | Peak cgroup GiB, standalone / batch |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 / 1 | 11.00 / 17.14 | 0.091 / 0.058 | 2.63 / 1.37 |
+| 4 | 4 / 1 | 25.90 / 24.99 | 0.154 / 0.160 | 6.47 / 2.55 |
+| 8 | 8 / 1 | 50.14 / 40.05 | 0.160 / 0.200 | 6.86 / 2.98 |
+| 24 | 24 / 1 | 148.98 / 97.71 | 0.161 / 0.246 | 8.94 / 5.06 |
+
+The batch reader made one label pass at every width. At 24 ready factors,
+all 120 metric values matched v0.4.2 exactly. Throughput rose 52.5% and
+peak memory fell 43.4%. With both evaluators limited to two workers, the
+batch still finished all 24 in 130.85 seconds at a 5.06 GiB peak. For a
+single factor, the batch took 6.14 seconds longer and saved 1.26 GiB.
+The runner had swap enabled. Every trial recorded zero swap-in and swap-out
+pages in the cgroup's `memory.stat` counters.
+
+A separate full-size trial cancelled the range factor after its first
+instrument output and submitted an unsupported expression alongside it.
+The evaluator reported `CANDIDATE_INTERRUPTED` and `UNSUPPORTED_FACTOR`
+for those two candidates. The other three returned their original standalone
+metrics. The trial took 23.38 seconds and used one feature and label pass.
+
+An independent four-CPU Cloud run with a shared 16 GiB cgroup measured
+152.97 seconds standalone and 75.72 seconds batched at width 24. Limiting
+both to two workers gave a batch time of 131.13 seconds. The table above
+uses the dedicated cgroups for per-trial peak memory.
+
+This command generates the deterministic scale fixture in a new directory.
+
+```sh
+python tests/bench-score-batch.py make-fixture /tmp/scale-discovery --rows 13545593 --instruments 99
+```
+
+To repeat a comparison, supply a prepared discovery directory containing
+`features.parquet` and `labels.parquet` with `close`, `high`, `low` and
+`volume` among the native fields. Point `--standalone-bridge` to the
+previous release's complete `quant` checkout.
+
+```sh
+python tests/bench-score-batch.py run /tmp/scale-discovery --method standalone --ready 24 --workers 2 --expect-rows 13545593 --standalone-bridge /tmp/v0.4.2/quant/bridge.py
+python tests/bench-score-batch.py run /tmp/scale-discovery --method batch --ready 24 --workers 4 --expect-rows 13545593
+python tests/bench-score-batch.py run /tmp/scale-discovery --method isolation --ready 4 --workers 4 --expect-rows 13545593
+```
+
+The JSON records the scoring results, process-family proportional resident
+memory (PSS), cgroup memory, swap-page counters and their source. On a machine
+with delegated Linux cgroup v2 controllers, run each invocation in a fresh
+cgroup to obtain its own `memory.peak`. Each successful cold standalone
+process opens its own projected feature table. The batch counters count the
+original Parquet traversals at the reader.

@@ -2,6 +2,7 @@ import {AssistantEntry, GenerationTask, LiveDoc, ProviderDoc, hook, configure, d
 import {obj, str} from '@earendil-works/pi-schema';
 import {spawn} from 'node:child_process';
 import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
+import {TimeSeriesBatches} from './score-batches.ts';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -42,7 +43,7 @@ const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
 const done=(result:any)=>({status:'terminal' as const,outcome:{status:'completed' as const,result}});
 const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),c);
 type FactorCheck=(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs)=>Promise<any>;
-type Coverage={rows?:number;instruments?:number;instrumentExamples?:string[];labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
+type Coverage={rows?:number;maxInstrumentRows?:number;instruments?:number;instrumentExamples?:string[];labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
   startNs?:string;endExclusiveNs?:string;queryWindow?:Window;snapshotId?:string;preflightFacts?:{supportedModes:(EvaluationMode|null)[];completeFields:string[]}|null};
 export type Driver = {
   keys:readonly string[];
@@ -87,18 +88,35 @@ function python(executable:string,phase:string,directory:string,body:unknown,sig
     proc.stdin.end(JSON.stringify(body));
   });
 }
+// Shared by designer, implementer and reviewer; the evaluator tests this exact example.
+const sparseFactorExample=`def factor(df):
+    prior = lag(df.close, 1)
+    warmup = cumsum(1) < 2
+    volume_known = isfinite(df.volume)
+    low_volume = volume_known & (df.volume <= 0)
+    prices_known = isfinite(df.close) & isfinite(prior)
+    abstain = warmup | low_volume
+    value = (df.close - prior).where(prices_known & volume_known & ~abstain)
+    return pd.DataFrame({"factor": value, "abstain": abstain})`;
 export function nautilusDriver(workers:Workers):Driver {
   const snapshotDir=(c:any)=>join(workers.stateDir,c.id,c.benchmarkPhase??'');
+  const batches=new TimeSeriesBatches(localScores,python);
   const check=(phase:'preflight'|'score'):FactorCheck=>async(code,c,signal,evaluationMode,inputs)=>{
     const directory=snapshotDir(c);
-    const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
+    const settings=await workers.nautilusSettings();
     const body={code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,horizon:c.horizon,...(phase==='preflight'&&{preflightFacts:c.preflightFacts})};
+    if(phase==='score'&&evaluationMode==='time_series'&&c.snapshotId)
+      return batches.submit(directory,settings.python,c,{...body,evaluationMode},signal);
+    const bytes=await scoreWorkingSet(directory,c,evaluationMode==='cross_sectional');
     return localScores.run(bytes,signal,()=>python(settings.python,phase,directory,body,signal));
   };
   return {
     keys:metrics,contract:`Write def factor(df) in the causal expression language. Use local assignments and a final return. Read current fields with df["price"] or df.price. Combine columns with arithmetic, comparisons, &, |, ~, abs(), where(), mask() or fillna(). The compiler accepts these expressions without running general Python.
 For per-series history use lag(x, n), diff(x, n), pct_change(x, n), cumsum(x), or rolling_mean/sum/std/min/max(x, window, min_periods). For example, return df.price / lag(df.price, 1) - 1. History follows receipt order within each instrument and bar type, including ties. cs_rank(x) ranks eligible peers at one cross-sectional decision. An optional event_signal(events) computes a native expression before alignment.
-Return one numeric value per observation. For a sparse signal use pd.DataFrame({"factor": value.where(active), "abstain": ~active}) with a boolean active expression. Leave unexpected missing outputs unflagged.
+Return one numeric value per observation. For a sparse signal, return pd.DataFrame({"factor": value, "abstain": flag}). Distinguish three outcomes: a finite active score; a missing score with flag true on warm-up or a deliberate, observed exclusion; and a missing score with flag false when required data is unknown and no observed exclusion applies.
+Do not set abstain to ~active: it confuses unknown inputs with a known failed gate. For explicit warm-up use cumsum(1), the receipt count within the stream, not the presence of a lagged field or a rolling count of nonmissing values. Guard each gate with its own finite prerequisites and OR the observed exclusions; a known failed gate still excludes when another gate is unknown. Check original inputs before filling or dividing; a known zero denominator can be an exclusion, but a missing denominator cannot.
+Example: a close change that explicitly excludes unavailable history and observed zero volume, but does not hide missing data:
+${sparseFactorExample}
 List required native columns in inputs.fields. Use minHistory for the minimum number of valid observations per series, counting the current one. Use windowSeconds for the lookback in receipt time and maxAgeSeconds for the maximum age of an observation. Counts are positive integers and durations are positive seconds. Use inputs={} when nothing is required.
 Use data available at the observation's receipt or decision time. Keep the natural sign of the formula. The scorer chooses its predictive direction on discovery data.`,
     describe:async(c,s)=>python((await workers.nautilusSettings()).python,'describe',snapshotDir(c),c,s),
@@ -295,7 +313,7 @@ function parseResearchReview(text:string) {
 const logicCriterion='Trace the prediction through the formula and code. Check whether the inputs, abstentions and evaluation mode fit the hypothesis. Flag circular reasoning or a missing explanation for the predicted relationship.';
 function researchReviewRules(contract:string):string {
   return [contract,'Assess both criteria independently, even when one fails. An implementation defect is a mismatch with the brief; a design defect requires a change to the hypothesis or formula.',
-    'Code quality: inspect column use, index alignment, possible runtime errors, information leakage, and agreement with declared input requirements.',
+    'Code quality: inspect column use, index alignment, possible runtime errors, information leakage, and agreement with declared input requirements. For sparse outputs, trace warm-up, a known failed gate with another input missing, and a missing input with no known failure.',
     `Logic: ${logicCriterion}`,
     'If a declaration contradicts the unchanged brief or actual code, reject code quality and include codeQuality.inputCorrection with the complete corrected inputs object. Explain why in reason. Do not loosen a legitimate requirement just to increase coverage.',
     'If a verdict cannot be resolved without an undocumented unit of a supplied field, reject the affected criterion and name that field in top-level missingUnit. Do not infer the unit from its name or suggest guessing it in code.',
@@ -629,7 +647,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(stop)return done({...row,...evaluation,failure:logic?'LOGIC':'MISSING_VALUES',detail:`${evaluation?.detail??reason} ${stop}`});
         }
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
-          'Fix the reported error. Keep the hypothesis, formula and abstention rule. Keep existing declarations unless the Reviewer supplied an exact correction. Add omitted fields needed by the corrected code. Leave unavailable values missing.';
+          'Fix the reported error. Keep the hypothesis, formula and intended exclusions, but correct their implementation, including any broken warm-up or abstention masks. Keep existing declarations unless the Reviewer supplied an exact correction. Add omitted fields needed by the corrected code. Leave unavailable values missing.';
         const previous=row.revisions.at(-1)!;
         const key=`${tag}:${kind}:${attempt}`;
         if(declarationOnly){
@@ -706,6 +724,7 @@ function labelProblem(coverage:Coverage,mode?:EvaluationMode) {
 function preparedContext(config:any,coverage:Coverage) {
   return coverage.columns?{featureColumns:coverage.columns,targetField:coverage.targetField??null,
     rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
+    ...(coverage.maxInstrumentRows!==undefined&&{maxInstrumentRows:coverage.maxInstrumentRows}),
     ...(coverage.snapshotId&&{snapshotId:coverage.snapshotId}),
     ...(coverage.preflightFacts&&{preflightFacts:coverage.preflightFacts}),
     ...(config.webResearch&&coverage.instrumentExamples&&{instrumentExamples:coverage.instrumentExamples}),
@@ -1078,6 +1097,16 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         let benchmarks:ModeBenchmark[]=st.benchmarks;
         if(valid&&admitted.length)benchmarks=await benchmarkGeneration(driver,context,admitted,baselines,parents,'confirmation',windows,api.signal,benchmarks);
         const heldOut:Record<string,Candidate['confirmation']>={},verdicts={...st.verdicts};
+        const measure=async(revision:Candidate['revisions'][number])=>{
+          try{return await driver.score(revision.code,context,api.signal,revision.evaluationMode,revision.inputs);}
+          catch(error){api.signal.throwIfAborted();return {failure:error instanceof Error?error.message:'EVALUATION_FAILED'};}
+        };
+        // Standalone, shortlisted time-series revisions are all ready on this held-out snapshot.
+        const measurements=new Map<string,any>();
+        if(valid&&context.snapshotId&&context.benchmarkComparisons!=='all'){
+          const ready=admitted.filter(row=>row.revisions.at(-1)?.evaluationMode==='time_series'&&!benchmarkParents(row,baselines,parents).length);
+          await Promise.all(ready.map(async row=>measurements.set(row.id,await measure(row.revisions.at(-1)!))));
+        }
         for(const row of rows){
           const entry=shortlist.get(row.id), revision=row.revisions.at(-1);
           if(!entry||entry.revisionId!==revisionId(row)||!valid||!revision){
@@ -1093,10 +1122,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           }
           let measurement;
           if(ids.length||context.benchmarkComparisons==='all')measurement=group?.confirmation?.standalone.find(f=>f.id===row.id);
-          else{
-            try{measurement=await driver.score(revision.code,context,api.signal,revision.evaluationMode,revision.inputs);}
-            catch(error){api.signal.throwIfAborted();measurement={failure:error instanceof Error?error.message:'EVALUATION_FAILED'};}
-          }
+          else measurement=measurements.has(row.id)?measurements.get(row.id):await measure(revision);
           const raw=measurement?.rawScores??measurement?.scores;
           if(!predictiveKeys(driver.keys)){
             const passed=measurement&&hasScores(measurement,driver.keys)&&driver.keys.every((k,i)=>measurement.scores[k]>=c.rules.floors[i]);

@@ -903,8 +903,12 @@ test('research profiles reach the provider through discovery, coding, repairs, p
     }
     const brief=JSON.parse(briefLine.slice('Implementation brief: '.length));
     if(branch==='0.1')briefs.push(brief);
-    if(prompt.includes(runtime))return record('coder','evaluator repair',{code:'finite',inputs:{}});
-    if(prompt.includes(alignment))return record('coder','code repair',{code:'aligned',inputs:{}});
+    if(prompt.includes(runtime)||prompt.includes(alignment)){
+      assert.match(prompt,/Fix any broken warm-up or abstention mask without\s+changing those intended exclusions/);
+      assert.doesNotMatch(prompt,/abstention rule intact/);
+      return prompt.includes(runtime)?record('coder','evaluator repair',{code:'finite',inputs:{}}):
+        record('coder','code repair',{code:'aligned',inputs:{}});
+    }
     if(brief.formula===revised.formula){
       assert.ok(!prompt.includes(logic),'Coder receives the revised brief, not the strategy rejection');
       if(!prompt.includes(runtime))assert.ok(prompt.includes(secondCodeIssue),'The independent implementation issue is not lost');

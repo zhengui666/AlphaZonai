@@ -270,6 +270,13 @@ exploration cannot independently confirm a revision on those dates.
 
 Standalone scoring caches the aligned values, abstentions and input eligibility
 inside each window. Repeated generations and comparisons can reuse them.
+On time-series snapshots, ready candidates share a projected read of the
+native features and forward labels. The evaluator visits each complete
+instrument in receipt order. Causal plans receive only native columns, and
+each plan has its own history, input mask and output. The scorer restores
+physical row order for cached signals. Worker admission uses the largest
+instrument and available memory. Cross-sectional decisions and legacy runs
+continue to use the standalone evaluator.
 The paired comparison recomputes
 scores for the candidate and reference on the same labeled observations and
 viable scoring groups. For a derivative, the unchanged parent and two controls
