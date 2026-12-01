@@ -133,9 +133,8 @@ def catalog_files(catalog, files):
 
 
 def catalog_batches(catalog, data_cls, **query):
-    from nautilus_trader.core.nautilus_pyo3 import drop_cvec_pycapsule
     from nautilus_trader.model.data import (
-        Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick, capsule_to_list,
+        Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick,
     )
 
     # In the pinned catalog these exact classes use the same Rust session and
@@ -147,7 +146,13 @@ def catalog_batches(catalog, data_cls, **query):
         yield iter(catalog.query(data_cls=data_cls, **query))
         return
 
-    session = catalog.backend_session(data_cls=data_cls, **query)
+    yield from backend_batches(catalog.backend_session(data_cls=data_cls, **query))
+
+
+def backend_batches(session):
+    from nautilus_trader.core.nautilus_pyo3 import drop_cvec_pycapsule
+    from nautilus_trader.model.data import capsule_to_list
+
     for capsule in session.to_query_result():
         try:
             records = capsule_to_list(capsule)
