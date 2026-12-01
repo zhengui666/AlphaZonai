@@ -30,6 +30,14 @@ export async function setModelSpeed(tx:any,id:any,speed:ServiceTier|null){
   const request=await tx.doc(Request,id);
   request.speed=speed;
 }
+export async function setRunParallel(tx:Tx,docId:ConversationId,id:string,parallel:number|null){
+  if(parallel!==null&&(!Number.isSafeInteger(parallel)||parallel<1))throw Error('BAD_REQUEST');
+  const run=(await tx.doc(Runs,docId)).runs[id];
+  if(!run||['failed','completed','stopped'].includes(run.status))return false;
+  run.parallelOverride=parallel;
+  return true;
+}
+const runParallel=(run:any,fallback?:number):number|undefined=>run.parallelOverride===null?undefined:run.parallelOverride??fallback;
 export const Resume=defineSignal({name:'alpha.resume',version:1,schema:obj({action:str()})});
 const owner=(api:any)=>({ownership:{kind:'task' as const,taskId:api.taskId}});
 const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
@@ -284,6 +292,7 @@ type Assessment=Omit<FactorEvaluation,'scope'|'runId'>;
 type RepairFeedback={kind:'code_repair'|'logic_improvement'|'data_issue';reason:string;implementationReason?:string;inputCorrection?:FactorInputs;declarationOnly?:true};
 type CandidateTurn={
   row:Candidate;
+  scoreParallel?:number;
   askCandidate:(stage:string,rules:string,material:string,sampling?:number)=>Promise<string>;
   draft:(stage:string,material:string,sampling:number,legacyInstruction?:string,designRepair?:{reason:string;implementationReason?:string})=>Promise<void>;
   review:(tag:string,attempt:number,evidence?:string)=>Promise<RepairFeedback|undefined>;
@@ -374,7 +383,12 @@ function createCandidateTask(driver:Driver,ask:Ask){
       const input:CandidateInput=task.input;
       const {id,config}=input;
       const timingStage=!input.structuredReview&&(phaseStage==='review'||phaseStage==='repair')?'reviewRepair':phaseStage;
+      let scoreParallel=config.rules.parallel;
       await api.commit(async(tx:any)=>{
+        if(phaseStage==='factorScoring'){
+          const activeRun=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id];
+          scoreParallel=runParallel(activeRun,scoreParallel);
+        }
         const progress=await runProgress(tx,input,api.conversationId);
         progress.active??={};
         const active=progress.active, previous=active[id];
@@ -486,7 +500,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       };
       let transition,assessment:Assessment|undefined;
       try{
-        transition=await advance({row,askCandidate,draft,review,recordAssessment:result=>{assessment=result;}},input,state,api.signal);
+        transition=await advance({row,scoreParallel,askCandidate,draft,review,recordAssessment:result=>{assessment=result;}},input,state,api.signal);
       }catch(e){
         if(api.signal.aborted)throw e;
         const invalid=state.invalidReplies?.[stage]??0;
@@ -534,13 +548,14 @@ function createCandidateTask(driver:Driver,ask:Ask){
     };
   const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number,repairsUsed=0)=>
     next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,repairsUsed,...(previousMissing!==undefined&&{previousMissing})});
-  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,recordAssessment,review},input,state,signal)=>{
+  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,scoreParallel,recordAssessment,review},input,state,signal)=>{
     const {tag,attempt}=state;
     const current=row.revisions.at(-1)!;
     let result;
     try{
       const operation=stage==='preflight'?'preflight':'score';
-      result=await driver[operation]!(current.code,input.config,signal,current.evaluationMode,current.inputs);
+      const config=operation==='score'?{...input.config,rules:{...input.config.rules,parallel:scoreParallel}}:input.config;
+      result=await driver[operation]!(current.code,config,signal,current.evaluationMode,current.inputs);
     }catch(e){
       if(signal.aborted)throw e;
       return done({...row,failure:e instanceof Error&&['SANDBOX_UNAVAILABLE','EVALUATOR_RESOURCE','EVALUATOR_TIMEOUT'].includes(e.message)?e.message:'EVALUATION_FAILED'});
@@ -766,8 +781,10 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
       // Older generations parked in read with a batch of already-created child IDs.
       read:(task,api,ctx)=>api.commit(()=>next({...task.state.checkpoint,phase:'dispatch'}),ctx),
       dispatch:async (task,api,ctx)=>api.commit(async tx=>{
-        const {plan,parallel,docId,id}=task.input;
-        const progress=(await tx.doc(Runs,docId||api.conversationId)).runs[id].progress;
+        const {plan,docId,id}=task.input;
+        const run=(await tx.doc(Runs,docId||api.conversationId)).runs[id];
+        const {progress}=run;
+        const parallel=runParallel(run,task.input.parallel)??plan.length;
         const rows:Candidate[]=[...task.state.checkpoint.rows], pending=[];
         for(const childId of task.state.checkpoint.ids??[]){
           const child=(await tx.task(childId))!;
@@ -1151,9 +1168,9 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           const selected=select(rows,st.confirmationShortlist||finalPredictive?[]:st.elite,config.rules,driver.keys,exploratory);
           const retained=new Set([...selected.parents,...selected.elites].map(row=>row.id));
           const unchecked=rows.filter(row=>retained.has(row.id)&&!row.promotion&&!(row.id in pending));
-          const slots=(config.rules.parallel??rows.length)-Object.keys(pending).length;
           const docId=config.docId||api.conversationId;
           const run=(await tx.doc(Runs,docId)).runs[config.id];
+          const slots=(runParallel(run,config.rules.parallel)??rows.length)-Object.keys(pending).length;
           const baselines:DiscoveredFactor[]=run.factorLibrary?.selected??[], parents:ParentSource[]=[...st.parents,...(st.library??[])];
           for(const row of unchecked.slice(0,Math.max(0,slots))){
             const {id,role,brief,revisions}=row;

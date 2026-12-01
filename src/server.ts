@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {Harness,createRegistry,configure,defineExtension,type Tx} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createCogAlpha,Runs,Resume,setModelSpeed} from './extension.ts';
+import {createCogAlpha,Runs,Resume,setModelSpeed,setRunParallel} from './extension.ts';
 import {paper,minute} from './method.ts';
 import {factorExport,libraryAncestors} from './evolution.ts';
 import {FactorIndex,FactorRecord,backfillFactorLibrary,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
@@ -392,10 +392,16 @@ const server=createServer(async (req,res)=>{
         return;
       }
       if(action==='actions'&&method==='POST'){
-        const {action:command}=await body(req);
-        if(!['pause','resume','stop'].includes(command))return send(res,400,{error:'BAD_REQUEST'});
+        const {action:command,parallel}=await body(req);
+        if(!['pause','resume','stop','parallel'].includes(command))return send(res,400,{error:'BAD_REQUEST'});
         if(['failed','completed','stopped'].includes(run.status))return send(res,409,{error:'RUN_TERMINAL'});
         if(command==='stop'){await harness.abortTask(run.task,ctx);return send(res,202,{id});}
+        if(command==='parallel'){
+          const applied=await root.commit(tx=>setRunParallel(tx,root.id,id,parallel===undefined?null:parallel),ctx);
+          if(!applied)return send(res,409,{error:'RUN_TERMINAL'});
+          harness.resume();
+          return send(res,202,{id,parallel});
+        }
         await root.commit(async tx=>{
           const r=(await tx.doc(Runs,root.id)).runs[id];
           if(['failed','completed','stopped'].includes(r.status))return;
