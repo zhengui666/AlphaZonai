@@ -21,6 +21,7 @@ export type PublicFinding={
 export const publicProviders=['github','arxiv','crossref'] as const;
 export type PublicProvider=typeof publicProviders[number];
 export type WebSearch={generation:number;query:string;provider?:PublicProvider;gap?:string;urls:string[];found:number;error?:string};
+export type ResearchSearch=WebSearch&{candidateId:string;sources:Pick<PublicFinding,'name'|'url'|'citation'|'version'|'mechanism'|'requiredInputs'>[]};
 
 const github='https://api.github.com',crossref='https://api.crossref.org/works';
 const stop=new Set('a an at the find test whether with for and how can this that research evidence alternative comparator repeated mechanism than from forecast predicting predict using uses does explain hypothesis reference signals strategy factor search any different'.split(' '));
@@ -123,7 +124,7 @@ async function papers(c:PublicResearchContext,query:string,subject:string,signal
     const published=Array.isArray(date)&&date.length<=3&&date.every(Number.isInteger)?date.map(n=>String(n).padStart(2,'0')).join('-'):undefined;
     const author=clean(work.author?.[0]?.family??work.author?.[0]?.name),year=date?.[0];
     const citation=[author&&author+(work.author.length>1?' et al.':''),year&&String(year),name,'doi:'+doi].filter(Boolean).join('. ');
-    const lead:PublicFinding={status:'source',name,url:'https://doi.org/'+doi.toLowerCase().split('/').map(encodeURIComponent).join('/'),citation,reason:reason||'Matched the Lead’s Crossref query.',
+    const lead:PublicFinding={status:'source',name,url:'https://doi.org/'+doi.toLowerCase().split('/').map(encodeURIComponent).join('/'),citation,reason:reason||'Matched the supplied Crossref query.',
       publication:{provider:'crossref',doi:doi.toLowerCase(),title:clean(title,4096),authors,journal:work.type==='journal-article',...(published&&{published})},
       ...(abstract&&{mechanism:clean(abstract,800)}),...sourceScope(name+' '+abstract),...(market(name)&&{originalMarket:market(name)})};
     results.push(lead,...equations(abstract.replace(/\.\s+/g,'\n').replace(/\.$/,''),lead,c));
@@ -139,7 +140,7 @@ async function preprints(c:PublicResearchContext,query:string,subject:string,sig
     const citation=[authors[0]&&authors[0]+(authors.length>1?' et al.':''),published.slice(0,10),title,'arXiv:'+id+(version??'')].filter(Boolean).join('. ');
     // The Atom feed supplies abstracts. Keep them as leads, including when
     // the summary mentions an equation without its full implementation.
-    return [{status:'source',name:title,url,citation,version,reason:reason||'Matched the Lead’s arXiv query.',mechanism:clean(abstract,800),...sourceScope(body),
+    return [{status:'source',name:title,url,citation,version,reason:reason||'Matched the supplied arXiv query.',mechanism:clean(abstract,800),...sourceScope(body),
       ...(market(title)&&{originalMarket:market(title)}),
       publication:{provider:'arxiv',arxivId:id,title,authors,published,...(doi&&{doi})}}];
   });
@@ -292,8 +293,8 @@ export async function searchPublicResearch(c:PublicResearchContext,gap?:string,s
   return {query,findings:[...unique.values()]};
 }
 
-// The Lead supplies provider-native syntax; the transport never derives or truncates it.
-export async function searchLeadPublicResearch(c:PublicResearchContext,provider:PublicProvider,query:string,signal?:AbortSignal){
+// The requesting agent supplies provider-native syntax; the transport never derives or truncates it.
+export async function searchExactPublicResearch(c:PublicResearchContext,provider:PublicProvider,query:string,signal?:AbortSignal){
   signal?.throwIfAborted();
   const deadline=AbortSignal.timeout(8500), request=signal?AbortSignal.any([signal,deadline]):deadline;
   const endpoint=provider==='github'?github+'/search/repositories':provider==='arxiv'?arxivEndpoint:crossref;
