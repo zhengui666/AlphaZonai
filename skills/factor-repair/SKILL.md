@@ -12,3 +12,7 @@ requirement to make the candidate pass. Do not guess a missing data unit.
 For a missing output, trace the receipt count, original inputs and index
 alignment. A missing input is not an observed exclusion; do not flag it unless
 warm-up or another known failed gate independently excludes the row.
+
+If a repair is impossible without changing the approved design, return
+`{"status":"unsupported","reason":"..."}` with the exact blocking requirement
+so Research can revise it. Do not submit an empty or always-missing function.

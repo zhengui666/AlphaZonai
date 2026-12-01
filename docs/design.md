@@ -215,10 +215,13 @@ population scores and the effect of reusing factors across generations.
 
 ## Factor libraries and comparisons
 
-At kickoff, research searches arXiv, Crossref and GitHub using the question,
-available fields, market and prediction horizon. It also searches prior local
-runs and reads configured manifests. The Lead can request a targeted follow-up
-when a hypothesis lacks a comparator or needs an alternative explanation.
+At kickoff, the Lead uses a Pi Durable public-search tool to look for
+evidence in arXiv, Crossref or GitHub repositories. It writes the full
+provider-native query and sees the results before assigning research briefs.
+The same Lead can run a different query or change sources when evidence is
+missing. The transport does not build search terms from the research brief.
+The run records each query, provider, source links and provider errors.
+An empty successful search is not a provider error.
 Routine candidate evaluation reuses the findings. arXiv requests are rate
 limited and repeated queries are cached. If a provider fails, the report
 records the failure and research continues with the available sources.

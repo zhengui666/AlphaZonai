@@ -275,6 +275,8 @@ class ResearchCatalog(unittest.TestCase):
 
         coverage = self.prepare({"data_cls":"TradeTick"}, 2, 8)
         self.assertEqual(coverage["endExclusiveNs"], str(START.value + 8 * MINUTE))
+        self.assertIn("nanoseconds (UTC)", coverage["fieldUnits"]["ts_event"])
+        self.assertIn("receipt provenance is dataset-specific", coverage["fieldUnits"]["ts_init"])
         self.assertEqual(coverage["preflightFacts"]["supportedModes"], ["time_series"])
         self.assertTrue({"price", "size"} <= set(coverage["preflightFacts"]["completeFields"]))
         self.assertEqual((coverage["rows"], coverage["quoteRows"], coverage["decisionRows"]), (16, 16, 16))

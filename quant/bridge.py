@@ -369,7 +369,7 @@ def window_description(start, end, lo, hi):
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
             decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None):
-    from nautilus_trader.model.data import Bar, QuoteTick
+    from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
     from nautilus_trader.persistence.funcs import parse_filters_expr
 
@@ -435,6 +435,14 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         else:
             df.to_parquet(tmp,index=False)
         tmp.replace(out / (name + ".parquet"))
+    clock_units = {}
+    if data_cls in (Bar, QuoteTick, TradeTick, OrderBookDelta, OrderBookDepth10, MarkPriceUpdate):
+        clock_units = {field: "Unix timestamp in nanoseconds (UTC). " + meaning
+                       for field, meaning in {
+                           "ts_init": "Stored Nautilus availability timestamp and replay clock; its upstream receipt provenance is dataset-specific.",
+                           "ts_event": "Stored Nautilus event timestamp; its upstream clock provenance is dataset-specific.",
+                       }.items()
+                       if field in frame and pd.api.types.is_integer_dtype(frame[field].dtype)}
     # A narrower catalog selection still reserves the whole research interval for discovery.
     instruments = frame.instrument.dropna().unique()
     sizes = frame.groupby("instrument", sort=False, dropna=False).size()
@@ -442,7 +450,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":snapshot_facts(frame, mode_labels),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
-            "targetField":target_field, "instrumentField":instrument_field,
+            "targetField":target_field, "instrumentField":instrument_field, "fieldUnits":clock_units,
             "labelRows":int(labels.target.count()), **decision_coverage, **window_description(requested_start, end_exclusive, lo, hi),
             "snapshotId":str(uuid4())}
 

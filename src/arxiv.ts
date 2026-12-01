@@ -151,9 +151,9 @@ function enqueue(query: string): Request {
   return request;
 }
 
-export async function searchArxiv(query: string, signal: AbortSignal): Promise<ArxivPaper[]> {
+export async function searchArxiv(query: string, signal: AbortSignal, verbatim=false): Promise<ArxivPaper[]> {
   signal.throwIfAborted();
-  const key = space(query);
+  const key = verbatim?query:space(query);
   if (!key || key.length > 2048) throw Error('Invalid arXiv search query length.');
   const cached = cache.get(key);
   if (cached && Date.now() < cached.expires) return cached.papers;

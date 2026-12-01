@@ -25,7 +25,7 @@ function reviewReply(codeQualityReason?:string,logicReason?:string){
   });
 }
 
-async function scriptedModels(reply:(users:string[],signal:AbortSignal,choice:ModelChoice,session:string)=>Promise<string>|string){
+async function scriptedModels(reply:(users:string[],signal:AbortSignal,choice:ModelChoice,session:string,transcript:any)=>Promise<string|{id:string;name:string;arguments:Record<string,unknown>}>|string|{id:string;name:string;arguments:Record<string,unknown>}){
   const {openaiProvider}=await import('@earendil-works/pi-ai/providers/openai');
   const {openaiCodexProvider}=await import('@earendil-works/pi-ai/providers/openai-codex');
   const {createAssistantMessageEventStream}=await import('@earendil-works/pi-ai');
@@ -39,9 +39,10 @@ async function scriptedModels(reply:(users:string[],signal:AbortSignal,choice:Mo
     void (async()=>{
       try{
         const payload=await options.onPayload?.({model:m.id},m);
-        const text=await reply(users,options.signal,{provider:m.provider,model:m.id,thinking:options.reasoning??'off',
-          speed:payload?.service_tier??null},options.sessionId);
-        channel.push({type:'done',reason:'stop',message:{...message,stopReason:'stop',content:[{type:'text',text}]}});
+        const value=await reply(users,options.signal,{provider:m.provider,model:m.id,thinking:options.reasoning??'off',
+          speed:payload?.service_tier??null},options.sessionId,transcript);
+        if(typeof value==='string')channel.push({type:'done',reason:'stop',message:{...message,stopReason:'stop',content:[{type:'text',text:value}]}});
+        else channel.push({type:'done',reason:'toolUse',message:{...message,stopReason:'toolUse',content:[{type:'toolCall',...value}]}});
       }catch(error){
         channel.push({type:'error',reason:'error',error:{...message,stopReason:'error',content:[],errorMessage:String(error)}});
       }
@@ -963,6 +964,66 @@ test('research profiles reach the provider through discovery, coding, repairs, p
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
+test('infeasible briefs go back to Research and malformed Coder replies do not consume the repair budget',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-feasible-handoff-'));
+  const choice:ModelChoice={provider:'openai',model:'gpt-5.2',thinking:'high',speed:null};
+  const profiles:ResearchProfiles={lead:choice,research:choice,coder:choice,reviewer:choice};
+  const idea={name:'Size',hypothesis:'Large orders cluster.',formula:'size',rationale:'Order splitting.'};
+  const replacement={...idea,formula:'lag(size, 1)',hypothesis:'Previous order size predicts persistence.'};
+  const reason='No verified independent receipt clock in this catalog.';
+  const coded:string[]=[];
+  const {models}=await scriptedModels(users=>{
+    const prompt=users.at(-1)!,branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
+    const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
+    if(plan)return JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map(r=>[r.name,'Test order size.']))});
+    if(prompt.includes('{"summary":"..."}'))return JSON.stringify({summary:'Done.'});
+    if(prompt.includes('Independently confirm'))return reviewReply();
+    if(prompt.includes('Return JSON {"codeQuality"')){
+      const row=JSON.parse(prompt.split('\n').find(line=>line.startsWith('Candidate: '))!.slice('Candidate: '.length));
+      return reviewReply(row.code==='broken'?'A code defect.':undefined);
+    }
+    const brief=prompt.split('\n').find(line=>line.startsWith('Implementation brief: '));
+    if(!brief){
+      assert.match(prompt,/exact featureColumns/);
+      assert.match(prompt,/Do not assume ts_init/);
+      return JSON.stringify(prompt.includes(reason)?replacement:idea);
+    }
+    const design=JSON.parse(brief.slice('Implementation brief: '.length));
+    if(branch==='0.0'&&design.formula===idea.formula||branch==='0.2'||
+      branch==='0.3'&&prompt.includes('A code defect.'))return JSON.stringify({status:'unsupported',reason});
+    if(branch==='0.1'&&prompt.includes('A code defect.')&&!prompt.includes('The previous reply'))
+      return JSON.stringify({code:null,inputs:{}});
+    const code=branch==='0.1'&&!prompt.includes('A code defect.')||branch==='0.3'&&design.formula===idea.formula?'broken':'valid';
+    coded.push(branch+':'+code);
+    return JSON.stringify({code,inputs:{fields:['size']}});
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Use native trade size.',
+    prepare:async()=>({rows:20,labelRows:20,columns:['size']}),
+    score:async code=>{assert.equal(code,'valid');return {scores:{quality:1}};},
+  });
+  const h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs.feasibility={id:'feasibility',profiles,status:'queued',generations:[]};
+      return tx.createTask(Run,{id:'feasibility',profiles,seed:1,leadPlanning:true,rules:{...paper,initial:4,generations:0,repairs:1}},
+        {ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+    const rows=(await h.snapshot(Runs,root.id,ctx))!.runs.feasibility.generations[0].rows;
+    assert.equal(rows[0].revisions[0].formula,replacement.formula);
+    assert.equal(rows[1].revisions.at(-1).code,'valid');
+    assert.equal(rows[2].failure,'DESIGN_UNSUPPORTED');
+    assert.equal(rows[2].detail,reason);
+    assert.equal(rows[2].revisions.length,0);
+    assert.equal(rows[3].revisions.at(-1).formula,replacement.formula);
+    assert.match(rows[3].revisions.at(-1).stage,/:logic_improvement:/);
+    assert.deepEqual(coded.sort(),['0.0:valid','0.1:broken','0.1:valid','0.3:broken','0.3:valid']);
+  }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
 test('a saved run in a paused validation fold finishes on resume and preserves scored folds',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-legacy-fold-'));
   const id='legacy',runDir=join(dir,id);
@@ -1077,4 +1138,66 @@ test('restoring default scheduling refills every remaining slot and clears the s
     assert.deepEqual(settled.generations[0].rows[0].scores,{quality:0.8});
     assert.equal(await (await h.root(ctx)).commit(tx=>setRunParallel(tx,root.id,id,2),ctx),false);
   }finally{first.resolve();await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('only Lead owns a durable public search with the exact query and audit result',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-lead-search-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const query='("price reversal" OR liquidity)  language:Python in:description',broader='liquidity';
+  const fetched:string[]=[], leak:string[]=[];
+  t.mock.method(globalThis,'fetch',async (input:string)=>{
+    const u=new URL(input);
+    assert.equal(u.origin,'https://api.github.com');
+    if(u.pathname==='/search/repositories'){
+      const q=u.searchParams.get('q')!;fetched.push(q);
+      return Response.json({items:q===query?[]:[{full_name:'lab/liquidity',description:'Liquidity shocks and their effect on returns.',default_branch:'main'}]});
+    }
+    return new Response('',{status:403});
+  });
+  const {models,model}=await scriptedModels((users,_signal,_choice,_session,transcript)=>{
+    const prompt=users.at(-1)??'';
+    const enabled=new Set<string>();
+    for(const m of transcript.messages){
+      for(const tool of m.toolsAdded??[])enabled.add(tool.name);
+      for(const tool of m.toolsRemoved??[])enabled.delete(tool.name);
+    }
+    const hasSearch=enabled.has('search_public_research');
+    if(prompt.includes('Give each lens')){
+      assert.equal(hasSearch,true);
+      const results=transcript.messages.filter((m:any)=>m.role==='toolResult').map((m:any)=>JSON.parse(m.content[0].text));
+      if(!results.length)return {id:'initial',name:'search_public_research',arguments:{provider:'github',query}};
+      if(results.length===1){assert.equal(results[0].status,'no_match');return {id:'broader',name:'search_public_research',arguments:{provider:'github',query:broader}};}
+      assert.equal(results[1].status,'matched');
+      assert.equal(results[1].results[0].url,'https://github.com/lab/liquidity');
+      const content=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+      return JSON.stringify({briefs:Object.fromEntries(content.lenses.map((lens:any)=>[lens.name,'Test liquidity shocks.']))});
+    }
+    if(hasSearch)leak.push(prompt.slice(0,80));
+    if(prompt.includes('Assess both criteria'))return reviewReply();
+    if(prompt.includes('summary'))return '{"summary":"Done."}';
+    return '{"name":"Own return","hypothesis":"Reversal","formula":"close change","code":"def factor(df):\\n    return df.price","evaluationMode":"time_series"}';
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Write a factor.',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    score:async()=>({scores:{quality:1}}),
+  });
+  const h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
+    const id='live-search',input={id,seed:1,direction:'Never use this introductory sentence as a search query.',leadPlanning:true,
+      webResearch:true,leadWebSearch:true,rules:{...minute,initial:1,generations:0}};
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,input,status:'queued',generations:[]};
+      return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(12_000),ctx));
+    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(report.status,'completed',report.error);
+    assert.deepEqual(fetched,[query,broader]);
+    assert.deepEqual(leak,[]);
+    assert.deepEqual(report.webSearches.map(({provider,query,found})=>[provider,query,found]),[['github',query,0],['github',broader,1]]);
+    assert.equal(report.webSearches[0].error,undefined);
+    assert.ok(report.factorLibrary.skipped.some((r:any)=>r.provenance.some((s:any)=>s.location==='https://github.com/lab/liquidity')));
+  }finally{await h.close(ctx);}
 });

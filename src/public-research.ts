@@ -18,7 +18,9 @@ export type PublicFinding={
   definition?:{id?:string;formula:string;code:string;evaluationMode:EvaluationMode;inputs:FactorInputs;hypothesis?:string};
   manifestOrigin?:ReturnType<typeof manifestOrigin>;
 };
-export type WebSearch={generation:number;query:string;gap?:string;urls:string[];found:number;error?:string};
+export const publicProviders=['github','arxiv','crossref'] as const;
+export type PublicProvider=typeof publicProviders[number];
+export type WebSearch={generation:number;query:string;provider?:PublicProvider;gap?:string;urls:string[];found:number;error?:string};
 
 const github='https://api.github.com',crossref='https://api.crossref.org/works';
 const stop=new Set('a an at the find test whether with for and how can this that research evidence alternative comparator repeated mechanism than from forecast predicting predict using uses does explain hypothesis reference signals strategy factor search any different'.split(' '));
@@ -106,22 +108,22 @@ function relevance(body:string,subject:string,query:string){
   return context.length?'Matches research context: '+context.slice(0,5).join(', ')+'.':'';
 }
 
-async function papers(c:PublicResearchContext,query:string,subject:string,signal:AbortSignal){
+async function papers(c:PublicResearchContext,query:string,subject:string,signal:AbortSignal,exact=false){
   const url=new URL(crossref);
-  url.search=new URLSearchParams({'query.bibliographic':query,'query.title':repositoryTerms(subject),rows:'5',select:'DOI,title,author,published,abstract,type'}).toString();
+  url.search=new URLSearchParams({'query.bibliographic':query,...(!exact&&{'query.title':repositoryTerms(subject)}),rows:'5',select:'DOI,title,author,published,abstract,type'}).toString();
   const response=await json(url.href,signal),results:PublicFinding[]=[];
   for(const work of response.message.items){
     const title=plain(String(work?.title?.[0]??''));
     const doi=clean(work?.DOI),name=clean(title),abstract=plain(String(work?.abstract??'')).slice(0,4000);
     if(!/^10\.\d{4,9}\/[^\s<>"]+$/i.test(doi)||!name)continue;
     const reason=relevance(name+' '+abstract,subject,query);
-    if(!reason)continue;
+    if(!reason&&!exact)continue;
     const authors=(Array.isArray(work.author)?work.author:[]).map((a:any)=>clean([a?.given,a?.family].filter(Boolean).join(' ')||a?.name));
     const date=work.published?.['date-parts']?.[0];
     const published=Array.isArray(date)&&date.length<=3&&date.every(Number.isInteger)?date.map(n=>String(n).padStart(2,'0')).join('-'):undefined;
     const author=clean(work.author?.[0]?.family??work.author?.[0]?.name),year=date?.[0];
     const citation=[author&&author+(work.author.length>1?' et al.':''),year&&String(year),name,'doi:'+doi].filter(Boolean).join('. ');
-    const lead:PublicFinding={status:'source',name,url:'https://doi.org/'+doi.toLowerCase().split('/').map(encodeURIComponent).join('/'),citation,reason,
+    const lead:PublicFinding={status:'source',name,url:'https://doi.org/'+doi.toLowerCase().split('/').map(encodeURIComponent).join('/'),citation,reason:reason||'Matched the Lead’s Crossref query.',
       publication:{provider:'crossref',doi:doi.toLowerCase(),title:clean(title,4096),authors,journal:work.type==='journal-article',...(published&&{published})},
       ...(abstract&&{mechanism:clean(abstract,800)}),...sourceScope(name+' '+abstract),...(market(name)&&{originalMarket:market(name)})};
     results.push(lead,...equations(abstract.replace(/\.\s+/g,'\n').replace(/\.$/,''),lead,c));
@@ -129,15 +131,15 @@ async function papers(c:PublicResearchContext,query:string,subject:string,signal
   return results;
 }
 
-async function preprints(c:PublicResearchContext,query:string,subject:string,signal:AbortSignal):Promise<PublicFinding[]>{
-  const papers=await searchArxiv(arxivQuery(c,subject),signal);
+async function preprints(c:PublicResearchContext,query:string,subject:string,signal:AbortSignal,exact=false):Promise<PublicFinding[]>{
+  const papers=await searchArxiv(exact?query:arxivQuery(c,subject),signal,exact);
   return papers.flatMap(({id,version,title,authors,published,abstract,doi,url})=>{
     const body=title+' '+abstract,reason=relevance(body,subject,query);
-    if(!reason)return [];
+    if(!reason&&!exact)return [];
     const citation=[authors[0]&&authors[0]+(authors.length>1?' et al.':''),published.slice(0,10),title,'arXiv:'+id+(version??'')].filter(Boolean).join('. ');
     // The Atom feed supplies abstracts. Keep them as leads, including when
     // the summary mentions an equation without its full implementation.
-    return [{status:'source',name:title,url,citation,version,reason,mechanism:clean(abstract,800),...sourceScope(body),
+    return [{status:'source',name:title,url,citation,version,reason:reason||'Matched the Lead’s arXiv query.',mechanism:clean(abstract,800),...sourceScope(body),
       ...(market(title)&&{originalMarket:market(title)}),
       publication:{provider:'arxiv',arxivId:id,title,authors,published,...(doi&&{doi})}}];
   });
@@ -260,10 +262,10 @@ async function repository(repo:any,c:PublicResearchContext,subject:string,query:
     return results.flat();
   }catch(error){return [base,unavailable(home+'/commits',full,errorMessage(error))];}
 }
-async function repositories(c:PublicResearchContext,query:string,subject:string,gap:string|undefined,signal:AbortSignal){
+async function repositories(c:PublicResearchContext,query:string,subject:string,gap:string|undefined,signal:AbortSignal,exact=false){
   const words=repositoryTerms(subject);
   const distinguishing=gap&&words===repositoryTerms(topic(c))?terms(gap).find(w=>!terms(topic(c)+' '+words).includes(w)):undefined;
-  const search=[words,distinguishing,'in:name,description'].filter(Boolean).join(' ');
+  const search=exact?query:[words,distinguishing,'in:name,description'].filter(Boolean).join(' ');
   const url=new URL(github+'/search/repositories');
   url.search=new URLSearchParams({q:search,per_page:'2'}).toString();
   const {items}=await json(url.href,signal);
@@ -288,4 +290,18 @@ export async function searchPublicResearch(c:PublicResearchContext,gap?:string,s
     unique.set(JSON.stringify([hit.url,name,hit.publication&&hit.definition?.formula]),hit);
   }
   return {query,findings:[...unique.values()]};
+}
+
+// The Lead supplies provider-native syntax; the transport never derives or truncates it.
+export async function searchLeadPublicResearch(c:PublicResearchContext,provider:PublicProvider,query:string,signal?:AbortSignal){
+  signal?.throwIfAborted();
+  const deadline=AbortSignal.timeout(8500), request=signal?AbortSignal.any([signal,deadline]):deadline;
+  const endpoint=provider==='github'?github+'/search/repositories':provider==='arxiv'?arxivEndpoint:crossref;
+  try{
+    return await (provider==='github'?repositories(c,query,query,undefined,request,true):
+      provider==='arxiv'?preprints(c,query,query,request,true):papers(c,query,query,request,true));
+  }catch(error){
+    signal?.throwIfAborted();
+    return [unavailable(endpoint,provider,errorMessage(error))];
+  }
 }
