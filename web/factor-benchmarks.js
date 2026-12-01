@@ -59,7 +59,7 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         for(const url of search.urls){const li=node('li');li.append(sourceLink(url,link));list.append(li);}
         rows.push([t('sourceLinks'),list]);
       }
-      const title=[t(search.gap?'followupSearch':'initialSearch'),t('generation')+' '+number(search.generation,0)].join(' · ');
+      const title=[search.provider??t(search.gap?'followupSearch':'initialSearch'),t('generation')+' '+number(search.generation,0)].join(' · ');
       library.append(detailPanel(title,properties(rows)));
     }
   }
