@@ -399,6 +399,35 @@ class CandidateRunner(unittest.TestCase):
             np.testing.assert_equal(values, frame.ts)
 
 
+    def test_shared_operator_reference_examples_compile_and_run(self):
+        guide = (Path(__file__).resolve().parents[1] / "skills/cogalpha/causal-operators.md").read_text()
+        time_series, cross_sectional = [block.split("\n```", 1)[0] for block in guide.split("```python\n")[1:]]
+        frame = pd.DataFrame({"ts": [1, 1, 1, 4, 7, 8],
+                              "instrument": ["A", "A", "B", "A", "A", "A"],
+                              "bar_type": ["fast", "slow", "fast", "fast", "fast", "fast"],
+                              "price": [1., 10., 2., np.e, 0., np.e**2]})
+        with tempfile.TemporaryDirectory() as tmp:
+            features, decisions = Path(tmp) / "features.parquet", Path(tmp) / "decisions.parquet"
+            frame.to_parquet(features, index=False)
+            values, flags = execute_plan(compile_factor(time_series), features)
+            self.assertIsNone(flags)
+            np.testing.assert_allclose(values, [np.nan, np.nan, np.nan, .5, np.nan, .5], atol=1e-14)
+            pd.DataFrame({"ts": [1, 1, 7, 7], "instrument": ["A", "B", "A", "B"],
+                          "source_row": [0, 2, 4, 2]}).to_parquet(decisions, index=False)
+            values, _ = execute_plan(compile_factor(cross_sectional), features, decisions)
+            np.testing.assert_allclose(values, [1., .5, 1., .5])
+            with self.assertRaisesRegex(FactorOutput, "CROSS_SECTION_ONLY"):
+                execute_plan(compile_factor("def factor(df): return cs_rank(df.price)"), features)
+            with np.errstate(divide="ignore"), self.assertRaisesRegex(FactorOutput, "NON_FINITE"):
+                execute_plan(compile_factor("def factor(df): return log(df.price)"), features)
+            values, _ = execute_plan(compile_factor("def factor(df): return rolling_std(df.price, 2)"), features)
+            self.assertAlmostEqual(values[3], (np.e - 1.) / np.sqrt(2))
+        for expr in ('rolling_mean(df.price, "60s")', "rolling_mean(df.price, df.price)",
+                     "rolling_mean(df.price, 0)", "rolling_mean(df.price, 3, 4)",
+                     "df.price.rolling(3).quantile(.5)", "df.price.ewm(span=3).mean()"):
+            with self.subTest(expr=expr), self.assertRaises(FactorSyntax):
+                compile_factor("def factor(df): return " + expr)
+
     def test_prompt_sparse_factor_example_distinguishes_unknown_from_observed_exclusion(self):
         prompt = (Path(__file__).resolve().parents[1] / "src" / "extension.ts").read_text()
         example = prompt.split("const sparseFactorExample=`", 1)[1].split("`;", 1)[0]

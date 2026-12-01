@@ -180,28 +180,29 @@ successful read with no usable return labels.
 
 ### Writing a causal factor
 
-The evaluator compiles the body of `factor(df)` into a plan of supported
-operators. A column reference means the value available at this observation.
-Local assignments name expressions. Per-series lags and trailing windows follow
-receipt order, including repeated timestamps. At a cross-sectional decision,
-`cs_rank` ranks the instruments eligible at that instant. An optional
-`event_signal(events)` computes a feature on native events before alignment.
-The trusted scorer joins the resulting values and abstentions to forward labels
-by observation position. Research agents receive the schema and summary counts.
+The Lead, Research, Coder and reviewer use the same
+[causal operator reference](../skills/cogalpha/causal-operators.md). It
+documents the evaluator's supported expressions, row-count windows,
+decision scopes, and worked examples. Existing definitions that depend on
+arbitrary Python must be rewritten in those operators.
+
+The scorer joins aligned numerical output to forward labels by observation
+position. Use NaN for unknown output and mark only intentional warm-up or an
+observed exclusion as abstention. The boolean flag must be present on every
+row and cannot be true on a row with a finite value. Infinity is not accepted.
 
 ```python
 def factor(df):
     previous = lag(df.close, 1)
-    change = df.close / previous.where(previous != 0) - 1
+    known_prices = isfinite(df.close) & isfinite(previous) & (previous != 0)
+    change = df.close.where(known_prices) / previous.where(known_prices) - 1
     active = change.abs() > 0.005
-    return pd.DataFrame({"factor": change.where(active), "abstain": ~active & change.notna()})
+    warmup = cumsum(1) < 2
+    known = isfinite(change)
+    return pd.DataFrame({"factor": change.where(known & active & ~warmup),
+                         "abstain": warmup | (known & ~active)})
 ```
 
-Existing definitions using supported column operations compile through the same
-path. Definitions that depend on arbitrary Python need to be rewritten using
-causal operators. For example, translate a backward price reference to
-`lag(df.price, 1)` and a trailing average to `rolling_mean(df.price, 20)`.
-Whole-window normalization, forward shifts and file access fail validation.
 The source compiler runs in a Bubblewrap namespace containing the submitted
 source and Python runtime. The trusted numerical worker reads only columns
 referenced by the compiled plan and writes row-aligned float64 values and

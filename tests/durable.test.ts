@@ -1186,6 +1186,7 @@ test('only Lead owns a durable public search with the exact query and audit resu
     const hasSearch=enabled.has('search_public_research');
     if(prompt.includes('Give each lens')){
       assert.equal(hasSearch,true);
+      assert.match(prompt,/Native reference for Lead/);
       const results=transcript.messages.filter((m:any)=>m.role==='toolResult').map((m:any)=>JSON.parse(m.content[0].text));
       if(!results.length)return {id:'initial',name:'search_public_research',arguments:{provider:'github',query}};
       if(results.length===1){assert.equal(results[0].status,'no_match');return {id:'broader',name:'search_public_research',arguments:{provider:'github',query:broader}};}
@@ -1200,14 +1201,14 @@ test('only Lead owns a durable public search with the exact query and audit resu
     return '{"name":"Own return","hypothesis":"Reversal","formula":"close change","code":"def factor(df):\\n    return df.price","evaluationMode":"time_series"}';
   });
   const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Write a factor.',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    keys:['quality'],contract:'Write a factor.',operatorContract:'Native reference for Lead',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
     score:async()=>({scores:{quality:1}}),
   });
   const h=await openHarness(dir,extension,models);
   try{
     const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
     const id='live-search',input={id,seed:1,direction:'Never use this introductory sentence as a search query.',leadPlanning:true,
-      webResearch:true,leadWebSearch:true,rules:{...minute,initial:1,generations:0}};
+      webResearch:true,leadWebSearch:true,factorGuide:1,rules:{...minute,initial:1,generations:0}};
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs[id]={id,input,status:'queued',generations:[]};
       return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
@@ -1256,12 +1257,15 @@ test('split-role Research searches exact public terms, persists provenance per c
     const hasSearch=enabled.has('search_public_research');
     if(prompt.includes('Give each lens')){
       assert.equal(hasSearch,true);
+      assert.doesNotMatch(prompt,/New operator contract/);
       const content=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
       return JSON.stringify({briefs:Object.fromEntries(content.lenses.map((lens:any)=>[lens.name,'Test liquidity shocks.']))});
     }
     if(!prompt.includes('Use search_public_research when public work can')){
       if(hasSearch)unexpected.push(prompt);
       if(prompt.includes('Implementation brief:')){
+        assert.doesNotMatch(prompt,/New operator contract/);
+        assert.match(prompt,/Original contract/);
         const code=prompt.includes('Branch 0.1')&&!prompt.includes('Conditional liquidity')?'needs-redesign':'test-code';
         return JSON.stringify({code,inputs:{fields:['price']}});
       }
@@ -1294,7 +1298,7 @@ test('split-role Research searches exact public terms, persists provenance per c
     return '{"name":"Volume","hypothesis":"Liquidity shocks persist.","formula":"price","rationale":"Order splitting may drive persistence."}';
   });
   const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Write a factor.',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    keys:['quality'],contract:'New operator contract',operatorContract:'New operator contract',replayContract:'Original contract',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
     score:async()=>({scores:{quality:1}}),
   });
   let h=await openHarness(dir,extension,models);
