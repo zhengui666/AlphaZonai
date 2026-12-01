@@ -1186,6 +1186,7 @@ test('only Lead owns a durable public search with the exact query and audit resu
     const hasSearch=enabled.has('search_public_research');
     if(prompt.includes('Give each lens')){
       assert.equal(hasSearch,true);
+      assert.match(prompt,/Native reference for Lead/);
       const results=transcript.messages.filter((m:any)=>m.role==='toolResult').map((m:any)=>JSON.parse(m.content[0].text));
       if(!results.length)return {id:'initial',name:'search_public_research',arguments:{provider:'github',query}};
       if(results.length===1){assert.equal(results[0].status,'no_match');return {id:'broader',name:'search_public_research',arguments:{provider:'github',query:broader}};}
@@ -1200,14 +1201,14 @@ test('only Lead owns a durable public search with the exact query and audit resu
     return '{"name":"Own return","hypothesis":"Reversal","formula":"close change","code":"def factor(df):\\n    return df.price","evaluationMode":"time_series"}';
   });
   const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Write a factor.',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    keys:['quality'],contract:'Write a factor.',operatorContract:'Native reference for Lead',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
     score:async()=>({scores:{quality:1}}),
   });
   const h=await openHarness(dir,extension,models);
   try{
     const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
     const id='live-search',input={id,seed:1,direction:'Never use this introductory sentence as a search query.',leadPlanning:true,
-      webResearch:true,leadWebSearch:true,rules:{...minute,initial:1,generations:0}};
+      webResearch:true,leadWebSearch:true,factorGuide:1,rules:{...minute,initial:1,generations:0}};
     const task=await root.commit(async tx=>{
       (await tx.doc(Runs,root.id)).runs[id]={id,input,status:'queued',generations:[]};
       return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
@@ -1256,12 +1257,15 @@ test('split-role Research searches exact public terms, persists provenance per c
     const hasSearch=enabled.has('search_public_research');
     if(prompt.includes('Give each lens')){
       assert.equal(hasSearch,true);
+      assert.doesNotMatch(prompt,/New operator contract/);
       const content=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
       return JSON.stringify({briefs:Object.fromEntries(content.lenses.map((lens:any)=>[lens.name,'Test liquidity shocks.']))});
     }
     if(!prompt.includes('Use search_public_research when public work can')){
       if(hasSearch)unexpected.push(prompt);
       if(prompt.includes('Implementation brief:')){
+        assert.doesNotMatch(prompt,/New operator contract/);
+        assert.match(prompt,/Original contract/);
         const code=prompt.includes('Branch 0.1')&&!prompt.includes('Conditional liquidity')?'needs-redesign':'test-code';
         return JSON.stringify({code,inputs:{fields:['price']}});
       }
@@ -1294,7 +1298,7 @@ test('split-role Research searches exact public terms, persists provenance per c
     return '{"name":"Volume","hypothesis":"Liquidity shocks persist.","formula":"price","rationale":"Order splitting may drive persistence."}';
   });
   const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Write a factor.',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    keys:['quality'],contract:'New operator contract',operatorContract:'New operator contract',replayContract:'Original contract',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
     score:async()=>({scores:{quality:1}}),
   });
   let h=await openHarness(dir,extension,models);
@@ -1324,5 +1328,84 @@ test('split-role Research searches exact public terms, persists provenance per c
     assert.deepEqual(report.researchSearches.map((r:any)=>[r.candidateId,r.query,r.found,r.sources]).sort(),
       [['0.0',query,1,source],['0.1',query,1,source],['0.1',repairQuery,0,[]],['0.2',query,1,source]].sort());
     assert.deepEqual(report.generations[0].rows.map((r:any)=>r.scores?.quality),[1,1,1]);
+  }finally{await h.close(ctx);}
+});
+
+test('new research proves a feasible plan before coding and reviews the accepted design or concrete repair',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-current-design-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const choice:ModelChoice={provider:'openai',model:'gpt-5.2',thinking:'high',speed:null};
+  const profiles:ResearchProfiles={lead:choice,research:choice,coder:choice,reviewer:choice};
+  const lead='LEAD-ORIGINAL: match controls using exact wall-clock windows.';
+  const base={name:'Activity',hypothesis:'Volume change predicts forward returns.',formula:'volume',rationale:'Activity persistence.'};
+  const accepted={mode:'time_series',clock:'observations',method:'predictive_association',fields:['volume']};
+  const narrower={...base,hypothesis:'Prior volume predicts forward returns.',formula:'lag(volume, 1)'};
+  const example='Current volume is zero and earlier volume is unknown: expected deliberate abstention, got missing.';
+  const coded:string[]=[];
+  let badPlanRejected=false, transferred=false;
+  const {models}=await scriptedModels(users=>{
+    const prompt=users.at(-1)!;
+    const branch=prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
+    const plan=prompt.split('\n').find(line=>line.startsWith('{"lenses":'));
+    if(plan)return JSON.stringify({briefs:Object.fromEntries(JSON.parse(plan).lenses.map(r=>[r.name,lead]))});
+    if(prompt.includes('{"summary":"..."}'))return JSON.stringify({summary:'Done.'});
+    if(prompt.includes('Return JSON {"codeQuality"')){
+      assert.ok(!prompt.includes(lead),'Old lead must not be the review target');
+      const row=JSON.parse(prompt.split('\n').find(line=>line.startsWith('Candidate: '))!.slice('Candidate: '.length));
+      assert.deepEqual(row.evaluationPlan,accepted);
+      if(branch==='0.0'&&row.formula===base.formula)return reviewReply(undefined,'Replace the contemporaneous volume hypothesis.');
+      if(branch==='0.1'&&row.code==='broken')return JSON.stringify({
+        codeQuality:{pass:false,reason:'Missed an observed exclusion.',counterexample:example},
+        logic:{pass:true,reason:'The design is testable.'}
+      });
+      return reviewReply();
+    }
+    const implementation=prompt.split('\n').find(line=>line.startsWith('Implementation brief: '));
+    if(implementation){
+      const idea=JSON.parse(implementation.slice('Implementation brief: '.length));
+      assert.deepEqual(idea.evaluationPlan,accepted);
+      assert.ok(!prompt.includes(lead));
+      if(branch==='0.1'&&prompt.includes('Missed an observed exclusion.')){
+        assert.ok(prompt.includes(example));
+        assert.equal(idea.formula,base.formula);
+        transferred=true;
+      }
+      const code=branch==='0.1'&&!transferred?'broken':'valid';
+      coded.push(branch+':'+idea.formula+':'+code);
+      return JSON.stringify({code,inputs:{fields:['volume']},evaluationMode:'time_series'});
+    }
+    if(branch==='0.2')return JSON.stringify({status:'unsupported',reason:'Need a historical benchmark feed.'});
+    if(prompt.includes('Replace the contemporaneous volume hypothesis.'))return JSON.stringify({...narrower,evaluationPlan:accepted});
+    if(branch==='0.0'){
+      if(prompt.includes('Ordinary IC does not measure a matched-control claim.'))badPlanRejected=true;
+      if(!badPlanRejected)return JSON.stringify({...base,evaluationPlan:{...accepted,method:'matched_control'}});
+    }
+    return JSON.stringify({...base,evaluationPlan:accepted});
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Use volume.',operatorContract:'Native operator guide.',
+    prepare:async()=>({rows:20,labelRows:20,columns:['volume']}),
+    score:async code=>{assert.equal(code,'valid');return {scores:{quality:1}};},
+  });
+  const h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx);
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs.guide={id:'guide',profiles,status:'queued',generations:[]};
+      return tx.createTask(Run,{id:'guide',profiles,factorGuide:1,seed:5,decisionIntervalSeconds:60,
+        evaluationMode:'time_series',leadPlanning:true,rules:{...paper,initial:3,generations:0,repairs:1}},
+        {ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(12_000),ctx));
+    const rows=(await h.snapshot(Runs,root.id,ctx))!.runs.guide.generations[0].rows;
+    assert.equal(badPlanRejected,true);
+    assert.equal(transferred,true);
+    assert.equal(rows[0].revisions.at(-1).formula,narrower.formula);
+    assert.equal(rows[1].revisions.at(-1).formula,base.formula);
+    assert.match(rows[1].revisions.at(-1).stage,/:code_repair:/);
+    assert.equal(rows[2].failure,'DESIGN_UNSUPPORTED');
+    assert.equal(rows[2].revisions.length,0);
+    assert.deepEqual(coded.sort(),['0.0:lag(volume, 1):valid','0.0:volume:valid','0.1:volume:broken','0.1:volume:valid']);
   }finally{await h.close(ctx);}
 });
