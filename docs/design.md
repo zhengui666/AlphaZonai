@@ -53,7 +53,12 @@ including injections. Each candidate records its progress in Pi as it finishes.
 The minute preset accepts an explicit `parallel` limit. In that case the
 generation fills each open slot as soon as a candidate finishes. Once it has
 submitted the full plan, the generation waits for all results and selects in plan order.
-Runs saved with an earlier concurrency setting keep that setting on resume.
+Runs saved with an earlier concurrency setting keep it on resume unless an
+operator sets a new cap with `alphazonai runs parallel --id ID --parallel 8`.
+An increase refills slots when the active candidate or promotion review next
+finishes. A decrease does not cancel in-flight work. The override is durable;
+it does not change the immutable admission request or bypass score-resource
+limits.
 Mining pauses at the next generation boundary. Stop aborts the task tree.
 On reconnect the browser reads the latest run snapshot from Pi.
 

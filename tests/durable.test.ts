@@ -8,7 +8,7 @@ import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/c
 import {Harness,createRegistry,defineTask} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
-import {createCogAlpha,Runs,Resume,setModelSpeed} from '../src/extension.ts';
+import {createCogAlpha,Runs,Resume,setModelSpeed,setRunParallel} from '../src/extension.ts';
 import {FactorRecord,localDefinition,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {minute,paper,type Candidate,type EvaluationMode} from '../src/method.ts';
 import type {ModelChoice,ResearchProfiles} from '../src/model-settings.ts';
@@ -1001,4 +1001,71 @@ test('a saved run in a paused validation fold finishes on resume and preserves s
     assert.deepEqual(run.walkForward,report);
     assert.deepEqual(await readdir(runDir),[]);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('a live increase durably refills eight slots at the next completion without replacing candidates',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-live-parallel-'));
+  const first=Promise.withResolvers<void>(),scores=new Map<string,number>();
+  let hold=true;
+  const {Run,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Preserve source alignment.',
+    prepare:async()=>({rows:20,labelRows:20,columns:['price']}),
+    score:async(code,_c,signal)=>{
+      scores.set(code,1+(scores.get(code)??0));
+      if(hold){
+        if(code==='0.0')await first.promise;
+        else await delay(30_000,undefined,{signal});
+      }
+      return {scores:{quality:0.8}};
+    }
+  },async(_a,_c,request)=>{
+    if(request.startsWith('feedback:'))return '{"summary":"done"}';
+    if(request.endsWith(':guidance'))return '{"guidance":"same index"}';
+    if(request.includes(':review:')||request.endsWith(':promotion'))return reviewReply();
+    const code=request.split(':')[0];
+    return JSON.stringify({name:code,hypothesis:'Price drives the result.',formula:'price',code});
+  });
+  let h=await openHarness(dir,extension);
+  try{
+    const root=await h.root(ctx),id='live-parallel';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,status:'queued',generations:[]};
+      return tx.createTask(Run,{id,seed:1,rules:{...paper,initial:10,generations:0,parallel:1}},{ownership:{kind:'conversation'}});
+    },ctx);
+    const candidates=async()=>(await h.commit(tx=>tx.scanTasks({kind:'alphazonai.candidate'},20),ctx)).items;
+    const run=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    const until=async(condition:()=>boolean|Promise<boolean>)=>{
+      for(let i=0;i<300;i++){if(await condition())return;await delay(10);}
+      assert.fail('candidate slots did not refill');
+    };
+    h.resume();
+    await until(()=>scores.has('0.0'));
+    const [original]=await candidates();
+    assert.equal(original.input.id,'0.0');
+    for(const invalid of [0,-1,1.5,'8',null])
+      await assert.rejects(root.commit(tx=>setRunParallel(tx,root.id,id,invalid as number),ctx),/BAD_REQUEST/);
+    assert.equal(await root.commit(tx=>setRunParallel(tx,root.id,id,8),ctx),true);
+    assert.equal((await run()).parallelOverride,8);
+    assert.equal((await candidates()).length,1);
+    first.resolve();
+    await until(async()=>Object.keys((await run()).progress.active).length===8&&scores.size===9);
+    const running=await candidates();
+    assert.equal(running.length,9);
+    assert.equal(running[0].id,original.id);
+    assert.equal(running[0].state.status,'terminal');
+    assert.equal(scores.get('0.0'),1);
+    await h.close(ctx);
+    hold=false;
+    h=await openHarness(dir,extension);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(8_000),ctx));
+    const settled=await run();
+    assert.equal(settled.status,'completed');
+    assert.equal(settled.parallelOverride,8);
+    assert.equal(settled.generations[0].rows.length,10);
+    assert.equal(scores.get('0.0'),1);
+    assert.equal((await candidates())[0].id,original.id);
+    assert.deepEqual(settled.generations[0].rows[0].scores,{quality:0.8});
+    assert.equal(await (await h.root(ctx)).commit(tx=>setRunParallel(tx,root.id,id,2),ctx),false);
+  }finally{first.resolve();await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });

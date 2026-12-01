@@ -29,6 +29,13 @@ export async function setModelSpeed(tx:any,id:any,speed:ServiceTier|null){
   const request=await tx.doc(Request,id);
   request.speed=speed;
 }
+export async function setRunParallel(tx:Tx,docId:ConversationId,id:string,parallel:number){
+  if(!Number.isSafeInteger(parallel)||parallel<1)throw Error('BAD_REQUEST');
+  const run=(await tx.doc(Runs,docId)).runs[id];
+  if(!run||['failed','completed','stopped'].includes(run.status))return false;
+  run.parallelOverride=parallel;
+  return true;
+}
 export const Resume=defineSignal({name:'alpha.resume',version:1,schema:obj({action:str()})});
 const owner=(api:any)=>({ownership:{kind:'task' as const,taskId:api.taskId}});
 const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
@@ -747,8 +754,10 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
       // Older generations parked in read with a batch of already-created child IDs.
       read:(task,api,ctx)=>api.commit(()=>next({...task.state.checkpoint,phase:'dispatch'}),ctx),
       dispatch:async (task,api,ctx)=>api.commit(async tx=>{
-        const {plan,parallel,docId,id}=task.input;
-        const progress=(await tx.doc(Runs,docId||api.conversationId)).runs[id].progress;
+        const {plan,docId,id}=task.input;
+        const run=(await tx.doc(Runs,docId||api.conversationId)).runs[id];
+        const {progress}=run;
+        const parallel=run.parallelOverride??task.input.parallel;
         const rows:Candidate[]=[...task.state.checkpoint.rows], pending=[];
         for(const childId of task.state.checkpoint.ids??[]){
           const child=(await tx.task(childId))!;
@@ -1125,9 +1134,9 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           const selected=select(rows,st.confirmationShortlist||finalPredictive?[]:st.elite,config.rules,driver.keys,exploratory);
           const retained=new Set([...selected.parents,...selected.elites].map(row=>row.id));
           const unchecked=rows.filter(row=>retained.has(row.id)&&!row.promotion&&!(row.id in pending));
-          const slots=(config.rules.parallel??rows.length)-Object.keys(pending).length;
           const docId=config.docId||api.conversationId;
           const run=(await tx.doc(Runs,docId)).runs[config.id];
+          const slots=Math.max(0,(run.parallelOverride??config.rules.parallel??rows.length)-Object.keys(pending).length);
           const baselines:DiscoveredFactor[]=run.factorLibrary?.selected??[], parents:ParentSource[]=[...st.parents,...(st.library??[])];
           for(const row of unchecked.slice(0,Math.max(0,slots))){
             const {id,role,brief,revisions}=row;

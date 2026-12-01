@@ -65,6 +65,7 @@ const commands={
   'runs wait':{description:'Wait until the run completes, fails, stops or pauses.',method:'GET',path:'/api/runs/:id',options:{id,...waiting}},
   'runs pause':{description:'Pause before the next generation.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
+  'runs parallel':{description:'Update the candidate concurrency of an existing research run. Queued candidates refill as soon as the next active candidate finishes.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,parallel:arg('integer','Positive candidate concurrency.',true)}},
   'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs export':{description:'Export elite factors, revision lineage, source definitions and matched benchmark evidence, including held-out results when available.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
@@ -244,6 +245,9 @@ async function requestPlan(name,spec,raw){
     if(raw.language&&!['zh-CN','en'].includes(raw.language))throw usage('--language must be zh-CN or en.');
     body={id:raw.review,reportIds:[raw.id,...others]};
     for(const key of ['objective','language'])if(raw[key]!==undefined)body[key]=raw[key];
+  }else if(name==='runs parallel'){
+    if(!Number.isSafeInteger(raw.parallel)||raw.parallel<1)throw usage('--parallel must be a positive integer.');
+    body={action:'parallel',parallel:raw.parallel};
   }else if(spec.method==='POST'){
     body={action:name.split(' ')[1]};
   }

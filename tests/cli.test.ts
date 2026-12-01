@@ -306,3 +306,12 @@ test('CLI export creates a raw artifact and never overwrites an existing file',a
     });
   }finally{await rm(directory,{recursive:true,force:true});}
 });
+
+test('CLI previews a live run concurrency update and rejects invalid concurrency',async()=>{
+  const args=['runs','parallel','--id',run,'--parallel'];
+  const preview=await invoke([...args,'8','--dry-run']);
+  assert.equal(preview.code,0,preview.err);
+  assert.deepEqual(JSON.parse(preview.out).data,{method:'POST',url:'http://127.0.0.1:8787/api/runs/'+run+'/actions',
+    body:{action:'parallel',parallel:8},auth:'agent'});
+  assert.equal((await invoke([...args,'0','--dry-run'])).code,2);
+});
