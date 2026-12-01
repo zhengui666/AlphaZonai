@@ -514,7 +514,7 @@ test('a partial Lead plan, both review criteria and independent promotion gate a
     if(action==='review'){
       if(candidate==='0.5')return '{"codeQuality":{"pass":true,"reason":"OK"}}';
       const codeFailure=(candidate==='0.2'&&Number(index)<2)||(candidate==='0.4'&&index==='0');
-      const logicFailure=candidate==='0.3'||(candidate==='0.4'&&index!=='2');
+      const logicFailure=candidate==='0.3'||(candidate==='0.4'&&index==='0');
       return reviewReply(codeFailure?'Index alignment will fail.':undefined,logicFailure?'Formula reverses the predicted direction.':undefined);
     }
     return JSON.stringify({name:candidate,hypothesis:'Value predicts an increase.',formula:'value',code:id});
@@ -547,9 +547,11 @@ test('a partial Lead plan, both review criteria and independent promotion gate a
     assert.equal(malformed.reviews.length,0,'An incomplete reply cannot commit a single passing verdict');
     assert.deepEqual(both.reviews.filter(r=>r.stage.endsWith(':0')).map(r=>[r.stage,r.pass]),[
       ['final:code_quality:0',false],['final:judge:0',false]]);
-    assert.ok(ids.includes('0.4:final:code_repair:0'));
-    assert.ok(ids.includes('0.4:final:logic_improvement:1'),'Both findings receive a repair opportunity');
-    assert.deepEqual(scored.sort(),['0.0:generation','0.1:generation','0.2:final:code_repair:1','0.4:final:logic_improvement:1']);
+    assert.ok(!ids.includes('0.4:final:code_repair:0'),'Do not repair a superseded implementation before redesign');
+    const redesign=prompts.get('0.4:final:logic_improvement:0')!;
+    assert.ok(redesign.includes('Formula reverses the predicted direction.'));
+    assert.ok(redesign.includes('Index alignment will fail.'),'Keep both verdicts for legacy single-role repairs');
+    assert.deepEqual(scored.sort(),['0.0:generation','0.1:generation','0.2:final:code_repair:1','0.4:final:logic_improvement:0']);
     assert.deepEqual(ids.filter(id=>id.endsWith(':promotion')),['0.1:promotion']);
     assert.equal(top.promotion.status,'rejected');
     assert.equal(top.scores.quality,0.95);
@@ -815,6 +817,7 @@ test('research profiles reach the provider through discovery, coding, repairs, p
   };
   const initial={name:'Volume',hypothesis:'Volume persists.',formula:'size',rationale:'Large orders may be split.'};
   const revised={...initial,hypothesis:'Relative volume persists.',formula:'size / lag(size)',rationale:'Normalize across regimes.'};
+  const secondCodeIssue='The old implementation also drops the warm-up mask.';
   const alignment='Preserve the event index.',logic='Account for changes in typical volume.',runtime='Handle a zero denominator.';
   const calls:{stage:string;role:keyof ResearchProfiles;branch?:string;choice:ModelChoice;session:string;turns:number}[]=[];
   const briefs:unknown[]=[];
@@ -830,15 +833,26 @@ test('research profiles reach the provider through discovery, coding, repairs, p
     if(prompt.includes('Independently confirm'))return record('reviewer','promotion',reviewReply());
     if(prompt.includes('Return JSON {"codeQuality"')){
       const row=JSON.parse(prompt.split('\nCandidate: ')[1]);
-      return record('reviewer','review',reviewReply(row.code==='misaligned'?alignment:undefined,row.code==='aligned'?logic:undefined));
+      return record('reviewer','review',reviewReply(row.code==='misaligned'?alignment:row.code==='aligned'?secondCodeIssue:undefined,row.code==='aligned'?logic:undefined));
     }
     const briefLine=prompt.split('\n').find(line=>line.startsWith('Implementation brief: '));
-    if(!briefLine)return record('research',prompt.includes(logic)?'revise idea':'discover',prompt.includes(logic)?revised:initial);
+    if(!briefLine){
+      if(prompt.includes(logic)){
+        assert.ok(!prompt.includes(secondCodeIssue),'Implementation feedback is not a Research instruction');
+        assert.ok(!prompt.includes('"code":"aligned"'),'Research repairs the design, not the old implementation');
+        return record('research','revise idea',{...revised,code:'Research must not supply executable code'});
+      }
+      return record('research','discover',initial);
+    }
     const brief=JSON.parse(briefLine.slice('Implementation brief: '.length));
     if(branch==='0.1')briefs.push(brief);
     if(prompt.includes(runtime))return record('coder','evaluator repair',{code:'finite',inputs:{}});
     if(prompt.includes(alignment))return record('coder','code repair',{code:'aligned',inputs:{}});
-    if(brief.formula===revised.formula)return record('coder','implement revised idea',{code:'relative',inputs:{}});
+    if(brief.formula===revised.formula){
+      assert.ok(!prompt.includes(logic),'Coder receives the revised brief, not the strategy rejection');
+      if(!prompt.includes(runtime))assert.ok(prompt.includes(secondCodeIssue),'The independent implementation issue is not lost');
+      return record('coder','implement revised idea',{code:'relative',inputs:{},hypothesis:'Coder cannot redefine the hypothesis.',formula:'0'});
+    }
     const code=branch==='0.0'?'baseline':'misaligned';
     const formatRetry=branch==='0.1'&&!prompt.includes('previous reply');
     return record('coder','implement',formatRetry?{}:{code,inputs:{}});
@@ -873,6 +887,7 @@ test('research profiles reach the provider through discovery, coding, repairs, p
     await h.waitForTask(task,wait);
     const run=(await h.snapshot(Runs,root.id,ctx))!.runs.roles;
     assert.deepEqual(run.profiles,profiles);
+    assert.ok(run.generations[0].rows[1].revisions.slice(-2).every(r=>r.hypothesis===revised.hypothesis&&r.formula===revised.formula));
     assert.equal(run.generations[0].rows[1].promotion.status,'confirmed');
     for(const call of calls)assert.deepEqual(call.choice,profiles[call.role],call.stage);
     const active=calls.filter(call=>call.branch!=='0.0');

@@ -263,11 +263,12 @@ function generationPlan(c:any,g:number,retained:ParentSource[],feedback:any,libr
   return plan;
 }
 type Assessment=Omit<FactorEvaluation,'scope'|'runId'>;
+type RepairFeedback={kind:'code_repair'|'logic_improvement';reason:string;implementationReason?:string};
 type CandidateTurn={
   row:Candidate;
   askCandidate:(stage:string,rules:string,material:string,sampling?:number)=>Promise<string>;
-  draft:(stage:string,material:string,sampling:number,legacyInstruction?:string)=>Promise<void>;
-  review:(tag:string,attempt:number)=>Promise<{kind:'code_repair'|'logic_improvement';reason:string}|undefined>;
+  draft:(stage:string,material:string,sampling:number,legacyInstruction?:string,designRepair?:{reason:string;implementationReason?:string})=>Promise<void>;
+  review:(tag:string,attempt:number)=>Promise<RepairFeedback|undefined>;
   recordAssessment:(result:Assessment)=>void;
 };
 type CandidateInput=ReturnType<typeof generationPlan>[number]&{queuedAt?:number;brief?:string;structuredReview?:true};
@@ -283,7 +284,7 @@ function parseResearchReview(text:string) {
 }
 const logicCriterion='Trace the prediction through the formula and code. Check whether the inputs, abstentions and evaluation mode fit the hypothesis. Flag circular reasoning or a missing explanation for the predicted relationship.';
 function researchReviewRules(contract:string):string {
-  return [contract,'Assess both criteria independently, even when one fails.',
+  return [contract,'Assess both criteria independently, even when one fails. An implementation defect is a mismatch with the brief; a design defect requires a change to the hypothesis or formula.',
     'Code quality: inspect column use, index alignment, possible runtime errors, information leakage, and agreement with declared input requirements.',
     `Logic: ${logicCriterion}`,
     'Return JSON {"codeQuality":{"pass":true,"reason":"..."},"logic":{"pass":true,"reason":"..."}}. For each rejection, identify the specific expression or assumption and explain the defect.'].join('\n');
@@ -363,7 +364,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
         return ask(api,ctx,`${id}:${key}${retry?`:format:${retry}`:''}`,researchPromptContext(config)+'\n'+rules+brief+memory+'\n'+material+correction,sampling,
           useAgentRoles?role:undefined,{docId:config.docId||api.conversationId,runId:config.id,generation:Number(id.split('.')[0]),candidateId:id,cacheFamily:role==='reviewer'?'reviewer':'miner'});
       };
-      const draft:CandidateTurn['draft']=async(key,material,sampling,legacyInstruction)=>{
+      const draft:CandidateTurn['draft']=async(key,material,sampling,legacyInstruction,designRepair)=>{
         // Older durable runs use the original evaluation contract.
         const withMode=config.decisionIntervalSeconds!==undefined;
         const previous=state.phase==='repair'?row.revisions.at(-1):undefined;
@@ -381,13 +382,17 @@ function createCandidateTask(driver:Driver,ask:Ask){
           if(!codeFix){
             const designRules=['Coder will implement your design under the following contract.',driver.contract,instruction,adaptation,requested&&'Design for '+requested+' evaluation.',
               'Apply the operator to the hypothesis and formula. Return only the design brief as JSON with nonempty strings name, hypothesis, formula and rationale. Name the inputs and calculation in formula. Explain the predicted relationship in rationale.'];
-            design=json(await askCandidate(key+':research',designRules.filter(Boolean).join('\n'),source+material,sampling,'research'));
+            const designMaterial=designRepair&&previous?JSON.stringify({design:researchBrief(previous,derived),reason:designRepair.reason}):material;
+            design=json(await askCandidate(key+':research',designRules.filter(Boolean).join('\n'),source+designMaterial,sampling,'research'));
           }
           const idea=researchBrief(design,derived);
           const codeRules=[driver.contract,codeFix&&instruction,
             'Implement the supplied brief. Return one JSON object with the complete function in code and its input requirements in inputs.'+modeSchema];
-          const reply=await askCandidate(key,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+source+material,sampling,'coder');
-          value={...json(reply),...idea};
+          const codeMaterial=designRepair
+            ?(designRepair.implementationReason?'Previous implementation issue (address only if it applies to the approved brief): '+designRepair.implementationReason:'')
+            :source+material;
+          const reply=json(await askCandidate(key,codeRules.filter(Boolean).join('\n'),'Implementation brief: '+JSON.stringify(idea)+'\n'+codeMaterial,sampling,'coder'));
+          value={...idea,code:reply?.code,inputs:reply?.inputs,evaluationMode:reply?.evaluationMode};
         }else{
           value=json(await askCandidate(key,[driver.contract,revSchema+modeSchema,adaptation,instruction].filter(Boolean).join('\n'),source+material,sampling));
         }
@@ -423,8 +428,10 @@ function createCandidateTask(driver:Driver,ask:Ask){
           const verdicts=parseResearchReview(await askCandidate(`${tag}:review:${attempt}`,researchReviewRules(driver.contract),`Candidate: ${JSON.stringify(current)}`+parent,0.8,'reviewer'));
           record(qualityKey,verdicts.codeQuality);
           record(logicKey,verdicts.logic);
+          // A redesign invalidates the old implementation. Resolve it before repairing code.
+          if(!verdicts.logic.pass)return {kind:'logic_improvement',reason:verdicts.logic.reason,
+            ...(!verdicts.codeQuality.pass&&{implementationReason:verdicts.codeQuality.reason})};
           if(!verdicts.codeQuality.pass)return {kind:'code_repair',reason:verdicts.codeQuality.reason};
-          if(!verdicts.logic.pass)return {kind:'logic_improvement',reason:verdicts.logic.reason};
         }else{
           const quality=await legacyReview(qualityKey,'Check syntax, column access, index alignment and runtime errors. Compare the declared input requirements with the code.');
           record(qualityKey,quality);
@@ -546,7 +553,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       }),
       score:phase('factorScoring',evaluateFactor('evaluation')),
       repair:phase('repair',async({row,draft},input,state)=>{
-        const {tag,attempt,kind,reason,evaluation,previousMissing}=state;
+        const {tag,attempt,kind,reason,implementationReason,evaluation,previousMissing}=state;
         const {repairs,nanLimit}=input.config.rules;
         const logic=kind==='logic_improvement';
         // Older evaluator checkpoints carry the failure code only in the diagnostic.
@@ -571,7 +578,8 @@ function createCandidateTask(driver:Driver,ask:Ask){
         }
         const instruction=logic?'Revise the hypothesis or formula to answer the Reviewer’s objection. Update the code to match.':
           'Fix the reported error. Keep the hypothesis, formula, input history and freshness limits, and abstention rule. Add any omitted field needed by the corrected code to inputs.fields. Leave unavailable values missing.';
-        await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason}),0.8,instruction);
+        await draft(`${tag}:${kind}:${attempt}`,JSON.stringify({candidate:row.revisions.at(-1),reason,
+          ...(implementationReason&&{implementationReason})}),0.8,instruction,logic?{reason,implementationReason}:undefined);
         return check(input,row,tag,attempt+1,logic?undefined:missing??previousMissing);
       }),
       mutate:phase('generation',async({row,draft},input)=>{

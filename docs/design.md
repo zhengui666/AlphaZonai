@@ -8,9 +8,12 @@ it assigns a direction to each research lens. In each candidate task, Research
 turns that direction into a hypothesis, formula and rationale. Coder receives
 the complete brief in its own conversation and implements it. The Reviewer
 reads the revision and the Lead's brief. Implementation findings go to Coder.
-Objections to the hypothesis or formula go to Research for a revised brief
-and then to Coder. The Lead uses measured outcomes and reviewer notes to plan
-the next generation.
+Objections to the hypothesis or formula go to Research for a revised brief.
+When both verdicts fail, Research revises the design first. Coder then receives
+the revised brief and the implementation finding, but not the design objection.
+The workflow takes the hypothesis, formula and rationale only from Research;
+it takes executable code and input declarations only from Coder. The Lead
+uses measured outcomes and reviewer notes to plan the next generation.
 
 Model settings can override the model, reasoning effort and speed for each of
 the four roles. Roles without an override inherit the run's model settings.
