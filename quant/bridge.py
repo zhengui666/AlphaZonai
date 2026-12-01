@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import posixpath
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -34,7 +35,7 @@ def make_labels(frame, horizon):
     labels.attrs["horizonNs"] = horizon * 60_000_000_000
     return labels
 
-def _run_factor(script, features, timeout, decisions=None, eligible=None):
+def compile_isolated(script, timeout):
     # The source compiler's namespace contains no observations, labels or snapshot files.
     interpreter = Path(sys.executable).resolve()
     cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
@@ -46,8 +47,12 @@ def _run_factor(script, features, timeout, decisions=None, eligible=None):
     if not base.is_relative_to("/usr"):
         cmd += ["--ro-bind", str(base), str(base)]
     cmd += ["--chdir", "/work", str(interpreter), "-IS", "/work/causal.py", "/work/source.py"]
+    return subprocess.run(cmd, capture_output=True, timeout=timeout, env={"PATH": os.defpath})
+
+
+def _run_factor(script, features, timeout, decisions=None, eligible=None):
     start = time.monotonic()
-    compiled = subprocess.run(cmd, capture_output=True, timeout=timeout, env={"PATH": os.defpath})
+    compiled = compile_isolated(script, timeout)
     if compiled.returncode:
         return compiled
     # Only trusted kernels read Parquet. The value/flag columns use their snapshot's physical row ordinal.
@@ -432,7 +437,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         tmp.replace(out / (name + ".parquet"))
     # A narrower catalog selection still reserves the whole research interval for discovery.
     instruments = frame.instrument.dropna().unique()
-    return {"rows":len(frame), "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":snapshot_facts(frame, mode_labels),
+    sizes = frame.groupby("instrument", sort=False, dropna=False).size()
+    return {"rows":len(frame), "maxInstrumentRows":int(sizes.max()) if len(sizes) else 0,
+            "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":snapshot_facts(frame, mode_labels),
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field,
@@ -553,10 +560,14 @@ def score(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("operation",choices=["describe","prepare","score","compare"])
+    p.add_argument("operation",choices=["describe","prepare","score","compare","score-batch"])
     p.add_argument("path",type=lambda x:Path(x).resolve())
     args=p.parse_args()
     cfg=json.load(sys.stdin)
+    if args.operation == "score-batch" or (args.operation == "compare" and cfg.get("evaluationMode") == "time_series"):
+        # Pi sends SIGTERM when every caller leaves. Unwind the coordinator so
+        # its read-only mappings, temporary partitions and worker pool are freed.
+        signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
     if args.operation in ("describe", "prepare"):
         try:
             with redirect_stdout(sys.stderr):
@@ -582,7 +593,13 @@ if __name__=="__main__":
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
     elif args.operation=="compare":
-        result=compare_snapshot(args.path,cfg,score_frame)
+        score_batch = None
+        if cfg.get("evaluationMode") == "time_series":
+            from batch_score import score_batch
+        result=compare_snapshot(args.path,cfg,score_frame,score_batch)
+    elif args.operation=="score-batch":
+        from batch_score import score_batch
+        result=score_batch(args.path, cfg)
     else:
         result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"),cfg.get("horizon"))
     print(json.dumps(result, allow_nan=False))

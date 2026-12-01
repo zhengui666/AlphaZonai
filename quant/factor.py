@@ -56,11 +56,14 @@ def read_columns(file, names):
     columns = [name for name in schema.names if name in names]
     grouped = [name for name in ("instrument", "bar_type") if name in columns]
     table = pq.read_table(file, columns=columns, read_dictionary=grouped)
-    frame = table.to_pandas()
-    packed = json.loads((schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
+    return decode_native_fields(table.to_pandas(), schema.metadata)
+
+
+def decode_native_fields(frame, metadata):
+    packed = json.loads((metadata or {}).get(b"alphazonai.msgpack", b"[]"))
     if packed:
         import msgspec
-        for name in set(packed).intersection(columns):
+        for name in set(packed).intersection(frame):
             frame[name] = frame[name].map(msgspec.msgpack.decode)
     return frame
 

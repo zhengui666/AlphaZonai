@@ -1,12 +1,15 @@
 """Run inside the built image without network, market data, or credentials."""
+import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import sys
 
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "quant"))
+QUANT = Path(__file__).resolve().parent.parent / "quant"
+sys.path.insert(0, str(QUANT))
 from bridge import sandbox_available, score
 
 assert sandbox_available(), "The deployed image cannot open the candidate sandbox"
@@ -27,4 +30,13 @@ with TemporaryDirectory() as tmp:
     assert rejection.get("failure") == "LOOKAHEAD", rejection
     forbidden = score(state, "def factor(df): return open('/work/features.parquet').read()", 0.3)
     assert forbidden.get("failure") == "UNSUPPORTED_FACTOR", forbidden
-print("Built-image isolated factor execution and leakage rejection passed")
+    candidates = [{"id": name, "evaluationMode": "time_series", "nanLimit": 0.3, "code": source}
+                  for name, source in (("clock", "def factor(df): return df.ts"),
+                                       ("lagged", "def factor(df): return -lag(df.ts, 1)"))]
+    batch = json.loads(subprocess.check_output(
+        [sys.executable, str(QUANT / "bridge.py"), "score-batch", str(state)],
+        input=json.dumps({"candidates": candidates, "workers": 2}), text=True, timeout=60))
+    assert batch["decodedFeaturePasses"] == batch["decodedLabelPasses"] == 1, batch
+    assert batch["results"]["clock"]["coverage"]["samples"] == len(data), batch
+    assert batch["results"]["lagged"]["coverage"]["samples"] == len(data) - 40, batch
+print("Built-image isolated factor execution, leakage rejection and batch scoring passed")
