@@ -93,7 +93,7 @@ test('elapsed time preserves subsecond stages and hours across day boundaries',(
     assert.match(duration(125,lang),/125/);
     assert.equal(duration(1_000,lang),'0:00:01');
     assert.equal(duration(100_923_000,lang),'28:02:03');
-    for(const stage of ['queue','generation','preflight','review','repair','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
+    for(const stage of ['queue','generation','preflightWait','preflight','review','repair','reviewRepair','factorScoring'])assert.ok(packs[lang]['timing_'+stage]);
   }
 });
 
@@ -101,6 +101,8 @@ test('candidate timing columns use measured stages, including the combined stage
   assert.deepEqual(candidateTimingStages([{stage:'review',timingsMs:{queue:0,generation:4,preflight:1}},
     {stage:'repair',timingsMs:{review:2,factorScoring:0}}]),['queue','generation','preflight','review','repair','factorScoring']);
   assert.deepEqual(candidateTimingStages([{timingsMs:{generation:5,reviewRepair:7}}]),['generation','reviewRepair']);
+  assert.deepEqual(candidateTimingStages([{stage:'preflightWait'},{stage:'preflight',timingsMs:{preflightWait:100}}]),
+    ['preflightWait','preflight']);
   assert.deepEqual(candidateTimingStages([{}]),[]);
 });
 

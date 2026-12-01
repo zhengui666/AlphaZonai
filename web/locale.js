@@ -143,7 +143,7 @@ export function duration(ms,locale){
 }
 
 export function candidateTimingStages(activities){
-  return ['queue','generation','preflight','review','repair','reviewRepair','factorScoring'].filter(stage=>
+  return ['queue','generation','preflightWait','preflight','review','repair','reviewRepair','factorScoring'].filter(stage=>
     activities.some(activity=>activity.stage===stage||Number.isFinite(activity.timingsMs?.[stage])));
 }
 
@@ -289,7 +289,7 @@ Object.assign(en,{
   partialTestScores:'Partial metrics (excluded from the mean)',
   WALK_FORWARD_WINDOWS_MISSING:'Data preparation did not return the requested walk-forward windows.',WALK_FORWARD_EVALUATION_FAILED:'Walk-forward evaluation failed.',
   observedTimestamps:'Distinct timestamps',catalogQuery:'Nautilus catalog query',instrumentField:'Instrument field',targetField:'Forward-return field',labelRows:'Rows with forward returns',featureColumns:'Feature columns',
-  activeCandidates:'Active candidates',timing_queue:'Candidate queue wait',timing_generation:'Draft generation',timing_preflight:'Local checks',timing_review:'Review',timing_repair:'Repair',timing_reviewRepair:'Review and repair',timing_factorScoring:'Local factor scoring',replayTime:'Nautilus replay time',
+  activeCandidates:'Active candidates',timing_queue:'Candidate queue wait',timing_generation:'Draft generation',timing_preflightWait:'Waiting for preflight resources',timing_preflight:'Local checks',timing_review:'Review',timing_repair:'Repair',timing_reviewRepair:'Review and repair',timing_factorScoring:'Local factor scoring',replayTime:'Nautilus replay time',
   generationWall:'Generation wall time',leadPlanning:'Lead planning',promotion:'Promotion review',promotionSession:'Promotion reviewer session',
   promotion_confirmed:'Promotion confirmed',promotion_rejected:'Promotion rejected',promotion_unconfirmed:'Promotion unconfirmed',
   PROMOTION_UNCONFIRMED:'The promotion review could not complete.',PROMOTION_INTERRUPTED:'The promotion review was interrupted.',
@@ -320,7 +320,7 @@ Object.assign(zh,{
   partialTestScores:'仅部分指标可计算，本折未计入均值',
   WALK_FORWARD_WINDOWS_MISSING:'数据准备阶段未能生成请求的滚动验证窗口。',WALK_FORWARD_EVALUATION_FAILED:'滚动验证执行失败。',
   observedTimestamps:'不同时间戳数',catalogQuery:'Nautilus 数据查询',instrumentField:'标的字段',targetField:'计算未来收益的字段',labelRows:'可计算未来收益的行数',featureColumns:'特征列',
-  activeCandidates:'运行中的候选',timing_queue:'候选排队等待',timing_generation:'草稿生成',timing_preflight:'本地预检',timing_review:'评审',timing_repair:'修复',timing_reviewRepair:'评审与修复',timing_factorScoring:'本地因子评分',replayTime:'Nautilus 回放耗时',
+  activeCandidates:'运行中的候选',timing_queue:'候选排队等待',timing_generation:'草稿生成',timing_preflightWait:'等预检资源',timing_preflight:'本地预检',timing_review:'评审',timing_repair:'修复',timing_reviewRepair:'评审与修复',timing_factorScoring:'本地因子评分',replayTime:'Nautilus 回放耗时',
   generationWall:'整代耗时',leadPlanning:'Lead 规划耗时',promotion:'晋级复核',promotionSession:'晋级复核会话',
   promotion_confirmed:'晋级通过',promotion_rejected:'晋级未通过',promotion_unconfirmed:'晋级未确认',
   PROMOTION_UNCONFIRMED:'未能完成晋级复核。',PROMOTION_INTERRUPTED:'晋级复核中断。',
