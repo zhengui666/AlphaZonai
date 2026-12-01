@@ -29,7 +29,7 @@ const seconds=opt(num({exclusiveMinimum:0}));
 const inputsSchema=obj({fields:opt(arr(str({minLength:1}))),minHistory:opt(int({minimum:1,maximum:Number.MAX_SAFE_INTEGER})),windowSeconds:seconds,maxAgeSeconds:seconds});
 export const factorInputs=compile(inputsSchema);
 export type FactorInputs=Static<typeof inputsSchema>;
-export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflight'|'review'|'repair'|'reviewRepair'|'factorScoring',number>>;
+export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflightWait'|'preflight'|'review'|'repair'|'reviewRepair'|'factorScoring',number>>;
 export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'factor-crossover'|'factor-repair'|'factor-improve';
 export type Revision = {
   stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;

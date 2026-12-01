@@ -335,11 +335,23 @@ test('bounded mixed repairs preserve declarations and continue across a restart'
   const prompts=new Map<string,string>();
   const scored:string[]=[];
   const repairing=Promise.withResolvers<void>();
+  const waitingForPreflight=Promise.withResolvers<void>(), startPreflight=Promise.withResolvers<void>();
+  const runningPreflight=Promise.withResolvers<void>(), finishPreflight=Promise.withResolvers<void>();
+  let trackTiming=true;
   let interruptRepair=true;
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Return a factor aligned to the input index.',
     prepare:async()=>({rows:30,instruments:6,columns:['price','bar_type'],labelRows:0,decisionLabelRows:20}),
-    preflight:async code=>syntaxCodes.includes(code)?{failure:'FACTOR_INPUT',detail:syntaxError}:{},
+    preflight:async(code,_config,_signal,_mode,_inputs,timing)=>{
+      if(trackTiming){
+        trackTiming=false;
+        await timing!('preflightWait'); waitingForPreflight.resolve();
+        await startPreflight.promise;
+        await timing!('preflight'); runningPreflight.resolve();
+        await finishPreflight.promise;
+      }
+      return syntaxCodes.includes(code)?{failure:'FACTOR_INPUT',detail:syntaxError}:{};
+    },
     score:async(code,_config,_signal,mode,requirements)=>{
       assert.equal(mode,'cross_sectional');
       assert.deepEqual(requirements,fixed);
@@ -373,6 +385,16 @@ test('bounded mixed repairs preserve declarations and continue across a restart'
     },ctx);
     h.resume();
     const waitCtx=withAbortSignal(AbortSignal.timeout(10_000),ctx);
+    const premature=h.waitForTask(task,waitCtx).then(()=>assert.fail('Run settled before preflight timing was recorded'));
+    await Promise.race([waitingForPreflight.promise,premature]);
+    assert.equal((await h.snapshot(Runs,root.id,ctx))!.runs.repair.progress.active['0.0'].stage,'preflightWait');
+    await delay(20);
+    startPreflight.resolve();
+    await Promise.race([runningPreflight.promise,premature]);
+    const checking=(await h.snapshot(Runs,root.id,ctx))!.runs.repair.progress.active['0.0'];
+    assert.equal(checking.stage,'preflight');
+    assert.ok(checking.timingsMs.preflightWait>=15);
+    finishPreflight.resolve();
     await Promise.race([repairing.promise,h.waitForTask(task,waitCtx).then(()=>assert.fail('Run settled before requesting the evaluator repair'))]);
     const pending=(await h.snapshot(Runs,root.id,ctx))!.runs.repair;
     assert.equal(pending.progress.completed,0);
@@ -411,7 +433,7 @@ test('bounded mixed repairs preserve declarations and continue across a restart'
       else assert.ok(prompt?.includes(code));
     }
     assert.ok(prompts.get(`0.0:final:logic_improvement:${logicAttempt}`)?.includes(logicReason));
-    for(const stage of ['preflight','review','repair','factorScoring'])
+    for(const stage of ['preflightWait','preflight','review','repair','factorScoring'])
       assert.ok(Number.isFinite(row.timingsMs[stage]),stage);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });

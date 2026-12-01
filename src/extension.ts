@@ -1,7 +1,7 @@
 import {AssistantEntry, GenerationTask, LiveDoc, ProviderDoc, hook, configure, defineDoc, defineExtension, defineSignal, defineTask, defineTool, type ConversationId, type TaskId, type Tx} from '@earendil-works/pi-durable';
 import {obj, str, oneOf} from '@earendil-works/pi-schema';
 import {spawn} from 'node:child_process';
-import {ScoreResources,scoreWorkingSet} from './score-resources.ts';
+import {ScoreResources,batchWorkingSet,scoreWorkingSet} from './score-resources.ts';
 import {TimeSeriesBatches} from './score-batches.ts';
 import {readFile,rm} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -124,7 +124,8 @@ const owner=(api:any)=>({ownership:{kind:'task' as const,taskId:api.taskId}});
 const next=(checkpoint:any)=>({status:'pending' as const,checkpoint});
 const done=(result:any)=>({status:'terminal' as const,outcome:{status:'completed' as const,result}});
 const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),c);
-type FactorCheck=(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs)=>Promise<any>;
+type PreflightTiming=(stage:'preflightWait'|'preflight')=>Promise<void>;
+type FactorCheck=(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs,timing?:PreflightTiming)=>Promise<any>;
 type Coverage={rows?:number;maxInstrumentRows?:number;instruments?:number;instrumentExamples?:string[];labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
   startNs?:string;endExclusiveNs?:string;fieldUnits?:Record<string,string>;queryWindow?:Window;snapshotId?:string;preflightFacts?:{supportedModes:(EvaluationMode|null)[];completeFields:string[]}|null};
 export type Driver = {
@@ -183,14 +184,20 @@ const sparseFactorExample=`def factor(df):
 export function nautilusDriver(workers:Workers):Driver {
   const snapshotDir=(c:any)=>join(workers.stateDir,c.id,c.benchmarkPhase??'');
   const batches=new TimeSeriesBatches(localScores,python);
-  const check=(phase:'preflight'|'score'):FactorCheck=>async(code,c,signal,evaluationMode,inputs)=>{
+  const check=(phase:'preflight'|'score'):FactorCheck=>async(code,c,signal,evaluationMode,inputs,timing)=>{
     const directory=snapshotDir(c);
     const settings=await workers.nautilusSettings();
     const body={code,nanLimit:c.rules.nanLimit,evaluationMode,inputs,horizon:c.horizon,...(phase==='preflight'&&{preflightFacts:c.preflightFacts})};
     if(phase==='score'&&evaluationMode==='time_series'&&c.snapshotId)
       return batches.submit(directory,settings.python,c,{...body,evaluationMode},signal);
-    const bytes=await scoreWorkingSet(directory,c,evaluationMode==='cross_sectional');
-    return localScores.run(bytes,signal,()=>python(settings.python,phase,directory,body,signal));
+    const boundedPreflight=phase==='preflight'&&evaluationMode==='time_series';
+    const memory=boundedPreflight?await batchWorkingSet(directory,c):null;
+    const bytes=memory?memory.sharedBytes+memory.workerBytes:await scoreWorkingSet(directory,c,evaluationMode==='cross_sectional');
+    if(phase==='preflight')await timing?.('preflightWait');
+    return localScores.run(bytes,signal,async()=>{
+      if(phase==='preflight')await timing?.('preflight');
+      return python(settings.python,phase,directory,body,signal);
+    });
   };
   return {
     keys:metrics,contract:`Write def factor(df) in the causal expression language. Use local assignments and a final return. Read current fields with df["price"] or df.price. Combine columns with arithmetic, comparisons, &, |, ~, abs(), where(), mask() or fillna(). The compiler accepts these expressions without running general Python.
@@ -388,6 +395,7 @@ type RepairFeedback={kind:'code_repair'|'logic_improvement'|'data_issue';reason:
 type CandidateTurn={
   row:Candidate;
   scoreParallel?:number;
+  setTimingStage:(stage:ActiveStage)=>Promise<void>;
   askCandidate:(stage:string,rules:string,material:string,sampling?:number)=>Promise<string>;
   draft:(stage:string,material:string,sampling:number,legacyInstruction?:string,designRepair?:{reason:string;implementationReason?:string})=>Promise<void>;
   review:(tag:string,attempt:number,evidence?:string)=>Promise<RepairFeedback|undefined>;
@@ -471,6 +479,14 @@ function createCandidateTask(driver:Driver,ask:Ask){
     progress.completed++;
     return timingsMs;
   }
+  function recordStage(progress:any,id:string,stage:ActiveStage,since:number,queuedAt?:number){
+    progress.active??={};
+    const active=progress.active, previous=active[id];
+    if(previous?.stage===stage)return;
+    const timingsMs=previous?elapsedTimings(previous,since):
+      queuedAt===undefined?{}:{queue:Math.max(0,since-queuedAt)};
+    active[id]={stage,since,timingsMs};
+  }
   // Keep the original phase and request keys so in-flight v1 tasks can resume.
   const phase=(phaseStage:ActiveStage,advance:CandidateStep)=>
     async (task:any,api:any,ctx:any)=>{
@@ -484,14 +500,10 @@ function createCandidateTask(driver:Driver,ask:Ask){
           const activeRun=(await tx.doc(Runs,config.docId||api.conversationId)).runs[config.id];
           scoreParallel=runParallel(activeRun,scoreParallel);
         }
-        const progress=await runProgress(tx,input,api.conversationId);
-        progress.active??={};
-        const active=progress.active, previous=active[id];
-        if(previous?.stage===timingStage)return;
-        const since=api.now();
-        const timingsMs=previous?elapsedTimings(previous,since):
-          input.queuedAt===undefined?{}:{queue:Math.max(0,since-input.queuedAt)};
-        active[id]={stage:timingStage,since,timingsMs};
+        recordStage(await runProgress(tx,input,api.conversationId),id,timingStage,api.now(),input.queuedAt);
+      },ctx);
+      const setTimingStage=(stage:ActiveStage)=>api.commit(async(tx:Tx)=>{
+        recordStage(await runProgress(tx,input,api.conversationId),id,stage,api.now(),input.queuedAt);
       },ctx);
       const row:Candidate=state.row?{...state.row,reviews:[...state.row.reviews],revisions:[...state.row.revisions]}:initialCandidate(input);
       // Parked candidates from before the library may already have drafts.
@@ -615,7 +627,7 @@ function createCandidateTask(driver:Driver,ask:Ask){
       };
       let transition,assessment:Assessment|undefined;
       try{
-        transition=await advance({row,scoreParallel,askCandidate,draft,review,recordAssessment:result=>{assessment=result;}},input,state,api.signal);
+        transition=await advance({row,scoreParallel,setTimingStage,askCandidate,draft,review,recordAssessment:result=>{assessment=result;}},input,state,api.signal);
       }catch(e){
         if(api.signal.aborted)throw e;
         const invalid=state.invalidReplies?.[stage]??0;
@@ -671,14 +683,14 @@ function createCandidateTask(driver:Driver,ask:Ask){
     };
   const check=(input:CandidateInput,row:Candidate,tag:string,attempt=0,previousMissing?:number,repairsUsed=0)=>
     next({phase:input.structuredReview&&driver.preflight?'preflight':'check',row,tag,attempt,repairsUsed,...(previousMissing!==undefined&&{previousMissing})});
-  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,scoreParallel,recordAssessment,review},input,state,signal)=>{
+  const evaluateFactor=(stage:'preflight'|'evaluation'):CandidateStep=>async({row,scoreParallel,setTimingStage,recordAssessment,review},input,state,signal)=>{
     const {tag,attempt}=state;
     const current=row.revisions.at(-1)!;
     let result;
     try{
       const operation=stage==='preflight'?'preflight':'score';
       const config=operation==='score'?{...input.config,rules:{...input.config.rules,parallel:scoreParallel}}:input.config;
-      result=await driver[operation]!(current.code,config,signal,current.evaluationMode,current.inputs);
+      result=await driver[operation]!(current.code,config,signal,current.evaluationMode,current.inputs,operation==='preflight'?setTimingStage:undefined);
     }catch(e){
       if(signal.aborted)throw e;
       return done({...row,failure:e instanceof Error&&['SANDBOX_UNAVAILABLE','EVALUATOR_RESOURCE','EVALUATOR_TIMEOUT'].includes(e.message)?e.message:'EVALUATION_FAILED'});
@@ -688,7 +700,10 @@ function createCandidateTask(driver:Driver,ask:Ask){
     if(result.failure){
       if(result.failure==='INSUFFICIENT_INPUT_COVERAGE'&&input.structuredReview&&current.inputs&&repairCount(state,row)<input.config.rules.repairs){
         let finding;
-        try{finding=await review(tag,attempt,result.detail??result.failure);}
+        try{
+          if(stage==='preflight')await setTimingStage('review');
+          finding=await review(tag,attempt,result.detail??result.failure);
+        }
         catch(error){
           if(signal.aborted||!(error instanceof WorkflowError))throw error;
           // An unavailable reviewer cannot turn a measured data gap into a model failure.
