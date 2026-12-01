@@ -11,3 +11,7 @@ When Coder reports an unsupported requirement, replace or remove that
 requirement in the brief, name the available fields and supported operations
 used instead, and explain how the prediction changes. Do not tell Coder to
 approximate a different formula while leaving the original hypothesis intact.
+
+If a redesign depends on an unfamiliar or potentially duplicated mechanism,
+Research can run a new public search or reuse earlier results. Do not search
+to fix format or implementation-only problems.

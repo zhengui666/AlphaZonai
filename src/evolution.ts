@@ -1,7 +1,7 @@
 import {readFile} from 'node:fs/promises';
 import type {Candidate,FactorOperator} from './method.ts';
 import type {FactorLibrary} from './factor-discovery.ts';
-import type {WebSearch} from './public-research.ts';
+import type {ResearchSearch,WebSearch} from './public-research.ts';
 import type {ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {FactorEntry} from './factor-library.ts';
 
@@ -46,6 +46,7 @@ export function revisionLineage(row:Candidate,operator:FactorOperator,ancestors:
 type FactorRun = {
   factorLibrary?:FactorLibrary;
   webSearches?:WebSearch[];
+  researchSearches?:ResearchSearch[];
   benchmarkWindows?:{discovery?:Window;confirmation?:Window;confirmationFailure?:string};
   confirmationShortlist?:{id:string;revisionId:string;direction?:1|-1}[];
   generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[];exploratory?:boolean;confirmationShortlist?:FactorRun['confirmationShortlist']}[];
@@ -96,6 +97,7 @@ export function factorExport(run:FactorRun & {id:string}) {
       ...(g.confirmationShortlist&&{confirmationShortlist:g.confirmationShortlist})}];
   });
   return {factors,lineage,...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),...(run.webSearches&&{webSearches:run.webSearches}),
+    ...(run.researchSearches&&{researchSearches:run.researchSearches}),
     ...(run.benchmarkWindows&&{benchmarkWindows:run.benchmarkWindows}),
     ...(run.confirmationShortlist&&{confirmationShortlist:run.confirmationShortlist}),...(benchmarks.length&&{benchmarks})};
 }

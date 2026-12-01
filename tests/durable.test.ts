@@ -1201,3 +1201,106 @@ test('only Lead owns a durable public search with the exact query and audit resu
     assert.ok(report.factorLibrary.skipped.some((r:any)=>r.provenance.some((s:any)=>s.location==='https://github.com/lab/liquidity')));
   }finally{await h.close(ctx);}
 });
+
+test('split-role Research searches exact public terms, persists provenance per candidate and reuses it after a restart',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-miner-search-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const choice:ModelChoice={provider:'openai',model:'gpt-5.4',thinking:'high',speed:null};
+  const profiles:ResearchProfiles={lead:choice,research:choice,coder:choice,reviewer:choice};
+  const query='("spread reversal" OR liquidity)  language:Python in:description';
+  const repairQuery='spread reversal conditional on prior activity', designIssue='Condition the effect on prior activity.';
+  const fetched:string[]=[], unexpected:string[]=[];
+  t.mock.method(globalThis,'fetch',async (input:string,options?:RequestInit)=>{
+    const u=new URL(input);
+    assert.equal(u.origin,'https://api.github.com');
+    assert.equal(options?.credentials,'omit');
+    if(u.pathname==='/search/repositories'){
+      const q=u.searchParams.get('q')!;fetched.push(q);
+      if(q===repairQuery)return Response.json({items:[]});
+      await delay(40);
+      return Response.json({items:[{full_name:'lab/liquidity',description:'Liquidity shocks and asset returns.',default_branch:'main'}]});
+    }
+    return Response.json(u.pathname.includes('/commits')?[{sha:'a'.repeat(40)}]:{tree:[]});
+  });
+  const blocked=Promise.withResolvers<void>(), reached=new Set<string>();
+  let hold=true;
+  const {models,model}=await scriptedModels(async(users,signal,_choice,_session,transcript)=>{
+    const prompt=users.at(-1)??'';
+    const enabled=new Set<string>();
+    for(const m of transcript.messages){
+      for(const tool of m.toolsAdded??[])enabled.add(tool.name);
+      for(const tool of m.toolsRemoved??[])enabled.delete(tool.name);
+    }
+    const hasSearch=enabled.has('search_public_research');
+    if(prompt.includes('Give each lens')){
+      assert.equal(hasSearch,true);
+      const content=JSON.parse(prompt.slice(prompt.lastIndexOf('\n')+1));
+      return JSON.stringify({briefs:Object.fromEntries(content.lenses.map((lens:any)=>[lens.name,'Test liquidity shocks.']))});
+    }
+    if(!prompt.includes('Use search_public_research when public work can')){
+      if(hasSearch)unexpected.push(prompt);
+      if(prompt.includes('Implementation brief:')){
+        const code=prompt.includes('Branch 0.1')&&!prompt.includes('Conditional liquidity')?'needs-redesign':'test-code';
+        return JSON.stringify({code,inputs:{fields:['price']}});
+      }
+      if(prompt.includes('Assess both criteria'))return reviewReply(undefined,prompt.includes('needs-redesign')?designIssue:undefined);
+      if(prompt.includes('summary'))return '{"summary":"Done."}';
+      assert.fail('Unexpected role.');
+    }
+    assert.equal(hasSearch,true);
+    const results=transcript.messages.filter((m:any)=>m.role==='toolResult').map((m:any)=>JSON.parse(m.content[0].text));
+    if(prompt.includes(designIssue)){
+      if(!results.some((r:any)=>r.query===repairQuery))
+        return {id:'repair-search',name:'search_public_research',arguments:{provider:'github',query:repairQuery}};
+      assert.equal(results.find((r:any)=>r.query===repairQuery).status,'no_match');
+      return '{"name":"Conditional liquidity","hypothesis":"Liquidity shocks persist only after active periods.","formula":"price","rationale":"Activity changes order-splitting persistence."}';
+    }
+    if(!results.length)return {id:'private',name:'search_public_research',arguments:{provider:'github',query:'test /home/user/private-token'}};
+    if(results.length===1){
+      assert.equal(results[0].status,'rejected');
+      return {id:'search',name:'search_public_research',arguments:{provider:'github',query}};
+    }
+    assert.equal(results[1].query,query);
+    assert.equal(results[1].results[0].url,'https://github.com/lab/liquidity');
+    if(hold){
+      reached.add(prompt.match(/\nBranch (\d+\.\d+) · /)![1]);
+      if(reached.size===2)blocked.resolve();
+      await delay(30_000,undefined,{signal});
+    }
+    if(results.length===2)return {id:'same-search',name:'search_public_research',arguments:{provider:'github',query}};
+    assert.equal(results[2].status,'matched');
+    return '{"name":"Volume","hypothesis":"Liquidity shocks persist.","formula":"price","rationale":"Order splitting may drive persistence."}';
+  });
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['quality'],contract:'Write a factor.',prepare:async()=>({rows:20,columns:['price'],labelRows:20}),
+    score:async()=>({scores:{quality:1}}),
+  });
+  let h=await openHarness(dir,extension,models);
+  try{
+    const root=await h.root(ctx,{agent:{model:{provider:model.provider,modelId:model.id}}});
+    const id='miner-public-search',input={id,seed:1,profiles,direction:'Read local conditions, but keep them private.',
+      leadPlanning:true,webResearch:true,leadWebSearch:true,rules:{...minute,parallel:2,initial:3,generations:0}};
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,input,profiles,status:'queued',generations:[]};
+      return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    const wait=withAbortSignal(AbortSignal.timeout(12_000),ctx);
+    await Promise.race([blocked.promise,h.waitForTask(task,wait).then(()=>assert.fail('Expected Research to find public evidence.'))]);
+    assert.deepEqual((await h.snapshot(Runs,root.id,ctx))!.runs[id].researchSearches.map((r:any)=>r.candidateId).sort(),['0.0','0.1']);
+    await h.close(ctx);
+    hold=false;
+    h=await openHarness(dir,extension,models);
+    h.resume();
+    await h.waitForTask(task,wait);
+    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(report.status,'completed',report.error);
+    assert.deepEqual(fetched,[query,repairQuery],'Independent Research conversations share exact public results across restart.');
+    assert.deepEqual(unexpected,[]);
+    assert.equal(report.webSearches,undefined,'Research does not inject comparator definitions into the Lead library.');
+    const source=[{name:'lab/liquidity',url:'https://github.com/lab/liquidity',citation:'lab/liquidity @ '+'a'.repeat(40),version:'a'.repeat(40),mechanism:'Liquidity shocks and asset returns.'}];
+    assert.deepEqual(report.researchSearches.map((r:any)=>[r.candidateId,r.query,r.found,r.sources]).sort(),
+      [['0.0',query,1,source],['0.1',query,1,source],['0.1',repairQuery,0,[]],['0.2',query,1,source]].sort());
+    assert.deepEqual(report.generations[0].rows.map((r:any)=>r.scores?.quality),[1,1,1]);
+  }finally{await h.close(ctx);}
+});
