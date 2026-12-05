@@ -42,7 +42,7 @@ const commands={
     revision:arg('string','Canonical revision ID from factors list.',true),
   }},
   'runs list':{description:'List research runs.',method:'GET',path:'/api/runs',options:{}},
-  'runs start':{description:'Discover and score factors over the requested research interval. Reuse the same UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
+  'runs start':{description:'Discover and score factors over the research interval. Reuse the UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
     id:arg('uuid','New run UUID from alphazonai id.',true),
     start:arg('string','Inclusive research start as a Nautilus timestamp, e.g. a UTC date or ISO timestamp.',true),
     end:arg('string','Exclusive research end as a Nautilus timestamp.',true),
@@ -67,7 +67,7 @@ const commands={
   'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs parallel':{description:'Restore default research scheduling, or set an explicit cap. Slots refill at the next candidate completion.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,parallel:arg('integer','Omit for default scheduling, or set a positive candidate cap.')}},
   'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs export':{description:'Export elite factors, revision lineage, source definitions and matched benchmark evidence, including held-out results when available.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
+  'runs export':{description:'Export elite factors, revision lineage, source definitions and matched benchmark evidence, including held-out results.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
   'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
   'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false}}},

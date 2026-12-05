@@ -10,7 +10,7 @@ export type ResearchEvaluationPlan={
 export const researchPlanRules=[
   'Include evaluationPlan: {mode, clock, method, fields}. List only the exact native or documented decision fields the hypothesis needs.',
   'Use clock "observations" for time_series and "decisions" for cross_sectional. A fixed-duration prerequisite may use observed timestamp guards; do not promise duration-based rolling on irregular observations.',
-  'Method "predictive_association" measures association with forward returns (IC/rank IC), not incremental effects conditional on matched controls. Use "aligned_baseline" only for an assigned baseline comparison on their common observations. Neither method runs an arbitrary matched-cohort, subgroup, residualization, or causality test.',
+  'Method "predictive_association" is association with forward returns (IC/rank IC), not a matched-control effect. Use "aligned_baseline" only for an assigned baseline comparison on common observations. Neither runs matched-cohort, subgroup, residualization, or causality tests.',
   'If a desired test needs a missing field, unavailable operator, or unavailable evaluation method, either specify a narrower executable hypothesis and what its results can establish or return {"status":"unsupported","reason":"<exact missing capability>"}.',
 ].join('\n');
 
