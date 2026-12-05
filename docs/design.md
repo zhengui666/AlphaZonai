@@ -9,8 +9,6 @@ turns that direction into a hypothesis, formula and rationale. Coder receives
 the complete brief in its own conversation and implements it. The Reviewer
 reads the revision and the Lead's brief. Implementation findings go to Coder.
 Objections to the hypothesis or formula go to Research for a revised brief.
-When both verdicts fail, Research revises the design first. Coder then receives
-the revised brief and the implementation finding, but not the design objection.
 The workflow takes the hypothesis, formula and rationale only from Research;
 it takes executable code and input declarations only from Coder. The Lead
 uses measured outcomes and reviewer notes to plan the next generation.
@@ -24,9 +22,7 @@ and model settings when resumed.
 Before requesting a review, the Nautilus research driver checks Python
 syntax, the factor entry point, known lookahead patterns and declared native
 inputs locally. The candidate Reviewer returns two verdicts in a single
-response. Code quality covers the implementation against the data contract.
-Logic covers the connection between the evidence, hypothesis, formula and
-prediction. Both must pass before scoring. When both fail, Research revises the
+response. Code quality covers the implementation against the data contract; logic covers the evidence, hypothesis, formula and prediction. Both must pass before scoring. When both fail, Research revises the
 design first; Coder receives the approved brief and any still-applicable
 implementation finding. A repair goes through the checks again.
 
@@ -79,14 +75,7 @@ Local scoring includes the wait for evaluator resources. A stage interrupted
 by a restart includes the time until it resumes. Saved runs keep the timing
 fields they recorded, including the older combined review and repair total.
 
-Open **Provider attempts** for the selected or active generation to inspect
-each model request. Each attempt shows its outcome, measured duration and time
-to the first observable response event when available. The retry columns
-distinguish Pi Durable's scheduled backoff from the observed gap between
-transport attempts inside a provider adapter. A blank value means that
-measurement was unavailable. Concurrent attempts can overlap across
-candidates, so the sum of failed attempt durations can exceed generation wall
-time. Provider queueing is unmeasured. Strategy backtests report Nautilus
+Open **Provider attempts** to inspect each model request: outcome, duration, and time to the first observable response event when available. The retry columns separate Pi Durable's scheduled backoff from the gap between transport attempts inside a provider adapter; a blank value means that measurement was unavailable. Concurrent attempts can overlap, so summed failed durations can exceed generation wall time. Provider queueing is unmeasured. Strategy backtests report Nautilus
 replay time from the engine's start and finish timestamps.
 
 The [fixed development workload](candidate-latency.md) compares candidate and
@@ -230,7 +219,7 @@ records the failure and research continues with the available sources.
 The report cites the latest arXiv version found and its first submission date.
 When the preprint identifies its journal DOI, or its title and authors match
 a journal record unambiguously, the report groups the two citations under one
-item. Abstract-only findings serve as research leads. A reproducible formula
+item. A reproducible formula
 with compatible inputs can enter the matched comparisons.
 
 To add a specific public library for a bar catalog, apply the following data

@@ -107,7 +107,7 @@ export function researchPromptContext(input:{direction?:unknown;horizon?:unknown
     (aligned&&input.evaluationMode!=='time_series'?
     'In cross_sectional mode, the evaluator compares instruments at the same decision time. factor(df) gets one row per available instrument with its latest native features and a fresh quote (quote_bid, quote_ask, quote_mid, quote_ts). quote_ts is the receipt time. The label is the forward return between fresh midpoints. A scored decision needs factor and return pairs for at least five distinct instruments.\n'+
     'To calculate a feature on individual events before ranking, define event_signal(events) and return a Series with the native event index. The decision row carries its latest value in the event_signal column.\n':'')+
-    'The label measures the return over predictionHorizonMinutes. A strategy’s entry and exit rules set its holding period. Trading performance also depends on fills and costs.\n'+
+    'The label is the forward return over predictionHorizonMinutes; entry and exit rules set its holding period, not the factor.\n'+
     (context.researchDirection?'Use researchDirection to choose what to test. Check its conditions when writing and reviewing the factor. ':'')+
     'Field units are facts about this catalog selection only. Do not infer base quantity, quote notional, or other economic units from column names. If a formula requires a unit that is not documented, choose a unit-independent formula or report that dependency.\n'+
     'Use fields available at the time of the prediction. If a requested condition cannot be tested, explain why in the hypothesis or review. A historical market-cap filter, for example, needs market cap as it was known then.';

@@ -31,8 +31,7 @@ publisher = node.get_event_loop().create_task(
 )
 ```
 
-Use the actual Nautilus identifiers. The CLI defaults to
-`http://127.0.0.1:8787`. Pass `url="https://your-service.example"` to the
+The CLI defaults to `http://127.0.0.1:8787`. Pass `url="https://your-service.example"` to the
 publisher for a remote instance. Retain the task handle and call
 `publisher.cancel()` when the host stops. The publisher captures once on
 attachment and then at 00:05 Beijing time. Its snapshots cover the native

@@ -27,9 +27,7 @@ A column expression returns a value aligned to each observation.
   Lags are literal nonnegative integers (default 1); windows are literal
   positive row counts including the current row. `min_periods` counts
   nonmissing observations, defaults to the window, and lies from 1 to
-  the window inclusive. The compiler sets no fixed numerical maximum;
-  usable history and evaluator resources still bound the calculation. A row window is not elapsed seconds or
-  minutes on an irregular stream, including streams with repeated times.
+  the window inclusive. The compiler sets no fixed numerical maximum; usable history and evaluator resources still bound the calculation. A row window is not elapsed seconds or minutes on an irregular stream, including streams with repeated times.
 - **Scope:** History follows receipt order, keeping original order on ties.
   Native history defaults to each instrument and bar type. On a decision
   panel, history follows each instrument's available decision rows.
