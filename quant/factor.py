@@ -161,7 +161,27 @@ def evaluate_entry(steps, frame, panel, name):
         raise FactorOutput(f"{name}: FACTOR_RUNTIME {type(exc).__name__} {line}") from None
 
 
-def execute_plan(plan, features, decisions=None, eligible=None):
+def asof_entry(steps, native, rows, cutoffs, name):
+    available = native.pop("__shadow_available").to_numpy(dtype=np.int64)
+    if np.all(available[1:] >= available[:-1]):
+        values, flags = evaluate_entry(steps, native, False, name)
+        return values[rows], flags[rows] if flags is not None else None
+
+    # A late arrival can insert into an older receipt history. Each decision
+    # uses only the history that had actually arrived by its own source cut.
+    values = np.full(len(rows), np.nan)
+    flags = np.zeros(len(rows), dtype=bool)
+    for cutoff, positions in pd.Series(cutoffs).groupby(cutoffs, sort=False).indices.items():
+        visible = np.flatnonzero(available <= cutoff)
+        history, abstained = evaluate_entry(steps, native.iloc[visible].reset_index(drop=True), False, name)
+        at = visible.searchsorted(rows[positions])
+        values[positions] = history[at]
+        if abstained is not None:
+            flags[positions] = abstained[at]
+    return values, flags
+
+
+def execute_plan(plan, features, decisions=None, eligible=None, shadow_mode=None):
     factor = plan["factor"]
     requested = fields(factor, stream=decisions is None)
     if decisions is None:
@@ -170,7 +190,7 @@ def execute_plan(plan, features, decisions=None, eligible=None):
 
     event = plan.get("event_signal", [])
     native_names = pq.read_schema(features).names
-    decision_names = set(pq.read_schema(decisions).names) - {"source_row"}
+    decision_names = set(pq.read_schema(decisions).names) - {"source_row", "__shadow_cutoff"}
     derived = decision_names | ({"event_signal"} if event else set())
     aliases = {name: name for name in native_names}
     for name in derived & aliases.keys() - {"ts", "instrument"}:
@@ -179,15 +199,24 @@ def execute_plan(plan, features, decisions=None, eligible=None):
             alias = "native." + alias
         aliases[alias] = aliases.pop(name)
     needed = {name: aliases[name] for name in requested - derived if name in aliases}
-    native = read_columns(features, fields(event, stream=True) | set(needed.values())) if needed or event else None
-    panel = read_columns(decisions, {"source_row"} | (requested & decision_names))
+    internal = {"__shadow_available", "ts"} if shadow_mode else set()
+    panel = read_columns(decisions, {"source_row", "__shadow_cutoff"} | (requested & decision_names))
     rows = panel.pop("source_row").to_numpy(dtype=int)
+    cutoffs = panel.pop("__shadow_cutoff").to_numpy(dtype=np.int64) if shadow_mode else None
+    if shadow_mode == "time_series":
+        native = read_columns(features, fields(factor, stream=True) | internal)
+        return asof_entry(factor, native, rows, cutoffs, "factor")
+
+    native = read_columns(features, fields(event, stream=True) | set(needed.values()) | internal) if needed or event else None
     if needed:
         for name, field in needed.items():
             panel[name] = native[field].array.take(rows)
     if event:
-        signal, _ = evaluate_entry(event, native, False, "event_signal")
-        panel["event_signal"] = signal[rows]
+        if shadow_mode:
+            panel["event_signal"], _ = asof_entry(event, native, rows, cutoffs, "event_signal")
+        else:
+            signal, _ = evaluate_entry(event, native, False, "event_signal")
+            panel["event_signal"] = signal[rows]
     del native
     if eligible is None or np.all(eligible):
         return evaluate_entry(factor, panel, True, "factor")
@@ -208,7 +237,8 @@ if __name__ == "__main__":
     eligible = directory / "eligible.npy"
     try:
         values, flags = execute_plan(json.load(sys.stdin), features, decision[0] if decision else None,
-                                     np.load(eligible, mmap_mode="r") if eligible.exists() else None)
+                                     np.load(eligible, mmap_mode="r") if eligible.exists() else None,
+                                     decision[1] if len(decision) > 1 else None)
         np.save(directory / "values.npy", values, allow_pickle=False)
         if flags is not None:
             np.save(directory / "abstain.npy", flags, allow_pickle=False)

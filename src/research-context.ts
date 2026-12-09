@@ -29,6 +29,16 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
     if(raw.benchmarkComparisons!=='all')throw Error('BAD_REQUEST');
     result.benchmarkComparisons='all';
   }
+  if(raw.shadowMinutes!==undefined){
+    const minutes=raw.shadowMinutes;
+    if(typeof minutes!=='number'||!Number.isSafeInteger(minutes)||minutes<1)throw Error('BAD_REQUEST');
+    result.shadowMinutes=minutes;
+  }
+  if(raw.shadowIncumbent!==undefined){
+    const id=raw.shadowIncumbent;
+    if(result.shadowMinutes===undefined||typeof id!=='string'||!id.trim()||id.length>512)throw Error('BAD_REQUEST');
+    result.shadowIncumbent=id;
+  }
   if(raw.data!==undefined){
     if(raw.data===null||typeof raw.data!=='object'||Array.isArray(raw.data))throw Error('BAD_REQUEST');
     result.data=raw.data;
@@ -68,7 +78,7 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
 }
 export function sameRunAdmission(a:Record<string,unknown>|undefined,b:Record<string,unknown>){
   // Older runs have no stored request. Keep their IDs reserved and never restart them.
-  if(!a)return true;
+  if(!a)return b.shadowMinutes===undefined;
   const {walkForwardFolds:previousFolds=0,...previous}=a;
   // A retry of a historical validation run may have relied on its three-fold default.
   const {walkForwardFolds:requestedFolds=previousFolds?3:0,...request}=b;

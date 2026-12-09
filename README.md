@@ -87,6 +87,11 @@ comparisons on common observations. A matched preprint and journal article
 share one entry with links to both sources.
 [Example bar factor manifest](examples/bar-factors.json) · [Research workflow examples](cli/WORKFLOWS.md#from-research-to-staging)
 
+Use `runs start --shadow-minutes N --shadow-incumbent ID` to compare mined
+challengers with a designated research reference on prospective catalog data.
+The optional run reports quote-based measurements through the existing CLI.
+[Shadow comparison workflow](cli/WORKFLOWS.md#compare-challengers-in-shadow)
+
 Use `--url` to select another instance. For settings behind Cloudflare Access,
 pass the application's user JWT with `--token-file FILE`. Research and strategy
 writes use the corresponding token set in the dashboard.

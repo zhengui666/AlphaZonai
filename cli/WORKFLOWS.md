@@ -118,6 +118,40 @@ jq '.benchmarks[]?.evaluations[]?.confirmation.comparisons[]? |
     {candidateId, referenceId, status, coverage, delta, reason}' factors.json
 ```
 
+### Compare challengers in shadow
+
+Use `--shadow-minutes` to enroll one prospective cohort in a research run. Nominate an exact Factor Library revision or reuse a member's `strategyId` from an earlier shadow report.
+
+```sh
+alphazonai runs start --url "$ISOLATED_URL" --id "$RUN_ID" \
+  --start "$RESEARCH_START" --end "$RESEARCH_END" \
+  --shadow-minutes 1440 --shadow-incumbent "$INCUMBENT_ID"
+alphazonai runs get --url "$ISOLATED_URL" --id "$RUN_ID"
+alphazonai runs wait --url "$ISOLATED_URL" --id "$RUN_ID" --wait-ms 90000000
+alphazonai runs export --url "$ISOLATED_URL" --id "$RUN_ID" --output cohort.json
+```
+
+Retry submission with the same UUID and inputs to recover the same run. A different request needs a new UUID. When the run reaches its terminal discovery shortlist, the cohort selects up to three behaviorally distinct challengers from the mined revisions. Each factor uses its discovery orientation and numerical quartiles. An oriented value above the upper quartile goes long, below the lower quartile goes short, and otherwise stays flat. Each position is due to exit after the recorded horizon. A saved shadow strategy retains its recorded directions, thresholds and exits. A bare factor is a research reference.
+
+The export records the exact formulas, policies, input source and decision clock in `shadow`. Its prospective window begins after the cohort lock and any research or ancestral evidence intervals used in preparation. The existing historical holdout is reported in `benchmarkWindows`. Shadow capture uses the configured local NautilusTrader catalog and observes each event's availability as it reads it. Publish new fragments throughout capture and keep observed fragments intact. Fixed query bounds or file selections can exclude future events. Use `filter_expr` for shadow row predicates. Cross-sectional cohorts require a single bar stream per instrument. The eligible universe is determined at each decision from available source records and fresh two-sided quotes.
+
+Read `shadow.status` for the measurement result.
+
+| State | Meaning |
+| --- | --- |
+| `missing_incumbent` | The request omitted a reference or its exact ID could not be located. |
+| `incompatible_incumbent` | The reference could not be reproduced for this comparison. |
+| `no_challengers` | No qualifying distinct challenger remained after discovery. |
+| `pending_evidence` | The cohort locked and the prospective measurement is open. |
+| `no_eligible_data` | The read completed with zero eligible decisions. See the exclusion counts. |
+| `complete` | Every member was evaluated over the observed interval. See the eligible, flat, abstained, missing, priced and paired counts. |
+| `incomplete_evidence` | A capture gap or stop interrupted measurement. See the recorded cause. |
+| `failed` | A worker error prevented completion. See the recorded cause. |
+
+`runs wait` follows the parent run through shadow completion. A wait timeout leaves the run active and a later wait can continue. Use `runs stop` to stop the run and its task.
+
+When the ledger is available, `runs export` includes its first 50 rows in `decisionLedger`. Pass its `nextOffset` to `--ledger-offset` to read another page. Use `--ledger-limit` to request up to 200 rows. Each row identifies the shared decision, its `barType` for a time-series bar, and the feature and quote references. A reference's `sourceId` is the catalog-relative Parquet fragment and `sourceOrdinal` is its zero-based physical row in `sourceVersion`. Longs use ask-to-bid and shorts use bid-to-ask. Prices come from quotes observed after the decision and the due exit within the locked tolerance and before the interval ends. Paired deltas compare gross quote moves on identical decisions. The report tracks quote-based measurements and the workflow performs no brokerage operations.
+
 ### Strategy build and staging
 
 A strategy request uses a completed run with elite factors, a new strategy UUID and a target with the backtest role. Choose target IDs from `strategies targets`. Backtest start and exclusive end are UTC dates (`YYYY-MM-DD`), with start at or after the research end. Strategy writes use the strategy token.

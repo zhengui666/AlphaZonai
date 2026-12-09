@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {execFile,spawn,spawnSync} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
 import cluster from 'node:cluster';
 import {once} from 'node:events';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {access,mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
 import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createRegistry,Harness} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createCogAlpha,nautilusDriver,Runs} from '../src/extension.ts';
 import {factorExport} from '../src/evolution.ts';
-import {backfillFactorLibrary,FactorRecord} from '../src/factor-library.ts';
+import {backfillFactorLibrary,FactorRecord,saveLibraryRevision} from '../src/factor-library.ts';
 import {minute,roles} from '../src/method.ts';
 import {settingsStore} from '../src/settings.ts';
 
@@ -139,6 +141,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     run=(await harness.snapshot(Runs,root.id,ctx))!.runs[id];
     const fault=settled.state.status==='terminal'&&settled.state.outcome.status==='faulted'&&settled.state.outcome.error.message;
     assert.equal(run.status,'completed',run.error||fault||undefined);
+    assert.equal(run.shadow,undefined);
     const selected=run.factorLibrary.selected.find(f=>f.code===baseline.code);
     const imported=run.factorLibrary.selected.find(f=>f.code===publicParent.code);
     assert.ok(selected&&imported);
@@ -232,6 +235,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     assert.equal(response.status,200);
     const exported=await response.json();
     assert.equal(exported.schemaVersion,3);
+    assert.equal(exported.shadow,undefined);
     assert.deepEqual(exported.factorLibrary,run.factorLibrary);
     assert.deepEqual(exported.sourceCatalogQueries[prior],{data_cls:'Bar'});
     const {rows,benchmarks}=run.generations[0];
@@ -249,4 +253,189 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     server.process.kill('SIGTERM');
     await exited;
   }
+});
+
+function researchTransport(){
+  const provider=import.meta.resolve('@earendil-works/pi-ai/providers/openai');
+  const events=import.meta.resolve('@earendil-works/pi-ai');
+  const inline=(source:string)=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
+  const model=inline(`
+import {openaiProvider as baseProvider} from ${JSON.stringify(provider)};
+import {createAssistantMessageEventStream} from ${JSON.stringify(events)};
+const factor = ${JSON.stringify(derivative)};
+function reply(prompt){
+  const planning=prompt.split(String.fromCharCode(10)).find(line=>line.startsWith('{"lenses":'));
+  if(planning)return {briefs:Object.fromEntries(JSON.parse(planning).lenses.map(lens=>[lens.name,'Use observable bar inputs.']))};
+  if(prompt.includes('Assess both criteria independently'))return {
+    codeQuality:{pass:true,reason:'Implementation uses declared bar observations.'},
+    logic:{pass:true,reason:'The formula tests contemporaneous volume and opening displacement.'}
+  };
+  if(prompt.includes('Write a note for the next generation'))return {summary:'Measured the opening displacement and volume hypothesis.'};
+  if(prompt.includes('Return only the design brief')){
+    if(!prompt.includes('Branch 1.0 ·'))return {status:'unsupported',reason:'No additional hypothesis for this lens.'};
+    return {...factor,evaluationPlan:{mode:'time_series',clock:'observations',method:'predictive_association',fields:factor.inputs.fields}};
+  }
+  if(prompt.includes('Implementation brief:'))return {code:factor.code,inputs:factor.inputs,evaluationMode:factor.evaluationMode};
+  throw Error('Unexpected scripted model prompt: '+prompt.slice(-300));
+}
+export function openaiProvider(){
+  const base=baseProvider();
+  function stream(model,transcript){
+    const message=transcript.messages.findLast(msg=>msg.role==='user');
+    const prompt=typeof message.content==='string'?message.content:message.content.map(part=>part.text).join('');
+    const output=createAssistantMessageEventStream();
+    const value={role:'assistant',api:model.api,provider:model.provider,model:model.id,timestamp:Date.now(),
+      usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}};
+    try{
+      output.push({type:'done',reason:'stop',message:{...value,stopReason:'stop',content:[{type:'text',text:JSON.stringify(reply(prompt))}]}});
+    }catch(error){
+      output.push({type:'error',reason:'error',error:{...value,stopReason:'error',content:[],errorMessage:String(error)}});
+    }
+    return output;
+  }
+  return {...base,stream,streamSimple:stream};
+}
+`);
+  return inline(`
+import {registerHooks} from 'node:module';
+registerHooks({resolve(specifier,context,next){
+  if(specifier==='@earendil-works/pi-ai/providers/openai'&&context.parentURL===${JSON.stringify(new URL('../src/model-settings.ts',import.meta.url).href)})
+    return {url:${JSON.stringify(model)},shortCircuit:true};
+  return next(specifier,context);
+}});
+`);
+}
+
+const prospectiveFeed = `
+import sys
+import time
+from pathlib import Path
+from nautilus_trader.model.data import Bar, BarType, QuoteTick
+from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.objects import Price, Quantity
+from nautilus_trader.persistence.catalog import ParquetDataCatalog
+
+catalog_path = Path(sys.argv[1])
+staging = catalog_path.with_name("feed")
+catalog = ParquetDataCatalog.from_uri(staging.as_uri())
+instrument = InstrumentId.from_str("BTC.SIM")
+series = BarType.from_str("BTC.SIM-1-MINUTE-LAST-EXTERNAL")
+next_bar = 0
+for i in range(80):
+    stamp = time.time_ns()
+    if stamp >= next_bar:
+        catalog.write_data([Bar(series, Price.from_str("99.000000"), Price.from_str("100.020000"),
+            Price.from_str("98.980000"), Price.from_str("100.000000"), Quantity.from_int(400), stamp, stamp)])
+        next_bar = stamp + 60_000_000_000
+    size = Quantity.from_int(3)
+    bid, ask = (Price.from_str(f"{p + i / 100:.6f}") for p in (99.98, 100.02))
+    catalog.write_data([QuoteTick(instrument, bid, ask, size, size, stamp, stamp)])
+    for fragment in staging.rglob("*.parquet"):
+        destination = catalog_path / fragment.relative_to(staging)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        fragment.replace(destination)
+    time.sleep(2)
+`;
+
+test('public CLI enrolls one prospective cohort and exports actual native quote measurements',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-shadow-public-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const catalog=join(dir,'catalog'),stateDir=join(dir,'state');
+  const observations=spawnSync('python3',['-c',catalogFixture,catalog],{encoding:'utf8'});
+  if(observations.status===77){t.skip('Local Bubblewrap factor worker is unavailable');return;}
+  assert.equal(observations.status,0,observations.stderr);
+  const runId=randomUUID(),incumbentRun=randomUUID(),incumbentId='local:'+incumbentRun+':0.0@1';
+  const python=join(dir,'test-python');
+  await writeFile(python,`#!/usr/bin/env python3
+import os
+import sys
+from pathlib import Path
+if Path(sys.argv[1]).name == "strategy_receiver.py":
+    Path(__file__).with_name("receiver-called").touch()
+    sys.exit(1)
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+`,{mode:0o700});
+  await settingsStore(stateDir).edit(s=>{
+    s.data.port=0;s.data.catalog=pathToFileURL(catalog).href;s.review.enabled=false;
+    s.model.openai={type:'api_key',key:'offline-scripted-transport'};
+    s.model.defaults={provider:'openai',model:'gpt-5.4',thinking:'medium',speed:null};
+    s.nautilus.python=python;
+    s.nautilus.targets=[{id:'test-receiver',label:'Test receiver',kind:'local',roles:['backtest','deploy'],profile:join(dir,'receiver.json')}];
+  });
+  const workers={stateDir,nautilusSettings:async()=>({python:'python3',targets:[]})};
+  const registry=createRegistry();
+  registry.install(createCogAlpha(workers).extension);
+  const harness=await Harness.open(await openNodeSqliteStorage(join(stateDir,'pi.sqlite')),{registry,models:createModels()},ctx);
+  try{
+    const root=await harness.root(ctx);
+    await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[incumbentRun]={id:incumbentRun,status:'completed',generations:[],
+        input:{start:'2025-01-01',end:'2025-01-02',data:{data_cls:'Bar'}}};
+      await saveLibraryRevision(tx,{...baseline,id:incumbentId,origin:'local',runId:incumbentRun,candidateId:'0.0',
+        revisionId:'0.0@1',stage:'generation',operator:'factor-seed',parentRevisionIds:[]},'evaluated');
+    },ctx);
+  }finally{await harness.close(ctx);}
+
+  const signal=AbortSignal.timeout(285_000);
+  cluster.setupPrimary({exec:fileURLToPath(new URL('../src/server.ts',import.meta.url)),cwd:dir,
+    execArgv:['--import='+researchTransport()]});
+  const server=cluster.fork(),exited=once(server,'exit');
+  try{
+    const [address]=await once(server,'listening',{signal});
+    const url='http://127.0.0.1:'+address.port;
+    const invoke=(action:string,...args:string[])=>promisify(execFile)(process.execPath,[
+      fileURLToPath(new URL('../cli/alphazonai.mjs',import.meta.url)),'runs',action,'--url',url,'--id',runId,...args],{signal});
+    const read=async(action:string,...args:string[])=>JSON.parse((await invoke(action,...args)).stdout).data;
+    const research=['--start','2026-01-01T00:00:00Z','--end','2026-01-01T08:32:00Z',
+      '--horizon','1','--generations','1','--evaluation-mode','time_series','--decision-interval-seconds','30',
+      '--max-quote-age-seconds','30','--seed','26','--shadow-incumbent',incumbentId];
+    assert.deepEqual(await read('start',...research,'--shadow-minutes','2'),{id:runId});
+    assert.deepEqual(await read('start',...research,'--shadow-minutes','2'),{id:runId});
+    await assert.rejects(invoke('start',...research,'--shadow-minutes','3'),/RUN_ID_CONFLICT/);
+    let pending,report;
+    await t.waitFor(async()=>{
+      report=await read('get');
+      pending=report.shadow;
+      assert.ok(pending||['completed','failed','stopped'].includes(report.status));
+    },{timeout:100_000,interval:250});
+    assert.equal(pending?.status,'pending_evidence',JSON.stringify({status:report.status,error:report.error,shadow:pending}));
+    assert.equal(pending.members.length,2);
+    assert.equal(pending.members[0].factor.id,incumbentId);
+    assert.ok(!pending.members[1].factor.parentRevisionIds.includes(incumbentId));
+    assert.ok(BigInt(pending.window.startNs)>BigInt(pending.lockedAtNs));
+    assert.equal(BigInt(pending.window.endExclusiveNs)-BigInt(pending.window.startNs),120_000_000_000n);
+
+    const feed=spawn('python3',['-c',prospectiveFeed,catalog],{stdio:['ignore','ignore','pipe']});
+    const feedClosed=once(feed,'close');
+    let feedError='';
+    feed.stderr.on('data',chunk=>{feedError+=chunk;});
+    try{
+      const waited=await read('wait','--wait-ms','165000','--interval-ms','250');
+      assert.equal(waited.status,'completed',waited.error);
+      assert.equal(waited.shadow.status,'complete',JSON.stringify({shadow:waited.shadow,feedError}));
+      assert.equal(waited.shadow.evidenceId,pending.evidenceId);
+      assert.deepEqual(waited.shadow.members,pending.members);
+      assert.equal(waited.strategies,undefined);
+      assert.equal(waited.generations.at(-1).rows.find(row=>row.id==='1.0')?.revisions.at(-1)?.code,derivative.code);
+      const exported=await read('export','--ledger-limit','200');
+      assert.deepEqual(exported.shadow,waited.shadow);
+      assert.equal(exported.libraryAncestors.find(row=>row.id===incumbentId)?.code,baseline.code);
+      const measured=exported.decisionLedger.rows.find(row=>row.members[1].pairedDeltaBps!=null);
+      assert.ok(measured,'A decision has entry and exit observations for both members.');
+      assert.ok(measured.barType&&measured.source.sourceVersion);
+      const quoteMove=member=>{
+        const {entryQuote:entry,exitQuote:exit}=member;
+        assert.ok(entry?.sourceId&&entry.sourceVersion&&exit?.sourceId&&exit.sourceVersion);
+        assert.ok(BigInt(entry.tsInitNs)>BigInt(measured.decisionNs));
+        assert.ok(BigInt(exit.tsInitNs)>BigInt(member.dueExitNs));
+        return member.action==='long'
+          ?(Number(exit.bid)/Number(entry.ask)-1)*10_000
+          :(1-Number(exit.ask)/Number(entry.bid))*10_000;
+      };
+      assert.ok(Math.abs(measured.members[1].pairedDeltaBps-(quoteMove(measured.members[1])-quoteMove(measured.members[0])))<1e-8);
+      const next=await read('export','--ledger-offset','1','--ledger-limit','1');
+      assert.deepEqual(next.decisionLedger.rows,exported.decisionLedger.rows.slice(1,2));
+      await assert.rejects(access(join(dir,'receiver-called')),{code:'ENOENT'});
+    }finally{feed.kill();await feedClosed;}
+  }finally{server.process.kill('SIGTERM');await exited;}
 });

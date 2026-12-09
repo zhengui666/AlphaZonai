@@ -167,6 +167,48 @@ and factor evidence. NautilusTrader retains the source data. The report
 preserves Nautilus query errors and distinguishes an empty result from a
 successful read with no usable return labels.
 
+### Prospective shadow cohorts
+
+An enrolled run uses its normal RSI discovery loop, supplemented by compatible
+pinned library parents. Candidate and promotion review concurrency is capped
+at two. At the terminal discovery shortlist, one Pi transaction records the
+exact factor and strategy revisions, the source assumptions, and the owned
+capture task. Deduplication compares oriented actions and due exits on matched
+discovery rows. Both confirmation paths use the same discovery eligibility
+cutoff. A cohort uses its incumbent's evaluation mode. Proposals on a
+different clock are recorded as incomparable and excluded. The historical
+holdout remains part of the research run.
+
+The prospective window starts on the decision grid after the lock and at or
+after the research and ancestral evidence ends. The reader starts up to one
+capture interval before the first decision and uses the run's research start
+as the earliest possible warm-up receipt, narrowed by the locked selector.
+Warm-up rows enter factor history when observed by the reader. Each decision
+uses a shared input mask and then computes cross-sectional ranks or native
+per-instrument, per-bar-stream signals. Time-series decisions retain each bar
+stream on the common grid. Cross-sectional shadow requires a single bar
+stream per instrument. A native boolean field requested
+through `data.membershipField` must establish membership as of the decision.
+An absent field or unknown membership excludes those rows.
+
+Pi keeps the lifecycle and summaries. The shared SQLite observation slice and
+JSONL decision ledger live under
+`<stateDir>/<runId>/shadow/<evidenceId>/`. Each capture publishes its slot,
+observed time and rows atomically. After a restart, a published slot retains
+its original observation time and row ordinals. A missed slot ends with
+`incomplete_evidence`. This reader checks the selected range in batches at
+each slot, so the selected warm-up and active range must fit the cadence.
+The ledger references native rows and quotes by catalog-relative fragment,
+file version, and zero-based physical Parquet row. Capture assigns row
+positions before filtering. Newly published fragments can enter the cohort,
+and a changed or missing observed fragment fails the measurement. Shadow
+supports Arrow `filter_expr` for row predicates. Event, receipt and
+observation timestamps are integer nanosecond strings.
+Entries and exits use observed two-sided books after their respective times.
+The ledger measures gross quote moves and paired deltas in basis points.
+See the [CLI workflow](../cli/WORKFLOWS.md#compare-challengers-in-shadow) for
+enrollment and paging.
+
 ### Writing a causal factor
 
 The Lead, Research, Coder and reviewer use the same

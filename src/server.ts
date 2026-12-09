@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
-import {mkdir, readFile} from 'node:fs/promises';
+import {mkdir,open,readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
+import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
 import {Harness,createRegistry,configure,defineExtension,type Tx} from '@earendil-works/pi-durable';
@@ -78,6 +79,34 @@ async function body(req:any,kind?:'report'|'settings'|'run'){
   }
   try{return kind==='run'?parseRunBody(data):JSON.parse(data);}catch{throw new Error('BAD_REQUEST');}
 }
+async function decisionLedger(path:string|undefined,params:URLSearchParams){
+  function page(key:string,fallback:number,min:number,max:number){
+    const raw=params.get(key);
+    if(raw===null)return fallback;
+    const n=Number(raw);
+    if(!/^\d+$/.test(raw)||!Number.isSafeInteger(n)||n<min||n>max)throw Error('BAD_REQUEST');
+    return n;
+  }
+  const offset=page('ledgerOffset',0,0,Number.MAX_SAFE_INTEGER),limit=page('ledgerLimit',50,1,200);
+  if(!path)return;
+  const file=await open(path,'r').catch(error=>{if(error.code!=='ENOENT')throw error;});
+  if(!file)return;
+  const input=file.createReadStream();
+  const lines=createInterface({input,crlfDelay:Infinity});
+  const rows:unknown[]=[];
+  let index=0;
+  try{
+    for await(const line of lines){
+      if(index++<offset)continue;
+      if(rows.length===limit)return {offset,limit,nextOffset:offset+limit,rows};
+      rows.push(JSON.parse(line));
+    }
+    return {offset,limit,nextOffset:null,rows};
+  }finally{
+    lines.close();
+    input.destroy();
+  }
+}
 async function availableModels(){return (await models.getAvailable()).map(modelView);}
 async function modelConversation(tx:Tx,settings:ModelChoice){
   const conversation=await tx.createConversation({ownership:{kind:'ownerless'}});
@@ -135,6 +164,8 @@ async function input(raw:any){
     ...(raw.parentRevisionIds&&{parentRevisionIds:raw.parentRevisionIds}),
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     ...(raw.benchmarkComparisons&&{benchmarkComparisons:raw.benchmarkComparisons}),
+    ...(raw.shadowMinutes!==undefined&&{shadowMinutes:raw.shadowMinutes}),
+    ...(raw.shadowIncumbent!==undefined&&{shadowIncumbent:raw.shadowIncumbent}),
     ...(raw.fieldUnits&&{fieldUnits:raw.fieldUnits}),
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
@@ -371,13 +402,19 @@ const server=createServer(async (req,res)=>{
       }
       if(action==='export'&&method==='GET'){
         const exported=factorExport(run);
-        const ancestors=await libraryAncestors(exported.lineage,factorRecord);
+        const shadow=exported.shadow;
+        const cohort=shadow&&'members' in shadow?shadow:undefined;
+        const shadowIds=cohort?.members.map(member=>member.factor.id)??[];
+        if(shadow?.incumbentId)shadowIds.push(shadow.incumbentId);
+        const evidenceId=cohort?.evidenceId;
+        const ledger=await decisionLedger(evidenceId&&join(startup.stateDir,id,'shadow',evidenceId,'decisions.jsonl'),url.searchParams);
+        const ancestors=await libraryAncestors(exported.lineage,factorRecord,shadowIds);
         const sourceCatalogQueries:Record<string,unknown>={};
         for(const {runId} of ancestors){
           if(runId&&runs[runId]?.input?.data)sourceCatalogQueries[runId]=runs[runId].input.data;
         }
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
-        return send(res,200,{schemaVersion:3,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,profiles:run.profiles,input:run.input,coverage:run.coverage??null,...exported,libraryAncestors:ancestors,
+        return send(res,200,{schemaVersion:3,run:id,preset:run.preset,provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null,profiles:run.profiles,input:run.input,coverage:run.coverage??null,...exported,libraryAncestors:ancestors,...(ledger&&{decisionLedger:ledger}),
           sourceCatalogQueries,...(run.discoveryCoverage&&{discoveryCoverage:run.discoveryCoverage}),...(run.confirmationCoverage&&{confirmationCoverage:run.confirmationCoverage}),
           ...(run.parentSelection&&{parentSelection:run.parentSelection}),...(run.walkForward&&{walkForward:run.walkForward})});
       }

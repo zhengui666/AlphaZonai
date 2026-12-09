@@ -81,6 +81,22 @@ test('walk-forward fold requests are retired and historical request IDs remain i
   assert.ok(!sameRunAdmission(discovery,retry(3)));
 });
 
+test('shadow duration opts in and an enrolled UUID retains its exact nomination',()=>{
+  const incumbent='local:source-run:0.1@2';
+  const ordinary=runAdmission({});
+  const raw={shadowMinutes:1440,shadowIncumbent:incumbent};
+  const enrolled=runAdmission(raw);
+  assert.deepEqual(enrolled,{direction:'',...raw});
+  assert.ok(sameRunAdmission(enrolled,runAdmission(raw,true)));
+  assert.ok(!sameRunAdmission(enrolled,runAdmission({...raw,shadowMinutes:60},true)));
+  assert.ok(!sameRunAdmission(enrolled,runAdmission({shadowMinutes:1440},true)));
+  assert.ok(!sameRunAdmission(ordinary,enrolled));
+  assert.ok(!sameRunAdmission(undefined,enrolled));
+  assert.ok(sameRunAdmission(undefined,ordinary));
+  for(const invalid of [0,1.5,'60',null])assert.throws(()=>runAdmission({shadowMinutes:invalid}),/BAD_REQUEST/);
+  assert.throws(()=>runAdmission({shadowIncumbent:incumbent}),/BAD_REQUEST/);
+});
+
 test('verified field units belong to a run selection, not to the native catalog query',()=>{
   const request=runAdmission({data:{data_cls:'Bar'},fieldUnits:{volume:' BASE quantity ',size:'contracts'}});
   assert.deepEqual(request,{direction:'',data:{data_cls:'Bar'},fieldUnits:{volume:'BASE quantity',size:'contracts'}});

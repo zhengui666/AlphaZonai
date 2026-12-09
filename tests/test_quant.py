@@ -15,10 +15,57 @@ from causal import compile_factor, FactorSyntax
 from factor import execute_plan, FactorOutput
 from preflight import preflight, snapshot_facts
 from score import decision_frames, evaluate
+from shadow import NS, decision_ledger, observed_book
 
 HAS_FACTOR_SANDBOX = sandbox_available()
 
 class Metrics(unittest.TestCase):
+    def test_shadow_evaluator_keeps_earlier_native_rolling_values_after_a_late_correction(self):
+        plan = compile_factor("def factor(df):\n    return lag(df.close, 1)\n")
+        with tempfile.TemporaryDirectory() as root:
+            features, decisions = (Path(root) / name for name in ("features.parquet", "decisions.parquet"))
+            native = pd.DataFrame({"ts": [1, 1, 2], "instrument": ["A", "A", "A"],
+                                   "bar_type": ["A-1", "A-1", "A-1"], "close": [100., 300., 66.],
+                                   "__shadow_available": [5, 30, 10]})
+            panel = pd.DataFrame({"ts": [20, 30], "source_row": [2, 2], "__shadow_cutoff": [10, 30]})
+            native.to_parquet(features, index=False)
+            panel.to_parquet(decisions, index=False)
+            values, _ = execute_plan(plan, features, decisions, shadow_mode="time_series")
+            np.testing.assert_equal(values, [100., 300.])
+            native.loc[1, "close"] = 400.
+            native.to_parquet(features, index=False)
+            changed, _ = execute_plan(plan, features, decisions, shadow_mode="time_series")
+            np.testing.assert_equal(changed, [100., 400.])
+
+    def test_shadow_ledger_uses_post_axis_native_quotes_for_the_paired_delta(self):
+        prior = {"instrument": "A", "ts_event": NS, "ts_init": NS,
+                 "__shadow_ordinal": 0, "__shadow_source": "A.parquet",
+                 "__shadow_source_ordinal": 0, "__shadow_source_version": "test-version", "__shadow_available": NS}
+
+        def tick(seconds, ordinal, bid, ask, size="2"):
+            at = int(seconds * NS)
+            return {**prior, "ts_event": at, "ts_init": at, "__shadow_available": at,
+                    "__shadow_ordinal": ordinal, "__shadow_source_ordinal": ordinal,
+                    "bid": bid, "ask": ask, "bidSize": size, "askSize": size}
+
+        tape = [tick(1, 1, "99", "101"), tick(2, 2, "96", "95"),
+                tick(2.1, 3, "96", "99", "0"), tick(2.2, 4, "99", "101"),
+                tick(3.3, 5, "103", "104"), tick(4.2, 6, "107", "108")]
+        _, books = observed_book(tape, NS)
+        panel = pd.DataFrame({"ts": [int(1.5 * NS), int(3.5 * NS)], "instrument": ["A", "A"], "source_row": [0, 0]})
+        members = [{"strategyId": f"strategy-{i}", "evidenceId": f"evidence-{i}",
+                    "policy": {"exit": {"horizonSeconds": 1}}} for i in range(2)]
+        first, second = decision_ledger(pd.DataFrame([prior]), panel, books,
+                                        [["long", "long"], ["short", "flat"]], members, NS, 5 * NS)
+        incumbent, challenger = first["members"]
+        self.assertEqual([incumbent["entryQuote"]["row"], incumbent["exitQuote"]["row"]], [4, 5])
+        long = 10_000 * (float(incumbent["exitQuote"]["bid"]) / float(incumbent["entryQuote"]["ask"]) - 1)
+        short = 10_000 * (1 - float(challenger["exitQuote"]["ask"]) / float(challenger["entryQuote"]["bid"]))
+        self.assertAlmostEqual(challenger["pairedDeltaBps"], short - long)
+        self.assertIsNone(second["members"][0]["grossBps"])
+        self.assertEqual(second["members"][1]["action"], "flat")
+        self.assertIsNone(second["members"][1]["entryQuote"])
+
     def test_factor_scoring(self):
         rnd=np.random.default_rng(31)
         out=[]

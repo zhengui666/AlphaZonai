@@ -20,31 +20,33 @@ def _decision_clock(received, start, stop, interval, max_age):
 
 
 def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
-                    decision_interval_seconds, max_quote_age_seconds):
+                    decision_interval_seconds, max_quote_age_seconds, *, bar_streams=False):
     """Map UTC decisions into the receipt-ordered native frame and price their horizons."""
     interval = decision_interval_seconds * 1_000_000_000
     max_age = interval if max_quote_age_seconds is None else max_quote_age_seconds * 1_000_000_000
     if interval <= 0 or max_age <= 0:
         raise ValueError("Decision interval and quote age must be positive")
     horizon_ns = horizon * 60_000_000_000
-    columns = ["ts", "instrument", "source_row", "quote_ts", "quote_bid", "quote_ask", "quote_mid", "target"]
+    keys = ["instrument", "bar_type"] if bar_streams else ["instrument"]
+    columns = ["ts", *keys, "source_row", "quote_ts", "quote_bid", "quote_ask", "quote_mid", "target"]
     parts = []
-    native = frame.groupby("instrument", sort=False).indices
+    native = {}
+    for key, rows in frame.groupby(keys, sort=False, observed=True).indices.items():
+        series = dict(zip(keys, key if bar_streams else (key,)))
+        native.setdefault(series["instrument"], []).append((series, rows))
     native_ts = frame.ts.to_numpy(dtype=np.int64)
     for asset, book in quotes.groupby("instrument", sort=False):
-        rows = native.get(asset)
-        if rows is None:
+        streams = native.get(asset)
+        if not streams:
             continue
         book = book.sort_values("ts", kind="stable")
         received = book.ts.to_numpy(dtype=np.int64)
+        quote_ts = book.quote_ts.to_numpy(dtype=np.int64) if "quote_ts" in book else received
         exchange = book.ts_event.to_numpy(dtype=np.int64)
         bid = book.bid_price.to_numpy(dtype=float)
         ask = book.ask_price.to_numpy(dtype=float)
         mid = bid / 2 + ask / 2
         valid = np.isfinite(mid) & (bid > 0) & (ask >= bid)
-        event_times = native_ts[rows]
-        decisions = _decision_clock(received, max(start_ns, int(event_times[0])),
-                                    end_exclusive_ns, interval, max_age)
 
         def asof(times):
             # The clock starts at or after the first receipt. Last arrival wins ties.
@@ -53,24 +55,28 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
             fresh = valid[at] & (age >= 0) & (age <= max_age) & (times - received[at] <= max_age)
             return at, fresh
 
-        at, fresh = asof(decisions)
-        decisions, at = decisions[fresh], at[fresh]
-        if not len(decisions):
-            continue
-        source = rows[event_times.searchsorted(decisions, side="right") - 1]
-        targets = np.full(len(decisions), np.nan)
-        within = np.flatnonzero(decisions < end_exclusive_ns - horizon_ns)
-        if len(within):
-            later, fresh = asof(decisions[within] + horizon_ns)
-            updated = fresh & (received[later] > decisions[within])
-            selected = within[updated]
-            targets[selected] = mid[later[updated]] / mid[at[selected]] - 1
-        parts.append(pd.DataFrame({"ts": decisions, "instrument": asset, "source_row": source,
-                                   "quote_ts": received[at], "quote_bid": bid[at], "quote_ask": ask[at],
-                                   "quote_mid": mid[at], "target": targets}))
-    panel = (pd.concat(parts, ignore_index=True).sort_values(["ts", "instrument"], ignore_index=True)
+        for series, rows in streams:
+            event_times = native_ts[rows]
+            decisions = _decision_clock(received, max(start_ns, int(event_times[0])),
+                                        end_exclusive_ns, interval, max_age)
+            at, fresh = asof(decisions)
+            decisions, at = decisions[fresh], at[fresh]
+            if not len(decisions):
+                continue
+            source = rows[event_times.searchsorted(decisions, side="right") - 1]
+            targets = np.full(len(decisions), np.nan)
+            within = np.flatnonzero(decisions < end_exclusive_ns - horizon_ns)
+            if len(within):
+                later, fresh = asof(decisions[within] + horizon_ns)
+                updated = fresh & (received[later] > decisions[within])
+                selected = within[updated]
+                targets[selected] = mid[later[updated]] / mid[at[selected]] - 1
+            parts.append(pd.DataFrame({"ts": decisions, **series, "source_row": source,
+                                       "quote_ts": quote_ts[at], "quote_bid": bid[at], "quote_ask": ask[at],
+                                       "quote_mid": mid[at], "target": targets}))
+    panel = (pd.concat(parts, ignore_index=True).sort_values(["ts", *keys], ignore_index=True)
              if parts else pd.DataFrame(columns=columns))
-    labels = panel[["ts", "instrument", "target"]]
+    labels = panel[["ts", *keys, "target"]]
     labels.attrs["horizonNs"] = horizon_ns
     return panel.drop(columns="target"), labels
 

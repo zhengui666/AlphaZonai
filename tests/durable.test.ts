@@ -1,17 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir,mkdtemp,readdir,rm,writeFile} from 'node:fs/promises';
+import {copyFile,mkdir,mkdtemp,readdir,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {setTimeout as delay} from 'node:timers/promises';
 import {join} from 'node:path';
 import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
-import {Harness,createRegistry,defineTask} from '@earendil-works/pi-durable';
+import {Harness,createRegistry,defineExtension,defineTask} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createCogAlpha,Runs,Resume,setModelSpeed,setRunParallel} from '../src/extension.ts';
 import {FactorRecord,localDefinition,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {minute,paper,type Candidate,type EvaluationMode} from '../src/method.ts';
 import type {ModelChoice,ResearchProfiles} from '../src/model-settings.ts';
+import {createShadowTask,lockShadow,type ShadowPolicy} from '../src/shadow.ts';
 
 async function openHarness(dir:string,extension:ReturnType<typeof createCogAlpha>['extension'],models=createModels()){
   const registry=createRegistry();registry.install(extension);
@@ -1086,6 +1087,7 @@ test('a saved run in a paused validation fold finishes on resume and preserves s
     assert.equal(run.stopReason,'plateau');
     assert.equal(run.waitingFor,undefined);
     assert.deepEqual(run.walkForward,report);
+    assert.equal(run.shadow,undefined);
     assert.deepEqual(await readdir(runDir),[]);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
@@ -1475,4 +1477,110 @@ test('Lead and Research search saved local factors without exposing the tool to 
     assert.deepEqual([...consulted].sort(),['lead','research']);
     assert.deepEqual([...other].sort(),['coder','reviewer']);
   }finally{await h.close(ctx);}
+});
+
+test('shadow task recovers the original lock and a published capture on Pi SQLite',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-shadow-recovery-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const before=Date.parse('2026-01-02T00:00:00Z'),start=before+60_000;
+  const interval=15_000;
+  const ns=(ms:number)=>String(BigInt(ms)*1_000_000n);
+  const id='shadow-recovery', initialDb=join(dir,'original.sqlite'), uninterruptedDb=join(dir,'uninterrupted.sqlite');
+  const policy:ShadowPolicy={version:'oriented_quartiles_v1',direction:1,lower:1,upper:3,exit:{kind:'horizon',horizonSeconds:60}};
+  const definitions=['incumbent','challenger'].map((name,i)=>({id:name,name,hypothesis:'Volume leads returns.',
+    formula:i?'volume':'volume + open',code:'def factor(df):\n    return '+(i?'df.volume':'df.volume + df.open'),
+    origin:'local' as const,stage:'design',operator:'factor-seed',revisionId:name,parentRevisionIds:[],
+    evaluationMode:'time_series' as const,inputs:{fields:i?['volume']:['volume','open']}}));
+  let now=before,firstPublished=false;
+  let h:Harness,locked:any,rootId:any,ownerId:any;
+  const open=async(path:string,interrupt=false)=>{
+    const directory=path+'.captures';
+    await mkdir(directory,{recursive:true});
+    const Evidence=createShadowTask(Runs,{shadowEvidence:async (request,signal)=>{
+      const current=(await h.snapshot(Runs,rootId,ctx))!.runs[id].shadow;
+      assert.equal(current.status,'pending_evidence');
+      assert.equal(request.evidenceId,current.evidenceId);
+      assert.deepEqual(request.members,current.members);
+      if(request.operation==='evaluate')return {status:'complete',rows:(await readdir(directory)).length};
+      const batch=join(directory,request.captureAtNs);
+      try{return JSON.parse(await readFile(batch,'utf8'));}
+      catch(error:any){if(error.code!=='ENOENT')throw error;}
+      const record={rows:2,observedAtNs:ns(now)};
+      await writeFile(batch,JSON.stringify(record),{flag:'wx'});
+      if(interrupt){
+        firstPublished=true;
+        await delay(30_000,undefined,{signal});
+      }
+      return record;
+    }});
+    const Parent=defineTask<any,any,null>({
+      name:'test.shadow.owner',version:1,initial:()=>({phase:'lock'}),
+      phases:{
+        lock:(_task,api,ctx)=>api.commit(async tx=>{
+          const runs=(await tx.doc(Runs,api.conversationId)).runs;
+          const input={runId:id,docId:api.conversationId,ownerId:api.taskId,now:api.now(),
+            config:{catalog:dir,start:'2026-01-01',end:ns(start),snapshotId:'discovery-data',
+              decisionIntervalSeconds:30,maxQuoteAgeSeconds:30,shadowMinutes:1},
+            definitions,selection:{status:'ready' as const,incumbent:{id:'incumbent',policy},challengers:[{id:'challenger',policy}]}};
+          const mixed=await lockShadow(tx,Evidence,{...input,
+            definitions:[definitions[0],{...definitions[1],evaluationMode:'cross_sectional'}]});
+          assert.equal(mixed.status,'failed');
+          assert.match(mixed.detail??'',/different evaluation clock/);
+          const cohort=await lockShadow(tx,Evidence,input);
+          assert.ok('task' in cohort);
+          runs[id]={id,status:'running',shadow:cohort};
+          return {status:'waiting',checkpoint:{phase:'finish'},on:[cohort.task]};
+        },ctx),
+        finish:(_task,api,ctx)=>api.commit(()=>({status:'terminal',outcome:{status:'completed',result:null}}),ctx),
+      },
+    });
+    const registry=createRegistry();
+    registry.install(defineExtension({name:'test.shadow.recovery',tasks:[Evidence,Parent]}));
+    h=await Harness.open(await openNodeSqliteStorage(path),{models:createModels(),registry,now:()=>now},ctx);
+    return Parent;
+  };
+  const snapshot=async()=>(await h.snapshot(Runs,rootId,ctx))!.runs[id]?.shadow;
+  try{
+    const Parent=await open(initialDb);
+    const root=await h.root(ctx);
+    rootId=root.id;
+    ownerId=await root.commit(tx=>tx.createTask(Parent,{},{ownership:{kind:'conversation'}}),ctx);
+    h.resume();
+    await t.waitFor(async()=>assert.equal((await snapshot())?.status,'pending_evidence'),{timeout:5000});
+    locked=await snapshot();
+    assert.equal(locked.window.startNs,ns(start));
+    assert.equal(locked.captures,undefined);
+    await h.close(ctx);
+    await copyFile(initialDb,uninterruptedDb);
+
+    // The first capture file is durable while Pi still has the original checkpoint.
+    await open(initialDb,true);
+    now=start-interval;
+    h.resume();
+    await t.waitFor(()=>assert.ok(firstPublished),{timeout:5000});
+    assert.deepEqual(await snapshot(),locked);
+    await h.close(ctx);
+
+    const collect=async(path:string)=>{
+      await open(path);
+      assert.deepEqual(await snapshot(),locked);
+      for(const [i,time] of [start-interval,start,start+interval,start+2*interval,start+3*interval].entries()){
+        now=time;
+        h.resume();
+        await t.waitFor(async()=>assert.equal((await snapshot()).captures?.batches,i+1),{timeout:5000});
+      }
+      now=start+60_000;
+      h.resume();
+      await h.waitForTask(ownerId,withAbortSignal(AbortSignal.timeout(5000),ctx));
+      const result=await snapshot();
+      assert.equal(result.status,'complete',result.detail);
+      assert.equal(result.captures.rows,10);
+      assert.equal(result.summary.rows,5);
+      await h.close(ctx);
+      return result;
+    };
+    const afterRestart=await collect(initialDb);
+    const uninterrupted=await collect(uninterruptedDb);
+    assert.deepEqual(afterRestart,uninterrupted);
+  }finally{await h?.close(ctx);}
 });

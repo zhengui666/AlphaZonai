@@ -8,12 +8,88 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from benchmark import common_scores, compare_snapshot
+from benchmark import common_scores, compare_snapshot, shadow_actions
 from bridge import prepare, sandbox_available, score_frame
 from score import evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def test_shadow_shortlist_excludes_proposals_on_a_different_clock(self):
+        policy = {"version": "oriented_quartiles_v1", "direction": 1, "lower": 1, "upper": 2,
+                  "exit": {"kind": "horizon", "horizonSeconds": 60}}
+        incumbent = {"id": "incumbent", "code": "incumbent", "evaluationMode": "time_series", "policy": policy}
+        contender = {**incumbent, "id": "contender", "code": "contender", "evaluationMode": "cross_sectional"}
+        scored = []
+
+        def aligned_score(_data, code, *_args, **_kwargs):
+            scored.append(code)
+            return {"scores": {"rank_ic": 1.0}}, pd.DataFrame({"factor": [1.0]})
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            labels = pd.DataFrame({"ts": [0], "instrument": ["A"], "target": [0.1]})
+            for file in ("labels.parquet", "decision_labels.parquet"):
+                labels.to_parquet(path / file, index=False)
+            result = compare_snapshot(path, {"horizon": 1, "nanLimit": 0.3, "shadowShortlist": {
+                "incumbent": incumbent, "proposals": [contender]}}, aligned_score)
+
+        self.assertEqual(scored, ["incumbent"])
+        self.assertEqual(result["status"], "no_challengers")
+        self.assertEqual(result["challengers"], [])
+        self.assertEqual(result["decisions"][0]["status"], "insufficient_support")
+        self.assertIn("incomparable", result["decisions"][0]["reason"])
+
+    def test_shadow_shortlist_matches_oriented_behavior_at_physical_rows(self):
+        n = 100
+        raw = np.arange(n, dtype=float)
+        labels = pd.DataFrame({"ts": (np.arange(n) // 2) * 60_000_000_000, "instrument": "A", "target": raw})
+        lower, upper = np.quantile(raw, [0.25, 0.75])
+        baseline_policy = {"version": "oriented_quartiles_v1", "direction": 1, "lower": float(lower), "upper": float(upper),
+                           "exit": {"kind": "horizon", "horizonSeconds": 60}}
+        series = {
+            "incumbent": pd.DataFrame({"factor": raw}),
+            "renamed": pd.DataFrame({"factor": 2 * raw + 11}),
+            "reversed": pd.DataFrame({"factor": -raw}),
+            "narrow": pd.DataFrame({"factor": raw, "inputEligible": raw < 5}),
+            "other-exit": pd.DataFrame({"factor": raw}),
+            "abstention": pd.DataFrame({"factor": np.where(raw == 0, np.nan, raw), "abstain": raw == 0}),
+            "missing": pd.DataFrame({"factor": np.where(raw == 0, np.nan, raw)}),
+        }
+
+        def definition(key, **extras):
+            return {"id": key, "name": "Same name", "code": key, "evaluationMode": "time_series", "direction": 1, **extras}
+
+        def aligned_score(_data, code, *_args, **_kwargs):
+            return {"scores": {"rank_ic": 1.0}}, series[code]
+
+        entries = [definition("renamed"), definition("reversed", direction=-1), definition("narrow"),
+                   definition("other-exit", policy={**baseline_policy, "exit": {"kind": "horizon", "horizonSeconds": 120}}),
+                   definition("abstention", policy=baseline_policy), definition("missing", policy=baseline_policy),
+                   definition("beyond-limit")]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            labels.to_parquet(path / "labels.parquet", index=False)
+            result = compare_snapshot(path, {"horizon": 1, "nanLimit": 0.3, "shadowShortlist": {
+                "incumbent": definition("incumbent", policy=baseline_policy), "proposals": entries}}, aligned_score)
+
+        json.dumps(result, allow_nan=False)
+        self.assertEqual(result["status"], "ready")
+        self.assertEqual(result["incumbent"]["policy"], baseline_policy)
+        self.assertEqual([row["id"] for row in result["challengers"]], ["other-exit", "abstention", "missing"])
+        pairs = {(p["candidateId"], p["referenceId"]): p for p in result["decisions"]}
+        for key in ("renamed", "reversed"):
+            pair = pairs[key, "incumbent"]
+            self.assertTrue(pair["rankEquivalent"])
+            self.assertEqual(pair["status"], "equivalent")
+            self.assertEqual(pair["coverage"]["behaviorRows"], n)
+        self.assertEqual(pairs["narrow", "incumbent"]["status"], "insufficient_support")
+        self.assertEqual(pairs["narrow", "incumbent"]["coverage"]["pairedRows"], 5)
+        self.assertEqual(pairs["other-exit", "incumbent"]["coverage"]["exitDifferences"], 50)
+        self.assertEqual(pairs["missing", "abstention"]["coverage"]["actionDifferences"], 1)
+        self.assertEqual(shadow_actions([0, 25, 100, np.nan, np.nan], baseline_policy,
+                                        [False, False, False, True, False]).tolist(),
+                         ["short", "flat", "long", "abstained", "missing"])
+
     def test_partition_uses_independent_snapshots_and_horizon_labels(self):
         from nautilus_trader.persistence.catalog import ParquetDataCatalog
         from test_research_catalog import bar, LAST, MINUTE, START
@@ -128,6 +204,10 @@ class CommonSupport(unittest.TestCase):
             feature[["ts", "instrument"]].assign(target=target).to_parquet(path / "labels.parquet", index=False)
             result = compare_snapshot(path, {"factors": definitions, "benchmarkComparisons": "all", "evaluationMode": "time_series", "horizon": 1,
                                               "targetField": "close", "nanLimit": 0.3}, score_frame)
+            shadow = compare_snapshot(path, {"horizon": 1, "nanLimit": 0.3, "shadowShortlist": {
+                "incumbent": {**definitions[0], "evaluationMode": "time_series"},
+                "proposals": [{**entry, "evaluationMode": "time_series", "direction": direction}
+                              for entry, direction in [(definitions[5], -1), (definitions[6], 1)]]}}, score_frame)
         json.dumps(result, allow_nan=False)
         rows = {row["id"]: row for row in result["standalone"]}
         self.assertEqual(rows["parent"]["coverage"]["scoredRows"], 100)
@@ -155,6 +235,8 @@ class CommonSupport(unittest.TestCase):
             self.assertEqual(pair["coverage"]["scoredRows"], 99)
             self.assertEqual(pair["coverage"], pairs["derived", "parent"]["coverage"])
             self.assertEqual(pair["status"], "better", pair)
+        self.assertEqual([row["id"] for row in shadow["challengers"]], ["derived"])
+        self.assertEqual([p["status"] for p in shadow["decisions"]], ["equivalent", "distinct"])
 
 
 if __name__ == "__main__":

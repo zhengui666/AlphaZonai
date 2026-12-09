@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {test} from 'node:test';
 import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
 import {createModels} from '@earendil-works/pi-ai/models';
 import {Harness,createRegistry} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
 import {benchmarkGeneration,improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult} from '../src/factor-benchmark.ts';
-import {createCogAlpha,Resume,Runs,type Driver} from '../src/extension.ts';
+import {createCogAlpha,Resume,Runs,setRunParallel,type Driver} from '../src/extension.ts';
 import type {DiscoveredFactor} from '../src/factor-discovery.ts';
-import {FactorRecord} from '../src/factor-library.ts';
+import {FactorRecord,saveLibraryRevision} from '../src/factor-library.ts';
 import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
-import {minute,roles,type Candidate} from '../src/method.ts';
+import {minute,roles,select,type Candidate} from '../src/method.ts';
 import type {PublicFinding} from '../src/public-research.ts';
+import type {ShadowPolicy} from '../src/shadow.ts';
 
 const parent={id:'change-parent',name:'Price change',formula:'price',hypothesis:'Price change predicts returns.',
   code:'def factor(df):\n    return df.price',evaluationMode:'time_series' as const,inputs:{fields:['price']}};
@@ -501,4 +503,132 @@ test('the persisted discovery shortlist controls all holdout reads, signs and in
     assert.equal(calls.some(c=>c.includes('repair')),false);
     assert.deepEqual(calls.filter(c=>c.endsWith(':promotion')),[inverse.id+':promotion']);
   }finally{await h.close(ctx);}
+});
+
+test('shadow shares the discovery shortlist and locks before confirmation with the requested concurrency cap',async t=>{
+  for(const [requested,cap,hasIncumbent] of [[1,1,true],[8,2,true],[8,2,false]] as const)await t.test(hasIncumbent?'candidate cap '+cap:'no incumbent',async t=>{
+    const dir=await mkdtemp(join(tmpdir(),'az-shadow-workflow-')),id='shadow-run';
+    t.after(()=>rm(dir,{recursive:true,force:true}));
+    const now=Number(BigInt(span.endExclusiveNs)/1_000_000n)+9000;
+    const coverage={rows:100,labelRows:99,columns:['price'],targetField:'price'};
+    const reference={...parent,id:'local:reference',revisionId:'reference@1',origin:'local' as const,stage:'generation',
+      operator:'factor-seed',parentRevisionIds:[]};
+    const manifest=join(dir,'library.json');
+    await writeFile(manifest,JSON.stringify({version:'one',factors:[parent]}));
+    const rejectedId='0.5';
+    const rules={...minute,qualified:.25,generations:0,initial:5,parallel:requested};
+    const policy:ShadowPolicy={version:'oriented_quartiles_v1',direction:1,lower:5,upper:7,exit:{kind:'horizon',horizonSeconds:60}};
+    let report:()=>Promise<any>;
+    let active=0,maximum=0,captures=0,historicalReads=0;
+    const offered:string[][]=[];
+    let locked:any;
+    const checkLock=async()=>{
+      const {shadow}=await report();
+      assert.equal(shadow.status,'pending_evidence');
+      assert.equal(shadow.discoverySnapshotId,'discovery-snapshot');
+      assert.equal(shadow.incumbentId,reference.id);
+      assert.equal(shadow.members[0].factor.code,reference.code);
+      assert.equal(shadow.members.length,4);
+      assert.ok(shadow.members.slice(1).every(member=>member.factor.id.startsWith('local:shadow-run:')&&
+        member.factor.formula===parent.formula&&member.policy.lower===policy.lower&&member.policy.exit.horizonSeconds===60));
+      assert.equal(new Set([shadow.evidenceId,...shadow.members.map(member=>member.evidenceId)]).size,5);
+      assert.equal(shadow.lockedAtNs,String(BigInt(now)*1_000_000n));
+      assert.ok(BigInt(shadow.window.startNs)>BigInt(shadow.lockedAtNs));
+      if(locked)assert.equal(shadow.evidenceId,locked.evidenceId);
+      locked=shadow;
+    };
+    const driver:Driver={keys:['ic','rank_ic'],contract:'Python factor',describe,
+      prepare:async c=>{
+        if(c.benchmarkPhase==='confirmation'){
+          if(hasIncumbent)await checkLock();
+          historicalReads++;
+        }
+        return {...coverage,snapshotId:c.benchmarkPhase+'-snapshot'};
+      },
+      score:async(code,c)=>{
+        if(c.benchmarkPhase==='discovery'){
+          maximum=Math.max(maximum,++active);
+          await delay(15);
+          active--;
+        }
+        const value=[.9,.8,.7,.2,.1,.95][Number(code.at(-1))];
+        return {scores:{ic:value,rank_ic:value}};
+      },
+      compare:async(factors,c)=>{
+        assert.equal(c.benchmarkPhase,'discovery');
+        const candidate=factors.find(f=>f.kind==='candidate')!;
+        assert.equal(candidate.id,rejectedId);
+        const referenceId=candidate.parentId!;
+        return {scope:{},standalone:controls.map(id=>({id,kind:'control'})),comparisons:[
+          {candidateId:candidate.id,referenceId,referenceKind:'baseline',status:'no_gain'},
+          ...controls.map(id=>({candidateId:candidate.id,referenceId:id,referenceKind:'control' as const,status:'better' as const})),
+        ]};
+      },
+      shadowShortlist:async({incumbent,proposals},c)=>{
+        offered.push(proposals.map(p=>p.code.at(-1)!));
+        assert.equal((await report()).shadow,undefined);
+        assert.equal(c.benchmarkPhase,'discovery');
+        assert.equal(incumbent.id,reference.id);
+        return {status:'ready',incumbent:{id:incumbent.id,policy},challengers:proposals.map(({id})=>({id,policy}))};
+      },
+      shadowEvidence:async request=>{
+        assert.equal(request.operation,'capture');
+        await checkLock();
+        assert.equal(request.evidenceId,locked.evidenceId);
+        captures++;
+        return {rows:0,observedAtNs:String(BigInt(now)*1_000_000n)};
+      },
+    };
+    const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},driver,async(_api,_ctx,key)=>{
+      if(key.includes(':guidance'))return '{"guidance":"Use price."}';
+      if(key.includes(':review:')||key.includes(':promotion'))return '{"logic":{"pass":true,"reason":"Causal"},"codeQuality":{"pass":true,"reason":"Aligned"}}';
+      if(key.startsWith('feedback:'))return '{"summary":"Results."}';
+      return JSON.stringify({...parent,code:parent.code+' #'+key.split(':')[0].split('.')[1],change:'Use a different price scale.',rationale:'Compare its scores.'});
+    });
+    const registry=createRegistry();registry.install(extension);
+    const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels(),now:()=>now},ctx);
+    try{
+      const root=await h.root(ctx);
+      report=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+      const task=await root.commit(async tx=>{
+        await saveLibraryRevision(tx,reference);
+        (await tx.doc(Runs,root.id)).runs[id]={id,generations:[],status:'queued'};
+        const task=await tx.createTask(Run,{id,seed:42,decisionIntervalSeconds:1,horizon:1,
+          start:span.startNs,end:span.endExclusiveNs,catalog:dir,evaluationMode:'time_series',shadowMinutes:2,
+          ...(hasIncumbent&&{shadowIncumbent:reference.id}),factorSources:{local:[manifest]},rules},{ownership:{kind:'conversation'}});
+        await setRunParallel(tx,root.id,id,12);
+        return task;
+      },ctx);
+      h.resume();
+      if(hasIncumbent){
+        await t.waitFor(()=>assert.equal(offered.length,1),{timeout:5000});
+        assert.deepEqual(offered,[['0','1','2']]);
+        await t.waitFor(async()=>assert.equal((await report()).status==='running'&&(await report()).generations.length===1&&captures===1,true),{timeout:5000});
+      }else{
+        await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(5000),ctx));
+        assert.deepEqual(offered,[]);
+      }
+      const settled=await report();
+      const {rows}=settled.generations[0];
+      const discovery=rows.map(({benchmark,confirmation,promotion,...row}:Candidate)=>row);
+      const retained=select(discovery,[],rules,driver.keys,true);
+      assert.ok(retained.parents.some(row=>row.id===rejectedId));
+      assert.equal(rows.find(row=>row.id===rejectedId).benchmark.status,'unsupported');
+      assert.deepEqual(settled.confirmationShortlist.map(row=>row.id),['0.0','0.1','0.2']);
+      assert.equal(historicalReads,1);
+      assert.equal(maximum,cap);
+      if(!hasIncumbent){
+        assert.equal(settled.status,'completed');
+        assert.equal(settled.shadow.status,'missing_incumbent');
+        assert.equal(settled.shadow.members,undefined);
+        assert.equal(captures,0);
+        return;
+      }
+      await h.abortTask(task,ctx);
+      await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(5000),ctx));
+      assert.equal((await report()).status,'stopped');
+      assert.equal((await report()).shadow.status,'incomplete_evidence');
+      assert.equal(captures,1);
+    }finally{await h.close(ctx);}
+  });
 });

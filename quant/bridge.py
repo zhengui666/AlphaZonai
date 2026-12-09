@@ -50,7 +50,7 @@ def compile_isolated(script, timeout):
     return subprocess.run(cmd, capture_output=True, timeout=timeout, env={"PATH": os.defpath})
 
 
-def _run_factor(script, features, timeout, decisions=None, eligible=None):
+def _run_factor(script, features, timeout, decisions=None, eligible=None, shadow_mode=None):
     start = time.monotonic()
     compiled = compile_isolated(script, timeout)
     if compiled.returncode:
@@ -61,6 +61,8 @@ def _run_factor(script, features, timeout, decisions=None, eligible=None):
     worker = [sys.executable, "-I", str(HERE / "factor.py"), str(features), str(script.parent), str(os.getpid())]
     if decisions is not None:
         worker.append(str(decisions))
+    if shadow_mode is not None:
+        worker.append(shadow_mode)
     return subprocess.run(worker, input=compiled.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                           timeout=max(0, timeout - (time.monotonic() - start)),
                           env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
@@ -144,9 +146,8 @@ def catalog_batches(catalog, data_cls, **query):
         Bar, QuoteTick, TradeTick, OrderBookDelta, OrderBookDepth10, MarkPriceUpdate,
     ):
         yield iter(catalog.query(data_cls=data_cls, **query))
-        return
-
-    yield from backend_batches(catalog.backend_session(data_cls=data_cls, **query))
+    else:
+        yield from backend_batches(catalog.backend_session(data_cls=data_cls, **query))
 
 
 def backend_batches(session):
@@ -243,17 +244,25 @@ def _concat_frames(parts):
     return pd.concat(parts, ignore_index=True)
 
 
-def research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec):
+def research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec, *, source_ordinals=False):
     from nautilus_trader.model.enums import AggregationSource
 
     parts = []
+    offset = 0
     for batch in batches:
         # Explicit files can include observations outside the receipt window.
-        records = (record for record in batch if first_ns <= record.ts_init <= last_ns)
+        records = ((index, record) for index, record in enumerate(batch, offset)
+                   if first_ns <= record.ts_init <= last_ns)
         if legacy_bar_spec:
-            records = (bar for bar in records if str(bar.bar_type.spec) == legacy_bar_spec
+            records = ((index, bar) for index, bar in records if str(bar.bar_type.spec) == legacy_bar_spec
                        and bar.bar_type.aggregation_source == AggregationSource.EXTERNAL)
-        part = _feature_batch(records, instrument_field)
+        if source_ordinals:
+            selected = list(records)
+            part = _feature_batch((record for _, record in selected), instrument_field)
+            part["__shadow_source_ordinal"] = [index for index, _ in selected]
+            offset += len(batch)
+        else:
+            part = _feature_batch((record for _, record in records), instrument_field)
         del batch
         if not part.empty:
             parts.append(part)
@@ -373,7 +382,8 @@ def window_description(start, end, lo, hi):
 
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
-            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None):
+            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
+            *, shadow=False):
     from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
     from nautilus_trader.persistence.funcs import parse_filters_expr
@@ -382,18 +392,21 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     legacy_bar_spec = data if isinstance(data, str) else None
     query = {} if legacy_bar_spec else dict(data or {})
     data_cls = catalog_class(query.pop("data_cls", "Bar"))
+    query.pop("membershipField", None)
     if benchmark_window:
         start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
     requested_start, end_exclusive, lo, hi = catalog_interval(start, end, query)
     query.update(start=lo, end=hi)
     if query.get("filter_expr") is not None:
         query["filter_expr"] = parse_filters_expr(query["filter_expr"])
+        if shadow and not query.get("where") and query.get("files") is None:
+            query["files"] = catalog._query_files(data_cls, query.get("identifiers"), lo, hi)
     if query.get("files") is not None:
         query["files"] = catalog_files(catalog, query["files"])
     if query.get("where"):
         # Preserve precedence of predicates containing OR with native time bounds.
         query["where"] = f"({query['where']})"
-    batches = catalog_batches(catalog, data_cls, **query) if lo <= hi else ()
+    batches = catalog_batches(catalog, data_cls, **query) if lo <= hi and not (shadow and query.get("files") == []) else ()
     first_ns, last_ns = lo.value, hi.value
     frame = research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec)
     if legacy_bar_spec:
@@ -573,7 +586,7 @@ def score(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("operation",choices=["describe","prepare","score","compare","score-batch"])
+    p.add_argument("operation",choices=["describe","prepare","score","compare","score-batch","shadow-capture","shadow-evaluate"])
     p.add_argument("path",type=lambda x:Path(x).resolve())
     args=p.parse_args()
     cfg=json.load(sys.stdin)
@@ -581,7 +594,20 @@ if __name__=="__main__":
         # Pi sends SIGTERM when every caller leaves. Unwind the coordinator so
         # its read-only mappings, temporary partitions and worker pool are freed.
         signal.signal(signal.SIGTERM, lambda signum, _frame: sys.exit(128 + signum))
-    if args.operation in ("describe", "prepare"):
+    if args.operation.startswith("shadow-"):
+        from shadow import ShadowError, capture, evaluate_shadow
+        try:
+            with redirect_stdout(sys.stderr):
+                action = capture if args.operation == "shadow-capture" else evaluate_shadow
+                result = action(args.path, cfg)
+        except ShadowError as exc:
+            result = {"status": "failed", "detail": str(exc)}
+        except BaseException as exc:
+            if not isinstance(exc, Exception) and (type(exc).__module__, type(exc).__name__) != ("pyo3_runtime", "PanicException"):
+                raise
+            phase = "catalog capture" if args.operation == "shadow-capture" else "evaluation"
+            result = {"status": "failed", "detail": f"Shadow {phase} failed ({type(exc).__name__})."}
+    elif args.operation in ("describe", "prepare"):
         try:
             with redirect_stdout(sys.stderr):
                 data = cfg.get("data", cfg.get("barSpec"))
@@ -591,7 +617,7 @@ if __name__=="__main__":
                     result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
                                    cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
-                                   cfg.get("benchmarkWindow"))
+                                   cfg.get("benchmarkWindow"), shadow=bool(cfg.get("shadowMinutes")))
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.

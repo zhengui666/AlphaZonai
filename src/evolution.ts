@@ -4,6 +4,7 @@ import type {FactorLibrary} from './factor-discovery.ts';
 import type {ResearchSearch,WebSearch} from './public-research.ts';
 import type {ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {FactorEntry} from './factor-library.ts';
+import type {ShadowCohort} from './shadow.ts';
 
 export function operatorFor(stage:string,operation:string):FactorOperator {
   switch(stage.split(':')[1]??stage){
@@ -49,6 +50,7 @@ type FactorRun = {
   researchSearches?:ResearchSearch[];
   benchmarkWindows?:{discovery?:Window;confirmation?:Window;confirmationFailure?:string};
   confirmationShortlist?:{id:string;revisionId:string;direction?:1|-1}[];
+  shadow?:ShadowCohort;
   generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[];exploratory?:boolean;confirmationShortlist?:FactorRun['confirmationShortlist']}[];
 };
 export function eliteCandidates(run:FactorRun):Candidate[] {
@@ -99,12 +101,13 @@ export function factorExport(run:FactorRun & {id:string}) {
   return {factors,lineage,...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),...(run.webSearches&&{webSearches:run.webSearches}),
     ...(run.researchSearches&&{researchSearches:run.researchSearches}),
     ...(run.benchmarkWindows&&{benchmarkWindows:run.benchmarkWindows}),
-    ...(run.confirmationShortlist&&{confirmationShortlist:run.confirmationShortlist}),...(benchmarks.length&&{benchmarks})};
+    ...(run.confirmationShortlist&&{confirmationShortlist:run.confirmationShortlist}),...(benchmarks.length&&{benchmarks}),
+    ...(run.shadow&&{shadow:run.shadow})};
 }
 
 /** Include pinned definitions from earlier runs and public sources once, parents first. */
 export async function libraryAncestors(lineage:{libraryId:string;parentLibraryIds:string[]}[],
-    read:(id:string)=>Promise<FactorEntry|null|undefined>) {
+    read:(id:string)=>Promise<FactorEntry|null|undefined>,references:string[] = []) {
   const seen=new Set(lineage.map(revision=>revision.libraryId));
   const ancestors:FactorEntry[]=[];
   async function visit(id:string) {
@@ -118,5 +121,6 @@ export async function libraryAncestors(lineage:{libraryId:string;parentLibraryId
   for(const revision of lineage){
     for(const parent of revision.parentLibraryIds)await visit(parent);
   }
+  for(const id of references)await visit(id);
   return ancestors;
 }

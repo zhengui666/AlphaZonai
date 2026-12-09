@@ -56,6 +56,48 @@ test('CLI discovers commands and previews exact payload without credentials or n
   assert.match(JSON.parse(bad.err).error.message,/Unknown option --walk-forward-folds/);
 });
 
+test('CLI serializes a shadow request and reads its report and ledger page',async()=>{
+  const incumbent=`local:${run}:0.1@2`;
+  const args=['runs','start','--id',run,...dates,'--shadow-minutes','1440'];
+  const preview=await invoke([...args,'--dry-run']);
+  assert.equal(preview.code,0,preview.err);
+  assert.equal(JSON.parse(preview.out).data.body.shadowMinutes,1440);
+  const invalid=await invoke(['runs','start','--id',run,...dates,'--shadow-incumbent',incumbent,'--dry-run']);
+  assert.equal(invalid.code,2,invalid.err);
+  assert.match(invalid.err,/--shadow-incumbent requires --shadow-minutes/);
+  const complete={id:run,status:'completed',shadow:{status:'complete',incumbentId:incumbent}};
+  const decisionLedger={offset:50,limit:2,nextOffset:null,rows:[{decisionId:'decision-50'}]};
+  let reports=0;
+  await fixture(async(req,res)=>{
+    const url=new URL(req.url!,'http://localhost');
+    if(req.method==='POST'){
+      let body='';for await(const chunk of req)body+=chunk;
+      assert.equal(url.pathname,'/api/runs');
+      assert.deepEqual(JSON.parse(body),{id:run,preset:'minute',start:dates[1],end:dates[3],horizon:5,seed:42,
+        shadowMinutes:1440,shadowIncumbent:incumbent});
+      return json(res,202,{id:run});
+    }
+    if(url.pathname==='/api/runs/'+run+'/export'){
+      assert.deepEqual(Object.fromEntries(url.searchParams),{ledgerOffset:'50',ledgerLimit:'2'});
+      return json(res,200,{shadow:complete.shadow,decisionLedger});
+    }
+    assert.equal(url.pathname,'/api/runs/'+run);
+    json(res,200,reports++===0?{id:run,status:'running',shadow:{status:'pending_evidence'}}:complete);
+  },async origin=>{
+    const started=await invoke([...args,'--shadow-incumbent',incumbent,'--url',origin]);
+    assert.equal(started.code,0,started.err);
+    const waited=await invoke(['runs','wait','--id',run,'--url',origin,'--interval-ms','5']);
+    assert.equal(waited.code,0,waited.err);
+    assert.deepEqual(JSON.parse(waited.out).data,complete);
+    const got=await invoke(['runs','get','--id',run,'--url',origin]);
+    assert.equal(got.code,0,got.err);
+    assert.deepEqual(JSON.parse(got.out).data.shadow,complete.shadow);
+    const exported=await invoke(['runs','export','--id',run,'--url',origin,'--ledger-offset','50','--ledger-limit','2']);
+    assert.equal(exported.code,0,exported.err);
+    assert.deepEqual(JSON.parse(exported.out).data.decisionLedger,decisionLedger);
+  });
+});
+
 test('research submits the same native query and timestamp precision shown in the preview',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-query-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));

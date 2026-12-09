@@ -49,6 +49,8 @@ const commands={
     horizon:arg('integer','Forward-return horizon in minutes (default 5).'),
     'evaluation-mode':arg('string','time_series or cross_sectional. Omit to let each candidate declare its mode.'),
     'benchmark-comparisons':arg('string','Set to all to compare against every compatible baseline. The default compares each derivative with its parents and the simple controls.'),
+    'shadow-minutes':arg('integer','Opt in to a prospective shadow comparison of this duration in minutes.'),
+    'shadow-incumbent':arg('string','Exact Factor Library or saved shadow strategy revision ID. Requires --shadow-minutes.'),
     'parent-revisions':arg('string','JSON array of up to 32 exact revision IDs from the Factor Library.'),
     'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
     'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
@@ -67,7 +69,10 @@ const commands={
   'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs parallel':{description:'Restore default research scheduling, or set an explicit cap. Slots refill at the next candidate completion.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,parallel:arg('integer','Omit for default scheduling, or set a positive candidate cap.')}},
   'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs export':{description:'Export elite factors, revision lineage, source definitions and matched benchmark evidence, including held-out results.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
+  'runs export':{description:'Export factor lineage, benchmark evidence and any shadow cohort with a page of its decision ledger.',method:'GET',path:'/api/runs/:id/export',options:{id,output,
+    'ledger-offset':arg('integer','Number of shadow decisions to skip (default 0).'),
+    'ledger-limit':arg('integer','Shadow decisions per page, up to 200 (default 50).'),
+  }},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
   'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
   'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false}}},
@@ -142,7 +147,7 @@ function parse(argv){
     if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid UTC date.');
     if(type==='integer'){
       const n=Number(v);
-      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:['plateau-window','offset'].includes(k)?0:1;
+      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:['plateau-window','offset','ledger-offset'].includes(k)?0:1;
       if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<minimum)throw usage('--'+k+' must be a valid integer.');
       Object.defineProperty(raw,k,{value:n});
     }
@@ -202,6 +207,12 @@ async function requestPlan(name,spec,raw){
       if(raw['benchmark-comparisons']!=='all')throw usage('--benchmark-comparisons must be all.');
       body.benchmarkComparisons='all';
     }
+    if(raw['shadow-minutes']!==undefined)body.shadowMinutes=raw['shadow-minutes'];
+    if(raw['shadow-incumbent']!==undefined){
+      if(body.shadowMinutes===undefined)throw usage('--shadow-incumbent requires --shadow-minutes.');
+      if(raw['shadow-incumbent'].length>512)throw usage('--shadow-incumbent exceeds 512 characters.');
+      body.shadowIncumbent=raw['shadow-incumbent'];
+    }
     if(raw['data-file']!==undefined){
       const contents=await readText(raw,'data-file');
       // Keep the original numeric literals when serializing native query arguments,
@@ -227,6 +238,14 @@ async function requestPlan(name,spec,raw){
     }
     for(const k of ['provider','model','thinking','speed','parallel','generations'])if(raw[k]!==undefined)body[k]=raw[k];
     if(raw['plateau-window']!==undefined)body.plateauWindow=raw['plateau-window'];
+  }else if(name==='runs export'){
+    const params=new URLSearchParams();
+    if(raw['ledger-offset']!==undefined)params.set('ledgerOffset',raw['ledger-offset']);
+    if(raw['ledger-limit']!==undefined){
+      if(raw['ledger-limit']>200)throw usage('--ledger-limit must be at most 200.');
+      params.set('ledgerLimit',raw['ledger-limit']);
+    }
+    if(params.size)path+='?'+params;
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
     if(brief!==undefined&&brief.length>2000)throw usage('Strategy brief cannot exceed 2000 characters.');

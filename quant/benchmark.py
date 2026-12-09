@@ -8,6 +8,7 @@ from score_cache import label_file
 
 
 MINIMUM_RANK_IC_GAIN = 1e-6
+SHADOW_POLICY_VERSION = "oriented_quartiles_v1"
 
 
 def controls(mode, target_field):
@@ -27,7 +28,7 @@ def controls(mode, target_field):
     return [level, momentum]
 
 
-def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None):
+def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None, on_group=None):
     """Retain native row positions, including repeated (ts, instrument) events."""
     ids = list(signals)
     columns = [f"signal_{i}" for i in range(len(ids))]
@@ -60,6 +61,8 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
         first = ranks[:, :1]
         same[:] &= (ranks == first).all(axis=0)
         reversed_order[:] &= (ranks == len(group) + 1 - first).all(axis=0)
+        if on_group is not None:
+            on_group(group)
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
     coverage["scoredRows"] = coverage["samples"]
@@ -70,7 +73,173 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     return coverage, scores, copied, result.get("failure")
 
 
+def score_definition(data, config, mode, entry, score_frame):
+    try:
+        return score_frame(data, entry["code"], config["nanLimit"], mode, entry.get("inputs"),
+                           rows="signals", horizon=config.get("horizon"))
+    except pa.ArrowException:
+        # Native snapshot/cache I/O errors belong to the evaluator.
+        raise
+    except (TypeError, ValueError, KeyError, OverflowError, RecursionError) as exc:
+        return {"failure": "FACTOR_INPUT",
+                "detail": f"{type(exc).__name__} processing this definition or its declared inputs."}, None
+
+
+def shadow_actions(values, policy, abstain=None, eligible=None):
+    """Apply the locked policy at physical row positions."""
+    oriented = np.asarray(values, dtype=float) * policy["direction"]
+    actions = np.full(len(oriented), "missing", dtype="<U9")
+    finite = np.isfinite(oriented)
+    actions[finite] = "flat"
+    actions[finite & (oriented > policy["upper"])] = "long"
+    actions[finite & (oriented < policy["lower"])] = "short"
+    if abstain is not None:
+        actions[np.asarray(abstain, dtype=bool)] = "abstained"
+    if eligible is not None:
+        actions[~np.asarray(eligible, dtype=bool)] = "missing"
+    return actions
+
+
+def valid_shadow_policy(policy):
+    if (not isinstance(policy, dict) or set(policy) != {"version", "direction", "lower", "upper", "exit"}
+            or policy["version"] != SHADOW_POLICY_VERSION):
+        return False
+    direction, lower, upper, exit_rule = (policy[key] for key in ("direction", "lower", "upper", "exit"))
+    return (type(direction) is int and direction in (-1, 1)
+            and all(type(value) in (int, float) and np.isfinite(float(value)) for value in (lower, upper))
+            and lower <= upper and isinstance(exit_rule, dict) and set(exit_rule) == {"kind", "horizonSeconds"}
+            and exit_rule["kind"] == "horizon" and type(exit_rule["horizonSeconds"]) is int and exit_rule["horizonSeconds"] > 0)
+
+
+def shadow_policy(entry, score, frame, labeled, horizon):
+    if "policy" in entry:
+        return entry["policy"]
+    direction = entry.get("direction")
+    if direction not in (-1, 1) and "scores" in score:
+        direction = -1 if score["scores"]["rank_ic"] < 0 else 1
+    if direction not in (-1, 1):
+        return None
+    values = frame.factor.to_numpy(dtype=float)
+    active = labeled & np.isfinite(values)
+    if "inputEligible" in frame:
+        active &= frame.inputEligible.to_numpy()
+    if "abstain" in frame:
+        active &= ~frame.abstain.to_numpy()
+    if not active.any():
+        return None
+    with np.errstate(over="ignore", invalid="ignore"):
+        lower, upper = np.quantile(values[active] * direction, [0.25, 0.75])
+    if not np.isfinite([lower, upper]).all():
+        return None
+    return {"version": SHADOW_POLICY_VERSION, "direction": direction, "lower": float(lower), "upper": float(upper),
+            "exit": {"kind": "horizon", "horizonSeconds": horizon * 60}}
+
+
+def shadow_pair(labels, candidate, reference, max_nan):
+    a, a_frame, a_policy = candidate
+    b, b_frame, b_policy = reference
+    ids = [a["id"], b["id"]]
+    pair = {"candidateId": ids[0], "referenceId": ids[1], "status": "insufficient_support",
+            "coverage": {"factorIds": ids, "pairedRows": 0, "scoredRows": 0}}
+    mode = a["evaluationMode"]
+    keys = ["ts"] if mode == "cross_sectional" else [key for key in ("instrument", "bar_type") if key in labels]
+    groups = set()
+
+    def remember(group):
+        groups.add(tuple(group[key].iat[0] for key in keys))
+
+    frames = {"candidate": a_frame, "reference": b_frame}
+    signals = {key: frame.factor.to_numpy(dtype=float) for key, frame in frames.items()}
+    abstentions = {key: frame.abstain.to_numpy() for key, frame in frames.items() if "abstain" in frame}
+    eligibility = {key: frame.inputEligible.to_numpy() for key, frame in frames.items() if "inputEligible" in frame}
+    labeled = (labels.instrument.notna() & labels.target.notna()).to_numpy()
+    coverage, _, copied, failure = common_scores(labels, signals, mode, int(labeled.sum()), abstentions,
+                                                  eligibility, on_group=remember)
+    coverage["factorIds"] = ids
+    coverage.pop("supportedDirections", None)
+    pair["coverage"] = coverage
+    if failure or not coverage["sufficientSupport"]:
+        return {**pair, "reason": failure or "Common signals have insufficient independent time blocks."}
+    if coverage["expectedRows"] and coverage["outputMissing"] / coverage["expectedRows"] > max_nan:
+        return {**pair, "reason": "Unexpected missing outputs exceed the discovery limit on common observations."}
+
+    # Include abstentions and missing values within viable groups. The factor
+    # rank test itself can only see rows with two finite outputs.
+    if len(keys) == 1:
+        in_group = labels[keys[0]].isin([group[0] for group in groups]).to_numpy()
+    else:
+        in_group = pd.MultiIndex.from_frame(labels[keys]).isin(groups)
+    common = labeled & in_group
+    for values in eligibility.values():
+        common &= values
+    actions = []
+    for key, policy in zip(frames, (a_policy, b_policy)):
+        marks = abstentions[key][common] if key in abstentions else None
+        actions.append(shadow_actions(signals[key][common], policy, marks))
+    action_difference = actions[0] != actions[1]
+    active = np.isin(actions[0], ["long", "short"]) & ~action_difference
+    exit_difference = active & (a_policy["exit"]["horizonSeconds"] != b_policy["exit"]["horizonSeconds"])
+    coverage.update(behaviorRows=int(common.sum()), actionDifferences=int(action_difference.sum()),
+                    exitDifferences=int(exit_difference.sum()))
+    pair["rankEquivalent"] = copied["reference"]
+    if action_difference.any() or exit_difference.any():
+        return {**pair, "status": "distinct", "reason": "Actions, abstentions, missing outputs or due exits differ on common observations."}
+    return {**pair, "status": "equivalent", "reason": "Actions, abstentions, missing outputs and due exits agree on common observations."}
+
+
+def shortlist_snapshot(data, config, score_frame):
+    shortlist = config["shadowShortlist"]
+    horizon = config["horizon"]
+    labels = {}
+
+    def measure(entry):
+        mode = entry.get("evaluationMode")
+        if mode not in ("time_series", "cross_sectional") or not (data / label_file(mode)).exists():
+            return entry, None, None
+        if "policy" in entry and not valid_shadow_policy(entry["policy"]):
+            return entry, None, None
+        if mode not in labels:
+            panel = pd.read_parquet(data / label_file(mode))
+            panel.attrs.setdefault("horizonNs", horizon * 60_000_000_000)
+            labels[mode] = panel
+        score, frame = score_definition(data, config, mode, entry, score_frame)
+        if frame is None:
+            return entry, None, None
+        panel = labels[mode]
+        policy = shadow_policy(entry, score, frame, (panel.instrument.notna() & panel.target.notna()).to_numpy(), horizon)
+        return entry, frame, policy
+
+    incumbent = measure(shortlist["incumbent"])
+    baseline, _, policy = incumbent
+    if policy is None:
+        return {"status": "incompatible_incumbent", "detail": "The nominated revision's policy or inputs could not be reproduced on discovery.",
+                "challengers": [], "decisions": []}
+    retained = [incumbent]
+    decisions = []
+    for entry in shortlist["proposals"][:6]:
+        matching_clock = entry.get("evaluationMode") == baseline["evaluationMode"]
+        proposal = measure(entry) if matching_clock else None
+        if proposal is None or proposal[2] is None:
+            decisions.append({"candidateId": entry["id"], "referenceId": baseline["id"], "status": "insufficient_support",
+                              "reason": ("The proposal has no reproducible policy on discovery." if matching_clock else
+                                         "Native time-series rows and observation rows on the cross-sectional clock are incomparable."),
+                              "coverage": {"factorIds": [entry["id"], baseline["id"]], "pairedRows": 0, "scoredRows": 0}})
+            continue
+        pairs = [shadow_pair(labels[entry["evaluationMode"]], proposal, reference, config["nanLimit"]) for reference in retained]
+        decisions.extend(pairs)
+        if any(pair["status"] != "distinct" for pair in pairs):
+            continue
+        retained.append(proposal)
+        if len(retained) == 4:
+            break
+    challengers = [{"id": entry["id"], "policy": strategy} for entry, _, strategy in retained[1:]]
+    return {"status": "ready" if challengers else "no_challengers", "incumbent": {"id": baseline["id"], "policy": policy},
+            "challengers": challengers, "decisions": decisions}
+
+
 def compare_snapshot(data, config, score_frame, score_batch=None):
+    if "shadowShortlist" in config:
+        return shortlist_snapshot(data, config, score_frame)
     mode = config.get("evaluationMode")
     max_nan = config["nanLimit"]
     directions = config.get("directions", {})
@@ -149,17 +318,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             result = failures[key]
             frame = None
         else:
-            try:
-                result, frame = score_frame(data, entry["code"], max_nan, mode, entry.get("inputs"), rows="signals", horizon=config.get("horizon"))
-            except pa.ArrowException:
-                # Native snapshot/cache I/O errors belong to the evaluator.
-                raise
-            except (TypeError, ValueError, KeyError, OverflowError, RecursionError) as exc:
-                # One malformed declaration or unrepresentable output must not
-                # erase other factors. Sandbox and worker infrastructure errors
-                # propagate through their existing RuntimeError contract.
-                result = {"failure": "FACTOR_INPUT", "detail": f"{type(exc).__name__} processing this definition or its declared inputs."}
-                frame = None
+            result, frame = score_definition(data, config, mode, entry, score_frame)
         if "scores" in result:
             raw = result["scores"]
             if direction not in (1, -1):

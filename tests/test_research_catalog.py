@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 from nautilus_trader.core.data import Data
 from nautilus_trader.model.custom import customdataclass
 from nautilus_trader.model.data import Bar, BarType, OrderBookDelta, QuoteTick, TradeTick
@@ -20,6 +21,7 @@ from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from bridge import catalog_interval, feature_frame, prepare, return_labels, sandbox_available, score, score_frame, window_description
+from shadow import ShadowError, build_panel, capture, decision_ledger, evaluate_shadow, load_observations, observed_book
 
 
 MINUTE = 60_000_000_000
@@ -27,6 +29,7 @@ START = pd.Timestamp("2026-01-01T12:30:00Z")
 ASSET = "BTC.SIM"
 MID = f"{ASSET}-5-MINUTE-MID-INTERNAL"
 LAST = f"{ASSET}-5-MINUTE-LAST-EXTERNAL"
+SHADOW_MEMBER = {"evaluationMode": "time_series", "strategyId": "reference", "evidenceId": "result"}
 
 
 @customdataclass
@@ -100,6 +103,133 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual(span["queryWindow"], {"startNs": query["start"], "endExclusiveNs": str(int(query["end"]) + 1)})
         result = self.prepare(query, 1, 5, evaluation_mode="time_series")
         self.assertEqual({name: result[name] for name in span}, span)
+
+    def test_shadow_captures_native_rows_once_and_keeps_actual_availability(self):
+        sec = 1_000_000_000
+        start = START.value + 60 * sec
+        late = "ETH.SIM"
+        self.catalog.write_data([bar(LAST, 0, 100)])
+        self.catalog.write_data([quote(ASSET, 58, "99", "101"), quote(ASSET, 58, "100", "102")])
+        config = {"catalog": self.uri, "data": {"data_cls": "Bar"}, "warmupStartNs": str(START.value),
+                  "startNs": str(start), "endExclusiveNs": str(start + 120 * sec),
+                  "decisionIntervalSeconds": 30, "maxQuoteAgeSeconds": 30, "members": [SHADOW_MEMBER]}
+
+        def at(second):
+            return {**config, "captureAtNs": str(START.value + second * sec),
+                    "captureBeforeNs": str(START.value + (second + 10) * sec)}
+
+        first = capture(self.output, at(59), now_ns=lambda: START.value + 59 * sec)
+        self.catalog.write_data([bar(LAST.replace(ASSET, late), 0, 101)])
+        self.catalog.write_data([quote(late, 68, "98", "100"), quote(late, 78, "98", "100", 80),
+                                 quote(late, 87, "99", "101")])
+        self.catalog.write_data([quote(ASSET, 89, "102", "104")])
+        later = capture(self.output, at(89), now_ns=lambda: START.value + 89 * sec)
+        self.assertEqual(capture(self.output, at(59), now_ns=lambda: START.value + 150 * sec), first)
+        self.assertEqual((first["rows"], later["rows"]), (3, 5))
+        native, ticks, exclusions, captures = load_observations(self.output)
+        self.assertEqual(exclusions["invalidQuoteClock"], 1)
+        self.assertEqual([t["bid"] for t in ticks[:2]], ["99", "100"])
+        self.assertEqual(len({t["__shadow_ordinal"] for t in ticks}), 5)
+        quotes, _ = observed_book(ticks, 30 * sec)
+        panel = build_panel(native, quotes, config, exclusions)
+        self.assertEqual(panel.loc[panel.ts == start, "instrument"].tolist(), [ASSET])
+        self.assertEqual(panel.loc[panel.ts == start + 30 * sec, "instrument"].tolist(), [ASSET, late])
+        self.assertEqual(panel.loc[panel.ts == start, "quote_bid"].tolist(), [100.])
+        self.assertEqual(len(panel), 3)
+        self.assertTrue(build_panel(native, quotes, {**config, "data": {"membershipField": "pointInTimeMember"}},
+                                    exclusions).empty)
+        self.assertEqual(exclusions["membershipFieldUnavailable"], 3)
+        self.assertEqual(len(captures), 2)
+
+    def test_shadow_uses_physical_ordinals_and_rejects_replaced_fragments(self):
+        ns = START.value
+        self.catalog.write_data([bar(LAST, i, 100 + i) for i in range(-1, 4)])
+        self.catalog.write_data([quote(ASSET, i, "99", "101") for i in (-1, 58, 118)])
+        data = {"data_cls": "Bar", "filter_expr": f'field("ts_event") > {ns}'}
+        cfg = {"catalog": self.uri, "data": data, "warmupStartNs": str(ns),
+               "startNs": str(ns + MINUTE), "endExclusiveNs": str(ns + 4 * MINUTE),
+               "decisionIntervalSeconds": 60, "maxQuoteAgeSeconds": 60, "members": [SHADOW_MEMBER]}
+
+        def at(minute):
+            return {**cfg, "captureAtNs": str(ns + minute * MINUTE),
+                    "captureBeforeNs": str(ns + (minute + 1) * MINUTE)}
+
+        for minute in (1, 2):
+            self.assertEqual(capture(self.output, at(minute), now_ns=lambda: ns + minute * MINUTE)["rows"], 2)
+        features, quotes, _, _ = load_observations(self.output)
+        self.assertEqual(features["__shadow_source_ordinal"].tolist(), [2, 3])
+        self.assertEqual([row["__shadow_source_ordinal"] for row in quotes], [1, 2])
+        root = Path(self.catalog.path)
+        for row in [*features.to_dict("records"), *quotes]:
+            physical = pq.read_table(root / row["__shadow_source"])
+            self.assertEqual(physical["ts_init"][row["__shadow_source_ordinal"]].as_py(), row["ts_init"])
+        self.assertEqual(features["__shadow_source_version"].nunique(), 1)
+        sql = {**at(1), "data": {"where": f"ts_init > {ns}"}}
+        with self.assertRaisesRegex(ShadowError, "filter_expr"):
+            capture(self.output / "sql", sql, now_ns=lambda: ns + MINUTE)
+        discovery = self.output / "discovery"
+        prepare(self.uri, ns, ns + 3 * MINUTE, 1, data, discovery, evaluation_mode="time_series", shadow=True)
+        self.assertEqual(pd.read_parquet(discovery / "features.parquet").close.tolist(), [101., 102.])
+
+        path = root / features["__shadow_source"].iloc[0]
+        original = pq.read_table(path)
+        replacement = path.with_suffix(".tmp")
+        pq.write_table(original.take([0, *range(original.num_rows)]), replacement)
+        replacement.replace(path)
+        self.assertEqual(pq.read_table(path)["ts_init"][2].as_py(), ns)
+        with self.assertRaisesRegex(ShadowError, "fragment changed"):
+            capture(self.output, at(3), now_ns=lambda: ns + 3 * MINUTE)
+        with self.assertRaisesRegex(ShadowError, "fragment changed"):
+            evaluate_shadow(self.output, cfg)
+        self.assertFalse((self.output / "decisions.jsonl").exists())
+
+    def test_shadow_preserves_bar_streams_on_the_shared_grid(self):
+        sec = 1_000_000_000
+        start = START.value + 60 * sec
+        self.catalog.write_data([bar(MID, 0, 100), bar(LAST, 0, 200), bar(MID, 1, 110)])
+        self.catalog.write_data([quote(ASSET, 59, "99", "101")])
+        cfg = {"catalog": self.uri, "warmupStartNs": str(START.value), "startNs": str(start),
+               "endExclusiveNs": str(start + 30 * sec), "captureAtNs": str(start),
+               "captureBeforeNs": str(start + 30 * sec), "decisionIntervalSeconds": 30,
+               "maxQuoteAgeSeconds": 30, "members": [SHADOW_MEMBER, {**SHADOW_MEMBER, "strategyId": "challenger"}]}
+        capture(self.output, cfg, now_ns=lambda: start)
+        native, ticks, counts, _ = load_observations(self.output)
+        quotes, books = observed_book(ticks, 30 * sec)
+        panel = build_panel(native, quotes, cfg, counts)
+        self.assertEqual(dict(zip(panel.bar_type, native.iloc[panel.source_row].close)), {MID: 110., LAST: 200.})
+        ledger = list(decision_ledger(native, panel, books, [["flat"] * 2] * 2,
+                                      cfg["members"], 30 * sec, int(cfg["endExclusiveNs"])))
+        self.assertEqual({row["barType"] for row in ledger}, {MID, LAST})
+        self.assertEqual(len({row["decisionId"] for row in ledger}), 2)
+        self.assertEqual({row["decisionNs"] for row in ledger}, {str(start)})
+        self.assertEqual(len({row["asOfQuote"]["row"] for row in ledger}), 1)
+        self.assertEqual(len({row["source"]["sourceId"] for row in ledger}), 2)
+        cross = {**SHADOW_MEMBER, "evaluationMode": "cross_sectional"}
+        with self.assertRaisesRegex(ShadowError, "single bar stream"):
+            build_panel(native, quotes, {**cfg, "members": [cross]}, counts)
+        with self.assertRaisesRegex(ShadowError, "matching evaluation mode"):
+            build_panel(native, quotes, {**cfg, "members": [SHADOW_MEMBER, cross]}, counts)
+
+    def test_shadow_excluded_source_windows_and_empty_catalog_are_reported(self):
+        start = START.value + MINUTE
+        cfg = {"catalog": self.uri, "data": {"data_cls": "Bar", "end": str(start - 1)},
+               "warmupStartNs": str(START.value), "startNs": str(start),
+               "endExclusiveNs": str(start + MINUTE), "maxQuoteAgeSeconds": 30,
+               "decisionIntervalSeconds": 30, "members": [SHADOW_MEMBER], "captureAtNs": str(start),
+               "captureBeforeNs": str(start + MINUTE)}
+        self.assertEqual(capture(self.output, cfg, now_ns=lambda: start)["rows"], 0)
+        result = evaluate_shadow(self.output, cfg)
+        self.assertEqual(result["status"], "no_eligible_data")
+        self.assertEqual(result["exclusions"]["sourceTimeSelectorExcludesInterval"], 1)
+        self.assertEqual((self.output / "decisions.jsonl").read_text(), "")
+
+        self.catalog.write_data([bar(LAST, 0, 100)])
+        files = self.catalog.get_file_list_from_data_cls(Bar)
+        self.catalog.write_data([bar(LAST, 1, 101)])
+        selected = {**cfg, "data": {"data_cls": "Bar", "files": files}}
+        directory = self.output / "files"
+        self.assertEqual(capture(directory, selected, now_ns=lambda: start)["rows"], 1)
+        self.assertEqual(evaluate_shadow(directory, selected)["exclusions"]["sourceFilesHaveNoFutureRows"], 1)
 
     def split_bar_snapshots(self):
         start = pd.Timestamp("2026-01-31T23:51Z").value
