@@ -5,7 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
+import inspect
 import json
+import os
+import subprocess
 import sys
 import unittest
 
@@ -27,7 +30,7 @@ from strategy_cash_audit import CashAudit
 
 S = 1_000_000_000
 T = 1_700_000_000 * S
-INST = TestInstrumentProvider.equity()
+INST = TestInstrumentProvider.equity(symbol="ZZTEST", venue="XSIM")
 
 
 class Fixture(Strategy):
@@ -130,6 +133,49 @@ class CashAuditTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "did not reconcile"):
                     strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"]}, request)
                 self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_checkpoints"], ["1", "2"])
+
+    @unittest.skipUnless(os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
+    def test_required_audit_through_receiver_sandbox(self):
+        source = """
+from nautilus_trader.config import StrategyConfig
+from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from nautilus_trader.trading.strategy import Strategy
+class FixtureConfig(StrategyConfig, frozen=True):
+    pass
+"""
+        source += f"S = {S}\nT = {T}\n"
+        source += f"INST = TestInstrumentProvider.equity(symbol={str(INST.id.symbol)!r}, venue={str(INST.id.venue)!r})\n"
+        source += inspect.getsource(Fixture)
+        with TemporaryDirectory() as tmp:
+            catalog = ParquetDataCatalog(tmp)
+            catalog.write_data([INST])
+            catalog.write_data(quotes())
+            profile_path = Path(tmp) / "profile.json"
+            request = {"schema": 2, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
+                       "start": datetime.fromtimestamp(T // S, timezone.utc).isoformat(),
+                       "end": datetime.fromtimestamp(T // S + 6, timezone.utc).isoformat(),
+                       "research_end": "2020-01-01T00:00:00Z", "require_cash_audit": True,
+                       "plan": {"title": "Cash audit fixture", "source": source, "strategyClass": "Fixture",
+                                "configClass": "FixtureConfig", "config": {}}}
+
+            def backtest(checkpoint):
+                profile = {"instance": "history", "allow": ["backtest"], "catalog": tmp,
+                           "cash_audit_checkpoints": [str(T + S // 2), str(checkpoint), str(T + 4 * S)],
+                           "run": {"venues": [{"name": str(INST.id.venue), "account_type": "CASH",
+                                               "oms_type": "NETTING", "starting_balances": ["1000 USD"]}],
+                                   "data": [{"data_cls": "nautilus_trader.model.data:QuoteTick",
+                                             "instrument_id": str(INST.id)}]}}
+                profile_path.write_text(json.dumps(profile))
+                return subprocess.run([sys.executable, str(Path(strategy_receiver.__file__)), "--profile", str(profile_path)],
+                                      input=json.dumps(request), text=True, capture_output=True, timeout=30)
+
+            success = backtest(T + 2 * S)
+            self.assertEqual(success.returncode, 0, success.stderr)
+            self.assertEqual(json.loads(success.stdout)["metrics"]["cashAudit"]["status"], "reconciled")
+            same_clock = backtest(T + S)
+            self.assertNotEqual(same_clock.returncode, 0)
+            self.assertIn("fill coincides with checkpoint", same_clock.stderr)
 
 
 if __name__ == "__main__":
