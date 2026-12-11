@@ -238,3 +238,32 @@ describes terminal engine state, not coverage, a flat-at-close session audit,
 or strategy validation. Enable this only for operator-reviewed code within
 this trust boundary. It omits performance statistics and cannot be used
 for staging. The receiver does not enable these receipts for legacy requests.
+
+### Local sealed-pair diagnostics
+
+An operator can run `python quant/strategy_paired_diagnostic.py --profile /absolute/profile.json`.
+This is a local interpreter command, not a receiver protocol kind, HTTP action, SSH
+receiver command, or staging path. Use owner-only regular files for the profile
+and manifest. In addition to the trusted backtest/terminal receipt configuration,
+the profile sets `paired_diagnostic: {manifest, manifest_sha256}` with the manifest's
+absolute path and exact byte digest. The command does not accept strategy, catalog,
+or date inputs on stdin. It emits nothing on stdout if either arm fails.
+
+The version 1 pinned manifest has `id` (UUID), `profileSha256`,
+`inputSha256`, `runtimeSha256`, `start`, `end`, `research_end`, and
+`arms: {candidate, control}`. Each arm has a distinct `id` and exact
+`plan` in the existing receiver format. Both sources must match the trusted
+terminal receipt source configured on the profile. The common profile hash
+is the canonical hash of all profile fields except `paired_diagnostic`.
+For offline provisioning, the module exposes `canonical_digest(profile)`,
+`runtime_digest()`, and `snapshot_catalog(catalog, empty_directory)`
+(the latter copies and hashes the exact relative file paths, lengths and bytes).
+Only a small local Parquet catalog is supported (512 files and 64 MiB).
+The catalog is copied once to private scratch, and the two existing isolated
+backtest workers mount those same bytes read-only.
+
+The response reports each arm's native fill counts, open inventory count,
+flatness, and terminal order status. A completed no-fill is a native outcome,
+not evidence for missing opportunities, feed completeness or identical budgets.
+An unresolved terminal state marks the pair unresolved. The command does not
+compare performance, emit P&L or a package, or mark either arm validated.
