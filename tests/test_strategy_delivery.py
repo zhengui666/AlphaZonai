@@ -130,14 +130,17 @@ class ZeroFillDeliveryTest(unittest.TestCase):
             inst = TestInstrumentProvider.equity()
             ts = int(datetime(2030, 1, 3, 15, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
             catalog.write_data([inst] + [TestDataStubs.quote_tick(
-                inst, 19.95, 20, 500, 500, ts_event=ts+i, ts_init=ts+i) for i in range(10)])
+                inst, 19.95, 20 if i == 0 else 19.99, 500, 5, ts_event=ts+i, ts_init=ts+i) for i in range(10)])
             profile = root / "native.json"
             stage_dir = root / "stage"
             stage_dir.mkdir()
             profile.write_text(json.dumps({"catalog": str(catalog_dir), "instance": "synthetic",
                 "allow": ["backtest", "stage"], "staging_dir": str(stage_dir),
                 "run": {"venues": [{"name": "XNAS", "oms_type": "NETTING", "account_type": "CASH",
-                                    "starting_balances": ["5000 USD"]}],
+                                    "starting_balances": ["5000 USD"], "liquidity_consumption": True,
+                                    "fee_model": {"fee_model_path": "nautilus_trader.backtest.models:FixedFeeModel",
+                                                  "config_path": "nautilus_trader.backtest.config:FixedFeeModelConfig",
+                                                  "config": {"commission": "0.12 USD", "charge_commission_once": True}}}],
                         "data": [{"data_cls": "nautilus_trader.model.data:QuoteTick",
                                   "instrument_id": str(inst.id)}]}}))
             source = """
@@ -166,9 +169,9 @@ class Probe(Strategy):
             raise RuntimeError("synthetic replay failure")
         if mode == "no-attempt":
             return
-        order = self.order_factory.limit(self.iid, OrderSide.BUY, self.inst.make_qty(1),
-                        self.inst.make_price(20 if mode == "filled" else 19),
-                        time_in_force=TimeInForce.GTC if mode == "open" else TimeInForce.IOC)
+        order = self.order_factory.limit(self.iid, OrderSide.BUY, self.inst.make_qty(7 if mode == "partial" else 1),
+                        self.inst.make_price(20 if mode in ("filled", "partial") else 19),
+                        time_in_force=TimeInForce.GTC if mode in ("open", "partial") else TimeInForce.IOC)
         self.submit_order(order)
 """
             common = {"schema": 2, "kind": "backtest", "id": ID, "start": "2030-01-03T14:00:00Z",
@@ -213,3 +216,52 @@ class Probe(Strategy):
                 result, _ = replay(mode, **{"allow_zero_fills": True, **details})
                 self.assertNotEqual(result.returncode, 0, mode)
                 self.assertIn(expected, result.stderr, mode)
+
+
+            # The terminal receipt is profile- and source-pinned, not a build flag.
+            from hashlib import sha256
+            rejected, _ = replay("filled", include_terminal_receipt=True)
+            self.assertIn("not enabled on receiver profile", rejected.stderr)
+            profile_config = json.loads(profile.read_text())
+            profile_config.update(allow_terminal_receipt=True, terminal_receipt_source_sha256="0" * 64)
+            profile.write_text(json.dumps(profile_config))
+            rejected, _ = replay("filled", include_terminal_receipt=True)
+            self.assertIn("profile-pinned trusted strategy", rejected.stderr)
+            profile_config["terminal_receipt_source_sha256"] = sha256(source.encode()).hexdigest()
+            profile.write_text(json.dumps(profile_config))
+            self.assertNotIn("terminalReceipt", receipt["metrics"])
+            for mode in ("no-attempt", "canceled", "filled", "partial"):
+                result, plan = replay(mode, allow_zero_fills=True, include_terminal_receipt=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                terminal = json.loads(result.stdout)
+                metrics = terminal["metrics"]
+                self.assertNotIn("pnl", metrics)
+                self.assertNotIn("returns", metrics)
+                ev = metrics["terminalReceipt"]
+                self.assertTrue(ev["allOrdersTerminal"])
+                self.assertEqual(ev["flat"], mode in ("no-attempt", "canceled"))
+                if mode == "no-attempt":
+                    self.assertEqual(ev["orders"], [])
+                    continue
+                order, = ev["orders"]
+                self.assertIsNotNone(order["submittedNs"])
+                self.assertTrue(order["submittedNs"].isdigit())
+                self.assertEqual(order["status"], "CANCELED" if mode == "canceled" else "FILLED")
+                fills = order["fills"]
+                if mode == "canceled":
+                    self.assertEqual(fills, [])
+                    continue
+                if mode == "partial":
+                    self.assertEqual([f["quantity"] for f in fills], ["5", "2"])
+                    self.assertEqual([f["commission"] for f in fills], ["0.12", "0"])
+                    self.assertEqual(len({f["tradeId"] for f in fills}), 2)
+                    self.assertEqual(len({f["eventId"] for f in fills}), 2)
+                    self.assertEqual(order["filledQuantity"], "7")
+                    self.assertEqual(fills[0]["atNs"], str(ts))
+                    self.assertEqual(fills[1]["atNs"], str(ts + 1))
+                self.assertEqual(ev["openPositions"][0]["quantity"], "7" if mode == "partial" else "1")
+                bundle = {"schema": 2, "id": ID, "nautilus": "1.231.0", "plan": plan,
+                          "strategy": terminal["strategy"], "backtest": terminal}
+                response = receiver({"schema": 2, "id": ID, "kind": "stage", "bundle": bundle})
+                self.assertNotEqual(response.returncode, 0)
+                self.assertFalse((stage_dir / ID).exists())

@@ -168,3 +168,29 @@ test('completed no-fills receipts require explicit caller opt-in and populated r
     await rm(dir,{recursive:true,force:true});
   }
 });
+
+test('terminal evidence is explicit, consistent, and unavailable through request metadata',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'alpha-terminal-'));
+  try{
+    const executable=join(dir,'receiver'), script=join(dir,'receiver.cjs');
+    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+      if(req.id==='unforwarded'&&Object.hasOwn(req,'include_terminal_receipt')) throw Error('untrusted opt-in');
+      const audit=req.include_terminal_receipt&&req.id!=='absent' || req.id==='unexpected';
+      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
+        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
+        metrics:{filledOrders:1,orders:1,...(audit&&{terminalReceipt:{version:1,flat:req.id!=='bad-flat',
+          openPositions:[],allOrdersTerminal:true,orders:[{terminal:true,fills:[{}]}]}}),
+          ...(req.id==='performance'&&{pnl:{}})}}));`);
+    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
+    const target={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
+    const call=(id:string,includeTerminalReceipt=false)=>callTarget({python:executable,targets:validateTargets([target])},
+      'history','backtest',{id,include_terminal_receipt:true},new AbortController().signal,{includeTerminalReceipt});
+    assert.equal((await call('unforwarded')).metrics.terminalReceipt,undefined);
+    assert.equal((await call('opted-in',true)).metrics.terminalReceipt.flat,true);
+    await assert.rejects(call('unexpected'),/STRATEGY_RECEIPT_INVALID/);
+    for(const id of ['absent','bad-flat','performance'])
+      await assert.rejects(call(id,true),/STRATEGY_RECEIPT_INVALID/);
+  }finally{
+    await rm(dir,{recursive:true,force:true});
+  }
+});

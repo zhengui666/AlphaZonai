@@ -110,7 +110,7 @@ export function strategyPortfolios(runs:Record<string,any>){
   });
 }
 
-export async function callTarget(settings:ReceiverSettings,targetId:string, operation:'backtest'|'stage', request:any, taskSignal:AbortSignal, options?:{allowZeroFills?:boolean}){
+export async function callTarget(settings:ReceiverSettings,targetId:string, operation:'backtest'|'stage', request:any, taskSignal:AbortSignal, options?:{allowZeroFills?:boolean,includeTerminalReceipt?:boolean}){
   const role=operation==='backtest'?'backtest':'deploy';
   const target=settings.targets.find(x=>x.id===targetId&&x.roles.includes(role));
   if(!target)throw Error('STRATEGY_TARGET_MISSING');
@@ -122,7 +122,9 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
   const requireCashAudit=operation==='backtest'&&target.requireCashAudit===true;
   const requireSessionAudit=operation==='backtest'&&target.requireSessionAudit===true;
   const allowZeroFills=operation==='backtest'&&options?.allowZeroFills===true;
-  const payload={...request,schema:2,kind:operation,allow_zero_fills:allowZeroFills?true:undefined,...(requireCashAudit&&{require_cash_audit:true}),
+  const includeTerminalReceipt=operation==='backtest'&&options?.includeTerminalReceipt===true;
+  const payload={...request,schema:2,kind:operation,allow_zero_fills:allowZeroFills?true:undefined,
+    include_terminal_receipt:includeTerminalReceipt?true:undefined,...(requireCashAudit&&{require_cash_audit:true}),
     ...(requireSessionAudit&&{require_session_audit:true})};
   return await new Promise<any>((resolve,reject)=>{
     const p=spawn(command,args,{signal,stdio:['pipe','pipe','pipe'],
@@ -147,6 +149,20 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
           return fail('STRATEGY_RECEIPT_INVALID');
         if(fills===0 ? (!allowZeroFills||metrics.disposition!=='completed_no_fills'||!Number.isSafeInteger(metrics.iterations)||metrics.iterations<1)
           : Object.hasOwn(metrics,'disposition'))return fail('STRATEGY_RECEIPT_INVALID');
+      }
+      if(operation==='backtest'){
+        const r=result.metrics.terminalReceipt;
+        if(includeTerminalReceipt){
+          if(!r||r.version!==1||!Array.isArray(r.orders)||r.orders.length>256||
+            !Array.isArray(r.openPositions)||r.openPositions.length>256||
+            r.orders.length!==result.metrics.orders||typeof r.flat!=='boolean'||r.flat!==(r.openPositions.length===0)||
+            typeof r.allOrdersTerminal!=='boolean'||r.orders.some((o:any)=>!o||typeof o.terminal!=='boolean'||!Array.isArray(o.fills))||
+            r.allOrdersTerminal!==r.orders.every((o:any)=>o.terminal)||
+            r.orders.reduce((n:number,o:any)=>n+o.fills.length,0)>512||
+            r.orders.filter((o:any)=>o.fills.length>0).length!==result.metrics.filledOrders||
+            Object.hasOwn(result.metrics,'pnl')||Object.hasOwn(result.metrics,'returns'))
+            return fail('STRATEGY_RECEIPT_INVALID');
+        }else if(Object.hasOwn(result.metrics,'terminalReceipt'))return fail('STRATEGY_RECEIPT_INVALID');
       }
       if(requireCashAudit&&(result.metrics?.cashAudit?.version!==1||result.metrics?.cashAudit?.status!=='reconciled'))return fail('STRATEGY_RECEIPT_INVALID');
       const session=result.metrics?.sessionAudit;

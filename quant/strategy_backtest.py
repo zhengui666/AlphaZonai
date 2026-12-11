@@ -78,6 +78,12 @@ def main():
                     any(not o.is_closed or o.status.name in ("DENIED", "REJECTED") for o in orders)):
                 raise ValueError("Zero-fill replay did not complete with populated input and terminal state")
             metrics["disposition"] = "completed_no_fills"
+        if request.get("include_terminal_receipt") is True:
+            from strategy_terminal_receipt import capture
+
+            metrics["terminalReceipt"] = capture(engine.cache, report.iterations)
+            metrics.pop("pnl")
+            metrics.pop("returns")
         if report.run_started is not None and report.run_finished is not None:
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
         if audit is not None:

@@ -75,6 +75,30 @@ class CashAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing checkpoint"):
             audit.reconcile(cache)
 
+    def test_terminal_receipt_rejects_duplicate_real_fill_identity(self):
+        from nautilus_trader.model.events import OrderFilled
+        from strategy_terminal_receipt import capture
+
+        _, cache = self.exercise([S // 2, 2 * S, 4 * S])
+        clean = capture(cache, 6)
+        self.assertTrue(clean["flat"])
+        self.assertTrue(clean["allOrdersTerminal"])
+        order = cache.orders()[0]
+        fill = next(e for e in order.events if isinstance(e, OrderFilled))
+
+        class Duplicate:
+            events = [*order.events, fill]
+            event_count = len(events)
+
+            def __getattr__(self, name):
+                return getattr(order, name)
+
+        corrupt = SimpleNamespace(orders=lambda: [Duplicate()], positions_open=cache.positions_open)
+        with self.assertRaisesRegex(ValueError, "duplicate fill identity"):
+            capture(corrupt, 6)
+        with self.assertRaisesRegex(ValueError, "order/position limit"):
+            capture(SimpleNamespace(orders=lambda: [order] * 257, positions_open=cache.positions_open), 6)
+
     def test_native_same_clock_fill_rejected(self):
         audit, cache = self.exercise([S // 2, S, 4 * S])
         with self.assertRaisesRegex(ValueError, "fill coincides with checkpoint"):

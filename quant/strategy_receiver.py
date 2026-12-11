@@ -1,5 +1,6 @@
 """Native receiver for backtesting or staging one arbitrary AlphaZonai strategy."""
 import argparse
+from hashlib import sha256
 import ast
 from importlib.metadata import version
 import json
@@ -102,6 +103,12 @@ def run_backtest(profile, request):
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):
         raise ValueError("Invalid native backtest profile")
+    terminal = request.get("include_terminal_receipt") is True
+    if terminal:
+        if profile.get("allow_terminal_receipt") is not True:
+            raise ValueError("Terminal receipt not enabled on receiver profile")
+        if profile.get("terminal_receipt_source_sha256") != sha256(request["plan"]["source"].encode()).hexdigest():
+            raise ValueError("Terminal receipt requires a profile-pinned trusted strategy source")
     allow_zero_fills = request.get("allow_zero_fills") is True
     audit = "cash_audit_checkpoints" in profile
     if request.get("require_cash_audit") is True and not audit:
@@ -128,6 +135,8 @@ def run_backtest(profile, request):
             "--setenv", "OMP_NUM_THREADS", "1", "--setenv", "LANG", "C.UTF-8",
             "--dev", "/dev", "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/work", "--dir", "/input",
             "--ro-bind", str(WORKER), "/work/strategy_backtest.py",
+            *(["--ro-bind", str(WORKER.with_name("strategy_terminal_receipt.py")),
+               "/work/strategy_terminal_receipt.py"] if terminal else []),
             *(["--ro-bind", str(CASH_AUDIT), "/work/strategy_cash_audit.py"] if audit else []),
             *([arg for name in ("session_policy.py", "strategy_session_audit.py")
                for arg in ("--ro-bind", str(WORKER.with_name(name)), "/work/" + name)] if session else []),
@@ -139,6 +148,8 @@ def run_backtest(profile, request):
         try:
             payload = {"run": profile["run"], "strategy": native,
                        "start": start.isoformat(), "end": end.isoformat()}
+            if terminal:
+                payload["include_terminal_receipt"] = True
             if allow_zero_fills:
                 payload["allow_zero_fills"] = True
             if audit:
@@ -159,6 +170,14 @@ def run_backtest(profile, request):
                 raise ValueError("Missing completed zero-fill replay evidence")
         elif "disposition" in metrics:
             raise ValueError("Unexpected zero-fill replay evidence")
+        evidence = metrics.get("terminalReceipt")
+        if terminal:
+            if (not isinstance(evidence, dict) or evidence.get("version") != 1 or
+                    not isinstance(evidence.get("orders"), list) or len(evidence["orders"]) != metrics["orders"] or
+                    sum(bool(o["fills"]) for o in evidence["orders"]) != fills):
+                raise ValueError("Missing same-run terminal receipt evidence")
+        elif "terminalReceipt" in metrics:
+            raise ValueError("Unexpected terminal receipt evidence")
         if audit:
             summary = metrics.get("cashAudit")
             if not isinstance(summary, dict) or summary.get("version") != 1 or summary.get("status") != "reconciled":
@@ -184,7 +203,7 @@ def stage(profile, request):
     if (bundle["schema"], bundle["nautilus"], bundle["id"], bundle["strategy"]) != (SCHEMA, NAUTILUS, request["id"], native):
         raise ValueError("Unsupported or inconsistent strategy package")
     receipt = bundle["backtest"]
-    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or type(receipt["metrics"]["filledOrders"]) is not int or receipt["metrics"]["filledOrders"] < 1 or "disposition" in receipt["metrics"]:
+    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or type(receipt["metrics"]["filledOrders"]) is not int or receipt["metrics"]["filledOrders"] < 1 or "disposition" in receipt["metrics"] or "terminalReceipt" in receipt["metrics"]:
         raise ValueError("Source or config differs from evidence")
     # Compile only. Importing a Python module can execute top-level statements.
     # Inactive staging must not execute untrusted code on the deployment host.
@@ -222,6 +241,8 @@ def main():
     op = request.get("kind")
     if "allow_zero_fills" in request and (op != "backtest" or type(request["allow_zero_fills"]) is not bool):
         raise ValueError("Invalid allow_zero_fills option")
+    if "include_terminal_receipt" in request and (op != "backtest" or type(request["include_terminal_receipt"]) is not bool):
+        raise ValueError("Invalid include_terminal_receipt option")
     if op not in profile["allow"]:
         raise ValueError("Operation not allowed by this instance")
     result = run_backtest(profile, request) if op == "backtest" else stage(profile, request) if op == "stage" else None

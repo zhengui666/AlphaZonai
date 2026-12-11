@@ -64,7 +64,7 @@ port forwarding, for example:
 Install the strategy receiver, worker and audit modules from the same
 AlphaZonai release: `quant/strategy_receiver.py`, `quant/strategy_backtest.py`,
 `quant/strategy_cash_audit.py`, `quant/session_policy.py`, and
-`quant/strategy_session_audit.py`. Use NautilusTrader 1.231.0 in the receiver interpreter.
+`quant/strategy_session_audit.py`, and `quant/strategy_terminal_receipt.py`. Use NautilusTrader 1.231.0 in the receiver interpreter.
 The Python environment should contain only runtime libraries, never secrets.
 A local target uses the Python interpreter set in **NautilusTrader settings**,
 read-only Catalog access and the same receiver. A remote backtest additionally needs Bubblewrap and a host policy
@@ -217,3 +217,24 @@ required audit failure remain errors. An accepted zero-fill receipt has
 `metrics.filledOrders: 0` and `metrics.disposition: "completed_no_fills"`.
 It records a completed replay, not a performance result, session-coverage
 proof, validation of the strategy, or evidence eligible for staging.
+
+### Opt-in native terminal evidence
+
+A trusted receiver profile must set `allow_terminal_receipt: true` and
+`terminal_receipt_source_sha256` to the SHA-256 of the reviewed strategy
+source (UTF-8 bytes) to permit
+`include_terminal_receipt: true` in a schema 2 backtest request. The internal
+TypeScript `callTarget` opts in via its final argument,
+`{includeTerminalReceipt: true}`; request-body metadata does not opt in, and
+the existing build API and UI do not use this option. To accept a completed
+zero-fill replay, additionally opt in to `allow_zero_fills` as described above.
+
+The version 1 `metrics.terminalReceipt` is captured from the same engine run
+before disposal. It includes native client order IDs, terminal statuses,
+order times, fill event and trade IDs, fill quantities, prices, commissions,
+and any still-open positions. Nanoseconds use decimal strings. Empty input,
+duplicate, inconsistent or oversized evidence fails closed. The receipt
+describes terminal engine state, not coverage, a flat-at-close session audit,
+or strategy validation. Enable this only for operator-reviewed code within
+this trust boundary. It omits performance statistics and cannot be used
+for staging. The receiver does not enable these receipts for legacy requests.
