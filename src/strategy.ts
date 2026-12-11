@@ -110,7 +110,7 @@ export function strategyPortfolios(runs:Record<string,any>){
   });
 }
 
-export async function callTarget(settings:ReceiverSettings,targetId:string, operation:'backtest'|'stage', request:any, taskSignal:AbortSignal){
+export async function callTarget(settings:ReceiverSettings,targetId:string, operation:'backtest'|'stage', request:any, taskSignal:AbortSignal, options?:{allowZeroFills?:boolean}){
   const role=operation==='backtest'?'backtest':'deploy';
   const target=settings.targets.find(x=>x.id===targetId&&x.roles.includes(role));
   if(!target)throw Error('STRATEGY_TARGET_MISSING');
@@ -121,7 +121,8 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
      '-o','PermitLocalCommand=no','-o','ForwardAgent=no','-o','ForwardX11=no','-o','IdentitiesOnly=yes','-o','ControlPath=none','-o','ConnectTimeout=10','-T',target.alias!,'alphazonai-receive'];
   const requireCashAudit=operation==='backtest'&&target.requireCashAudit===true;
   const requireSessionAudit=operation==='backtest'&&target.requireSessionAudit===true;
-  const payload={...request,schema:2,kind:operation,...(requireCashAudit&&{require_cash_audit:true}),
+  const allowZeroFills=operation==='backtest'&&options?.allowZeroFills===true;
+  const payload={...request,schema:2,kind:operation,allow_zero_fills:allowZeroFills?true:undefined,...(requireCashAudit&&{require_cash_audit:true}),
     ...(requireSessionAudit&&{require_session_audit:true})};
   return await new Promise<any>((resolve,reject)=>{
     const p=spawn(command,args,{signal,stdio:['pipe','pipe','pipe'],
@@ -140,7 +141,13 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
       let result;
       try{result=JSON.parse(Buffer.concat(out).toString('utf8'));}catch{return fail('STRATEGY_RECEIPT_INVALID');}
       if(result?.schema!==2||result?.kind!==operation||result?.id!==request.id||result?.nautilus!=='1.231.0')return fail('STRATEGY_RECEIPT_INVALID');
-      if(operation==='backtest'&&(!result.strategy?.strategy_path||!result.strategy?.config_path||typeof result.source!=='string'||!result.source.length||!Number.isInteger(result.metrics?.filledOrders)||result.metrics.filledOrders<1))return fail('STRATEGY_RECEIPT_INVALID');
+      if(operation==='backtest'){
+        const metrics=result.metrics, fills=metrics?.filledOrders;
+        if(!result.strategy?.strategy_path||!result.strategy?.config_path||typeof result.source!=='string'||!result.source.length||!Number.isSafeInteger(fills)||fills<0)
+          return fail('STRATEGY_RECEIPT_INVALID');
+        if(fills===0 ? (!allowZeroFills||metrics.disposition!=='completed_no_fills'||!Number.isSafeInteger(metrics.iterations)||metrics.iterations<1)
+          : Object.hasOwn(metrics,'disposition'))return fail('STRATEGY_RECEIPT_INVALID');
+      }
       if(requireCashAudit&&(result.metrics?.cashAudit?.version!==1||result.metrics?.cashAudit?.status!=='reconciled'))return fail('STRATEGY_RECEIPT_INVALID');
       const session=result.metrics?.sessionAudit;
       if(requireSessionAudit&&(!session||session.version!==1||session.status!=='reconciled'||

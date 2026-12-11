@@ -115,3 +115,101 @@ class StrategyDeliveryTest(unittest.TestCase):
             self.assertEqual(sorted(x.name for x in stage_dir.iterdir()), [ID])
             from ssh_receiver import exercise_ssh
             exercise_ssh(root, backtest, live, {**req, "id": ID}, result["source"])
+
+
+class ZeroFillDeliveryTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("ALPHA_TEST_NATIVE") == "1" or
+                         os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
+    def test_completed_zero_fill_is_not_stage_evidence(self):
+        from nautilus_trader.test_kit.stubs.data import TestDataStubs
+
+        with TemporaryDirectory() as sandbox:
+            root = Path(sandbox)
+            catalog_dir = root / "catalog"
+            catalog = ParquetDataCatalog(str(catalog_dir))
+            inst = TestInstrumentProvider.equity()
+            ts = int(datetime(2030, 1, 3, 15, tzinfo=timezone.utc).timestamp()) * 1_000_000_000
+            catalog.write_data([inst] + [TestDataStubs.quote_tick(
+                inst, 19.95, 20, 500, 500, ts_event=ts+i, ts_init=ts+i) for i in range(10)])
+            profile = root / "native.json"
+            stage_dir = root / "stage"
+            stage_dir.mkdir()
+            profile.write_text(json.dumps({"catalog": str(catalog_dir), "instance": "synthetic",
+                "allow": ["backtest", "stage"], "staging_dir": str(stage_dir),
+                "run": {"venues": [{"name": "XNAS", "oms_type": "NETTING", "account_type": "CASH",
+                                    "starting_balances": ["5000 USD"]}],
+                        "data": [{"data_cls": "nautilus_trader.model.data:QuoteTick",
+                                  "instrument_id": str(inst.id)}]}}))
+            source = """
+from nautilus_trader.config import StrategyConfig
+from nautilus_trader.model.enums import OrderSide, TimeInForce
+from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.trading.strategy import Strategy
+
+class Cfg(StrategyConfig, frozen=True):
+    instrument: str
+    mode: str
+
+class Probe(Strategy):
+    def on_start(self):
+        self.iid = InstrumentId.from_str(self.config.instrument)
+        self.inst = self.cache.instrument(self.iid)
+        self.subscribe_quote_ticks(self.iid)
+        self.once = False
+
+    def on_quote_tick(self, quote):
+        if self.once:
+            return
+        self.once = True
+        mode = self.config.mode
+        if mode == "error":
+            raise RuntimeError("synthetic replay failure")
+        if mode == "no-attempt":
+            return
+        order = self.order_factory.limit(self.iid, OrderSide.BUY, self.inst.make_qty(1),
+                        self.inst.make_price(20 if mode == "filled" else 19),
+                        time_in_force=TimeInForce.GTC if mode == "open" else TimeInForce.IOC)
+        self.submit_order(order)
+"""
+            common = {"schema": 2, "kind": "backtest", "id": ID, "start": "2030-01-03T14:00:00Z",
+                      "research_end": "2030-01-03T14:00:00Z", "end": "2030-01-03T16:00:00Z"}
+
+            def receiver(request):
+                return subprocess.run([sys.executable, str(RECEIVER), "--profile", str(profile)],
+                                      input=json.dumps(request), text=True, capture_output=True, timeout=20)
+
+            def replay(mode, **options):
+                plan = {"title": "Generic fixture", "source": source, "strategyClass": "Probe", "configClass": "Cfg",
+                        "config": {"instrument": str(inst.id), "mode": mode}}
+                return receiver({**common, "plan": plan, **options}), plan
+
+            legacy, _ = replay("canceled")
+            self.assertNotEqual(legacy.returncode, 0)
+            self.assertIn("No executed orders in backtest", legacy.stderr)
+            for mode, orders in [("no-attempt", 0), ("canceled", 1)]:
+                result, plan = replay(mode, allow_zero_fills=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                receipt = json.loads(result.stdout)
+                self.assertEqual(receipt["metrics"]["orders"], orders)
+                self.assertEqual(receipt["metrics"]["filledOrders"], 0)
+                self.assertEqual(receipt["metrics"]["disposition"], "completed_no_fills")
+                self.assertGreater(receipt["metrics"]["iterations"], 0)
+                bundle = {"schema": 2, "id": ID, "nautilus": "1.231.0", "plan": plan,
+                          "strategy": receipt["strategy"], "backtest": receipt}
+                response = receiver({"schema": 2, "id": ID, "kind": "stage", "bundle": bundle})
+                self.assertNotEqual(response.returncode, 0)
+                self.assertFalse((stage_dir / ID).exists())
+            filled, _ = replay("filled", allow_zero_fills=True)
+            self.assertEqual(filled.returncode, 0, filled.stderr)
+            receipt = json.loads(filled.stdout)
+            self.assertEqual(receipt["metrics"]["filledOrders"], 1)
+            self.assertNotIn("disposition", receipt["metrics"])
+            for mode, details, expected in [
+                ("error", {}, "synthetic replay failure"),
+                ("open", {}, "terminal state"),
+                ("no-attempt", {"end": "2030-01-03T14:01:00Z"}, "Native isolated backtest failed"),
+                ("no-attempt", {"allow_zero_fills": "true"}, "Invalid allow_zero_fills option"),
+            ]:
+                result, _ = replay(mode, **{"allow_zero_fills": True, **details})
+                self.assertNotEqual(result.returncode, 0, mode)
+                self.assertIn(expected, result.stderr, mode)

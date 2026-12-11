@@ -66,10 +66,18 @@ def main():
         if len(reports) != 1 or engine is None:
             raise RuntimeError("Native backtest did not finish")
         report = reports[0]
-        filled = sum(float(o.filled_qty) > 0 for o in engine.cache.orders())
+        orders = engine.cache.orders()
+        filled = sum(float(o.filled_qty) > 0 for o in orders)
         metrics = {"orders": report.total_orders, "filledOrders": filled, "positions": report.total_positions,
                    "iterations": report.iterations, "first": start.isoformat(), "endExclusive": end.isoformat(),
                    "pnl": sanitize(report.stats_pnls), "returns": sanitize(report.stats_returns)}
+        if request.get("allow_zero_fills") is True and filled == 0:
+            # A successful native report alone does not distinguish empty input,
+            # unfinished orders, or a rejected request from a zero-fill replay.
+            if (report.iterations <= 0 or engine.cache.positions_open() or
+                    any(not o.is_closed or o.status.name in ("DENIED", "REJECTED") for o in orders)):
+                raise ValueError("Zero-fill replay did not complete with populated input and terminal state")
+            metrics["disposition"] = "completed_no_fills"
         if report.run_started is not None and report.run_finished is not None:
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
         if audit is not None:

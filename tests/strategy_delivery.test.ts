@@ -140,3 +140,31 @@ test('a walk-forward selection from earlier discovery stays in the bounded strat
   assert.deepEqual(winner?.walkForward,[testWindow]);
   assert.deepEqual(result.find(row=>row.id==='9')?.walkForward,[]);
 });
+
+test('completed no-fills receipts require explicit caller opt-in and populated replay evidence',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'alpha-zero-fills-'));
+  try{
+    const executable=join(dir,'receiver'), script=join(dir,'receiver.cjs');
+    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+      if(req.id==='unforwarded'&&Object.hasOwn(req,'allow_zero_fills')) throw Error('caller opted in implicitly');
+      if(req.id==='old-worker'){console.error('No executed orders in backtest');process.exit(1);}
+      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
+        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
+        metrics:{filledOrders:req.id==='filled'||req.id==='unforwarded'?1:0,
+          iterations:req.id==='empty'?0:10,
+          ...(req.allow_zero_fills&&req.id!=='filled'&&req.id!=='missing'&&{disposition:'completed_no_fills'})}}));`);
+    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
+    const target={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
+    const call=(id:string,yes?:boolean)=>callTarget({python:executable,targets:validateTargets([target])},
+      'history','backtest',{id,allow_zero_fills:true},new AbortController().signal,{allowZeroFills:yes});
+    assert.equal((await call('unforwarded')).metrics.filledOrders,1);
+    assert.equal((await call('filled',true)).metrics.filledOrders,1);
+    assert.equal((await call('zero',true)).metrics.disposition,'completed_no_fills');
+    await assert.rejects(call('zero'),/STRATEGY_RECEIPT_INVALID/);
+    await assert.rejects(call('empty',true),/STRATEGY_RECEIPT_INVALID/);
+    await assert.rejects(call('missing',true),/STRATEGY_RECEIPT_INVALID/);
+    await assert.rejects(call('old-worker',true),/STRATEGY_NO_FILLS/);
+  }finally{
+    await rm(dir,{recursive:true,force:true});
+  }
+});

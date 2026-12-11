@@ -102,6 +102,7 @@ def run_backtest(profile, request):
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):
         raise ValueError("Invalid native backtest profile")
+    allow_zero_fills = request.get("allow_zero_fills") is True
     audit = "cash_audit_checkpoints" in profile
     if request.get("require_cash_audit") is True and not audit:
         raise ValueError("Cash audit required but not configured")
@@ -138,6 +139,8 @@ def run_backtest(profile, request):
         try:
             payload = {"run": profile["run"], "strategy": native,
                        "start": start.isoformat(), "end": end.isoformat()}
+            if allow_zero_fills:
+                payload["allow_zero_fills"] = True
             if audit:
                 payload["cash_audit_checkpoints"] = profile["cash_audit_checkpoints"]
             if session:
@@ -145,8 +148,17 @@ def run_backtest(profile, request):
             metrics = isolated_result(sandbox, json.dumps(payload).encode())
         except (OSError, subprocess.TimeoutExpired):
             raise ValueError("Native isolated backtest unavailable") from None
-        if type(metrics.get("filledOrders")) is not int or metrics["filledOrders"] < 1:
+        fills = metrics.get("filledOrders")
+        if type(fills) is not int or fills < 0:
+            raise ValueError("Invalid native fill count")
+        if fills == 0 and not allow_zero_fills:
             raise ValueError("No executed orders in backtest")
+        if fills == 0:
+            if (metrics.get("disposition") != "completed_no_fills" or
+                    type(metrics.get("iterations")) is not int or metrics["iterations"] <= 0):
+                raise ValueError("Missing completed zero-fill replay evidence")
+        elif "disposition" in metrics:
+            raise ValueError("Unexpected zero-fill replay evidence")
         if audit:
             summary = metrics.get("cashAudit")
             if not isinstance(summary, dict) or summary.get("version") != 1 or summary.get("status") != "reconciled":
@@ -172,7 +184,7 @@ def stage(profile, request):
     if (bundle["schema"], bundle["nautilus"], bundle["id"], bundle["strategy"]) != (SCHEMA, NAUTILUS, request["id"], native):
         raise ValueError("Unsupported or inconsistent strategy package")
     receipt = bundle["backtest"]
-    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or receipt["metrics"]["filledOrders"] < 1:
+    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or type(receipt["metrics"]["filledOrders"]) is not int or receipt["metrics"]["filledOrders"] < 1 or "disposition" in receipt["metrics"]:
         raise ValueError("Source or config differs from evidence")
     # Compile only. Importing a Python module can execute top-level statements.
     # Inactive staging must not execute untrusted code on the deployment host.
@@ -208,6 +220,8 @@ def main():
     if version("nautilus_trader") != NAUTILUS or request.get("schema") != SCHEMA or not UUID.fullmatch(request.get("id", "")):
         raise ValueError("Unsupported NautilusTrader version or request")
     op = request.get("kind")
+    if "allow_zero_fills" in request and (op != "backtest" or type(request["allow_zero_fills"]) is not bool):
+        raise ValueError("Invalid allow_zero_fills option")
     if op not in profile["allow"]:
         raise ValueError("Operation not allowed by this instance")
     result = run_backtest(profile, request) if op == "backtest" else stage(profile, request) if op == "stage" else None

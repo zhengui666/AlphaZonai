@@ -201,3 +201,19 @@ than independently authenticates the coverage evidence digest. This is an
 after-run fill/inventory audit, **not** order prevention, assessment of working
 orders, or a deployment guarantee. Defaults and other market types are
 unchanged; a cash audit may be requested independently.
+
+### Opt-in zero-fill replay diagnostics
+
+Trusted lower-level backtest callers may send the optional boolean
+`allow_zero_fills: true` in a schema 2 receiver request. The TypeScript
+`callTarget` backtest caller opts in with its final argument,
+`{allowZeroFills: true}`. Omitted or false retains the existing no-fills
+failure. The existing strategy build API and UI do not opt in.
+
+A native replay with no fills must process input and finish with flat
+inventory and terminal orders (or no orders). A failed engine, empty
+input, rejected/denied orders, unresolved orders or positions, and any
+required audit failure remain errors. An accepted zero-fill receipt has
+`metrics.filledOrders: 0` and `metrics.disposition: "completed_no_fills"`.
+It records a completed replay, not a performance result, session-coverage
+proof, validation of the strategy, or evidence eligible for staging.
