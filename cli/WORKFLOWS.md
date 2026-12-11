@@ -176,3 +176,18 @@ alphazonai performance review-show --review "$REVIEW_ID"
 ```
 
 `diagnosing` and `deciding` are in progress. A completed review gives a judgment for the strategy, portfolio and parameters. If the decision step fails, the diagnosis remains available.
+
+### Run independent seeds only
+
+Use `alphazonai runs start … --seed-only` (`seedOnly: true` in API input)
+to complete generation zero without inherited executable factor definitions,
+library discovery or parented branches. Do not combine it with selected
+parent revisions or a nonzero additional-generation limit. Default
+`--generations 1` without this option means the seed generation plus one
+additional generation, not seed-only. A run ID is bound to its admitted mode;
+use a new ID to change it.
+
+Seed-only still supports feedback, repairs within a candidate's own lineage,
+and the ordinary discovery/confirmation rules. It does not establish novelty
+or prevent reuse of concepts already known to the model or supplied in your
+research direction.

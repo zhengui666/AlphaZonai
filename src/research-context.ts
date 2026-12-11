@@ -21,6 +21,12 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
       throw Error('BAD_REQUEST');
     if(ids.length)result.parentRevisionIds=[...new Set(ids)];
   }
+  if(raw.seedOnly!==undefined&&typeof raw.seedOnly!=='boolean')throw Error('BAD_REQUEST');
+  if(raw.seedOnly===true){
+    if(result.parentRevisionIds||raw.factorSources!==undefined||raw.factorLibrary!==undefined||
+       (raw.generations!==undefined&&raw.generations!==0))throw Error('BAD_REQUEST');
+    result.seedOnly=true;
+  }
   if(raw.evaluationMode!==undefined){
     if(!isEvaluationMode(raw.evaluationMode))throw Error('BAD_REQUEST');
     result.evaluationMode=raw.evaluationMode;
@@ -65,7 +71,7 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
   }
   for(const key of settings){
     const val=raw[key];
-    if(val===undefined)continue;
+    if(val===undefined||key==='generations'&&result.seedOnly)continue;
     if(val!==null&&typeof val!=='string'&&typeof val!=='number')throw Error('BAD_REQUEST');
     result[key]=val;
   }
@@ -73,7 +79,7 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
 }
 export function sameRunAdmission(a:Record<string,unknown>|undefined,b:Record<string,unknown>){
   // Older runs have no stored request. Keep their IDs reserved and never restart them.
-  if(!a)return true;
+  if(!a)return b.seedOnly!==true;
   const {walkForwardFolds:previousFolds=0,...previous}=a;
   // A retry of a historical validation run may have relied on its three-fold default.
   const {walkForwardFolds:requestedFolds=previousFolds?3:0,...request}=b;

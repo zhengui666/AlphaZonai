@@ -612,3 +612,87 @@ test('fixed-control verdict binds both evaluator receipts to prepared evidence a
     const g=make(); invalidate(g); assert.equal(verdict(g),'unconfirmed');
   }
 });
+
+test('seed-only resumes and completes generation zero with repairs and confirmation but no inherited definitions',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-independent-seed-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const hidden={...parent,id:'prior',name:'PRIVATE_DEFINITION_SENTINEL',hypothesis:'PRIVATE_DEFINITION_SENTINEL'};
+  const manifest=join(dir,'library.json');
+  await writeFile(manifest,JSON.stringify({version:'one',factors:[hidden]}));
+  const calls:string[]=[], scores:string[]=[], preparations:string[]=[];
+  const registry=createRegistry();
+  const {Run,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
+    keys:['ic','rank_ic'],contract:'Return Python',describe,
+    prepare:async c=>{
+      preparations.push(c.benchmarkPhase);
+      return {rows:100,labelRows:99,columns:['price'],snapshotId:c.benchmarkPhase};
+    },
+    preflight:async code=>code.includes('bad_seed')?{failure:'FACTOR_INPUT',detail:'Synthetic preflight failure'}:{},
+    score:async(code,c)=>{
+      scores.push(c.benchmarkPhase);
+      assert.ok(code.includes('fixed_seed'));
+      assert.equal(c.factorSources,undefined);
+      return {scores:{ic:1,rank_ic:1}};
+    }
+  },async(_api,_ctx,id,prompt,_sampling,_role,target)=>{
+    calls.push(id);
+    assert.doesNotMatch(prompt,/PRIVATE_DEFINITION_SENTINEL|search_public_research|search_local_factors|unchanged parent/);
+    assert.equal(target?.localFactorSearch,undefined);
+    assert.equal(target?.publicSearch,undefined);
+    if(id.startsWith('lead:')){
+      assert.match(prompt,/using the requested scope and available inputs/);
+      assert.doesNotMatch(prompt,/chosen from prior scores/);
+      return JSON.stringify({briefs:Object.fromEntries(roles.map(({name})=>[name,'Rank observed prices.']))});
+    }
+    if(id.startsWith('feedback:'))return '{"summary":"Seed measured."}';
+    if(id.endsWith(':guidance'))return '{"guidance":"Rank observed prices"}';
+    if(id.includes(':review:')||id.endsWith(':promotion'))return '{"logic":{"pass":true,"reason":"Aligned"},"codeQuality":{"pass":true,"reason":"Causal"}}';
+    const code=id.includes('_repair:')?'def factor(df):\n    return df.price # fixed_seed':'bad_seed';
+    return JSON.stringify({...parent,code});
+  },async()=>assert.fail('No public or prior-library discovery in seed-only mode'));
+  registry.install(extension);
+  const open=()=>openNodeSqliteStorage(join(dir,'pi.db')).then(store=>Harness.open(store,{registry,models:createModels()},ctx));
+  let h=await open();
+  try{
+    const root=await h.root(ctx),id='isolated-seed';
+    const task=await root.commit(async tx=>{
+      const runs=(await tx.doc(Runs,root.id)).runs;
+      runs.previous={id:'previous',input:{end:'1990-01-01'},generations:[{rows:[{id:'0.0',revisions:[hidden]}]}]};
+      runs[id]={id,input:{seedOnly:true},generations:[],status:'queued',pause:true};
+      return tx.createTask(Run,{id,seed:42,seedOnly:true,decisionIntervalSeconds:60,evaluationMode:'time_series',
+        leadPlanning:true,webResearch:true,leadWebSearch:true,localFactorSearch:true,factorSources:{local:[manifest]},
+        rules:{...minute,generations:0,initial:1,repairs:1}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();
+    const run=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    await t.waitFor(async()=>assert.equal((await run()).status,'paused'),{timeout:5000});
+    assert.deepEqual(calls,[]);
+    assert.equal((await run()).factorLibrary,undefined);
+    await h.close(ctx);
+    h=await open();
+    const reopened=await h.root(ctx);
+    await reopened.commit(async tx=>{
+      (await tx.doc(Runs,reopened.id)).runs[id].pause=false;
+      await tx.signal(task,Resume,'generation:0',{action:'resume'});
+    },ctx);
+    h.resume();
+    await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
+    const report=await run();
+    assert.equal(report.status,'completed');
+    assert.equal(report.input.seedOnly,true);
+    assert.deepEqual(report.generations.map(g=>g.index),[0]);
+    assert.equal(report.factorLibrary,undefined);
+    assert.equal(report.generations[0].rows.length,1);
+    const [row]=report.generations[0].rows;
+    assert.equal(row.operation,'seed');
+    assert.deepEqual(row.parents,[]);
+    assert.equal(row.revisions.length,2);
+    assert.deepEqual(row.revisions[0].parentLibraryIds,[]);
+    assert.deepEqual(row.revisions[1].parentLibraryIds,[row.revisions[0].libraryId]);
+    assert.ok(calls.some(id=>id.includes('_repair:')));
+    assert.ok(!calls.some(id=>/^(?:lead:|feedback:)?1(?:[.:]|$)|(?:mutation|crossover)/.test(id)));
+    assert.deepEqual(preparations,['discovery','confirmation']);
+    assert.deepEqual(scores,['discovery','confirmation']);
+    assert.equal(row.confirmation.status,'passed',row.confirmation.detail);
+  }finally{await h.close(ctx);}
+});

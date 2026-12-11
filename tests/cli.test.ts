@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
-import {mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -333,4 +333,74 @@ test('CLI previews a live run concurrency update and rejects invalid concurrency
   const defaults=await invoke([...args.slice(0,-1),'--dry-run']);
   assert.equal(defaults.code,0,defaults.err);
   assert.deepEqual(JSON.parse(defaults.out).data.body,{action:'parallel'});
+});
+
+test('seed-only CLI sends explicit intent and rejects inherited parents or extra generations',async()=>{
+  const schema=await invoke(['schema','runs','start']);
+  assert.equal(JSON.parse(schema.out).data.options['seed-only'].type,'boolean');
+  const base=['runs','start','--id',run,...dates,'--seed-only','--dry-run'];
+  const accepted=await invoke(base);
+  assert.equal(accepted.code,0,accepted.err);
+  assert.equal(JSON.parse(accepted.out).data.body.seedOnly,true);
+  const zero=await invoke([...base,'--generations','0','--parent-revisions','[]']);
+  assert.equal(zero.code,0,zero.err);
+  for(const conflict of [['--generations','1'],['--parent-revisions','["revision"]']]){
+    const denied=await invoke([...base,...conflict]);
+    assert.notEqual(denied.code,0);
+    assert.match(denied.err,/does not support parents or additional generations/);
+  }
+});
+
+test('native run route admits generation zero once and rejects an ordinary retry of the same ID',async t=>{
+  const cwd=await mkdtemp(join(tmpdir(),'az-seed-api-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  let port=0;
+  await fixture((_req,res)=>res.end(),async origin=>{port=Number(new URL(origin).port);});
+  const state=join(cwd,'state');
+  await mkdir(state);
+  // Synthetic credential enables static model metadata. /bin/false stops preparation
+  // before any model call, opening a catalog, or running a research generation.
+  await writeFile(join(state,'settings.json'),JSON.stringify({
+    model:{openai:{type:'api_key',key:'unit-test-only'}},
+    review:{enabled:false,time:'08:00',language:'en',objective:''},
+    nautilus:{python:'/bin/false',targets:[],strategyToken:''},
+    data:{catalog:join(cwd,'absent'),stateDir:state,host:'127.0.0.1',port,agentToken:''}
+  }));
+  const proc=spawn(process.execPath,[fileURLToPath(new URL('../src/server.ts',import.meta.url))],{
+    cwd,stdio:['ignore','ignore','pipe'],env:{PATH:process.env.PATH,HOME:cwd}
+  });
+  let stderr='';
+  proc.stderr.setEncoding('utf8').on('data',s=>{stderr+=s;});
+  const closed=new Promise<void>(resolve=>proc.once('close',()=>resolve()));
+  const base='http://127.0.0.1:'+port;
+  try{
+    let models;
+    await t.waitFor(async()=>{
+      assert.equal(proc.exitCode,null,stderr);
+      const response=await fetch(base+'/api/models');
+      assert.equal(response.status,200);
+      models=(await response.json()).models;
+      assert.ok(models.length);
+    },{timeout:10000});
+    const model=models.find(x=>x.provider==='openai');
+    assert.ok(model);
+    const input={id:run,preset:'minute',start:'2024-10-01',end:'2024-10-08',
+      horizon:5,seed:42,provider:model.provider,model:model.id,thinking:model.thinking[0]};
+    const post=(raw:unknown)=>fetch(base+'/api/runs',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(raw)});
+    let r=await post({...input,seedOnly:true,generations:0});
+    assert.equal(r.status,202,JSON.stringify(await r.json()));
+    r=await post({...input,seedOnly:true});
+    assert.equal(r.status,202,JSON.stringify(await r.json()));
+    r=await post({...input,seedOnly:false});
+    assert.equal(r.status,409);
+    assert.deepEqual(await r.json(),{error:'RUN_ID_CONFLICT'});
+    r=await post({...input,seedOnly:true,generations:1});
+    assert.equal(r.status,400);
+    const report=await (await fetch(base+'/api/runs/'+run)).json();
+    assert.equal(report.input.seedOnly,true);
+    assert.equal(report.limit,0);
+  }finally{
+    proc.kill('SIGKILL');await closed;
+  }
 });

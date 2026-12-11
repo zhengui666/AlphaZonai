@@ -60,6 +60,7 @@ const commands={
     seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Research direction, up to 4000 characters. Omit for automatic search.'),
     'direction-file':file,provider:arg('string','Provider for --model, from models list.'),model:arg('string','Model ID. Omit to use saved defaults.'),
     thinking:arg('string','Thinking level from models list.'),speed:arg('string','Speed from models list. Supported tiers may include default (Standard), priority (Fast) and ultrafast.'),
+    'seed-only':arg('boolean','Run independent generation zero only, without inherited factor definitions.'),
     parallel:arg('integer','Optional candidate concurrency limit. Omit to start the whole generation together.'),generations:arg('integer','Maximum generations after the seed generation.'),'plateau-window':arg('integer','Plateau window in generations. Use 0 to disable.'),
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
@@ -115,7 +116,7 @@ function parse(argv){
     const k=split<0?a.slice(2):a.slice(2,split);
     if(Object.hasOwn(raw,k))throw usage('Duplicate option --'+k+'.');
     // Null-prototype map prevents option names overwriting object behavior.
-    const flag=['dry-run','pretty','help','version'].includes(k);
+    const flag=['dry-run','pretty','help','version','seed-only'].includes(k);
     if(flag){if(split!==-1)throw usage('--'+k+' does not take a value.');raw[k]=true;}
     else{
       const v=split===-1?argv[++i]:a.slice(split+1);
@@ -143,7 +144,7 @@ function parse(argv){
     if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid UTC date.');
     if(type==='integer'){
       const n=Number(v);
-      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:['plateau-window','offset'].includes(k)?0:1;
+      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:(['plateau-window','offset'].includes(k)||k==='generations'&&raw['seed-only'])?0:1;
       if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<minimum)throw usage('--'+k+' must be a valid integer.');
       Object.defineProperty(raw,k,{value:n});
     }
@@ -194,6 +195,11 @@ async function requestPlan(name,spec,raw){
       if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
         throw usage('--parent-revisions must be a JSON array of up to 32 revision IDs.');
       body.parentRevisionIds=ids;
+    }
+    if(raw['seed-only']){
+      if(body.parentRevisionIds?.length||(raw.generations!==undefined&&raw.generations!==0))
+        throw usage('--seed-only does not support parents or additional generations.');
+      body.seedOnly=true;
     }
     if(raw['evaluation-mode']!==undefined){
       if(!['time_series','cross_sectional'].includes(raw['evaluation-mode']))throw usage('--evaluation-mode must be time_series or cross_sectional.');

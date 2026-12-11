@@ -99,3 +99,18 @@ test('cross-sectional context distinguishes decision time from quote availabilit
   const t=researchPromptContext({evaluationMode:'time_series',decisionIntervalSeconds:300,maxQuoteAgeSeconds:60});
   assert.doesNotMatch(t,/reserved ts field is the decision time/);
 });
+
+test('seed-only API admission canonicalizes no-op flags and prevents UUID scope changes',()=>{
+  const ordinary=runAdmission({}); const isolated=runAdmission({seedOnly:true});
+  assert.deepEqual(ordinary,runAdmission({seedOnly:false}));
+  assert.deepEqual(isolated,runAdmission({seedOnly:true,generations:0,parentRevisionIds:[]}));
+  assert.ok(sameRunAdmission(isolated,runAdmission({seedOnly:true,generations:0})));
+  assert.ok(!sameRunAdmission(isolated,ordinary));
+  assert.ok(!sameRunAdmission(ordinary,isolated));
+  assert.ok(!sameRunAdmission(undefined,isolated));
+  assert.ok(sameRunAdmission(undefined,ordinary));
+  for(const conflicts of [{seedOnly:'true'},{generations:1},{generations:-1},{generations:'0'},
+    {parentRevisionIds:['revision']},{factorSources:{}},{factorLibrary:{}}]){
+    assert.throws(()=>runAdmission({seedOnly:true,...conflicts}),/BAD_REQUEST/);
+  }
+});

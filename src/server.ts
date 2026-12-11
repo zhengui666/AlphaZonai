@@ -129,9 +129,11 @@ async function input(raw:any){
       rules[key]=n;
     }
   }
+  if(raw.seedOnly)rules.generations=0;
   const decisionIntervalSeconds=raw.decisionIntervalSeconds??60;
   const researchInput={start:raw.start,end:raw.end,horizon,seed,direction:researchDirection(raw.direction),
     decisionIntervalSeconds,maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds??decisionIntervalSeconds,
+    ...(raw.seedOnly&&{seedOnly:true}),
     ...(raw.parentRevisionIds&&{parentRevisionIds:raw.parentRevisionIds}),
     ...(raw.evaluationMode?{evaluationMode:raw.evaluationMode}:{}),
     ...(raw.benchmarkComparisons&&{benchmarkComparisons:raw.benchmarkComparisons}),
@@ -140,7 +142,7 @@ async function input(raw:any){
     data:raw.data??{data_cls:'nautilus_trader.model.data:Bar'},
     ...(raw.instrumentField===undefined?{}:{instrumentField:raw.instrumentField}),
     ...(raw.targetField===undefined?{}:{targetField:raw.targetField})};
-  return {preset:raw.preset,catalog,factorSources,...selected,profiles:resolveResearchProfiles(selected,profiles,available),researchInput,rules};
+  return {preset:raw.preset,catalog,...(!raw.seedOnly&&{factorSources}),...selected,profiles:resolveResearchProfiles(selected,profiles,available),researchInput,rules};
 }
 // A connection published on the Docker host's loopback can arrive from its bridge gateway.
 const routes=container?await readFile('/proc/net/route','utf8').catch(()=>''):'';
@@ -299,7 +301,7 @@ const server=createServer(async (req,res)=>{
         // The run owns Agent work in a separate configured conversation; records
         // are surfaced via the root Pi document using that address in the input.
         const {researchInput,...settings}=config;
-        const task=await tx.createTask(Run,{...settings,...researchInput,leadPlanning:true,webResearch:true,leadWebSearch:true,localFactorSearch:true,factorGuide:1,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
+        const task=await tx.createTask(Run,{...settings,...researchInput,leadPlanning:true,webResearch:!researchInput.seedOnly,leadWebSearch:!researchInput.seedOnly,localFactorSearch:!researchInput.seedOnly,factorGuide:1,id,docId:root.id},{ownership:{kind:'conversation'},conversationId:conversation.id});
         runs[id]={id,task,admission,preset:config.preset,provider:config.provider,model:config.model,thinking:config.thinking,speed:config.speed,profiles:config.profiles,input:researchInput,status:'queued',created:new Date().toISOString(),generations:[],current:0,limit:config.rules.generations};
         return true;
       },ctx);
