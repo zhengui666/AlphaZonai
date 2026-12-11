@@ -334,3 +334,51 @@ credits are available first, and keeps unverified credit release in the
 uncertainty range. Results distinguish covered, insufficient, unresolved
 and no purchases. It neither blocks nor changes orders, and its coverage
 does not establish broker entitlement or packet/feed completeness.
+
+### Local label-free quote formation comparison
+
+This operator-only diagnostic uses the native causal per-instrument factor
+evaluator before outcomes. It is not a prepared backtest, strategy benchmark,
+API action, or staging path. Invoke with a private manifest and input and the
+independently recorded manifest SHA-256:
+
+```sh
+python quant/formation_compare.py --manifest manifest.json \
+  --manifest-sha256 <sha256> --input quotes.json
+```
+
+Version 1 uses a manifest with `version: 1`, `calendar` (identifier/version),
+`coverageSha256` (identity of separately verified source/census coverage),
+`inputSha256` (exact input file bytes), `startNs`, `endExclusiveNs`,
+`maxAgeNs` (no more than 60 seconds), integer `quota`, `candidate` and
+`baseline` (each has `source`, its UTF-8 `sourceSha256`, and `direction`
+of 1 or -1), and `cells`. Each cell has exact UTC `decisionNs`, `dateNY`,
+`censusAsOfNs` strictly before the decision, and `eligible` canonical
+instrument IDs. Use an empty list only with a verified dated empty census;
+use null for both census fields if census support is unknown. All clocks are
+decimal-string nanoseconds.
+
+The input is a JSON array of prepared point-in-time records with exactly
+`instrument`, `decisionNs`, `tsEventNs`, `availableNs`, `bid_price`,
+`ask_price`, `bid_size` and `ask_size`. Each quote must be fresh, positive
+and noncrossed, and known strictly before its decision. Use genuine
+availability clocks; a checksum binds bytes, not their truth or provenance.
+Supply causal history rows separately from the frozen eligibility cells.
+The worker sorts unique native int64 clock/instrument keys without clock
+conversion or duplicate averaging, projects only quote fields and quote
+midpoint, and runs the native causal per-instrument expression evaluator.
+The factor compiler has no input mount; the trusted evaluator sees only
+the private quote projection and supports trailing operators, not source-side
+cross-sectional rank. All prices and sizes use fixed IEEE binary64 arithmetic,
+including integer-only prefixes (integers not exactly representable are
+rejected); decision, event and availability times stay exact signed int64. No labels, arbitrary prepared features or economic
+observations are read. Support is single-CPU and capped at 256 cells,
+50,000 rows, 8 MiB input and 30 seconds per factor.
+
+Both rankings use the exact finite common set, oriented score descending
+with canonical instrument identifier ascending for ties. Rows with declared
+abstention are distinct from unexpected missing scores; missing census,
+quote, or factor output makes the cell unknown, even if other names could
+fill the quota. Known-but-insufficient support never silently lowers quota.
+Results include counts, fixed-quota overlap and ordered membership digests
+only, not selected names, factor values, returns, or fill assumptions.
