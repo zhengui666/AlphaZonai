@@ -41,6 +41,10 @@ def main():
     engine["strategies"] = [request["strategy"]]
     engine.setdefault("logging", {})["bypass_logging"] = True
     sys.path.insert(0, "/work")
+    session_audit = None
+    if "session_audit" in request:
+        from strategy_session_audit import SessionAudit, audited_instruments
+        session_audit = SessionAudit(request["session_audit"], ns(start), end_ns + 1, audited_instruments(raw))
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
     node = BacktestNode([config])
     try:
@@ -53,6 +57,10 @@ def main():
             audit = CashAudit(request["cash_audit_checkpoints"], ns(start), end_ns)
             node.build()
             node.get_engine(config.id).add_actor(audit)
+        if session_audit is not None:
+            if audit is None:
+                node.build()
+            node.get_engine(config.id).add_actor(session_audit)
         reports = node.run()
         engine = node.get_engine(config.id)
         if len(reports) != 1 or engine is None:
@@ -66,6 +74,8 @@ def main():
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
         if audit is not None:
             metrics["cashAudit"] = audit.reconcile(engine.cache)
+        if session_audit is not None:
+            metrics["sessionAudit"] = session_audit.reconcile(engine.cache)
         return metrics
     finally:
         node.dispose()

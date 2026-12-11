@@ -25,8 +25,9 @@ export function settingsPatch(previous,values,token,clearToken){
   return patch;
 }
 
-export function initTargetCashAudit(fields,saved){
-  const input=fields.requireCashAudit;
+export function initTargetAudit(fields,saved,key){
+  const input=fields[key];
+  const previous=fields.role.onchange;
   input.checked=saved===true;
   if(saved!==undefined)input.dataset.saved='';
   function update(){
@@ -34,8 +35,10 @@ export function initTargetCashAudit(fields,saved){
     input.closest('label').hidden=input.disabled;
   }
   update();
-  fields.role.onchange=update;
+  fields.role.onchange=()=>{previous?.();update();};
 }
+
+export const initTargetCashAudit=(fields,saved)=>initTargetAudit(fields,saved,'requireCashAudit');
 
 export function targetValues(row){
   const f=row.elements,kind=f.kind.value;
@@ -44,8 +47,10 @@ export function targetValues(row){
   if(kind==='local')target.profile=f.profile.value;
   else {target.alias=f.alias.value;target.sshConfig=f.sshConfig.value;}
   if(f.marketContext.value)target.marketContext=f.marketContext.value;
-  const audit=f.requireCashAudit;
-  if(audit.checked||Object.hasOwn(audit.dataset,'saved'))target.requireCashAudit=audit.checked;
+  for(const key of ['requireCashAudit','requireSessionAudit']){
+    const audit=f[key];
+    if(audit&&(audit.checked||Object.hasOwn(audit.dataset,'saved')))target[key]=audit.checked;
+  }
   return target;
 }
 
@@ -75,6 +80,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     }
     if(value.roles)f.role.value=value.roles.includes('backtest')&&value.roles.includes('deploy')?'both':value.roles[0];
     initTargetCashAudit(f,value.requireCashAudit);
+    initTargetAudit(f,value.requireSessionAudit,'requireSessionAudit');
     function showConnection(){
       for(const name of ['profile','alias','sshConfig']){
         const hidden=name==='profile'?f.kind.value!=='local':f.kind.value!=='ssh';

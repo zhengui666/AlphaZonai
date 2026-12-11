@@ -88,6 +88,32 @@ test('an opted-in target refuses a legacy receipt without cash evidence',async()
   }
 });
 
+test('an opted-in target requires a valid native session receipt',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'alpha-session-audit-'));
+  try{
+    const executable=join(dir,'receiver'), script=join(dir,'receiver.cjs');
+    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+      const audit={version:1,status:'reconciled',calendar:'fixture-v1',sessions:1,fills:1,
+        coverageSha256:req.id==='bad-coverage'?'invalid':'b'.repeat(64),
+        policySha256:req.id==='bad-digest'?'invalid':'a'.repeat(64)};
+      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
+        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
+        metrics:{filledOrders:1,...(req.require_session_audit&&req.id!=='legacy'&&{sessionAudit:audit})}}));`);
+    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
+    const raw={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
+    const request=(required:boolean,id:string)=>callTarget({python:executable,
+      targets:validateTargets([{...raw,requireSessionAudit:required}])},'history','backtest',{id},new AbortController().signal);
+    assert.equal((await request(false,'legacy')).metrics.filledOrders,1);
+    await assert.rejects(request(true,'legacy'),/STRATEGY_RECEIPT_INVALID/);
+    await assert.rejects(request(true,'bad-digest'),/STRATEGY_RECEIPT_INVALID/);
+    await assert.rejects(request(true,'bad-coverage'),/STRATEGY_RECEIPT_INVALID/);
+    assert.equal((await request(true,'supported')).metrics.sessionAudit.status,'reconciled');
+    assert.throws(()=>validateTargets([{...raw,requireSessionAudit:'true'}]),/STRATEGY_TARGET_CONFIG/);
+  }finally{
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
 test('strategy generation receives shortlisted factors and their discovery scores',()=>{
   const r={generations:[{elites:['1.2'],rows:[{id:'1.2',scores:{ic:0.2},rawScores:{ic:-0.2},direction:-1,coverage:{scoredRows:20},revisions:[{name:'One',formula:'some formula',code:'factor source',evaluationMode:'time_series',inputs:{minHistory:5}}]},{id:'1.3',revisions:[]}]}]};
   const e=strategyEvidence(r);

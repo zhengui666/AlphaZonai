@@ -6,7 +6,7 @@ import {feedbackParagraphs} from '../web/feedback.js';
 import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId} from '../web/factor-library.js';
 import {nativeStatValue} from '../web/portfolios.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
-import {initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
+import {initTargetAudit,initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
@@ -29,6 +29,14 @@ test('receiver target cash audit checkbox round-trips and is hidden for deploy o
     requireCashAudit:{checked:false,disabled:false,dataset:{},closest:()=>label},
   }};
   const f=row.elements;
+  const sessionSwitch={checked:false,disabled:false,dataset:{},closest:()=>({hidden:false})};
+  const sessionFields={...f,requireSessionAudit:sessionSwitch};
+  initTargetAudit(sessionFields,undefined,'requireSessionAudit');
+  assert.ok(!Object.hasOwn(targetValues({elements:sessionFields}),'requireSessionAudit'));
+  initTargetAudit(sessionFields,true,'requireSessionAudit');
+  assert.equal(targetValues({elements:sessionFields}).requireSessionAudit,true);
+  sessionSwitch.checked=false;
+  assert.equal(targetValues({elements:sessionFields}).requireSessionAudit,false);
   initTargetCashAudit(f,undefined);
   assert.equal(label.hidden,false);
   assert.ok(!Object.hasOwn(targetValues(row),'requireCashAudit'));

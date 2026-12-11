@@ -61,9 +61,10 @@ port forwarding, for example:
 /path/to/python /path/to/strategy_receiver.py --profile /etc/alpha/receiver.json
 ```
 
-Install `quant/strategy_receiver.py`, `quant/strategy_backtest.py`, and
-`quant/strategy_cash_audit.py` from the
-same AlphaZonai release. Use NautilusTrader 1.231.0 in the receiver interpreter.
+Install the strategy receiver, worker and audit modules from the same
+AlphaZonai release: `quant/strategy_receiver.py`, `quant/strategy_backtest.py`,
+`quant/strategy_cash_audit.py`, `quant/session_policy.py`, and
+`quant/strategy_session_audit.py`. Use NautilusTrader 1.231.0 in the receiver interpreter.
 The Python environment should contain only runtime libraries, never secrets.
 A local target uses the Python interpreter set in **NautilusTrader settings**,
 read-only Catalog access and the same receiver. A remote backtest additionally needs Bubblewrap and a host policy
@@ -177,3 +178,26 @@ checks.
 Pinned upstream:
 [StrategyFactory](https://github.com/nautechsystems/nautilus_trader/blob/v1.231.0/nautilus_trader/trading/config.py),
 [BacktestNode](https://github.com/nautechsystems/nautilus_trader/blob/v1.231.0/nautilus_trader/backtest/node.py).
+
+### Optional regular-session backtest receipt audit
+
+For quote-only equity backtests on one netting venue, the operator may put
+`session_audit` in the **receiver profile**. Its fields are `version: 1`, an
+operator-reviewed `calendar` identifier/version, `coverageSha256` for the
+operator's session/source coverage evidence, `maxCloseQuoteAgeNs` (an absolute
+duration in decimal nanoseconds, at most 60 seconds), and `windows` (one to
+256 ordered nonoverlapping half-open UTC nanosecond string pairs inside the
+replay interval). Set `requireSessionAudit: true` on the backtest target to
+require the receipt, including when talking to an older receiver.
+
+Source scope is explicit ordinary QuoteTick instruments only, not auction
+trade messages or other streams. The worker rejects fills with an event or
+processing timestamp outside a regular window, positions that do not net
+flat by each window's exclusive close, and sessions without a witnessed valid
+near-close quote (both source and processing timestamps within the same session) for each configured symbol. Its versioned receipt binds the
+canonical policy hash and the operator-supplied coverage digest. The quote
+witness is not a guarantee of continuous tape, and the audit records rather
+than independently authenticates the coverage evidence digest. This is an
+after-run fill/inventory audit, **not** order prevention, assessment of working
+orders, or a deployment guarantee. Defaults and other market types are
+unchanged; a cash audit may be requested independently.

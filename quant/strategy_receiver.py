@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
+from session_policy import ns, validate_policy
 
 SCHEMA = 2
 NAUTILUS = "1.231.0"
@@ -104,6 +105,10 @@ def run_backtest(profile, request):
     audit = "cash_audit_checkpoints" in profile
     if request.get("require_cash_audit") is True and not audit:
         raise ValueError("Cash audit required but not configured")
+    session = "session_audit" in profile
+    if request.get("require_session_audit") is True and not session:
+        raise ValueError("Session audit required but not configured")
+    session_digest = validate_policy(profile["session_audit"], ns(start), ns(end)) if session else None
     with tempfile.TemporaryDirectory(prefix="alpha-backtest-") as tmp:
         temp = Path(tmp)
         source = temp / (module + ".py")
@@ -123,6 +128,8 @@ def run_backtest(profile, request):
             "--dev", "/dev", "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/work", "--dir", "/input",
             "--ro-bind", str(WORKER), "/work/strategy_backtest.py",
             *(["--ro-bind", str(CASH_AUDIT), "/work/strategy_cash_audit.py"] if audit else []),
+            *([arg for name in ("session_policy.py", "strategy_session_audit.py")
+               for arg in ("--ro-bind", str(WORKER.with_name(name)), "/work/" + name)] if session else []),
             "--ro-bind", str(source), "/work/" + source.name,
             "--ro-bind", str(catalog), "/input/catalog",
             "--chdir", "/work",
@@ -133,6 +140,8 @@ def run_backtest(profile, request):
                        "start": start.isoformat(), "end": end.isoformat()}
             if audit:
                 payload["cash_audit_checkpoints"] = profile["cash_audit_checkpoints"]
+            if session:
+                payload["session_audit"] = profile["session_audit"]
             metrics = isolated_result(sandbox, json.dumps(payload).encode())
         except (OSError, subprocess.TimeoutExpired):
             raise ValueError("Native isolated backtest unavailable") from None
@@ -142,6 +151,16 @@ def run_backtest(profile, request):
             summary = metrics.get("cashAudit")
             if not isinstance(summary, dict) or summary.get("version") != 1 or summary.get("status") != "reconciled":
                 raise ValueError("Required cash audit did not reconcile")
+        if session:
+            summary = metrics.get("sessionAudit")
+            policy = profile["session_audit"]
+            if (not isinstance(summary, dict) or summary.get("version") != 1 or
+                    summary.get("status") != "reconciled" or summary.get("policySha256") != session_digest or
+                    summary.get("coverageSha256") != policy["coverageSha256"] or
+                    summary.get("calendar") != policy["calendar"] or
+                    type(summary.get("sessions")) is not int or summary["sessions"] != len(policy["windows"]) or
+                    type(summary.get("fills")) is not int or summary["fills"] < metrics["filledOrders"]):
+                raise ValueError("Required session audit did not reconcile")
     return {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS,
             "strategy": native, "source": request["plan"]["source"], "metrics": metrics}
 

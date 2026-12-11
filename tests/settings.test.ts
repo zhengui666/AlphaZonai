@@ -44,13 +44,15 @@ test('cash audit target setting survives target changes and can be turned off',a
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const store=settingsStore(dir);
   const target={id:'history',label:'History',kind:'local',profile:'/history.json',
-    roles:['backtest','deploy'],requireCashAudit:true};
+    roles:['backtest','deploy'],requireCashAudit:true,requireSessionAudit:true};
   const save=(next:typeof target)=>store.edit(s=>applySettings(s,'nautilus',{targets:[next]}));
   await save(target);
   assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,true);
   await save({...target,label:'Renamed'});
+  assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireSessionAudit,true);
   assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,true);
-  await save({...target,requireCashAudit:false});
+  await save({...target,requireCashAudit:false,requireSessionAudit:false});
+  assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireSessionAudit,false);
   assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,false);
 });
 
