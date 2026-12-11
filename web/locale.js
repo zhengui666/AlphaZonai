@@ -454,6 +454,13 @@ Object.assign(zh,{
   'No distinct second parent supports the same evaluation mode. Used mutation.':'没有支持相同评分方式的第二个亲代，已改用变异。',
 });
 Object.assign(en,{
+  pairedTitle:'Paired replay diagnostics',pairedIntro:'Enter the separate local diagnostic token to check the configured pair. This shows native order activity, not performance or data coverage.',
+  pairedToken:'Local diagnostic token',pairedCheck:'Check status',pairedStart:'Run sealed pair',pairedCancel:'Stop waiting',pairedClear:'Clear',
+  pairedIdle:'No diagnostic requested.',pairedNotStarted:'The sealed pair is ready to run.',pairedPending:'Replay pending or interrupted. Check status for an update.',
+  pairedFailed:'Replay failed. No pair result was published.',pairedCompleted:'Both native replays completed.',pairedUnresolved:'Terminal state unresolved',
+  pairedUnavailable:'Local paired diagnostics are unavailable.',pairedAuth:'Token not accepted.',pairedWaitCanceled:'Stopped waiting and cleared the token. A submitted run may continue.',
+  pairedCandidate:'Candidate',pairedControl:'Control',pairedNoFills:'Completed with no fills',pairedWithFills:'Completed with fills',
+  pairedFillEvents:'Fill events',pairedOpenPositions:'Open positions',
   portfolios:'Portfolios',portfoliosTitle:'Strategy portfolios',portfoliosUnavailable:'Could not load strategy portfolios.',
   portfolioLibrary:'Strategy directory',portfolioGroupBy:'Grouped by research',portfolioChoose:'Select a strategy',
   portfolioGroupCounts:'Strategies {total} · Backtests {tested}',
@@ -465,6 +472,13 @@ Object.assign(en,{
   portfolioNoCurrency:'No currency statistics were recorded.',
 });
 Object.assign(zh,{
+  pairedTitle:'配对回放诊断',pairedIntro:'输入独立的本地诊断令牌，查看已配置的组合。这里只显示原生订单活动，不评估收益或数据覆盖。',
+  pairedToken:'本地诊断令牌',pairedCheck:'查看状态',pairedStart:'运行已封存的配对',pairedCancel:'停止等待',pairedClear:'清除',
+  pairedIdle:'尚未请求诊断。',pairedNotStarted:'已封存的配对可以运行。',pairedPending:'回放正在等待处理或已中断，请查看状态。',
+  pairedFailed:'回放失败，未发布配对结果。',pairedCompleted:'两组原生回放均已完成。',pairedUnresolved:'终态未确认',
+  pairedUnavailable:'本地配对诊断不可用。',pairedAuth:'令牌未通过验证。',pairedWaitCanceled:'已停止等待并清除令牌；已提交的任务仍可能继续运行。',
+  pairedCandidate:'候选组',pairedControl:'对照组',pairedNoFills:'回放完成，未成交',pairedWithFills:'回放完成，有成交',
+  pairedFillEvents:'成交事件',pairedOpenPositions:'未平仓仓位',
   portfolios:'策略组合',portfoliosTitle:'策略组合',portfoliosUnavailable:'策略组合加载失败。',
   portfolioLibrary:'策略目录',portfolioGroupBy:'按来源研究分组',portfolioChoose:'选择策略',
   portfolioGroupCounts:'策略 {total} · 已回测 {tested}',

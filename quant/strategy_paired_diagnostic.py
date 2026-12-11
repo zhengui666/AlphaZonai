@@ -123,7 +123,7 @@ def summarize(receipt, request):
             "openPositions": len(t["openPositions"]), "flat": t["flat"], "allOrdersTerminal": t["allOrdersTerminal"]}
 
 
-def paired_diagnostic(profile_path):
+def paired_diagnostic(profile_path, expected_id=None, expected_manifest_sha256=None):
     _, profile = owned_json(profile_path, 128_000)
     opt = profile.pop("paired_diagnostic", None)
     exact_keys(opt, "manifest manifest_sha256")
@@ -131,6 +131,9 @@ def paired_diagnostic(profile_path):
             "backtest" in profile["allow"])
     raw, manifest = owned_json(opt["manifest"], SOURCE_SIZE)
     exact_keys(manifest, "version id profileSha256 inputSha256 runtimeSha256 start end research_end arms")
+    if expected_id is not None or expected_manifest_sha256 is not None:
+        require(manifest["id"] == expected_id and opt["manifest_sha256"] == expected_manifest_sha256 and
+                expected_id is not None and expected_manifest_sha256 is not None)
     require(type(manifest["version"]) is int and manifest["version"] == 1 and UUID.fullmatch(manifest["id"]) and
             sha256(raw).hexdigest() == opt["manifest_sha256"] and canonical_digest(profile) == manifest["profileSha256"] and runtime_digest() == manifest["runtimeSha256"])
     exact_keys(manifest["arms"], "candidate control")
@@ -167,9 +170,11 @@ def paired_diagnostic(profile_path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
+    parser.add_argument("--expected-id")
+    parser.add_argument("--expected-manifest-sha256")
     args = parser.parse_args()
     try:
-        result = paired_diagnostic(args.profile)
+        result = paired_diagnostic(args.profile, args.expected_id, args.expected_manifest_sha256)
     except Exception:
         # No arm is published and no untrusted strategy error/body is projected.
         parser.exit(1, "Paired native diagnostic failed; no pair result was published.\n")

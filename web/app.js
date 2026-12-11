@@ -4,7 +4,7 @@ import {factorBenchmarks} from './factor-benchmarks.js';
 import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
 import {methodStage} from './method-stage.js';
 import {settingsPage} from './settings.js';
-import {backtestActivity,nativeStatisticPanels,renderPortfolios} from './portfolios.js';
+import {backtestActivity,mountPairedDiagnostics,nativeStatisticPanels,renderPortfolios} from './portfolios.js';
 import {aiReview,nearestCurvePoint,reviewPath,reviewRoute} from './reviews.js';
 
 const $=id=>document.getElementById(id);
@@ -19,6 +19,8 @@ const targets=new Map();
 const t=k=>packs[lang][k]||packs.en[k]||k;
 const node=(name,text,cls)=>{const el=document.createElement(name);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const number=(v,digits=5)=>v==null?'—':typeof v==='number'?new Intl.NumberFormat(lang,{maximumFractionDigits:digits}).format(v):v;
+const paired=mountPairedDiagnostics($('pairedDiagnostics'),{t,node,number});
+window.addEventListener('pagehide',()=>paired.clear());
 const date=v=>{
   if(!v)return '—';
   const parsed=new Date(v);
@@ -271,7 +273,7 @@ function route(){
   $('overview').hidden=view!=='overview';$('detail').hidden=view!=='run';$('settings').hidden=view!=='settings';$('performance').hidden=view!=='performance';
   $('library').hidden=view!=='library';$('portfolios').hidden=view!=='portfolios';
   if(view==='library')library.open(factor.id);else library.close();
-  if(!portfolio){portfolioRequest?.abort();portfolioRequest=undefined;}
+  if(!portfolio){portfolioRequest?.abort();portfolioRequest=undefined;paired.clear();}
   if(prior!==selectedId){active=undefined;candidate=undefined;generation=undefined;}
   drawRuns();
   if(view==='settings')settings.open(settingsRoute[1]||'model');else settings.close();
@@ -923,7 +925,7 @@ function localize(){
   document.documentElement.lang=lang;
   for(const el of document.querySelectorAll('[data-i]'))el.textContent=t(el.dataset.i);
   for(const el of document.querySelectorAll('[data-placeholder]'))el.placeholder=t(el.dataset.placeholder);
-  $('lang').value=lang;
+  $('lang').value=lang;paired.render();
   $('methodMount').replaceChildren();
   showToday();
   err(errorCode);drawRuns();

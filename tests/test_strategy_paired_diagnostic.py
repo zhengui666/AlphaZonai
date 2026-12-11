@@ -89,12 +89,20 @@ class PairedDiagnosticTest(unittest.TestCase):
                                                          "manifest_sha256": sha256(m.read_bytes()).hexdigest()}})
                 return manifest
 
-            def call(name="strategy_paired_diagnostic.py", input=None):
-                return subprocess.run([sys.executable, str(QUANT / name), "--profile", str(p)],
+            def call(name="strategy_paired_diagnostic.py", input=None, options=()):
+                return subprocess.run([sys.executable, str(QUANT / name), "--profile", str(p), *options],
                                       input=input, text=True, capture_output=True, timeout=40)
 
             manifest = seal("round-trip", "zero")
-            output = call()
+            pin = sha256(m.read_bytes()).hexdigest()
+            pins = ("--expected-id", manifest["id"], "--expected-manifest-sha256", pin)
+            bad_pin = call(options=(*pins[:-1], "0" * 64))
+            self.assertNotEqual(bad_pin.returncode, 0)
+            self.assertEqual(bad_pin.stdout, "")
+            bad_id = call(options=(pins[0], manifest["arms"]["control"]["id"], *pins[2:]))
+            self.assertNotEqual(bad_id.returncode, 0)
+            self.assertEqual(bad_id.stdout, "")
+            output = call(options=pins)
             self.assertEqual(output.returncode, 0, output.stderr)
             receipt = json.loads(output.stdout)
             self.assertEqual(receipt["status"], "completed_terminal_diagnostics")

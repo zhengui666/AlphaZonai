@@ -98,6 +98,21 @@
         <button id="portfolioRefresh" type="button"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#refresh-cw"></use></svg><span data-i="refreshReports"></span></button>
       </header>
       <p id="portfolioProblem" class="problem" role="alert" data-i="portfoliosUnavailable" hidden></p>
+      <details id="pairedDiagnostics" class="panel paired-diagnostics" hidden>
+        <summary data-i="pairedTitle"></summary>
+        <p class="subtle" data-i="pairedIntro"></p>
+        <div class="paired-diagnostic-controls">
+          <label><span data-i="pairedToken"></span><input type="password" maxlength="256" autocomplete="off" spellcheck="false" data-paired-token></label>
+          <div>
+            <button type="button" data-paired-lookup data-i="pairedCheck"></button>
+            <button type="button" data-paired-start data-i="pairedStart"></button>
+            <button type="button" data-paired-cancel data-i="pairedCancel" hidden></button>
+            <button type="button" data-paired-clear data-i="pairedClear"></button>
+          </div>
+        </div>
+        <p role="status" data-paired-status></p>
+        <div class="paired-diagnostic-arms" data-paired-result></div>
+      </details>
       <div id="portfolioContent" aria-busy="true"></div>
     </section>
     <section id="performance" aria-labelledby="performanceTitle" hidden>

@@ -267,3 +267,37 @@ flatness, and terminal order status. A completed no-fill is a native outcome,
 not evidence for missing opportunities, feed completeness or identical budgets.
 An unresolved terminal state marks the pair unresolved. The command does not
 compare performance, emit P&L or a package, or mark either arm validated.
+
+#### Optional loopback diagnostic API
+
+This API is disabled by default. The Strategy Portfolios page offers a
+collapsed Paired replay diagnostics panel only on loopback HTTP. Enter the
+separate token to check status, then explicitly start the sealed pair. The
+panel keeps the token only in page memory and clears it when closed. It is
+intended only for a directly connected, single-owner loopback instance.
+It does not accept forwarded connections or provide LAN, Docker gateway,
+proxy, or remote access. Configure the process environment explicitly:
+
+- `ALPHA_PAIRED_DIAGNOSTICS=1`
+- `ALPHA_PAIRED_ORIGIN`: the exact loopback HTTP origin, including its
+  port when non-default.
+- `ALPHA_PAIRED_TOKEN_FILE`: absolute path to an operator-provisioned,
+  owner-only token file (32–256 printable non-space ASCII characters,
+  optionally ending with one newline). Use a distinct token from the
+  general agent and strategy tokens. The app does not create, write or
+  expose this credential.
+- `ALPHA_PAIRED_PYTHON`, `ALPHA_PAIRED_PROFILE`: absolute paths to the local
+  interpreter and sealed-pair receiver profile.
+- `ALPHA_PAIRED_ID`, `ALPHA_PAIRED_MANIFEST_SHA256`: the one allowed pair ID
+  and pinned manifest digest. Both are checked again by the local CLI
+  before starting the native workers.
+
+Both requests to `/api/portfolios?view=paired-diagnostics` require the
+diagnostic bearer. A POST additionally requires same-origin browser
+headers and JSON `{"id":"<the configured pair ID>"}`; it cannot supply
+plans, paths, strategy flags, targets or dates. An authorized GET returns
+only status and sanitized counts, not the manifest, plan, fills ledger or
+performance. The separately protected state directory retains a one-shot
+claim across restarts. An interrupted claim is not retried automatically.
+Ordinary portfolio and run reads, exports, downloads, staging and settings
+are unchanged.

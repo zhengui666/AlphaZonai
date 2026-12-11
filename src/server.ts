@@ -18,9 +18,12 @@ import {importPerformance,performanceReport,PerformanceIndex,PerformanceReport} 
 import {Reviews,ReviewInputs,reviewRequest,sameReviewRequest} from './review.ts';
 import {createDailySchedule,DailyScheduleState,ensureDailySchedule} from './daily-review.ts';
 
+import {pairedDiagnostics} from './paired-diagnostics.ts';
+
 const container=process.argv.includes('--container');
 const store=settingsStore(container?'/state':resolve('state'),container?'0.0.0.0':'127.0.0.1');
-const {data:startup}=await store.read();
+const {data:startup,nautilus:startupNautilus}=await store.read();
+const paired=await pairedDiagnostics(startup.stateDir,process.env,[startup.agentToken,startupNautilus.strategyToken]);
 const nautilusSettings=async()=>(await store.read()).nautilus;
 const modelPrefs=modelStore(store);
 const models=createSettingsModels(modelPrefs.credentials);
@@ -151,6 +154,7 @@ const gateway=gatewayHex&&[...Buffer.from(gatewayHex,'hex')].reverse().join('.')
 const server=createServer(async (req,res)=>{
   try{
     const url=new URL(req.url||'/', 'http://localhost');
+    if(await paired(req,res,url))return;
     const path=url.pathname;
     const method=req.method;
     const local=localSettingsRequest(req.headers.host,req.socket,gateway);

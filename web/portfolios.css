@@ -83,3 +83,13 @@
   .portfolio-currency .pnl-amount strong { font-size: 2rem }
   .portfolio-activity .properties { grid-template-columns: repeat(2,minmax(0,1fr)) }
 }
+
+.paired-diagnostics{margin-block-end:1rem;min-width:0}
+.paired-diagnostics>summary{cursor:pointer;font-weight:600}
+.paired-diagnostic-controls,.paired-diagnostic-controls>div{display:flex;flex-wrap:wrap;align-items:end;gap:.5rem;min-width:0}
+.paired-diagnostic-controls>label{display:grid;gap:.25rem;flex:1 1 14rem;min-width:0}
+.paired-diagnostic-controls input{width:100%;min-width:0}
+.paired-diagnostic-arms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem}
+.paired-diagnostic-arm{min-width:0;padding:.75rem;border:1px solid var(--line);border-radius:.6rem}
+.paired-diagnostic-arm dl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.35rem .75rem}
+.paired-diagnostic-arm dd{margin:0;font-variant-numeric:tabular-nums}

@@ -155,3 +155,104 @@ export function renderPortfolios(groups,runId,strategyId,ui){
   layout.append(strategyDirectory(groups,group,selected,ui),strategyResult(group,selected,ui));
   return layout;
 }
+
+const diagnosticPath='/api/portfolios?view=paired-diagnostics';
+const diagnosticId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const diagnosticStatus={
+  not_started:'pairedNotStarted',pending_or_interrupted:'pairedPending',failed:'pairedFailed',
+  completed_terminal_diagnostics:'pairedCompleted',unresolved:'pairedUnresolved',
+};
+const diagnosticOutcome={
+  completed_no_fills:'pairedNoFills',completed_with_fills:'pairedWithFills',unresolved_terminal:'pairedUnresolved',
+};
+const diagnosticCounts=[
+  ['orders','orders',256],['filledOrders','strategyFills',256],['fillEvents','pairedFillEvents',512],
+  ['openPositions','pairedOpenPositions',256],
+];
+const own=(o,k)=>typeof k==='string'&&Object.hasOwn(o,k);
+
+export function mountPairedDiagnostics(root,{t,node,number},page=location,request=fetch){
+  const local=page.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(page.hostname);
+  root.hidden=!local;
+  if(!local)return {clear(){},render(){}};
+  const field=root.querySelector('[data-paired-token]'),lookup=root.querySelector('[data-paired-lookup]');
+  const start=root.querySelector('[data-paired-start]'),forget=root.querySelector('[data-paired-clear]');
+  const cancel=root.querySelector('[data-paired-cancel]'),status=root.querySelector('[data-paired-status]');
+  const result=root.querySelector('[data-paired-result]');
+  let token='',current,record,message='pairedIdle';
+
+  function render(){
+    lookup.disabled=!!current||(!token&&!field.value);
+    start.disabled=!!current||!token||record?.status!=='not_started';
+    cancel.hidden=!current;
+    forget.disabled=!token&&!field.value&&!record&&!current;
+    status.textContent=t(message);
+    result.setAttribute('aria-busy',String(!!current));
+    result.replaceChildren();
+    if(!record?.arms)return;
+    for(const [arm,label] of [['candidate','pairedCandidate'],['control','pairedControl']]){
+      const a=record.arms[arm],pane=node('section',undefined,'paired-diagnostic-arm'),dl=node('dl');
+      pane.append(node('h3',t(label)),node('p',t(diagnosticOutcome[a.outcome]),'subtle'));
+      for(const [key,label] of diagnosticCounts)dl.append(node('dt',t(label)),node('dd',number(a[key],0)));
+      pane.append(dl);result.append(pane);
+    }
+  }
+  function clear(next='pairedIdle'){
+    current?.abort();current=undefined;
+    token='';field.value='';record=undefined;message=next;render();
+  }
+  async function perform(method){
+    if(current)return;
+    const starting=method==='POST';
+    if(starting&&(!token||record?.status!=='not_started'||!diagnosticId.test(record.id)))return;
+    if(!starting&&field.value){
+      token=field.value;field.value='';
+      if(!/^[!-~]{32,256}$/.test(token)){clear('pairedUnavailable');return;}
+    }
+    if(!token)return;
+    const id=starting?record.id:undefined;
+    const controller=new AbortController();
+    current=controller;record=undefined;message='loading';render();
+    try{
+      const headers={Authorization:'Bearer '+token};
+      if(starting)headers['Content-Type']='application/json';
+      const response=await request(diagnosticPath,{method,headers,mode:'same-origin',credentials:'omit',
+        redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:controller.signal,
+        ...(starting?{body:JSON.stringify({id})}:{})});
+      if(current!==controller)return;
+      if(!response.ok){
+        clear(response.status===401?'pairedAuth':'pairedUnavailable');return;
+      }
+      const data=await response.json();
+      if(current!==controller)return;
+      if(typeof data?.id!=='string'||!diagnosticId.test(data.id)||!own(diagnosticStatus,data.status)||
+        (starting&&(data.id!==id||data.status==='not_started')))throw Error('Unexpected diagnostic response');
+      const summary=['completed_terminal_diagnostics','unresolved'].includes(data.status);
+      const arms={};
+      if(summary){
+        for(const arm of ['candidate','control']){
+          const a=data.arms?.[arm];
+          if(!own(diagnosticOutcome,a?.outcome)||!diagnosticCounts.every(([key,,max])=>
+            Number.isSafeInteger(a[key])&&a[key]>=0&&a[key]<=max))throw Error('Unexpected diagnostic summary');
+          arms[arm]={outcome:a.outcome,...Object.fromEntries(diagnosticCounts.map(([key])=>[key,a[key]]))};
+        }
+      }
+      record={id:data.id,status:data.status,...(summary?{arms}:{})};
+      message=diagnosticStatus[data.status];
+    }catch{
+      if(current===controller)clear('pairedUnavailable');
+    }finally{
+      if(current===controller){current=undefined;render();}
+    }
+  }
+  field.oninput=()=>{
+    current?.abort();current=undefined;token='';record=undefined;message='pairedIdle';render();
+  };
+  lookup.onclick=()=>perform('GET');
+  start.onclick=()=>perform('POST');
+  forget.onclick=()=>clear();
+  cancel.onclick=()=>clear('pairedWaitCanceled');
+  root.ontoggle=()=>{if(!root.open)clear();};
+  render();
+  return {clear,render};
+}
