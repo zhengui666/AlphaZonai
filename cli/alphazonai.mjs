@@ -49,6 +49,7 @@ const commands={
     horizon:arg('integer','Forward-return horizon in minutes (default 5).'),
     'evaluation-mode':arg('string','time_series or cross_sectional. Omit to let each candidate declare its mode.'),
     'benchmark-comparisons':arg('string','Set to all to compare against every compatible baseline. The default compares each derivative with its parents and the simple controls.'),
+    'fixed-return-control-lag':arg('integer','Opt in to a fixed trailing-return control over 2–256 prior observations, not elapsed time. Discovery and confirmation use separate prepared scope.'),
     'parent-revisions':arg('string','JSON array of up to 32 exact revision IDs from the Factor Library.'),
     'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
     'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
@@ -201,6 +202,11 @@ async function requestPlan(name,spec,raw){
     if(raw['benchmark-comparisons']!==undefined){
       if(raw['benchmark-comparisons']!=='all')throw usage('--benchmark-comparisons must be all.');
       body.benchmarkComparisons='all';
+    }
+    if(raw['fixed-return-control-lag']!==undefined){
+      const lag=raw['fixed-return-control-lag'];
+      if(lag<2||lag>256)throw usage('--fixed-return-control-lag must be an integer from 2 through 256.');
+      body.fixedReturnControlLag=lag;
     }
     if(raw['data-file']!==undefined){
       const contents=await readText(raw,'data-file');

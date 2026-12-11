@@ -111,6 +111,12 @@ In each `benchmarks` generation, `candidates` links a derivative to its parent, 
 
 Each entry in `evaluations` records one scoring mode. Its `discovery` and available `confirmation` results contain the evaluation scope, `standalone` scores and coverage, and `comparisons` on shared observations. By default, derivatives are compared with their parents and the simple controls. To include all compatible baselines, add `--benchmark-comparisons all` to `runs start`.
 
+Use `--fixed-return-control-lag 3` to require improvement over an additional versioned trailing-return control. This option takes an integer from 2 through 256 and is fixed when the run is admitted. Omit it to leave the existing benchmark behavior unchanged. It does not enable comparisons against every compatible baseline.
+
+The control divides the current price by its price that many observations earlier and subtracts 1. In time-series mode it uses the selected native price field and counts observations in the instrument's own stream. In cross-sectional mode it uses quote midpoints and counts available decision observations for that instrument. Missing observations and gaps between sessions mean the lag need not equal a fixed elapsed duration. This is neither the forward prediction horizon nor a holding period.
+
+For opted-in runs, the discovery and independent confirmation evaluations include `scope.verifiedBenchmarkReceipt` on verified comparisons. Its spec records the phase, half-open window, prediction horizon, decision interval, max quote age and lag; its digest is bound to the prepared input files. Check the candidate's paired coverage and fixed-control comparison in both phases. Missing verified evidence or insufficient shared support cannot qualify a candidate. These scores are predictive comparisons, not execution or P&L results.
+
 `rawScores` measures the factor as written. `scores` measures it after multiplying its output by the recorded `direction` (+1 or −1). A comparison’s `delta` subtracts the oriented reference score from the oriented candidate score on the same observations. To inspect held-out differences and their denominators, use the following query. [Scoring and promotion criteria](../docs/design.md#factor-libraries-and-comparisons)
 
 ```sh
