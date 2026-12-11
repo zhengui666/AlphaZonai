@@ -6,7 +6,7 @@ import {feedbackParagraphs} from '../web/feedback.js';
 import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId} from '../web/factor-library.js';
 import {nativeStatValue} from '../web/portfolios.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
-import {modelUsageSummary,settingsPatch} from '../web/settings.js';
+import {initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
@@ -18,6 +18,33 @@ test('English and Simplified Chinese cover every static and runtime UI label',as
   for(const match of scripts.join('\n').matchAll(/\bt\('([^']+)'\)/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
   }
+});
+
+test('receiver target cash audit checkbox round-trips and is hidden for deploy only',async()=>{
+  const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
+  assert.match(template,/<span data-i="requireCashAudit"><\/span><input name="requireCashAudit" type="checkbox">/);
+  const label={hidden:false},row={elements:{
+    id:{value:'history'},label:{value:'History'},kind:{value:'local'},profile:{value:'/history.json'},
+    role:{value:'both',onchange:()=>{}},marketContext:{value:''},
+    requireCashAudit:{checked:false,disabled:false,dataset:{},closest:()=>label},
+  }};
+  const f=row.elements;
+  initTargetCashAudit(f,undefined);
+  assert.equal(label.hidden,false);
+  assert.ok(!Object.hasOwn(targetValues(row),'requireCashAudit'));
+  initTargetCashAudit(f,true);
+  assert.equal(f.requireCashAudit.checked,true);
+  f.label.value='History renamed';
+  assert.equal(targetValues(row).requireCashAudit,true);
+  f.role.value='deploy';f.role.onchange();
+  assert.equal(label.hidden,true);
+  assert.equal(f.requireCashAudit.disabled,true);
+  assert.deepEqual(targetValues(row).roles,['deploy']);
+  assert.equal(targetValues(row).requireCashAudit,true);
+  f.role.value='backtest';f.role.onchange();
+  assert.equal(label.hidden,false);
+  f.requireCashAudit.checked=false;
+  assert.equal(targetValues(row).requireCashAudit,false);
 });
 
 test('catalog data source displays localized rows without dropping custom selectors',()=>{

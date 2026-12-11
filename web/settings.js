@@ -25,6 +25,30 @@ export function settingsPatch(previous,values,token,clearToken){
   return patch;
 }
 
+export function initTargetCashAudit(fields,saved){
+  const input=fields.requireCashAudit;
+  input.checked=saved===true;
+  if(saved!==undefined)input.dataset.saved='';
+  function update(){
+    input.disabled=fields.role.value==='deploy';
+    input.closest('label').hidden=input.disabled;
+  }
+  update();
+  fields.role.onchange=update;
+}
+
+export function targetValues(row){
+  const f=row.elements,kind=f.kind.value;
+  const roles=f.role.value==='both'?['backtest','deploy']:[f.role.value];
+  const target={id:f.id.value,label:f.label.value,kind,roles};
+  if(kind==='local')target.profile=f.profile.value;
+  else {target.alias=f.alias.value;target.sshConfig=f.sshConfig.value;}
+  if(f.marketContext.value)target.marketContext=f.marketContext.value;
+  const audit=f.requireCashAudit;
+  if(audit.checked||Object.hasOwn(audit.dataset,'saved'))target.requireCashAudit=audit.checked;
+  return target;
+}
+
 export function settingsPage({t,makeOption,table,api,updateTargets}){
   const keyForm=$('modelKeyForm'),modelForm=$('modelDefaultsForm'),modelFields=modelForm.elements;
   const forms={nautilus:$('nautilusForm'),review:$('reviewForm'),data:$('dataForm')};
@@ -50,6 +74,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
       if(value[name]!==undefined)f[name].value=value[name];
     }
     if(value.roles)f.role.value=value.roles.includes('backtest')&&value.roles.includes('deploy')?'both':value.roles[0];
+    initTargetCashAudit(f,value.requireCashAudit);
     function showConnection(){
       for(const name of ['profile','alias','sshConfig']){
         const hidden=name==='profile'?f.kind.value!=='local':f.kind.value!=='ssh';
@@ -62,15 +87,6 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     return row;
   }
   $('addTarget').onclick=()=>addTarget().elements.id.focus();
-  function targetValues(row){
-    const f=row.elements,kind=f.kind.value;
-    const roles=f.role.value==='both'?['backtest','deploy']:[f.role.value];
-    const target={id:f.id.value,label:f.label.value,kind,roles};
-    if(kind==='local')target.profile=f.profile.value;
-    else {target.alias=f.alias.value;target.sshConfig=f.sshConfig.value;}
-    if(f.marketContext.value)target.marketContext=f.marketContext.value;
-    return target;
-  }
   function values(name){
     const f=forms[name].elements;
     if(name==='nautilus')return {python:f.python.value,targets:Array.from($('targetList').children,targetValues)};

@@ -39,6 +39,21 @@ test('section edits persist together and a rejected edit leaves the saved values
   assert.equal((await settingsStore(dir).read()).data.catalog,catalog);
 });
 
+test('cash audit target setting survives target changes and can be turned off',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-cash-audit-settings-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const store=settingsStore(dir);
+  const target={id:'history',label:'History',kind:'local',profile:'/history.json',
+    roles:['backtest','deploy'],requireCashAudit:true};
+  const save=(next:typeof target)=>store.edit(s=>applySettings(s,'nautilus',{targets:[next]}));
+  await save(target);
+  assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,true);
+  await save({...target,label:'Renamed'});
+  assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,true);
+  await save({...target,requireCashAudit:false});
+  assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,false);
+});
+
 test('settings require a local host name and a connection from the host',()=>{
   const socket={localAddress:'172.17.0.2',remoteAddress:'172.17.0.1'};
   assert.equal(localSettingsRequest('localhost:8787',socket,'172.17.0.1'),true);
