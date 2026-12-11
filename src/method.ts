@@ -41,7 +41,7 @@ export type Candidate = {
   id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'research'|'coder'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
-  baselineId?:string;
+  baselineId?:string;fixedControlRequired?:boolean;
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
   scores?:Scores; rawScores?:Scores; direction?:SignalDirection;
   confirmation?:{status:'passed'|'failed'|'unconfirmed';scores?:Scores;rawScores?:Scores;direction?:SignalDirection;coverage?:unknown;detail?:string};
@@ -74,7 +74,8 @@ export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:r
   const scored=(a:Candidate)=>hasScores(a,keys);
   const measured=rows.filter(scored);
   // Explicit library searches can breed on discovery scores while the holdout is still sealed.
-  const promotable=(a:Candidate)=>(!a.baselineId||a.benchmark?.status==='supported'||allowExploratoryLibraryParents)&&
+  const promotable=(a:Candidate)=>(!a.fixedControlRequired||a.benchmark?.status==='supported')&&
+    (!a.baselineId||a.benchmark?.status==='supported'||allowExploratoryLibraryParents)&&
     (!a.confirmation||a.confirmation.status==='passed')&&(!a.promotion||a.promotion.status==='confirmed');
   const eligible=measured.filter(promotable);
   // Confirmation can veto a measured revision without moving the generation's cutoffs.

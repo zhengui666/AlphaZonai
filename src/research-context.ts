@@ -29,6 +29,11 @@ export function runAdmission(raw:Record<string,unknown>,existingRun=false){
     if(raw.benchmarkComparisons!=='all')throw Error('BAD_REQUEST');
     result.benchmarkComparisons='all';
   }
+  if(raw.fixedReturnControlLag!==undefined){
+    const lag=raw.fixedReturnControlLag;
+    if(typeof lag!=='number'||!Number.isSafeInteger(lag)||lag<2||lag>256)throw Error('BAD_REQUEST');
+    result.fixedReturnControlLag=lag;
+  }
   if(raw.data!==undefined){
     if(raw.data===null||typeof raw.data!=='object'||Array.isArray(raw.data))throw Error('BAD_REQUEST');
     result.data=raw.data;
@@ -105,7 +110,7 @@ export function researchPromptContext(input:{direction?:unknown;horizon?:unknown
     (aligned&&input.evaluationMode!=='cross_sectional'?
     'In time_series mode, factor(df) receives every native event in receipt order, including repeated observations. The evaluator compares each instrument’s factor values with its own forward returns.\n':'')+
     (aligned&&input.evaluationMode!=='time_series'?
-    'In cross_sectional mode, the evaluator compares instruments at the same decision time. factor(df) gets one row per available instrument with its latest native features and a fresh quote (quote_bid, quote_ask, quote_mid, quote_ts). quote_ts is the receipt time. The label is the forward return between fresh midpoints. A scored decision needs factor and return pairs for at least five distinct instruments.\n'+
+    'In cross_sectional mode, the evaluator compares instruments at the same decision time. factor(df) gets one row per available instrument with its latest native features and a fresh quote (quote_bid, quote_ask, quote_mid, quote_ts). The reserved ts field is the decision time in UTC nanoseconds; instrument is the decision-row instrument. quote_ts is quote receipt or availability time, not the decision or exchange event time. The label is the forward return between fresh midpoints. A scored decision needs factor and return pairs for at least five distinct instruments.\n'+
     'To calculate a feature on individual events before ranking, define event_signal(events) and return a Series with the native event index. The decision row carries its latest value in the event_signal column.\n':'')+
     'The label is the forward return over predictionHorizonMinutes; entry and exit rules set its holding period, not the factor.\n'+
     (context.researchDirection?'Use researchDirection to choose what to test. Check its conditions when writing and reviewing the factor. ':'')+

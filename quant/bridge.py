@@ -571,6 +571,53 @@ def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, *, row
 def score(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None):
     return score_frame(data, source, max_nan, evaluation_mode, inputs, rows="none", horizon=horizon)[0]
 
+def _fixed_snapshot_spec(cfg):
+    return {name: cfg.get(name) for name in (
+        "benchmarkPhase", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
+        "maxQuoteAgeSeconds", "fixedReturnControlLag",
+    )}
+
+
+def _fixed_snapshot_hash(path, spec, modes):
+    from hashlib import sha256
+
+    h = sha256(json.dumps([1, spec, sorted(modes)], sort_keys=True, separators=(",", ":")).encode())
+    names = ["features.parquet", "labels.parquet"]
+    if "cross_sectional" in modes:
+        names.extend(["decisions.parquet", "decision_labels.parquet"])
+    for name in names:
+        file_digest = sha256()
+        with (path / name).open("rb") as handle:
+            for block in iter(lambda: handle.read(4 << 20), b""):
+                file_digest.update(block)
+        h.update(name.encode() + b":" + file_digest.digest())
+    return h.hexdigest()
+
+
+def _fixed_prepare_receipt(cfg, path):
+    spec = _fixed_snapshot_spec(cfg)
+    modes = ["time_series"] if cfg.get("evaluationMode") == "time_series" else ["cross_sectional"]
+    if cfg.get("evaluationMode") is None:
+        modes.append("time_series")
+    return {"schema": 1, "spec": spec, "modes": modes,
+            "digest": _fixed_snapshot_hash(path, spec, modes)}
+
+
+def _fixed_verify_receipt(cfg, path):
+    receipt = cfg.get("preparedBenchmarkReceipt")
+    spec = _fixed_snapshot_spec(cfg)
+    if (not isinstance(receipt, dict) or receipt.get("schema") != 1 or receipt.get("spec") != spec
+            or spec["benchmarkPhase"] not in ("discovery", "confirmation")
+            or not isinstance(spec["benchmarkWindow"], dict)):
+        raise RuntimeError("BENCHMARK_SNAPSHOT_MISMATCH")
+    modes = receipt.get("modes")
+    if modes not in (["cross_sectional"], ["time_series"], ["cross_sectional", "time_series"]):
+        raise RuntimeError("BENCHMARK_SNAPSHOT_MISMATCH")
+    if cfg.get("evaluationMode") not in modes or receipt.get("digest") != _fixed_snapshot_hash(path, spec, modes):
+        raise RuntimeError("BENCHMARK_SNAPSHOT_MISMATCH")
+    return receipt
+
+
 if __name__=="__main__":
     p=argparse.ArgumentParser()
     p.add_argument("operation",choices=["describe","prepare","score","compare","score-batch"])
@@ -592,6 +639,8 @@ if __name__=="__main__":
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
                                    cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
                                    cfg.get("benchmarkWindow"))
+                    if cfg.get("fixedReturnControlLag") and cfg.get("benchmarkWindow"):
+                        result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path)
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.
@@ -606,10 +655,15 @@ if __name__=="__main__":
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
     elif args.operation=="compare":
+        if cfg.get("fixedReturnControlLag"):
+            sealed = _fixed_verify_receipt(cfg, args.path)
         score_batch = None
         if cfg.get("evaluationMode") == "time_series":
             from batch_score import score_batch
         result=compare_snapshot(args.path,cfg,score_frame,score_batch)
+        if cfg.get("fixedReturnControlLag"):
+            _fixed_verify_receipt(cfg, args.path)
+            result["scope"]["verifiedBenchmarkReceipt"] = sealed
     elif args.operation=="score-batch":
         from batch_score import score_batch
         result=score_batch(args.path, cfg)

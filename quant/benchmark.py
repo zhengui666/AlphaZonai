@@ -10,7 +10,7 @@ from score_cache import label_file
 MINIMUM_RANK_IC_GAIN = 1e-6
 
 
-def controls(mode, target_field):
+def controls(mode, target_field, return_lag=None):
     field = "quote_mid" if mode == "cross_sectional" else target_field
     inputs = {"fields": [field]} if field and mode != "cross_sectional" else {}
     common = {"kind": "control", "version": "1", "inputs": inputs, "requiredData": [field] if field else []}
@@ -24,7 +24,15 @@ def controls(mode, target_field):
                 "code": f"def factor(df):\n    price = {price}\n"
                         "    previous = lag(price, 1)\n"
                         "    return price / previous.where(previous != 0) - 1\n", **common}
-    return [level, momentum]
+    standard = [level, momentum]
+    if return_lag is None:
+        return standard
+    if type(return_lag) is not int or not 2 <= return_lag <= 256:
+        raise ValueError("fixedReturnControlLag must be an integer in [2, 256]")
+    return [*standard, {**momentum, "id": f"control:trailing-return:{return_lag}",
+                        "name": "Fixed trailing return",
+                        "formula": f"{field} / {field} lagged by {return_lag} observations - 1",
+                        "code": momentum["code"].replace("lag(price, 1)", f"lag(price, {return_lag})")}]
 
 
 def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None):
@@ -78,11 +86,14 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     def parents(entry):
         return entry.get("parentIds") or ([entry["parentId"]] if entry.get("parentId") else [])
 
+    factor_ids = [entry["id"] for entry in config["factors"]]
+    if len(factor_ids) != len(set(factor_ids)) or any(i.startswith("control:") for i in factor_ids):
+        raise ValueError("Duplicate or reserved benchmark factor identity")
     candidates = [entry for entry in config["factors"] if entry["kind"] == "candidate"]
     required = {parent for candidate in candidates for parent in parents(candidate)}
     all_references = config.get("benchmarkComparisons") == "all"
     references = [entry for entry in config["factors"] if entry["kind"] == "baseline" and (all_references or entry["id"] in required)]
-    simple = controls(mode, config.get("targetField"))
+    simple = controls(mode, config.get("targetField"), config.get("fixedReturnControlLag"))
     references.extend(simple)
 
     # Score ready definitions before loading the full matched-support labels. In

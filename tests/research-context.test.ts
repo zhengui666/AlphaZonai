@@ -91,3 +91,11 @@ test('verified field units belong to a run selection, not to the native catalog 
   assert.doesNotMatch(prompt,/"size":"contracts"/);
   assert.doesNotMatch(researchPromptContext({featureColumns:['volume']}),/"fieldUnits"/);
 });
+
+test('cross-sectional context distinguishes decision time from quote availability',()=>{
+  const c=researchPromptContext({evaluationMode:'cross_sectional',decisionIntervalSeconds:300,maxQuoteAgeSeconds:60});
+  assert.match(c,/reserved ts field is the decision time in UTC nanoseconds/);
+  assert.match(c,/quote_ts is quote receipt or availability time, not the decision or exchange event time/);
+  const t=researchPromptContext({evaluationMode:'time_series',decisionIntervalSeconds:300,maxQuoteAgeSeconds:60});
+  assert.doesNotMatch(t,/reserved ts field is the decision time/);
+});

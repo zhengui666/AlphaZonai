@@ -502,3 +502,113 @@ test('the persisted discovery shortlist controls all holdout reads, signs and in
     assert.deepEqual(calls.filter(c=>c.endsWith(':promotion')),[inverse.id+':promotion']);
   }finally{await h.close(ctx);}
 });
+
+test('opt-in fixed return control gates ordinary candidates at discovery and at held-out settlement',async t=>{
+  const {runAdmission,sameRunAdmission}=await import('../src/research-context.ts');
+  const admission=runAdmission({fixedReturnControlLag:3});
+  assert.equal(admission.fixedReturnControlLag,3);
+  assert.equal(sameRunAdmission(admission,runAdmission({fixedReturnControlLag:5})),false);
+  assert.equal(runAdmission({}).fixedReturnControlLag,undefined);
+  for(const val of [false,1,1.5,257,'3'])assert.throws(()=>runAdmission({fixedReturnControlLag:val}),/BAD_REQUEST/);
+  const dir=await mkdtemp(join(tmpdir(),'az-fixed-control-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const phases:string[]=[],calls:string[]=[];
+  const fixed='control:trailing-return:3';
+  const receipt=(phase:'discovery'|'confirmation')=>({schema:1 as const,modes:['time_series' as const],
+    digest:(phase==='discovery'?'a':'b').repeat(64),spec:{
+      benchmarkPhase:phase,benchmarkWindow:windows[phase],horizon:1,
+      decisionIntervalSeconds:60,maxQuoteAgeSeconds:60,fixedReturnControlLag:3
+    },
+  });
+  const support=(id:string)=>({factorIds:[id,...controls,fixed],scoredRows:50,pairedRows:52,sufficientSupport:true});
+  const score=(index:number)=>({ic:1-index/10,rank_ic:1-index/10,icir:null,rank_icir:null,mi:null});
+  const driver:Driver={keys:['ic','rank_ic','icir','rank_icir','mi'],contract:'Python factor',describe,
+    prepare:async c=>({rows:100,labelRows:99,columns:['price'],targetField:'price',preparedBenchmarkReceipt:receipt(c.benchmarkPhase)}),
+    score:async(code)=>({scores:score(Number(code.split('#').at(-1))),coverage:{sufficientSupport:true,supportedDirection:1}}),
+    compare:async(factors,c)=>{
+      assert.equal(c.fixedReturnControlLag,3);
+      assert.ok(factors.every(f=>f.kind==='candidate'));
+      const confirm=c.benchmarkPhase==='confirmation';
+      const ids=factors.map(f=>f.id);
+      phases.push((confirm?'confirmation':'discovery')+':'+ids.join(','));
+      if(confirm)assert.equal(c.directions[fixed],1);
+      return {scope:{evaluationMode:'time_series',...receipt(c.benchmarkPhase).spec,verifiedBenchmarkReceipt:receipt(c.benchmarkPhase)},standalone:[
+        ...controls.map(id=>({id,kind:'control',direction:1 as const})),
+        {id:fixed,kind:'control',version:'1',direction:1 as const,code:'trusted code'},
+        ...ids.map(id=>({id,kind:'candidate',direction:1 as const,rawScores:score(Number(id.split('.')[1]))}))
+      ],comparisons:ids.flatMap(id=>[...controls,fixed].map(referenceId=>({
+        candidateId:id,referenceId,referenceKind:'control',
+        status: referenceId===fixed&&id==='0.0'?'recycled':referenceId===fixed&&confirm&&id==='0.1'?'no_gain':'better',
+        candidate:{scores:{rank_ic:.8}},reference:{scores:{rank_ic:.1}},delta:{rank_ic:.7},
+        coverage:referenceId===fixed&&confirm&&id==='0.2'?{factorIds:[id,fixed],pairedRows:50,scoredRows:0}:support(id),
+      })))};
+    },
+  };
+  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},driver,async(_api,_ctx,key)=>{
+    calls.push(key);
+    if(key.includes(':guidance'))return '{"guidance":"Use price."}';
+    if(key.includes(':review:')||key.includes(':promotion'))return '{"logic":{"pass":true,"reason":"Causal"},"codeQuality":{"pass":true,"reason":"Aligned"}}';
+    if(key.startsWith('feedback:'))return '{"summary":"Results."}';
+    return JSON.stringify({...parent,code:parent.code+' #'+key.split(':')[0].split('.')[1]});
+  });
+  const registry=createRegistry();registry.install(extension);
+  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
+  try{
+    const root=await h.root(ctx),id='fixed';
+    const task=await root.commit(async tx=>{
+      (await tx.doc(Runs,root.id)).runs[id]={id,generations:[],status:'queued',admission};
+      return tx.createTask(Run,{id,...admission,seed:42,horizon:1,decisionIntervalSeconds:60,maxQuoteAgeSeconds:60,evaluationMode:'time_series',
+        rules:{...minute,elite:.15,qualified:.15,generations:0,initial:6}},{ownership:{kind:'conversation'}});
+    },ctx);
+    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10000),ctx));
+    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
+    assert.equal(report.status,'completed',report.error);
+    const [generation]=report.generations;
+    assert.equal(generation.rows[0].benchmark.status,'unsupported');
+    assert.equal(generation.rows[1].confirmation.status,'failed');
+    assert.equal(generation.rows[2].benchmark.status,'unconfirmed');
+    assert.equal(generation.rows[3].confirmation.status,'passed');
+    assert.deepEqual(generation.elites,['0.3','0.4']);
+    assert.deepEqual(phases,['discovery:0.0,0.1,0.2,0.3,0.4,0.5','confirmation:0.1,0.2,0.3,0.4']);
+    assert.deepEqual(calls.filter(key=>key.endsWith(':promotion')).sort(),['0.3:promotion','0.4:promotion']);
+  }finally{await h.close(ctx);}
+});
+
+test('fixed-control verdict binds both evaluator receipts to prepared evidence and score arithmetic',()=>{
+  const fixed='control:trailing-return:3',id='candidate';
+  const row={id} as Candidate;
+  const prepared=(phase:'discovery'|'confirmation')=>({schema:1 as const,modes:['time_series' as const],
+    digest:(phase==='discovery'?'a':'b').repeat(64),spec:{benchmarkPhase:phase,benchmarkWindow:windows[phase],
+      horizon:1,decisionIntervalSeconds:60,maxQuoteAgeSeconds:60,fixedReturnControlLag:3}});
+  const phase=(p:'discovery'|'confirmation'):BenchmarkResult=>({
+    scope:{...prepared(p).spec,evaluationMode:'time_series',verifiedBenchmarkReceipt:prepared(p)},
+    standalone:[...controls.map(id=>({kind:'control',id})),{kind:'control',id:fixed,direction:1,code:'trusted control',version:'1'}],
+    comparisons:[...controls,fixed].map(referenceId=>({candidateId:id,referenceId,referenceKind:'control',status:'better',
+      coverage:{factorIds:[id,fixed],sufficientSupport:true,scoredRows:40,pairedRows:50},
+      candidate:{scores:{rank_ic:.8}},reference:{scores:{rank_ic:.1}},delta:{rank_ic:.7}})),
+  });
+  const make=()=>({evaluationMode:'time_series' as const,discovery:phase('discovery'),confirmation:phase('confirmation'),
+    prepared:{discovery:prepared('discovery'),confirmation:prepared('confirmation')}});
+  const verdict=(g:ReturnType<typeof make>)=>improvementVerdict(row,undefined,g,windows,[],false,3).status;
+  assert.equal(verdict(make()),'supported');
+  for(const invalidate of [
+    (g:ReturnType<typeof make>)=>delete g.confirmation.scope.verifiedBenchmarkReceipt,
+    (g:ReturnType<typeof make>)=>g.confirmation.scope.verifiedBenchmarkReceipt=g.discovery.scope.verifiedBenchmarkReceipt,
+    (g:ReturnType<typeof make>)=>g.confirmation.scope.benchmarkWindow=windows.discovery,
+    (g:ReturnType<typeof make>)=>g.confirmation.scope.evaluationMode='cross_sectional',
+    (g:ReturnType<typeof make>)=>g.confirmation.scope.maxQuoteAgeSeconds=61,
+    (g:ReturnType<typeof make>)=>g.confirmation.scope.verifiedBenchmarkReceipt={...g.prepared.confirmation,digest:'f'.repeat(64)},
+    (g:ReturnType<typeof make>)=>g.confirmation.comparisons.at(-1)!.delta!.rank_ic=.77,
+    (g:ReturnType<typeof make>)=>g.confirmation.comparisons.at(-1)!.delta!.rank_ic=Infinity,
+    (g:ReturnType<typeof make>)=>delete g.confirmation.comparisons.at(-1)!.coverage!.sufficientSupport,
+    (g:ReturnType<typeof make>)=>g.confirmation.standalone.push(g.confirmation.standalone.at(-1)!),
+    (g:ReturnType<typeof make>)=>g.confirmation.comparisons.push(g.confirmation.comparisons.at(-1)!),
+    (g:ReturnType<typeof make>)=>{
+      g.prepared.confirmation.spec.horizon=2;
+      g.confirmation.scope.horizon=2;
+      g.confirmation.scope.verifiedBenchmarkReceipt=structuredClone(g.prepared.confirmation);
+    },
+  ]){
+    const g=make(); invalidate(g); assert.equal(verdict(g),'unconfirmed');
+  }
+});

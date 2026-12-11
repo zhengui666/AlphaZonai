@@ -18,7 +18,7 @@ import {resolveLibraryParents} from './factor-parents.ts';
 import {discoverFactors,independentSources,pinDiscoveredFactors,type DiscoveredFactor,type DiscoverySkip,type FactorLibrary} from './factor-discovery.ts';
 import {publicResearchQuery,searchPublicResearch,searchExactPublicResearch,publicProviders,type PublicProvider,type PublicFinding,type PublicResearchContext,type ResearchSearch,type WebSearch} from './public-research.ts';
 import {benchmarkGeneration,benchmarkParents,incrementalEvidence,improvementVerdict,researchExamples,splitBenchmarkWindow,
-  type BenchmarkFactor,type BenchmarkResult,type ModeBenchmark,type Window} from './factor-benchmark.ts';
+  type BenchmarkFactor,type BenchmarkResult,type ModeBenchmark,type BenchmarkReceipt,type Window} from './factor-benchmark.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {designFeasibility,researchPlanRules,type ResearchEvaluationPlan} from './design-feasibility.ts';
 import {callTarget,planInstructions,validateStrategyPlan,type ReceiverSettings} from './strategy.ts';
@@ -130,7 +130,7 @@ const abort=(_t:any,a:any,c:any)=>a.commit(()=>({status:'terminal',outcome:{stat
 type PreflightTiming=(stage:'preflightWait'|'preflight')=>Promise<void>;
 type FactorCheck=(code:string,config:any,signal:AbortSignal,evaluationMode?:EvaluationMode,inputs?:FactorInputs,timing?:PreflightTiming)=>Promise<any>;
 type Coverage={rows?:number;maxInstrumentRows?:number;instruments?:number;instrumentExamples?:string[];labelRows?:number;decisionRows?:number;decisionLabelRows?:number;columns?:string[];targetField?:string|null;
-  startNs?:string;endExclusiveNs?:string;fieldUnits?:Record<string,string>;queryWindow?:Window;snapshotId?:string;preflightFacts?:{supportedModes:(EvaluationMode|null)[];completeFields:string[]}|null};
+  startNs?:string;endExclusiveNs?:string;fieldUnits?:Record<string,string>;queryWindow?:Window;snapshotId?:string;preparedBenchmarkReceipt?:BenchmarkReceipt;preflightFacts?:{supportedModes:(EvaluationMode|null)[];completeFields:string[]}|null};
 export type Driver = {
   keys:readonly string[];
   contract:string;
@@ -172,6 +172,7 @@ function python(executable:string,phase:string,directory:string,body:unknown,sig
         reject(new Error(result.error));return;
       }
       reject(new Error(err.includes('SANDBOX_UNAVAILABLE')?'SANDBOX_UNAVAILABLE':
+        err.includes('BENCHMARK_SNAPSHOT_MISMATCH')?'BENCHMARK_SNAPSHOT_MISMATCH':
         termSignal==='SIGKILL'||err.includes('MemoryError')?'EVALUATOR_RESOURCE':'QUANT_WORKER_FAILED'));
     });
     proc.stdin.end(JSON.stringify(body));
@@ -229,7 +230,7 @@ Use data available at the observation's receipt or decision time. Keep the natur
       const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
       const body={factors,evaluationMode,nanLimit:c.rules.nanLimit,targetField:c.targetField,benchmarkWindow:c.benchmarkWindow,snapshotId:c.snapshotId,
         horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds,maxQuoteAgeSeconds:c.maxQuoteAgeSeconds,
-        benchmarkComparisons:c.benchmarkComparisons,benchmarkPhase:c.benchmarkPhase,directions:c.directions};
+        benchmarkComparisons:c.benchmarkComparisons,fixedReturnControlLag:c.fixedReturnControlLag,preparedBenchmarkReceipt:c.preparedBenchmarkReceipt,benchmarkPhase:c.benchmarkPhase,directions:c.directions};
       return localScores.run(bytes,signal,()=>python(settings.python,'compare',directory,body,signal));
     },
     release:async id=>{
@@ -897,11 +898,11 @@ function createPromotionTask(driver:Driver,ask:Ask){
 }
 
 function reviewedRows(rows:Candidate[],confirmations:Record<string,PromotionDecision>={},verdicts:Record<string,Candidate['benchmark']>={},
-  heldOut:Record<string,Candidate['confirmation']>={},requireHoldout=false):Candidate[]{
+  heldOut:Record<string,Candidate['confirmation']>={},requireHoldout=false,fixedControlRequired=false):Candidate[]{
   return rows.map(row=>{
     const result=confirmations[row.id];
     const confirmation=heldOut[row.id]??(requireHoldout?{status:'unconfirmed' as const,detail:'This checkpoint has no independent fixed-direction measurement.'}:undefined);
-    return {...row,...(confirmation&&{confirmation}),...(verdicts[row.id]&&{benchmark:verdicts[row.id]}),...(result&&{promotion:result.promotion,reviews:[...row.reviews,...result.reviews]})};
+    return {...row,...(fixedControlRequired&&{fixedControlRequired}),...(confirmation&&{confirmation}),...(verdicts[row.id]&&{benchmark:verdicts[row.id]}),...(result&&{promotion:result.promotion,reviews:[...row.reviews,...result.reviews]})};
   });
 }
 
@@ -917,6 +918,7 @@ function preparedContext(config:any,coverage:Coverage) {
     rows:coverage.rows??null,decisionRows:coverage.decisionRows??null,
     ...(coverage.maxInstrumentRows!==undefined&&{maxInstrumentRows:coverage.maxInstrumentRows}),
     ...(coverage.snapshotId&&{snapshotId:coverage.snapshotId}),
+    ...(coverage.preparedBenchmarkReceipt&&{preparedBenchmarkReceipt:coverage.preparedBenchmarkReceipt}),
     ...(coverage.preflightFacts&&{preflightFacts:coverage.preflightFacts}),
     ...(config.webResearch&&coverage.instrumentExamples&&{instrumentExamples:coverage.instrumentExamples}),
     ...(config.decisionIntervalSeconds!==undefined?{instruments:coverage.instruments??null,
@@ -1246,13 +1248,13 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         const discoveryEligible=new Set<string>();
         for(const row of rows){
           const ids=benchmarkParents(row,baselines,parents);
-          if(!ids.length){discoveryEligible.add(row.id);continue;}
+          if(!ids.length&&!c.fixedReturnControlLag){discoveryEligible.add(row.id);continue;}
           const group=benchmarks.find(b=>b.evaluationMode===row.revisions.at(-1)?.evaluationMode);
           const external=baselines.filter(b=>ids.includes(b.id));
           const overlap=windows.confirmation&&external.find(b=>!independentSources(b.provenance,windows.confirmation.startNs));
-          const verdict=improvementVerdict(row,overlap??external[0],group,windows,ids,true);
+          const verdict=improvementVerdict(row,overlap??external[0],group,windows,ids,true,c.fixedReturnControlLag);
           if(verdict.status==='supported')discoveryEligible.add(row.id);
-          verdicts[row.id]=verdict.status==='supported'?{status:'unconfirmed',detail:'Independent measurements are pending.'}:verdict;
+          verdicts[row.id]=verdict.status==='supported'&&!c.fixedReturnControlLag?{status:'unconfirmed',detail:'Independent measurements are pending.'}:verdict;
         }
         if(!terminal)return api.commit(()=>next({...st,phase:predictiveKeys(driver.keys)?'settle':'promote',benchmarks,verdicts}),ctx);
         // Apply discovery cutoffs before any holdout I/O. Keep the selected revision, direction and reference directions in the same durable commit.
@@ -1307,7 +1309,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
         };
         // Standalone, shortlisted time-series revisions are all ready on this held-out snapshot.
         const measurements=new Map<string,any>();
-        if(valid&&context.snapshotId&&context.benchmarkComparisons!=='all'){
+        if(valid&&context.snapshotId&&!c.fixedReturnControlLag&&context.benchmarkComparisons!=='all'){
           const ready=admitted.filter(row=>row.revisions.at(-1)?.evaluationMode==='time_series'&&!benchmarkParents(row,baselines,parents).length);
           await Promise.all(ready.map(async row=>measurements.set(row.id,await measure(row.revisions.at(-1)!))));
         }
@@ -1318,14 +1320,14 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
             continue;
           }
           const ids=benchmarkParents(row,baselines,parents),group=benchmarks.find(b=>b.evaluationMode===revision.evaluationMode);
-          if(ids.length)verdicts[row.id]=improvementVerdict(row,baselines.find(b=>ids.includes(b.id)),group,windows,ids);
-          const referencePassed=!ids.length||verdicts[row.id]?.status==='supported';
-          if(!predictiveKeys(driver.keys)&&ids.length){
+          if(ids.length||c.fixedReturnControlLag)verdicts[row.id]=improvementVerdict(row,baselines.find(b=>ids.includes(b.id)),group,windows,ids,false,c.fixedReturnControlLag);
+          const referencePassed=(!ids.length&&!c.fixedReturnControlLag)||verdicts[row.id]?.status==='supported';
+          if(!predictiveKeys(driver.keys)&&(ids.length||c.fixedReturnControlLag)){
             heldOut[row.id]={status:referencePassed?'passed':'failed',...(ids.length&&{detail:verdicts[row.id]?.detail})};
             continue;
           }
           let measurement;
-          if(ids.length||context.benchmarkComparisons==='all')measurement=group?.confirmation?.standalone.find(f=>f.id===row.id);
+          if(ids.length||c.fixedReturnControlLag||context.benchmarkComparisons==='all')measurement=group?.confirmation?.standalone.find(f=>f.id===row.id);
           else measurement=measurements.has(row.id)?measurements.get(row.id):await measure(revision);
           const raw=measurement?.rawScores??measurement?.scores;
           if(!predictiveKeys(driver.keys)){
@@ -1359,7 +1361,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
             else confirmations[id]=(child.state.outcome.result as PromotionDecision)??{reviews:[],promotion:{status:'unconfirmed',detail:'PROMOTION_INTERRUPTED'}};
           }
           const finalPredictive=predictiveKeys(driver.keys)&&(st.terminalAfterPlateau||st.g>=config.rules.generations);
-          const rows=reviewedRows(generation.result as Candidate[],confirmations,st.verdicts,st.heldOut,finalPredictive);
+          const rows=reviewedRows(generation.result as Candidate[],confirmations,st.verdicts,st.heldOut,finalPredictive||Boolean(config.fixedReturnControlLag&&(st.terminalAfterPlateau||st.g>=config.rules.generations)),Boolean(config.fixedReturnControlLag));
           const exploratory=Boolean(st.library?.length)&&!st.terminalAfterPlateau&&st.g<config.rules.generations;
           const selected=select(rows,st.confirmationShortlist||finalPredictive?[]:st.elite,config.rules,driver.keys,exploratory);
           const retained=new Set([...selected.parents,...selected.elites].map(row=>row.id));
@@ -1376,7 +1378,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
               const definition=baselines.find(b=>b.id===id)??parents.find(p=>p.id===id)?.revisions.at(-1);
               return definition&&{id,name:definition.name,formula:definition.formula,code:definition.code,inputs:definition.inputs,evaluationMode:definition.evaluationMode};
             });
-            const increment=ids.length&&group&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,...incrementalEvidence(row,group,ids)};
+            const increment=(ids.length||config.fixedReturnControlLag)&&group&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,...incrementalEvidence(row,group,ids)};
             const prediction=row.direction&&{direction:row.direction,rawScores:row.rawScores,scores:row.scores,confirmation:row.confirmation};
             pending[id]=await tx.createTask(PromotionTask,{id,role,...(brief&&{brief}),revision:revisions.at(-1),context:researchPromptContext(config),...(config.factorGuide&&{factorGuide:config.factorGuide}),...(increment&&{increment}),
               ...(prediction&&{prediction}),repairs:config.rules.repairs,target:{docId,runId:config.id,generation:st.g,candidateId:id}},owner(api));
@@ -1405,8 +1407,8 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           },ctx);
         }
         const finalPredictive=predictiveKeys(driver.keys)&&(st.terminalAfterPlateau||st.g>=c.rules.generations);
-        const rows=reviewedRows(out.result,st.confirmations,st.verdicts,st.heldOut,finalPredictive);
-        const exploratory=(Boolean(st.library?.length)||predictiveKeys(driver.keys))&&!st.terminalAfterPlateau&&st.g<c.rules.generations;
+        const rows=reviewedRows(out.result,st.confirmations,st.verdicts,st.heldOut,finalPredictive||Boolean(c.fixedReturnControlLag&&(st.terminalAfterPlateau||st.g>=c.rules.generations)),Boolean(c.fixedReturnControlLag));
+        const exploratory=(Boolean(st.library?.length)||predictiveKeys(driver.keys)||Boolean(c.fixedReturnControlLag))&&!st.terminalAfterPlateau&&st.g<c.rules.generations;
         const sel=select(rows,st.confirmationShortlist||finalPredictive?[]:st.elite,c.rules,driver.keys,exploratory);
         const rnd=rng(c.seed+st.g*65537);
         const example=(a:Candidate)=>{
@@ -1444,8 +1446,8 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
           finishGenerationTiming(r.progress,api.now());
           const {startedAt,timingsMs,modelCalls}=r.progress??{};
           r.generations.push({index:st.g,subcycle:Math.floor(Math.max(0,st.g-1)/c.rules.subcycle),...(st.lead&&{lead:st.lead}),...(st.benchmarks?.length&&{benchmarks:st.benchmarks}),...(st.confirmationShortlist&&{confirmationShortlist:st.confirmationShortlist}),
-            ...(startedAt!=null&&{startedAt,timingsMs}),...(modelCalls&&{modelCalls}),...(exploratory&&predictiveKeys(driver.keys)&&{exploratory:true}),keys:driver.keys,rows,qualified:sel.qualified,
-            elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:exploratory&&predictiveKeys(driver.keys)?[]:sel.elites.map(x=>x.id),feedback:{sample,notes}});
+            ...(startedAt!=null&&{startedAt,timingsMs}),...(modelCalls&&{modelCalls}),...(exploratory&&(predictiveKeys(driver.keys)||c.fixedReturnControlLag)&&{exploratory:true}),keys:driver.keys,rows,qualified:sel.qualified,
+            elite:sel.elite,parents:sel.parents.map(x=>x.id),elites:exploratory&&(predictiveKeys(driver.keys)||c.fixedReturnControlLag)?[]:sel.elites.map(x=>x.id),feedback:{sample,notes}});
           // Already-completed children of a generation parked during an upgrade
           // can arrive here without ever running the new candidate checkpoints.
           if(rows.some(row=>row.revisions.some(revision=>!revision.libraryId)))
@@ -1462,7 +1464,7 @@ export function createCogAlpha(workers:Workers & {promptCacheArm?:CacheArm},driv
               await saveLibraryBenchmark(tx,id,c.id,row.baselineId,row.benchmark,group&&incrementalEvidence(row,group,ids));
             }
             if(!row.promotion)continue;
-            if(row.promotion.status==='confirmed'&&selected.has(row.id))await setLibraryEvaluation(tx,id,'eligible',undefined,undefined,
+            if(row.promotion.status==='confirmed'&&selected.has(row.id)&&(!c.fixedReturnControlLag||!exploratory))await setLibraryEvaluation(tx,id,'eligible',undefined,undefined,
               exploratory&&row.baselineId?'absolute_scores':undefined);
             else if(row.promotion.status!=='confirmed')await setLibraryEvaluation(tx,id,'failed',undefined,row.promotion.detail);
           }

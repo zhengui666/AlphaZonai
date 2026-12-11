@@ -57,7 +57,8 @@ function definitionProblem(entry:FactorEntry,config:ParentData):string|undefined
   if(!Array.isArray(fields)||!fields.every(field=>typeof field==='string'))
     return 'Required native fields and source schema are unknown.';
   if(fields.length&&!config.featureColumns)return 'Current native input schema is unavailable.';
-  const missing=fields.filter(field=>!config.featureColumns?.includes(field));
+  const available=new Set(['ts','instrument',...config.featureColumns??[]]);
+  const missing=fields.filter(field=>!available.has(field));
   if(missing.length)return `The snapshot lacks native fields ${missing.join(', ')}.`;
   if(config.rows!=null&&entry.inputs?.minHistory&&config.rows<entry.inputs.minHistory)
     return `The snapshot has ${config.rows} rows and this parent requires a history of ${entry.inputs.minHistory}.`;

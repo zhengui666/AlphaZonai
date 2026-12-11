@@ -14,6 +14,18 @@ from score import evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def test_reserved_and_duplicate_factor_ids_cannot_shadow_builtin_controls(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            pd.DataFrame(columns=["ts", "instrument", "target"]).to_parquet(
+                path / "decision_labels.parquet", index=False)
+            for ids in (["control:trailing-return:3"], ["child", "child"]):
+                config = {"evaluationMode": "cross_sectional", "nanLimit": 0.3,
+                          "fixedReturnControlLag": 3, "factors": [
+                              {"id": i, "kind": "candidate"} for i in ids]}
+                with self.assertRaisesRegex(ValueError, "Duplicate or reserved"):
+                    compare_snapshot(path, config, score_frame)
+
     def test_partition_uses_independent_snapshots_and_horizon_labels(self):
         from nautilus_trader.persistence.catalog import ParquetDataCatalog
         from test_research_catalog import bar, LAST, MINUTE, START

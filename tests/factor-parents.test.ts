@@ -107,3 +107,13 @@ test('timed input requirements use current snapshot preflight and an unavailable
     throw Error('check interrupted');
   },controller.signal),{name:'AbortError'});
 });
+
+test('declared decision metadata does not require native data columns',async()=>{
+  const good:FactorEntry={...local,evaluationMode:'cross_sectional',inputs:{fields:['ts','instrument','close']}};
+  const bad:FactorEntry={...good,id:'local:absent-field:0.1@1',inputs:{fields:['ts','absent']}};
+  const pool=await resolveLibraryParents([good,bad],[good.id,bad.id],{
+    evaluationMode:'cross_sectional',featureColumns:['close'],
+  });
+  assert.deepEqual(pool.eligible,[good]);
+  assert.match(pool.skipped[0].reason,/lacks native fields absent/);
+});
