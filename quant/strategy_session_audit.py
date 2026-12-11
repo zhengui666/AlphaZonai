@@ -36,6 +36,9 @@ class SessionAudit(Actor):
         self.instruments = instruments
         self.windows = [tuple(map(clock, row)) for row in policy["windows"]]
         self.opens = [a for a, _ in self.windows]
+        self.prohibitions = [tuple(map(clock, row)) for row in policy.get("noTrading", {}).get("windows", ())]
+        self.prohibition_starts = [a for a, _ in self.prohibitions]
+        self.prohibition_ends = [b for _, b in self.prohibitions]
         self.age = clock(policy["maxCloseQuoteAgeNs"])
         self.quotes = [defaultdict(lambda: -1) for _ in self.windows]
 
@@ -51,11 +54,16 @@ class SessionAudit(Actor):
             return i
         return None
 
+    def prohibited(self, t):
+        i = bisect_right(self.prohibition_starts, t) - 1
+        return i >= 0 and t < self.prohibition_ends[i]
+
     def on_quote_tick(self, tick):
         t = tick.ts_init
         i = self.locate(t)
         event = tick.ts_event
         if (i is not None and event <= t and self.locate(event) == i and
+                not self.prohibited(event) and not self.prohibited(t) and
                 tick.bid_price > 0 and tick.ask_price > tick.bid_price):
             self.quotes[i][tick.instrument_id] = max(event, self.quotes[i][tick.instrument_id])
 
@@ -77,6 +85,8 @@ class SessionAudit(Actor):
                 # The processing/receipt boundary is independently bounded as well.
                 if t is None or t != self.locate(e.ts_init):
                     raise ValueError("Session audit found a fill outside a regular session")
+                if self.prohibited(e.ts_event) or self.prohibited(e.ts_init):
+                    raise ValueError("Session audit found a fill in a known no-trading window")
                 qty = e.last_qty.as_decimal()
                 if qty <= 0 or e.order_side not in (OrderSide.BUY, OrderSide.SELL):
                     raise ValueError("Session audit ambiguous fill ledger")
@@ -87,7 +97,10 @@ class SessionAudit(Actor):
         for (_, close), balance, observed in zip(self.windows, balances, self.quotes):
             if any(balance.values()):
                 raise ValueError("Session audit found non-flat inventory at close")
-            if any(observed.get(i, -1) < close - self.age for i in self.instruments):
+            # Earlier quotes cannot witness coverage after a known prohibition.
+            last = bisect_right(self.prohibition_ends, close) - 1
+            proof_floor = max(close - self.age, self.prohibition_ends[last]) if last >= 0 else close - self.age
+            if any(observed.get(i, -1) < proof_floor for i in self.instruments):
                 raise ValueError("Session audit lacks near-close quote evidence")
         if cache.positions_open():
             raise ValueError("Session audit found non-flat ending inventory")

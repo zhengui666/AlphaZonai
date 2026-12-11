@@ -202,6 +202,19 @@ after-run fill/inventory audit, **not** order prevention, assessment of working
 orders, or a deployment guarantee. Defaults and other market types are
 unchanged; a cash audit may be requested independently.
 
+Optionally add `noTrading` to the same operator profile policy with
+`evidenceSha256` (the SHA-256 of separately retained prohibition evidence) and
+`windows` (one to 256 sorted, nonoverlapping, half-open UTC nanosecond string
+pairs, each wholly inside a single configured session). Include only intervals
+known to prohibit all trading for the audited venue and instruments, ending
+no later than the earliest time trading could be permitted, including at an
+auction. The policy hash binds both fields; the receiver does not authenticate
+the evidence itself. Any original fill with either timestamp in an interval
+causes the replay receipt to be rejected. Close coverage requires a valid quote on both
+clocks at or after the last such interval in the session, if one exists. Intervals do not split
+sessions or change matching, and their end is not evidence of a reopening.
+This is a backtest-only audit and does not change staging or the App API.
+
 ### Opt-in zero-fill replay diagnostics
 
 Trusted lower-level backtest callers may send the optional boolean

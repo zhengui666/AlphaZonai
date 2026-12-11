@@ -2,19 +2,25 @@
 from datetime import datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase, main, skipUnless
 import json
 import os
 import subprocess
 import sys
 
+from nautilus_trader.model.events import OrderFilled
+from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.test_kit.stubs.events import TestEventStubs
+from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 import strategy_receiver
 from session_policy import validate_policy
+from strategy_session_audit import SessionAudit
 
 S = 10**9
 T = 1_700_000_000 * S
@@ -45,10 +51,14 @@ class Fixture(Strategy):
 """
 
 
-def policy(windows):
-    return {"version": 1, "calendar": "fixture-v1", "coverageSha256": "a"*64,
+def policy(windows, prohibitions=None):
+    result = {"version": 1, "calendar": "fixture-v1", "coverageSha256": "a"*64,
             "maxCloseQuoteAgeNs": str(S//2),
             "windows": [[str(T+a), str(T+b)] for a,b in windows]}
+    if prohibitions is not None:
+        result["noTrading"] = {"evidenceSha256": "b"*64,
+                               "windows": [[str(T+a), str(T+b)] for a,b in prohibitions]}
+    return result
 
 
 class SessionPolicyTest(TestCase):
@@ -60,9 +70,38 @@ class SessionPolicyTest(TestCase):
                 validate_policy(policy(windows), T, T+9*S)
 
 
+    def test_prohibition_geometry_and_digest(self):
+        sessions = [(0,4*S),(4*S,6*S),(7*S,9*S)]
+        original = policy(sessions)
+        p = policy(sessions, [(S,2*S),(2*S,3*S),(4*S,5*S)])
+        self.assertNotEqual(validate_policy(p,T,T+10*S), validate_policy(original,T,T+10*S))
+        changed = dict(p, noTrading=dict(p["noTrading"], evidenceSha256="c"*64))
+        self.assertNotEqual(validate_policy(p,T,T+10*S), validate_policy(changed,T,T+10*S))
+        for invalid in (
+            None, {}, {"evidenceSha256": "z"*64, "windows": p["noTrading"]["windows"]},
+            *(policy(sessions, w)["noTrading"] for w in (
+                [], [(S,2*S)]*257, [(S,S)], [(2*S,S)], [(-1,S)], [(8*S,10*S)],
+                [(S,2*S),(S,2*S)], [(2*S,3*S),(S,2*S)], [(S,3*S),(2*S,3*S)],
+                [(3*S,5*S)], [(6*S,7*S)], [(6*S,8*S)])),
+        ):
+            with self.subTest(prohibition=invalid), self.assertRaisesRegex(ValueError, "no-trading"):
+                validate_policy(dict(original, noTrading=invalid), T, T+10*S)
+
+    def test_rejects_either_fill_clock_and_preserves_ns(self):
+        actor = SessionAudit(policy([(0,4*S)],[(S,2*S)]),T,T+4*S,{INST.id})
+        native_order = TestExecStubs.market_order(instrument=INST)
+        native = TestEventStubs.order_filled(native_order, INST, position_id=PositionId("P-1"))
+        for event, processing in ((S-1,S), (2*S-1,2*S)):
+            e = OrderFilled.from_dict(dict(OrderFilled.to_dict(native), ts_event=T+event, ts_init=T+processing))
+            order = SimpleNamespace(events=[e], filled_qty=e.last_qty)
+            cache = SimpleNamespace(orders=lambda:[order])
+            with self.subTest(event=event, processing=processing), self.assertRaisesRegex(ValueError, "known no-trading"):
+                actor.reconcile(cache)
+
+
 @skipUnless(os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
 class NativeSessionAuditTest(TestCase):
-    def backtest(self, buys, sells, windows=None, required=True, quotes=None, cash=False):
+    def backtest(self, buys, sells, windows=None, required=True, quotes=None, cash=False, prohibitions=None, zero=False):
         with TemporaryDirectory() as tmp:
             catalog = ParquetDataCatalog(tmp)
             catalog.write_data([INST])
@@ -76,7 +115,7 @@ class NativeSessionAuditTest(TestCase):
                                "data": [{"data_cls": "nautilus_trader.model.data:QuoteTick",
                                          "instrument_id": str(INST.id)}]}}
             if windows is not None:
-                profile["session_audit"] = policy(windows)
+                profile["session_audit"] = policy(windows, prohibitions)
             if cash:
                 profile["cash_audit_checkpoints"] = [str(T+S//2),str(T+9*S-1)]
             path = Path(tmp) / "profile.json"
@@ -86,6 +125,7 @@ class NativeSessionAuditTest(TestCase):
             request = {"schema": 2, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
                        "start": stamp(0), "end": stamp(10*S), "research_end": stamp(-S),
                        "require_session_audit": required, "require_cash_audit": cash,
+                       **({"allow_zero_fills": True} if zero else {}),
                        "plan": {"title": "Session audit fixture", "source": SOURCE, "strategyClass": "Fixture",
                                 "configClass": "Cfg",
                                 "config": {"buys": [T+x for x in buys], "sells": [T+x for x in sells]}}}
@@ -106,7 +146,7 @@ class NativeSessionAuditTest(TestCase):
         self.assertEqual(receipt["cashAudit"]["status"], "reconciled")
         self.assertEqual(receipt["sessionAudit"], {
             "version":1, "status":"reconciled", "calendar":"fixture-v1", "coverageSha256":"a"*64,
-            "policySha256":validate_policy(policy(windows), T,T+10*S), "sessions":2, "fills":4})
+            "policySha256":"f1ccfb87d9250e58178112b1c985823bb33b4437e772f5b0f04531649f59684a", "sessions":2, "fills":4})
 
     def test_cut_cut_plus_ns_and_gap_fills_rejected(self):
         for outside in (4*S,4*S+1,5*S):
@@ -130,6 +170,31 @@ class NativeSessionAuditTest(TestCase):
                     self.assertEqual(self.success(result)["sessionAudit"]["status"], "reconciled")
                 else:
                     self.reject(result,"lacks near-close quote evidence")
+
+    def test_known_no_trading_exact_native_boundaries(self):
+        windows, blocked = [(0,4*S)], [(S,2*S)]
+        quotes = [0,S-1,S,2*S-1,2*S,4*S-1]
+        receipt = self.success(self.backtest([S-1],[2*S],windows,quotes=quotes,prohibitions=blocked))
+        self.assertEqual(receipt["sessionAudit"]["fills"],2)
+        self.assertEqual(receipt["sessionAudit"]["sessions"],1)  # May hold through the prohibition.
+        self.assertEqual(receipt["sessionAudit"]["policySha256"], validate_policy(policy(windows,blocked),T,T+10*S))
+        legacy = self.success(self.backtest([S-1],[S],windows,quotes=quotes))
+        self.assertEqual(legacy["sessionAudit"]["fills"],2)  # The simulator fills at the trigger absent the audit.
+        for sell in (S,2*S-1):
+            with self.subTest(sell=sell):
+                result = self.backtest([S-1],[sell],windows,quotes=quotes,prohibitions=blocked)
+                self.reject(result,"fill in a known no-trading window")
+                self.assertEqual(result.stdout, "")
+
+    def test_no_fill_needs_valid_close_quote_outside_prohibition(self):
+        windows, blocked = [(0,4*S)], [(4*S-3,4*S-1)]
+        for quote in ((4*S-1,4*S-2),(4*S-1,4*S-4),4*S-2,4*S-4):
+            with self.subTest(quote=quote):
+                self.reject(self.backtest([],[],windows,quotes=[0,quote],prohibitions=blocked,zero=True),
+                            "lacks near-close quote evidence")
+        metrics = self.success(self.backtest([],[],windows,quotes=[0,4*S-1],prohibitions=blocked,zero=True))
+        self.assertEqual(metrics["disposition"],"completed_no_fills")
+        self.assertEqual(metrics["sessionAudit"]["fills"],0)
 
     def test_legacy_compatibility_and_required_fail_closed(self):
         self.reject(self.backtest([S],[4*S]),"Session audit required but not configured")
