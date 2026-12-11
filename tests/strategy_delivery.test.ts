@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {authorizedStrategyWrite,callTarget,strategyEvidence,strategyPortfolios,strategyWindow,validateStrategyPlan,validateTargets} from '../src/strategy.ts';
 const plan={title:'Control',strategyClass:'MyStrategy',configClass:'MyConfig',
   source:'class MyStrategy(Strategy):\n  pass\nclass MyConfig(StrategyConfig):\n  pass',config:{unknownConfigChoice:42}};
@@ -61,6 +64,28 @@ test('receiver settings accept local and SSH targets and restrict each target to
   assert.throws(()=>validateTargets([local,local]),/STRATEGY_TARGET_CONFIG/);
   assert.throws(()=>validateTargets([{...remote,sshConfig:'relative'}]),/STRATEGY_TARGET_CONFIG/);
   await assert.rejects(callTarget({python:'python3',targets},'history','stage',{},new AbortController().signal),/STRATEGY_TARGET_MISSING/);
+});
+
+test('an opted-in target refuses a legacy receipt without cash evidence',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'alpha-audit-'));
+  try{
+    const script=join(dir,'receiver.cjs'), executable=join(dir,'receiver');
+    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
+        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
+        metrics:{filledOrders:1,...(req.require_cash_audit&&req.id==='supported'
+          &&{cashAudit:{version:1,status:'reconciled'}})}}));`);
+    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
+    const raw={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
+    const request=(required:boolean,id:string)=>callTarget({python:executable,
+      targets:validateTargets([{...raw,requireCashAudit:required}])},'history','backtest',{id},new AbortController().signal);
+    assert.equal((await request(false,'unsupported')).metrics.filledOrders,1);
+    await assert.rejects(request(true,'unsupported'),/STRATEGY_RECEIPT_INVALID/);
+    assert.equal((await request(true,'supported')).metrics.cashAudit.status,'reconciled');
+    assert.throws(()=>validateTargets([{...raw,requireCashAudit:'true'}]),/STRATEGY_TARGET_CONFIG/);
+  }finally{
+    await rm(dir,{recursive:true,force:true});
+  }
 });
 
 test('strategy generation receives shortlisted factors and their discovery scores',()=>{

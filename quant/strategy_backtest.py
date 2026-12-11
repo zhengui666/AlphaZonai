@@ -26,8 +26,10 @@ def main():
     # User date windows are whole UTC days. Keep the endpoint as a native ns integer.
     start = datetime.fromisoformat(request["start"])
     end = datetime.fromisoformat(request["end"])
-    delta = end - datetime(1970, 1, 1, tzinfo=timezone.utc)
-    end_ns = (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000 - 1
+    def ns(dt):
+        delta = dt - datetime(1970, 1, 1, tzinfo=timezone.utc)
+        return (delta.days * 86400 + delta.seconds) * 1_000_000_000 + delta.microseconds * 1000
+    end_ns = ns(end) - 1
     raw["start"], raw["end"] = start.isoformat(), end_ns
     raw["dispose_on_completion"], raw["raise_exception"] = False, True
     for data in raw["data"]:
@@ -42,6 +44,15 @@ def main():
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
     node = BacktestNode([config])
     try:
+        audit = None
+        if "cash_audit_checkpoints" in request:
+            from strategy_cash_audit import CashAudit
+
+            if len(config.venues) != 1:
+                raise ValueError("Cash audit requires one venue")
+            audit = CashAudit(request["cash_audit_checkpoints"], ns(start), end_ns)
+            node.build()
+            node.get_engine(config.id).add_actor(audit)
         reports = node.run()
         engine = node.get_engine(config.id)
         if len(reports) != 1 or engine is None:
@@ -53,6 +64,8 @@ def main():
                    "pnl": sanitize(report.stats_pnls), "returns": sanitize(report.stats_returns)}
         if report.run_started is not None and report.run_finished is not None:
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
+        if audit is not None:
+            metrics["cashAudit"] = audit.reconcile(engine.cache)
         return metrics
     finally:
         node.dispose()

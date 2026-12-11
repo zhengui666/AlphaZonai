@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 SCHEMA = 2
 NAUTILUS = "1.231.0"
 WORKER = Path(__file__).with_name("strategy_backtest.py")
+CASH_AUDIT = WORKER.with_name("strategy_cash_audit.py")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 CLASS = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
 
@@ -100,6 +101,9 @@ def run_backtest(profile, request):
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):
         raise ValueError("Invalid native backtest profile")
+    audit = "cash_audit_checkpoints" in profile
+    if request.get("require_cash_audit") is True and not audit:
+        raise ValueError("Cash audit required but not configured")
     with tempfile.TemporaryDirectory(prefix="alpha-backtest-") as tmp:
         temp = Path(tmp)
         source = temp / (module + ".py")
@@ -118,18 +122,26 @@ def run_backtest(profile, request):
             "--setenv", "OMP_NUM_THREADS", "1", "--setenv", "LANG", "C.UTF-8",
             "--dev", "/dev", "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/work", "--dir", "/input",
             "--ro-bind", str(WORKER), "/work/strategy_backtest.py",
+            *(["--ro-bind", str(CASH_AUDIT), "/work/strategy_cash_audit.py"] if audit else []),
             "--ro-bind", str(source), "/work/" + source.name,
             "--ro-bind", str(catalog), "/input/catalog",
             "--chdir", "/work",
             sys.executable, "-I", "/work/strategy_backtest.py",
         ]
         try:
-            metrics = isolated_result(sandbox, json.dumps({"run": profile["run"], "strategy": native,
-                                      "start": start.isoformat(), "end": end.isoformat()}).encode())
+            payload = {"run": profile["run"], "strategy": native,
+                       "start": start.isoformat(), "end": end.isoformat()}
+            if audit:
+                payload["cash_audit_checkpoints"] = profile["cash_audit_checkpoints"]
+            metrics = isolated_result(sandbox, json.dumps(payload).encode())
         except (OSError, subprocess.TimeoutExpired):
             raise ValueError("Native isolated backtest unavailable") from None
         if type(metrics.get("filledOrders")) is not int or metrics["filledOrders"] < 1:
             raise ValueError("No executed orders in backtest")
+        if audit:
+            summary = metrics.get("cashAudit")
+            if not isinstance(summary, dict) or summary.get("version") != 1 or summary.get("status") != "reconciled":
+                raise ValueError("Required cash audit did not reconcile")
     return {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS,
             "strategy": native, "source": request["plan"]["source"], "metrics": metrics}
 

@@ -61,7 +61,8 @@ port forwarding, for example:
 /path/to/python /path/to/strategy_receiver.py --profile /etc/alpha/receiver.json
 ```
 
-Install `quant/strategy_receiver.py` and `quant/strategy_backtest.py` from the
+Install `quant/strategy_receiver.py`, `quant/strategy_backtest.py`, and
+`quant/strategy_cash_audit.py` from the
 same AlphaZonai release. Use NautilusTrader 1.231.0 in the receiver interpreter.
 The Python environment should contain only runtime libraries, never secrets.
 A local target uses the Python interpreter set in **NautilusTrader settings**,
@@ -101,6 +102,26 @@ bounded scratch area and a bounded result pipe. The sandbox cannot make a
 native same-process strategy mathematically trustworthy: malicious Python
 could distort its own measurements. Review code and verify behavioral and
 risk claims before activation. No paper- or live-account requests happen here.
+
+### Optional native cash audit
+
+For a simulated equity strategy using one cash account and one currency,
+the operator can add `cash_audit_checkpoints` to its backtest profile: an
+ordered array of 2–256 absolute UTC nanosecond strings inside the replay
+window. The first and last must strictly bracket all fills. Pick checkpoints
+that do not share timestamps with fills; ordering a native cash snapshot
+against a fill at the same timestamp is ambiguous and the audit rejects it.
+Configure `"requireCashAudit": true` on the corresponding AlphaZonai
+backtest target to also reject a response from a receiver lacking the audit.
+
+The worker reconciles the simulated account cash at the recorded checkpoints
+against native fill amounts and **actual simulated charged commissions**, not
+estimated spread. The receipt contains only version/status, scope, counts,
+currency, opening and closing cash and charged commission; it does not include
+an order ledger. A configured audit fails if checkpoints cannot be sampled or
+cash cannot be reconciled. This is not a proof of market-data coverage,
+session-close flatness, executable liquidity, or broker settlement. Profiles
+without this audit keep their existing receipt, and staging is unchanged.
 
 ### Deployment profile and activation
 

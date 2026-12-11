@@ -1,0 +1,136 @@
+"""Native cash evidence is opt-in, rounded from fill receipts, and fail closed."""
+from datetime import datetime, timezone
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+import json
+import sys
+import unittest
+
+from nautilus_trader.backtest.config import BacktestEngineConfig, BacktestRunConfig
+from nautilus_trader.backtest.engine import BacktestEngine
+from nautilus_trader.backtest.models import FixedFeeModel
+from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
+from nautilus_trader.model.objects import Money
+from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
+from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.trading.strategy import Strategy
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+import strategy_backtest
+import strategy_receiver
+from strategy_cash_audit import CashAudit
+
+S = 1_000_000_000
+T = 1_700_000_000 * S
+INST = TestInstrumentProvider.equity()
+
+
+class Fixture(Strategy):
+    def on_start(self):
+        self.subscribe_quote_ticks(INST.id)
+
+    def on_quote_tick(self, quote):
+        if quote.ts_event in (T + S, T + 3 * S):
+            side = OrderSide.BUY if quote.ts_event == T + S else OrderSide.SELL
+            self.submit_order(self.order_factory.market(
+                INST.id, side, INST.make_qty(10), time_in_force=TimeInForce.IOC))
+
+
+def quotes():
+    return [TestDataStubs.quote_tick(INST, bid_price=9.99, ask_price=10,
+                                     ts_event=T + j * S, ts_init=T + j * S)
+            for j in range(6)]
+
+
+class CashAuditTest(unittest.TestCase):
+    def exercise(self, offsets):
+        e = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
+        self.addCleanup(e.dispose)
+        e.add_venue(INST.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
+                    fee_model=FixedFeeModel(Money.from_str("0.12 USD")))
+        e.add_instrument(INST)
+        e.add_data(quotes())
+        audit = CashAudit([str(T + x) for x in offsets], T, T + 6 * S)
+        e.add_actor(audit)
+        e.add_strategy(Fixture())
+        e.run(start=T, end=T + 5 * S)
+        return audit, e.cache
+
+    def test_native_account_and_fill_commissions_reconcile(self):
+        audit, cache = self.exercise([S // 2, 2 * S, 4 * S])
+        report = audit.reconcile(cache)
+        self.assertEqual(report, {"version": 1, "status": "reconciled",
+                                 "scope": "simulated_equity_cash", "currency": "USD",
+                                 "fills": 2, "checkpoints": 3, "openingCash": "1000",
+                                 "closingCash": "999.66", "chargedCommission": "0.24"})
+        del audit.samples[T + 2 * S]
+        with self.assertRaisesRegex(ValueError, "missing checkpoint"):
+            audit.reconcile(cache)
+
+    def test_native_same_clock_fill_rejected(self):
+        audit, cache = self.exercise([S // 2, S, 4 * S])
+        with self.assertRaisesRegex(ValueError, "fill coincides with checkpoint"):
+            audit.reconcile(cache)
+
+    def test_worker_opt_in_and_legacy_receipts(self):
+        with TemporaryDirectory() as tmp:
+            catalog = ParquetDataCatalog(tmp)
+            catalog.write_data([INST])
+            catalog.write_data(quotes())
+
+            def parse(buf):
+                spec = json.loads(buf)
+                for data in spec["data"]:
+                    self.assertEqual(data["catalog_path"], "/input/catalog")
+                    data["catalog_path"] = tmp  # Stand in for the receiver's read-only mount.
+                return BacktestRunConfig.parse(json.dumps(spec).encode())
+
+            request = {
+                "run": {"venues": [{"name": str(INST.id.venue), "account_type": "CASH",
+                                    "oms_type": "NETTING", "starting_balances": ["1000 USD"]}],
+                        "data": [{"data_cls": "nautilus_trader.model.data:QuoteTick",
+                                  "instrument_id": str(INST.id)}]},
+                "strategy": {"strategy_path": f"{__name__}:Fixture",
+                             "config_path": "nautilus_trader.config:StrategyConfig", "config": {}},
+                "start": datetime.fromtimestamp(T // S, timezone.utc).isoformat(),
+                "end": datetime.fromtimestamp(T // S + 6, timezone.utc).isoformat(),
+            }
+            cases = (None, [str(T + S // 2), str(T + 4 * S)])
+            for checkpoints in cases:
+                payload = dict(request)
+                if checkpoints is not None:
+                    payload["cash_audit_checkpoints"] = checkpoints
+                with patch.object(strategy_backtest, "BacktestRunConfig", SimpleNamespace(parse=parse)), \
+                        patch("sys.stdin", StringIO(json.dumps(payload))):
+                    metrics = strategy_backtest.main()
+                self.assertEqual(metrics["filledOrders"], 2)
+                if checkpoints is None:
+                    self.assertNotIn("cashAudit", metrics)
+                else:
+                    self.assertEqual(metrics["cashAudit"]["status"], "reconciled")
+
+    def test_receiver_required_audit_has_no_legacy_fallback(self):
+        source = "class Strategy: pass\nclass Config: pass\n"
+        with TemporaryDirectory() as tmp:
+            profile = {"catalog": tmp, "run": {}}
+            request = {"id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
+                       "plan": {"title": "Strategy", "source": source, "strategyClass": "Strategy",
+                                "configClass": "Config", "config": {}},
+                       "start": "2023-11-14T00:00:00Z", "end": "2023-11-15T00:00:00Z",
+                       "research_end": "2023-11-13T00:00:00Z", "require_cash_audit": True}
+            with patch.object(strategy_receiver, "isolated_result", return_value={"filledOrders": 1}) as worker:
+                with self.assertRaisesRegex(ValueError, "not configured"):
+                    strategy_receiver.run_backtest(profile, request)
+                worker.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "did not reconcile"):
+                    strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"]}, request)
+                self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_checkpoints"], ["1", "2"])
+
+
+if __name__ == "__main__":
+    unittest.main()

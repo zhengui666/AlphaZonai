@@ -4,7 +4,7 @@ import {timingSafeEqual} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {eliteCandidates,recordedScores} from './evolution.ts';
 
-export type Target = { id:string; label:string; kind:'local'|'ssh'; roles:('backtest'|'deploy')[]; profile?:string; alias?:string; sshConfig?:string; marketContext?:string };
+export type Target = { id:string; label:string; kind:'local'|'ssh'; roles:('backtest'|'deploy')[]; profile?:string; alias?:string; sshConfig?:string; marketContext?:string; requireCashAudit?:boolean };
 export type ReceiverSettings = {python:string;targets:Target[]};
 const slug = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/;
 export const strategyId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -15,6 +15,7 @@ export function validateTargets(raw:unknown):Target[] {
   return raw.map((x:any)=>{
     if(!x||typeof x.id!=='string'||!slug.test(x.id)||typeof x.label!=='string'||!x.label.trim()||
        (x.marketContext!==undefined&&(typeof x.marketContext!=='string'||x.marketContext.length>3000))||
+       (x.requireCashAudit!==undefined&&typeof x.requireCashAudit!=='boolean')||
        !Array.isArray(x.roles)||x.roles.length<1||!x.roles.every((r:string)=>['backtest','deploy'].includes(r)))
       throw Error('STRATEGY_TARGET_CONFIG');
     if(x.kind==='local'&&typeof x.profile==='string'&&x.profile.startsWith('/'))return x;
@@ -117,7 +118,8 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
   const args=target.kind==='local'?[receiver,'--profile',target.profile!]:
     ['-F',target.sshConfig!,'-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ClearAllForwardings=yes',
      '-o','PermitLocalCommand=no','-o','ForwardAgent=no','-o','ForwardX11=no','-o','IdentitiesOnly=yes','-o','ControlPath=none','-o','ConnectTimeout=10','-T',target.alias!,'alphazonai-receive'];
-  const payload={...request,schema:2,kind:operation};
+  const requireCashAudit=operation==='backtest'&&target.requireCashAudit===true;
+  const payload={...request,schema:2,kind:operation,...(requireCashAudit&&{require_cash_audit:true})};
   return await new Promise<any>((resolve,reject)=>{
     const p=spawn(command,args,{signal,stdio:['pipe','pipe','pipe'],
       env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});
@@ -136,6 +138,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
       try{result=JSON.parse(Buffer.concat(out).toString('utf8'));}catch{return fail('STRATEGY_RECEIPT_INVALID');}
       if(result?.schema!==2||result?.kind!==operation||result?.id!==request.id||result?.nautilus!=='1.231.0')return fail('STRATEGY_RECEIPT_INVALID');
       if(operation==='backtest'&&(!result.strategy?.strategy_path||!result.strategy?.config_path||typeof result.source!=='string'||!result.source.length||!Number.isInteger(result.metrics?.filledOrders)||result.metrics.filledOrders<1))return fail('STRATEGY_RECEIPT_INVALID');
+      if(requireCashAudit&&(result.metrics?.cashAudit?.version!==1||result.metrics?.cashAudit?.status!=='reconciled'))return fail('STRATEGY_RECEIPT_INVALID');
       if(operation==='stage'&&(result.status!=='staged'||result.activated!==false||typeof result.instance!=='string'))return fail('STRATEGY_RECEIPT_INVALID');
       resolve(result);
     });
