@@ -301,3 +301,36 @@ performance. The separately protected state directory retains a one-shot
 claim across restarts. An interrupted claim is not retried automatically.
 Ordinary portfolio and run reads, exports, downloads, staging and settings
 are unchanged.
+
+### Optional post-replay settlement evidence
+
+The native backtest protocol accepts `include_settlement_audit: true` only
+with existing cash-audit checkpoints, a profile-pinned trusted strategy
+source, and an explicit `settlement_audit` plus
+`settlement_audit_sha256` in the receiver profile. The SHA-256 covers
+canonical JSON (sorted keys, compact separators). This is a local
+diagnostic caller option; the App, main strategy caller and paired model
+do not request it. Its receipt omits performance statistics and is not
+eligible for staging. Unrequested backtests remain unchanged.
+
+Policy version 1 declares `calendarZone` (IANA timezone),
+`calendarAsOfNs` (at or before replay start), `calendarEvidenceSha256`,
+`availabilityEvidenceSha256`, `openingEvidenceSha256`,
+`openingSettledCash`, and `sessions`. A session is
+`[openNs, closeExclusiveNs, earliestCreditNs, knownCreditNsOrNull]` and
+covers one distinct local trading date. Use absolute UTC integer
+nanosecond strings; the fourth item is null if release time cannot be
+verified. Earliest sale credit must be on a later local date. The operator
+is responsible for authenticating the declared evidence; this checksum
+does not certify an exchange calendar, release time, or broker policy.
+Version 1 requires the explicitly settled opening balance to match the
+opening simulated cash-account balance and does not model prior pending
+credits or external deposits. No built-in settlement schedule is assumed.
+
+The diagnostic audits the original native equity cash fills and commissions
+across all admitted sessions without resetting balances. It classifies
+simultaneous purchases as one group, does not assume that equal-clock
+credits are available first, and keeps unverified credit release in the
+uncertainty range. Results distinguish covered, insufficient, unresolved
+and no purchases. It neither blocks nor changes orders, and its coverage
+does not establish broker entitlement or packet/feed completeness.

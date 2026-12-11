@@ -194,3 +194,21 @@ test('terminal evidence is explicit, consistent, and unavailable through request
     await rm(dir,{recursive:true,force:true});
   }
 });
+
+test('legacy strategy caller cannot opt in to settlement diagnostics via request metadata',async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'alpha-cash-diagnostic-'));
+  try{
+    const executable=join(dir,'receiver'),script=join(dir,'receiver.cjs');
+    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
+      if(Object.hasOwn(req,'include_settlement_audit'))throw Error('untrusted opt-in');
+      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
+        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
+        metrics:{filledOrders:1,...(req.id==='unexpected'&&{settlementAudit:{status:'covered'}})}}));`);
+    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
+    const target={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
+    const call=(id:string)=>callTarget({python:executable,targets:validateTargets([target])},'history','backtest',
+      {id,include_settlement_audit:true},new AbortController().signal);
+    assert.equal((await call('ordinary')).metrics.filledOrders,1);
+    await assert.rejects(call('unexpected'),/STRATEGY_RECEIPT_INVALID/);
+  }finally{await rm(dir,{recursive:true,force:true});}
+});

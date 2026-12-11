@@ -45,6 +45,15 @@ def main():
     if "session_audit" in request:
         from strategy_session_audit import SessionAudit, audited_instruments
         session_audit = SessionAudit(request["session_audit"], ns(start), end_ns + 1, audited_instruments(raw))
+    settlement = None
+    if "settlement_audit" in request:
+        from strategy_settlement_audit import validate
+
+        if "cash_audit_checkpoints" not in request:
+            raise ValueError("Settlement diagnostic requires native cash audit")
+        policy = request["settlement_audit"]
+        rows, digest = validate(policy, request["settlement_audit_sha256"], ns(start), end_ns + 1)
+        settlement = (policy, rows, digest)
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
     node = BacktestNode([config])
     try:
@@ -87,7 +96,13 @@ def main():
         if report.run_started is not None and report.run_finished is not None:
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
         if audit is not None:
-            metrics["cashAudit"] = audit.reconcile(engine.cache)
+            metrics["cashAudit"] = audit.reconcile(engine.cache, settlement)
+            if settlement is not None:
+                if report.iterations <= 0:
+                    raise ValueError("Settlement diagnostic requires processed replay input")
+                metrics["settlementAudit"] = audit.settlement_receipt
+                metrics.pop("pnl", None)
+                metrics.pop("returns", None)
         if session_audit is not None:
             metrics["sessionAudit"] = session_audit.reconcile(engine.cache)
         return metrics

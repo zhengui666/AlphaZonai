@@ -124,7 +124,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
   const allowZeroFills=operation==='backtest'&&options?.allowZeroFills===true;
   const includeTerminalReceipt=operation==='backtest'&&options?.includeTerminalReceipt===true;
   const payload={...request,schema:2,kind:operation,allow_zero_fills:allowZeroFills?true:undefined,
-    include_terminal_receipt:includeTerminalReceipt?true:undefined,...(requireCashAudit&&{require_cash_audit:true}),
+    include_terminal_receipt:includeTerminalReceipt?true:undefined,include_settlement_audit:undefined,...(requireCashAudit&&{require_cash_audit:true}),
     ...(requireSessionAudit&&{require_session_audit:true})};
   return await new Promise<any>((resolve,reject)=>{
     const p=spawn(command,args,{signal,stdio:['pipe','pipe','pipe'],
@@ -164,6 +164,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string, oper
             return fail('STRATEGY_RECEIPT_INVALID');
         }else if(Object.hasOwn(result.metrics,'terminalReceipt'))return fail('STRATEGY_RECEIPT_INVALID');
       }
+      if(operation==='backtest'&&Object.hasOwn(result.metrics,'settlementAudit'))return fail('STRATEGY_RECEIPT_INVALID');
       if(requireCashAudit&&(result.metrics?.cashAudit?.version!==1||result.metrics?.cashAudit?.status!=='reconciled'))return fail('STRATEGY_RECEIPT_INVALID');
       const session=result.metrics?.sessionAudit;
       if(requireSessionAudit&&(!session||session.version!==1||session.status!=='reconciled'||

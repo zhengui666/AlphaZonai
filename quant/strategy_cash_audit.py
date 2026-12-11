@@ -39,7 +39,7 @@ class CashAudit(Actor):
         self.samples[event.ts_event] = (account.id, ccy, b.total.as_decimal(),
                                         b.free.as_decimal(), b.locked.as_decimal())
 
-    def reconcile(self, cache):
+    def reconcile(self, cache, settlement=None):
         if set(self.samples) != set(self.checkpoints):
             raise ValueError("Cash audit missing checkpoint")
         account, currency, opening, _, _ = self.samples[self.checkpoints[0]]
@@ -47,6 +47,9 @@ class CashAudit(Actor):
         fees = Decimal(0)
         event_ids, trade_ids = set(), set()
         fill_count = 0
+        settled_fills = []
+        if settlement is not None:
+            from strategy_settlement_audit import FILL_LIMIT, reconcile
         for order in cache.orders():
             executed = Decimal(0)
             for e in order.events:
@@ -69,6 +72,11 @@ class CashAudit(Actor):
                 qty = e.last_qty.as_decimal()
                 signed_value = qty * e.last_px.as_decimal() * (1 if e.order_side == OrderSide.SELL else -1)
                 commission = e.commission.as_decimal()
+                if settlement is not None:
+                    if len(settled_fills) >= FILL_LIMIT or e.order_side not in (OrderSide.BUY, OrderSide.SELL):
+                        raise ValueError("Settlement audit fill limit or unsupported side")
+                    settled_fills.append((t, e.order_side == OrderSide.BUY,
+                                          qty * e.last_px.as_decimal(), commission))
                 deltas[t] += signed_value - commission
                 fees += commission
                 fill_count += 1
@@ -85,6 +93,8 @@ class CashAudit(Actor):
             aid, ccy, total, free, locked = self.samples[t]
             if aid != account or ccy != currency or value != total or total != free + locked:
                 raise ValueError("Cash audit snapshot does not reconcile")
+        if settlement is not None:
+            self.settlement_receipt = reconcile(settlement, opening, settled_fills)
         return {"version": 1, "status": "reconciled", "scope": "simulated_equity_cash",
                 "currency": str(currency), "checkpoints": len(self.checkpoints), "fills": fill_count,
                 "openingCash": str(opening), "closingCash": str(value), "chargedCommission": str(fees)}

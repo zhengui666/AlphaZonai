@@ -113,6 +113,14 @@ def run_backtest(profile, request):
     audit = "cash_audit_checkpoints" in profile
     if request.get("require_cash_audit") is True and not audit:
         raise ValueError("Cash audit required but not configured")
+    settlement = request.get("include_settlement_audit") is True
+    if settlement:
+        from strategy_settlement_audit import validate
+
+        if not audit or profile.get("terminal_receipt_source_sha256") != sha256(request["plan"]["source"].encode()).hexdigest():
+            raise ValueError("Settlement diagnostic requires native cash audit and profile-pinned trusted strategy")
+        settlement_policy = profile.get("settlement_audit")
+        _, settlement_digest = validate(settlement_policy, profile.get("settlement_audit_sha256"), ns(start), ns(end))
     session = "session_audit" in profile
     if request.get("require_session_audit") is True and not session:
         raise ValueError("Session audit required but not configured")
@@ -137,8 +145,10 @@ def run_backtest(profile, request):
             "--ro-bind", str(WORKER), "/work/strategy_backtest.py",
             *(["--ro-bind", str(WORKER.with_name("strategy_terminal_receipt.py")),
                "/work/strategy_terminal_receipt.py"] if terminal else []),
+            *([arg for name in ("session_policy.py", "strategy_settlement_audit.py")
+               for arg in ("--ro-bind", str(WORKER.with_name(name)), "/work/" + name)] if settlement else []),
             *(["--ro-bind", str(CASH_AUDIT), "/work/strategy_cash_audit.py"] if audit else []),
-            *([arg for name in ("session_policy.py", "strategy_session_audit.py")
+            *([arg for name in (("strategy_session_audit.py",) if settlement else ("session_policy.py", "strategy_session_audit.py"))
                for arg in ("--ro-bind", str(WORKER.with_name(name)), "/work/" + name)] if session else []),
             "--ro-bind", str(source), "/work/" + source.name,
             "--ro-bind", str(catalog), "/input/catalog",
@@ -154,6 +164,9 @@ def run_backtest(profile, request):
                 payload["allow_zero_fills"] = True
             if audit:
                 payload["cash_audit_checkpoints"] = profile["cash_audit_checkpoints"]
+            if settlement:
+                payload["settlement_audit"] = settlement_policy
+                payload["settlement_audit_sha256"] = settlement_digest
             if session:
                 payload["session_audit"] = profile["session_audit"]
             metrics = isolated_result(sandbox, json.dumps(payload).encode())
@@ -182,6 +195,15 @@ def run_backtest(profile, request):
             summary = metrics.get("cashAudit")
             if not isinstance(summary, dict) or summary.get("version") != 1 or summary.get("status") != "reconciled":
                 raise ValueError("Required cash audit did not reconcile")
+        diagnostic = metrics.get("settlementAudit")
+        if settlement:
+            if (not isinstance(diagnostic, dict) or diagnostic.get("version") != 1 or
+                    diagnostic.get("policySha256") != settlement_digest or
+                    diagnostic.get("status") not in ("covered", "insufficient", "unresolved", "no_purchases") or
+                    "pnl" in metrics or "returns" in metrics):
+                raise ValueError("Missing settled-cash diagnostic evidence")
+        elif "settlementAudit" in metrics:
+            raise ValueError("Unexpected settled-cash diagnostic evidence")
         if session:
             summary = metrics.get("sessionAudit")
             policy = profile["session_audit"]
@@ -203,7 +225,7 @@ def stage(profile, request):
     if (bundle["schema"], bundle["nautilus"], bundle["id"], bundle["strategy"]) != (SCHEMA, NAUTILUS, request["id"], native):
         raise ValueError("Unsupported or inconsistent strategy package")
     receipt = bundle["backtest"]
-    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or type(receipt["metrics"]["filledOrders"]) is not int or receipt["metrics"]["filledOrders"] < 1 or "disposition" in receipt["metrics"] or "terminalReceipt" in receipt["metrics"]:
+    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or type(receipt["metrics"]["filledOrders"]) is not int or receipt["metrics"]["filledOrders"] < 1 or "disposition" in receipt["metrics"] or "terminalReceipt" in receipt["metrics"] or "settlementAudit" in receipt["metrics"]:
         raise ValueError("Source or config differs from evidence")
     # Compile only. Importing a Python module can execute top-level statements.
     # Inactive staging must not execute untrusted code on the deployment host.
@@ -243,6 +265,8 @@ def main():
         raise ValueError("Invalid allow_zero_fills option")
     if "include_terminal_receipt" in request and (op != "backtest" or type(request["include_terminal_receipt"]) is not bool):
         raise ValueError("Invalid include_terminal_receipt option")
+    if "include_settlement_audit" in request and (op != "backtest" or type(request["include_settlement_audit"]) is not bool):
+        raise ValueError("Invalid include_settlement_audit option")
     if op not in profile["allow"]:
         raise ValueError("Operation not allowed by this instance")
     result = run_backtest(profile, request) if op == "backtest" else stage(profile, request) if op == "stage" else None
