@@ -6,7 +6,7 @@ import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {factorInputs,type EvaluationMode,type FactorInputs} from './method.ts';
 import {isEvaluationMode} from './research-context.ts';
-import type {Tx} from '@earendil-works/pi-durable';
+import type {Tx} from './store.ts';
 import {FactorIndex,saveLibraryRevision,type FactorDefinition,type FactorEntry} from './factor-library.ts';
 import {canDerive,inputProblem,preflightProblem,type ParentData,type CheckDefinition,type ParentIssue} from './factor-parents.ts';
 import {readPublicBody} from './public-fetch.ts';
@@ -205,8 +205,8 @@ export function parseManifest(body:string):ManifestRow[]{
   let manifest;
   try{manifest=JSON.parse(body);}catch{throw Error('Source does not contain a UTF-8 JSON factor manifest.');}
   if(!Array.isArray(manifest?.factors))throw Error('Expected a factors array in the JSON manifest.');
-  if((manifest.run!==undefined||manifest.schemaVersion!==undefined)&&manifest.schemaVersion!==4)
-    throw Error('Expected a version 4 research export.');
+  if((manifest.run!==undefined||manifest.schemaVersion!==undefined)&&manifest.schemaVersion!==5)
+    throw Error('Expected a version 5 research export.');
   const cached=nonempty(manifest.run)&&Array.isArray(manifest.factorLibrary?.selected)?manifest.factorLibrary.selected:[];
   if(manifest.factors.length+cached.length>manifestEntries)throw Error(`Manifest exceeds ${manifestEntries} factor entries.`);
   const manifestRevision=version(manifest.version)??'sha256:'+digest(body);
@@ -218,7 +218,8 @@ export function parseManifest(body:string):ManifestRow[]{
     for(const key of ['name','formula','hypothesis','code','change','rationale','adaptation'] as const)
       if(nonempty(record?.[key]))definition[key]=record[key];
     if(record?.adapted||record?.implementation==='adaptation')definition.adapted=true;
-    if(factorInputs.check(record?.inputs))definition.inputs=record.inputs;
+    const inputs=factorInputs.safeParse(record?.inputs);
+    if(inputs.success)definition.inputs=inputs.data;
     if(isEvaluationMode(record?.evaluationMode))definition.evaluationMode=record.evaluationMode;
     const source=record?.source?.url??record?.source??record?.citation;
     if(nonempty(source))definition.source=source;
@@ -473,7 +474,7 @@ export async function discoverFactors(input:DiscoveryInput){
 
 export async function pinDiscoveredFactors(tx:Tx,{selected,skipped,pins}:Awaited<ReturnType<typeof discoverFactors>>):Promise<FactorLibrary>{
   for(const definition of pins)await saveLibraryRevision(tx,definition);
-  const index=await tx.doc(FactorIndex);
+  const index=await tx.edit(FactorIndex);
   const savedSource=(source:FactorSource)=>{
     if(!source.libraryId||Object.hasOwn(index.entries,source.libraryId))return source;
     const {libraryId,...citation}=source;

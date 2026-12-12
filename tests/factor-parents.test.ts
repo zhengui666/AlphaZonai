@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
+import {ctx} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import {FactorIndex,FactorRecord,type FactorEntry} from '../src/factor-library.ts';
 import {installPublicFactors,publicFactorPins,resolveLibraryParents} from '../src/factor-parents.ts';
 
@@ -13,7 +13,7 @@ const local:FactorEntry={
 };
 
 test('installing public factors repeatedly retains executable, versioned local snapshots without scores',async()=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   try{
     await session.commit(installPublicFactors,ctx);
     await session.commit(installPublicFactors,ctx);

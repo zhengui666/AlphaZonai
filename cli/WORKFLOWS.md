@@ -5,12 +5,24 @@ The standalone CLI runs on Node.js 24+. The examples use `alphazonai` in place o
 ## Reading CLI output
 
 - `schema` lists commands. `schema strategies push` and `strategies push --help` show options and access for that command. `doctor` reads advertised models, receiver roles and whether strategy writes are enabled.
-- Success writes `{ok:true,contract:2,data,meta}` to stdout. Errors write `{ok:false,contract:2,error:{code,message,...}}` to stderr. Exit codes are 1 for an unexpected CLI error, 2 for input or file errors, 3 for an API error or missing record, 4 for a transport or response error and 5 for a wait timeout.
-- HTTP 202 means the server accepted the request. Check `data.status` on the subsequent read or wait. A failed operation or missing staging receipt makes `wait` exit 3 with `error.lastStatus` and `error.reconcile`. Check the receiver before repeating a staging attempt. Successful waits return the record on `completed`, `stopped` or `paused` for runs, `completed` for measurements, `validated` for builds and `staged` for staging.
+- Success writes `{ok:true,contract:3,data,meta}` to stdout. Errors write `{ok:false,contract:3,error:{code,message,...}}` to stderr. Exit codes are 1 for an unexpected CLI error, 2 for input or file errors, 3 for an API error or missing record, 4 for a transport or response error and 5 for a wait timeout.
+- HTTP 202 means the server accepted the request. Check `data.status` on the subsequent read or wait. A blocked or failed operation or missing staging receipt makes `wait` exit 3 with `error.lastStatus` and `error.reconcile`. Check the receiver before repeating a staging attempt. Successful waits return the record on `completed`, `stopped` or `paused` for runs, `completed` for measurements, `validated` for builds and `staged` for staging.
 - Use `--pretty` to indent JSON. `--output FILE` writes the raw export to a new file. `--dry-run` previews a POST locally. For settings, the preview shows the section URL and submitted field names.
 - If a write returns `outcome: "unknown"`, use `error.reconcile` to read the resource before retrying. Keep the original UUID and inputs for a run, build or manual review. After a wait timeout, resume polling with the same IDs.
 
 For a remote request, use the `origin` in `reconcile` as `--url`. Provide credentials separately. A request timing out gives `REQUEST_TIMEOUT` (exit 4). Reaching `--wait-ms` while polling, reading the response or sleeping gives `WAIT_TIMEOUT` (exit 5). The CLI reports the last known status when available. It only polls status until it needs the full result.
+
+## Blocked model calls
+
+`runs wait`, `strategies wait` and `performance review-wait` return immediately on `blocked`. Inspect the operation in `error.reconcile`. Use the owning operation's token with `--token-file`. Add `--auth strategy` for strategy builds and performance reviews.
+
+```sh
+alphazonai runtime
+alphazonai calls list --run "$RUN_ID" --token-file agent.token
+alphazonai calls show --id "$CALL_ID" --token-file agent.token
+```
+
+If Codex cannot confirm a result, the application may resend once. On `MODEL_OUTCOME_UNKNOWN`, inspect the call before deciding. `calls resolve --id "$CALL_ID" --action fail` applies the operation's normal failure handling. Use `--action retry` only with explicit approval for one additional attempt and possible duplicate charges. On a lost reply, use `calls show` before any further action.
 
 ## Settings
 
@@ -18,7 +30,7 @@ The CLI defaults to `http://127.0.0.1:8787`. For initial setup, connect on the s
 
 | Section | Fields and behavior |
 | --- | --- |
-| `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use the `defaults` action to set `provider`, `model`, `thinking` and `speed`. The `profile` action sets these fields for one of `lead`, `research`, `coder` or `reviewer`. Choose supported values from `models list`. A null speed uses the provider default. |
+| `model` | Use `{"action":"connect-api-key","key":"…"}` for OpenAI API access. For ChatGPT, send `{"action":"start-chatgpt-login"}` and read the verification URL and code in `data.model.chatGPT` from `settings get`. Use `cancel-chatgpt-login` to cancel. Disconnect each independently with `disconnect-api-key` or `disconnect-chatgpt`. The `set-default` and `set-profile` actions save `connection`, `model`, `effort` and `serviceTier`. Choose values from `models list`. A null service tier uses the service default. |
 | `nautilus` | `python` selects the interpreter. To replace the receiver list, send `targets` with the `targetsRevision` you read from `data.nautilus`. After `TARGETS_CHANGED`, read the current list and merge your edits. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
 | `review` | `enabled` schedules daily model reviews (off by default) at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
 | `data` | `catalog` accepts a path or URI. `factorSources.local` lists JSON manifests on the service host and `factorSources.public` lists HTTPS manifest URLs. Supply an empty array to clear that list. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
@@ -28,14 +40,14 @@ alphazonai settings get --pretty
 alphazonai settings get --profile coder
 alphazonai schema settings set
 alphazonai settings set --section model --file private-model.json
-printf '%s\n' '{"action":"profile","profile":"coder","provider":"openai-codex","model":"gpt-6.2-sol","thinking":"high","speed":"priority"}' | alphazonai settings set --section model --file -
-printf '%s\n' '{"action":"profile","profile":"coder","model":null}' | alphazonai settings set --section model --file -
+printf '%s\n' '{"action":"set-profile","profile":"coder","connection":"chatgpt","model":"<model-id>","effort":"high","serviceTier":null}' | alphazonai settings set --section model --file -
+printf '%s\n' '{"action":"clear-profile","profile":"coder"}' | alphazonai settings set --section model --file -
 alphazonai settings set --section nautilus --file receivers.json
 printf '%s\n' '{"enabled":true,"time":"09:30"}' | alphazonai settings set --section review --file -
 printf '%s\n' '{"catalog":"/mnt/market-data"}' | alphazonai settings set --section data --file -
 ```
 
-`settings get` lists explicit research overrides in `data.model.profiles` and the instance default in `data.model.defaults`. Use `--profile ROLE` to see that role's effective choice and whether it inherits. Sending a null model restores inheritance. When starting a run, any model settings supplied to `runs start` apply to roles that inherit.
+`settings get` lists explicit research overrides in `data.model.profiles` and the instance default in `data.model.defaults`. Use `--profile ROLE` to see that role's effective choice and whether it inherits. Use `clear-profile` to restore inheritance for `lead`, `research`, `coder` or `reviewer`. When starting a run, any model settings supplied to `runs start` apply to roles that inherit.
 
 Credential connection and token configuration status are also available in `settings get`. Omit a token field to keep its value, or set it to `""` to clear it. Read secrets from a private file or stdin. Only one input can use stdin per command.
 
@@ -89,9 +101,9 @@ alphazonai evaluations list
 
 ### Explore new factors
 
-Set both `--max-candidates` and `--max-model-calls`. They limit total candidates and logical model submissions for the whole run, including planning, reviews and repairs. Provider transport retries can add HTTP attempts. `--generations` counts the first generation and defaults to one. `--parallel` limits simultaneous candidates without changing the budget. Public and local searches default to off.
+Set both `--max-candidates` and `--max-model-calls`. They limit total candidates and logical model submissions for the whole run, including planning, reviews and repairs. Codex resends increase `modelAttempts` and can incur additional charges. `--generations` counts the first generation and defaults to one. `--parallel` limits simultaneous candidates without changing the budget. Public and local searches default to off.
 
-Inspect the local preview before sending the request. Use `--speed provider` to clear a saved speed. An explicit model starts with its own settings. Specify `--provider` when the same model appears under multiple providers.
+Inspect the local preview before sending the request. Select `--connection chatgpt` or `--connection api-key` with `--model` when a model appears on both connections. Choose `--effort` and `--service-tier` from `models list`. Use `--service-tier auto` to clear a saved tier.
 
 ```sh
 alphazonai doctor
@@ -143,7 +155,7 @@ alphazonai runs start --id "$NEXT_RUN_ID" --start 2026-10-08 --end 2026-10-15 \
 
 `PARENT_IDS_JSON` is a JSON array of exact library IDs. One compatible parent enables mutation. Two distinct compatible parents also enable crossover and crossover followed by mutation. Read `parentSelection.skipped` in the run report for requested revisions the run could not use. Offspring go through the run’s usual checks and scoring.
 
-In export schema 4, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
+In export schema 5, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
 
 In `factors.json`, `webSearches` lists each query, any gap that triggered it and the returned URLs. Match a derivative’s `baselineId` to the `id` in `factorLibrary.selected`. Use its `libraryId` with `factors show --revision` to open the pinned definition. The snapshot includes the formula, code, inputs and source provenance. For web discoveries, provenance includes the citation and reason it fits. The `adaptation` field describes changes such as applying a daily formula on the run’s clock. In `factorLibrary.skipped`, inspiration-only entries can inform hypotheses, while unavailable or incompatible entries explain why a comparison was skipped.
 
@@ -212,7 +224,7 @@ For a single question, configure a default model and generate a review UUID. Sup
 alphazonai performance review --id "$LIVE_REPORT" --with "$PAPER_REPORT" \
   --review "$REVIEW_ID" --language en --token-file strategy.token \
   --objective "Did costs explain the difference? Evaluate changing the entry threshold."
-alphazonai performance review-show --review "$REVIEW_ID"
+alphazonai performance review-wait --review "$REVIEW_ID"
 ```
 
 The default `--kind question` answers the specified question. Use `--kind full` for diagnosis and decisions about strategy, portfolio and parameters. A fee summary needs no model. Set `--date` to select a Shanghai calendar day.

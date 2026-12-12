@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,providerAttempts,utcNanos} from '../web/locale.js';
+import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,codexAttempts,utcNanos} from '../web/locale.js';
 import {evaluationsPage,eventSummary,labelRows} from '../web/evaluations.js';
 import {benchmarkRows} from '../web/factor-benchmarks.js';
 import {selectionLabel,distributionData,feedbackExamples,reportChanged} from '../web/feedback.js';
@@ -152,16 +152,16 @@ test('candidate timing columns use measured stages, including the combined stage
   assert.deepEqual(candidateTimingStages([{}]),[]);
 });
 
-test('attempt report preserves observed events and totals only measured failed work and scheduled backoff',()=>{
-  const first={number:1,status:'failed',durationMs:32,retryGapMs:74,reason:'overload'};
-  const second={number:2,status:'failed',durationMs:70,firstResponseMs:10,backoffMs:200,reason:'stream_interrupted'};
-  const third={number:3,status:'succeeded',durationMs:71,firstResponseMs:18};
+test('attempt report preserves observed events and totals only measured failed work',()=>{
+  const first={number:1,status:'failed',durationMs:32,recoveryMs:74,reason:'overload'};
+  const second={number:2,status:'failed',durationMs:70,firstEventMs:10,replayCount:1,reason:'stream_interrupted'};
+  const third={number:3,status:'succeeded',durationMs:71,firstEventMs:18};
   const interrupted={number:1,status:'interrupted'};
-  const report=providerAttempts({'lead:0':{attempts:[first,second,third]},'0.0:generation':{attempts:[interrupted]}});
+  const report=codexAttempts({'lead:0':{attempts:[first,second,third]},'0.0:generation':{attempts:[interrupted]}});
   assert.deepEqual(report,{callCount:2,attempts:[
     ...[first,second,third].map(a=>({id:'lead:0',...a})),{id:'0.0:generation',...interrupted}
-  ],failedMs:102,backoffMs:200});
-  assert.deepEqual(providerAttempts(),{callCount:0,attempts:[],failedMs:undefined,backoffMs:undefined});
+  ],failedMs:102});
+  assert.deepEqual(codexAttempts(),{callCount:0,attempts:[],failedMs:undefined});
 });
 
 test('UTC window boundaries retain differences of one nanosecond',()=>{
@@ -208,8 +208,10 @@ test('selection plots use the recorded group, supported scores and actual floors
 
 test('run progress ticks do not trigger a full report read, transitions do',()=>{
   const first={current:1,status:'running',progress:{completed:0,total:4},modelSubmissions:1};
-  const tick={...first,version:2,progress:{completed:1,total:4},modelSubmissions:2};
+  const tick={...first,version:2,progress:{completed:1,total:4},modelSubmissions:2,modelAttempts:2};
   assert.equal(reportChanged(first,tick),false);
+  assert.equal(reportChanged(tick,{...tick,possibleDuplicateCharges:1}),true);
+  assert.equal(reportChanged(tick,{...tick,status:'blocked'}),true);
   assert.equal(reportChanged(tick,{...tick,current:2}),true);
   assert.equal(reportChanged(tick,{...tick,status:'paused'}),true);
   const stage=(status:string)=>({...tick,strategies:{a:{status:'validated',deployments:{receiver:{status}}}}});
@@ -289,15 +291,16 @@ test('saving a section sends edited fields and preserves a token until explicitl
   assert.deepEqual(settingsPatch(saved,{...saved,targets:[]},{...token,value:'replacement'},false),{targets:[],targetsRevision:7,strategyToken:'replacement'});
 });
 
-test('model usage keeps provider histories separate and formats recorded totals and API estimates',()=>{
-  const apiUsage={input:1000,output:40,reasoning:20,cacheRead:600,cacheWrite:10,totalTokens:1650,cost:{total:0.000000015}};
-  const subscription={input:35,output:10,cacheRead:5,cacheWrite:0,totalTokens:50,cost:{total:0.012}};
-  const models={'openai-codex/acme/model':subscription,'openai/acme/model':apiUsage};
-  assert.deepEqual(modelUsageSummary(models,'en'),{total:'1,700',rows:[
-    ['acme/model','OpenAI API','1,000','40','600','10','1,650','$0.000000015'],
-    ['acme/model','ChatGPT','35','10','5','0','50','—'],
+test('Codex usage separates connections and preserves unknown counts',()=>{
+  const apiUsage={inputTokens:1600,outputTokens:50,reasoningOutputTokens:20,cachedInputTokens:600,cacheWriteInputTokens:10,totalTokens:1650};
+  const subscription={inputTokens:40,outputTokens:10,cachedInputTokens:5,totalTokens:50,incomplete:true};
+  const models={'chatgpt/acme/model':subscription,'api-key/acme/model':apiUsage};
+  assert.deepEqual(modelUsageSummary(models,'en'),{total:'1,700',incomplete:true,rows:[
+    ['acme/model','OpenAI API','1,600','600','10','50','20','1,650','—'],
+    ['acme/model','ChatGPT','40','5','—','10','—','50','—'],
   ]});
-  assert.deepEqual(modelUsageSummary({},'zh-CN'),{total:'0',rows:[]});
+  assert.equal(modelUsageSummary({'chatgpt/unknown':{incomplete:true}},'en').total,'—');
+  assert.deepEqual(modelUsageSummary({},'zh-CN'),{total:'0',incomplete:false,rows:[]});
 });
 
 test('history identifies daily reviews by trading day and existing manual reviews by submission',()=>{

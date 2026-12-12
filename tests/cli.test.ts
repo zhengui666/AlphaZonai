@@ -6,6 +6,11 @@ import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {Store} from '../src/store.ts';
+import {runAdmission} from '../src/research-context.ts';
+import {runConfiguration} from '../src/run-api.ts';
+import {createRun} from '../src/run-state.ts';
+import {settingsStore} from '../src/settings.ts';
 
 const cli=fileURLToPath(new URL('../cli/alphazonai.mjs',import.meta.url));
 const run='10000000-0000-4000-8000-000000000001';
@@ -44,6 +49,7 @@ async function fixture(handler:(req:IncomingMessage,res:ServerResponse)=>void|Pr
 test('CLI discovers commands and previews exact payload without credentials or network',async()=>{
   const s=await invoke(['schema','runs','start']);
   assert.equal(s.code,0);assert.equal(s.err,'');
+  assert.equal(JSON.parse(s.out).contract,3);
   const options=JSON.parse(s.out).data.options;
   assert.equal(options['direction-file'].type,'file');
   assert.equal(options['fixed-return-control-lag'].type,'integer');
@@ -141,7 +147,7 @@ test('CLI searches, opens and submits exact factor revision IDs',async()=>{
 test('CLI reads settings and submits each section without printing secret input values',async()=>{
   const secret='test-credential-value';
   const updates={
-    model:{action:'connect',key:secret},nautilus:{targets:[],targetsRevision:0,strategyToken:secret},
+    model:{action:'connect-api-key',key:secret},nautilus:{targets:[],targetsRevision:0,strategyToken:secret},
     review:{enabled:false,time:'09:30',language:'en',objective:'Review fees'},
     data:{catalog:'/data/bars',factorSources:{local:['/data/factors.json'],public:[]},agentToken:secret,accessTeam:'my-team',accessAud:'a'.repeat(64)},
   };
@@ -149,8 +155,8 @@ test('CLI reads settings and submits each section without printing secret input 
   const {fields,researchProfiles}=JSON.parse(schema.out).data;
   assert.deepEqual(Object.keys(fields),Object.keys(updates));
   assert.deepEqual(researchProfiles,['lead','research','coder','reviewer']);
-  const defaults={provider:'openai',model:'gpt-6.2-sol',thinking:'low',speed:'default'};
-  const coder={...defaults,thinking:'high',speed:'priority'};
+  const defaults={connection:'api-key',model:'gpt-6.2-sol',effort:'low',serviceTier:'default'};
+  const coder={...defaults,effort:'high',serviceTier:'priority'};
   const view={writable:true,model:{defaults,profiles:{coder}},nautilus:{strategyTokenConfigured:true},review:updates.review,data:{agentTokenConfigured:true}};
   const received:unknown[]=[];
   await fixture(async(req,res)=>{
@@ -367,9 +373,9 @@ test('budget and scope are explicit and no preview silently drops incompatible f
     [...limits,'--evaluation-mode','time_series','--max-quote-age-seconds','60']]){
     assert.equal((await invoke([...args,...more])).code,2);
   }
-  const value=await invoke([...args,...limits,'--web-research','--local-factor-search','--max-label-age-seconds','0','--speed','provider']);
+  const value=await invoke([...args,...limits,'--web-research','--local-factor-search','--max-label-age-seconds','0','--service-tier','auto']);
   assert.deepEqual(JSON.parse(value.out).data.body,{...budget,id:run,preset:'minute',start:'2026-10-01',end:'2026-10-08',
-    horizon:5,seed:42,speed:null,maxLabelAgeSeconds:0,webResearch:true,localFactorSearch:true});
+    horizon:5,seed:42,serviceTier:null,maxLabelAgeSeconds:0,webResearch:true,localFactorSearch:true});
 });
 
 test('measurements and events have separate inputs and share the read command',async()=>{
@@ -430,12 +436,12 @@ test('report imports return the server retry interval without resubmitting',asyn
 });
 
 test('server errors retain safe field details and omit raw log output',async()=>{
-  await fixture((req,res)=>json(res,400,{code:'SPEED_UNSUPPORTED',field:'speed',params:{available:['default','priority'],log:'secret-log'},raw:'sensitive'}),async origin=>{
+  await fixture((req,res)=>json(res,400,{code:'SERVICE_TIER_UNSUPPORTED',field:'serviceTier',params:{available:['default','priority'],log:'secret-log'},raw:'sensitive'}),async origin=>{
     const result=await invoke(['runs','start',...limits,'--id',run,...dates,'--url',origin]);
     assert.equal(result.code,3);
     assert.match(result.err,/default, priority/);
     assert.doesNotMatch(result.err,/secret-log|sensitive/);
-    assert.equal(JSON.parse(result.err).error.field,'speed');
+    assert.equal(JSON.parse(result.err).error.field,'serviceTier');
   });
 });
 
@@ -512,21 +518,30 @@ test('an uncertain write can only be reconciled at the service it was sent to',a
   });
 });
 
-test('native run route canonicalizes retries and rejects budget changes before execution',async t=>{
+test('native service remains available without Codex credentials and rejects model work',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-admission-api-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
   let port=0;
   await fixture((_req,res)=>res.end(),async origin=>{port=Number(new URL(origin).port);});
   const state=join(cwd,'state');
   await mkdir(state);
-  // Synthetic credential enables static model metadata. /bin/false stops preparation
-  // before any model call, opening a catalog, or running a research generation.
   await writeFile(join(state,'settings.json'),JSON.stringify({
-    model:{openai:{type:'api_key',key:'unit-test-only'}},
+    model:{},
     review:{enabled:false,time:'08:00',language:'en',objective:''},
     nautilus:{python:'/bin/false',targets:[],targetsRevision:0,strategyToken:''},
     data:{catalog:join(cwd,'absent'),stateDir:state,host:'127.0.0.1',port,agentToken:''}
   }));
+  const prior={id:run,preset:'minute',start:'2024-10-01',end:'2024-10-08',maxCandidates:1,maxModelCalls:3,
+    connection:'api-key',model:'example',effort:'low'};
+  const admission=runAdmission(prior);
+  const {catalog,...record}=runConfiguration(admission,{...await settingsStore(state).read(),model:{references:{'api-key':'offline'}}},[{
+    connection:'api-key',id:'example',name:'Example',efforts:['low'],defaultEffort:'low',serviceTiers:[],defaultServiceTier:null,
+  }]);
+  const store=new Store(join(state,'alpha.sqlite'));
+  try{
+    await store.commit(tx=>createRun(tx,{...record,admission,task:'finished',status:'completed',created:new Date().toISOString(),
+      limit:1,current:0,generations:[],modelSubmissions:0,candidateSubmissions:0}));
+  }finally{await store.close();}
   const proc=spawn(process.execPath,[fileURLToPath(new URL('../src/server.ts',import.meta.url))],{
     cwd,stdio:['ignore','ignore','pipe'],env:{PATH:process.env.PATH,HOME:cwd}
   });
@@ -535,36 +550,36 @@ test('native run route canonicalizes retries and rejects budget changes before e
   const closed=new Promise<void>(resolve=>proc.once('close',()=>resolve()));
   const base='http://127.0.0.1:'+port;
   try{
-    let models;
     await t.waitFor(async()=>{
       assert.equal(proc.exitCode,null,stderr);
       const response=await fetch(base+'/api/models');
       assert.equal(response.status,200);
-      models=(await response.json()).models;
-      assert.ok(models.length);
+      assert.deepEqual((await response.json()).models,[]);
     },{timeout:10000});
-    const model=models.find(x=>x.provider==='openai');
-    assert.ok(model);
-    const input={id:run,preset:'minute',start:'2024-10-01',end:'2024-10-08',
-      maxCandidates:1,maxModelCalls:3,provider:model.provider,model:model.id,thinking:model.thinking[0]};
     const post=(raw:unknown)=>fetch(base+'/api/runs',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify(raw)});
-    let r=await post(input);
-    assert.equal(r.status,202,JSON.stringify(await r.json()));
-    r=await post({...input,generations:1,seed:42,horizon:5,decisionIntervalSeconds:60});
-    assert.equal(r.status,202,JSON.stringify(await r.json()));
-    r=await post({...input,maxCandidates:2});
-    assert.equal(r.status,409);
-    assert.equal((await r.json()).code,'RUN_ID_CONFLICT');
-    r=await post({...input,horizon:'5'});
-    assert.equal(r.status,400);
-    assert.equal((await r.json()).field,'horizon');
+    const response=await post({...prior,id:strategy});
+    assert.equal(response.status,400);
+    assert.equal((await response.json()).code,'MODEL_CREDENTIAL');
+    assert.equal((await post({...prior,seed:42,horizon:5,generations:1,decisionIntervalSeconds:60})).status,202);
+    const conflict=await post({...prior,maxCandidates:2});
+    assert.equal(conflict.status,409);
+    assert.equal((await conflict.json()).code,'RUN_ID_CONFLICT');
+    const invalid=await post({...prior,horizon:'5'});
+    assert.equal(invalid.status,400);
+    assert.equal((await invalid.json()).field,'horizon');
     const report=await (await fetch(base+'/api/runs/'+run)).json();
     assert.equal(report.input.rules.maxCandidates,1);
-    assert.equal(report.limit,1);
+    assert.equal(report.runtime.engine,'codex');
     const status=await (await fetch(base+'/api/runs/'+run+'?view=status')).json();
     assert.equal(status.id,run);
     assert.ok(!('input' in status||'generations' in status));
+    const exported=await (await fetch(base+'/api/runs/'+run+'/export')).json();
+    assert.equal(exported.schemaVersion,5);
+    const runtime=await invoke(['runtime','--url',base]);
+    assert.equal(JSON.parse(runtime.out).data.version,report.runtime.version);
+    const calls=await invoke(['calls','list','--run',run,'--url',base]);
+    assert.deepEqual(JSON.parse(calls.out).data.calls,[]);
     const replaceTargets=()=>fetch(base+'/api/settings/nautilus',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({targets:[],targetsRevision:0})});
     const [ok,stale]=(await Promise.all([replaceTargets(),replaceTargets()])).sort((a,b)=>a.status-b.status);
@@ -575,4 +590,36 @@ test('native run route canonicalizes retries and rejects budget changes before e
   }finally{
     proc.kill('SIGKILL');await closed;
   }
+});
+
+test('Codex choices, blocked waits and call reconciliation use the v3 contract',async()=>{
+  const plan=await invoke(['runs','start',...limits,'--id',run,...dates,'--connection','chatgpt','--model','future','--effort','high','--service-tier','new-tier','--dry-run']);
+  assert.equal(plan.code,0,plan.err);
+  const {connection,model,effort,serviceTier}=JSON.parse(plan.out).data.body;
+  assert.deepEqual({connection,model,effort,serviceTier},{connection:'chatgpt',model:'future',effort:'high',serviceTier:'new-tier'});
+  const blocked={status:'blocked',blockedReason:'MODEL_OUTCOME_UNKNOWN',blockedCallId:run};
+  await fixture(async(req,res)=>{
+    if(req.url==='/api/model-calls/'+run+'/resolve'){
+      let payload='';for await(const chunk of req)payload+=chunk;
+      assert.equal(req.headers.authorization,'Bearer test-key');
+      assert.deepEqual(JSON.parse(payload),{action:'retry'});
+      return json(res,202,{id:run});
+    }
+    if(req.url==='/api/model-calls?run='+run)return json(res,200,{calls:[{id:run}]});
+    json(res,200,{...blocked,strategies:{[strategy]:blocked}});
+  },async origin=>{
+    for(const args of [['runs','wait','--id',run],['strategies','wait','--id',run,'--strategy',strategy],['performance','review-wait','--review',strategy]]){
+      const result=await invoke([...args,'--url',origin]);
+      assert.equal(result.code,3,result.err);
+      const {error}=JSON.parse(result.err);
+      assert.equal(error.code,blocked.blockedReason);
+      assert.equal(error.callId,run);
+      assert.equal(error.reconcile.lastStatus,'blocked');
+    }
+    const list=await invoke(['calls','list','--run',run,'--url',origin]);
+    assert.equal(JSON.parse(list.out).data.calls[0].id,run);
+    const retry=await invoke(['calls','resolve','--id',run,'--action','retry','--url',origin,'--auth','strategy','--token-file','-'],'test-key');
+    assert.equal(retry.code,0,retry.err);
+    assert.deepEqual(JSON.parse(retry.out).meta.reconcile,{origin,command:'calls show',id:run,auth:'strategy'});
+  });
 });

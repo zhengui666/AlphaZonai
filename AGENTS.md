@@ -1,5 +1,6 @@
 # AlphaZonai
-Use Pi Durable to run and schedule agents and store their state. Use
+Use Codex App Server for model turns and controlled retrieval. Persist jobs,
+checkpoints, budgets and delivery receipts in SQLite. Use
 NautilusTrader for market data and trade execution. Keep the app, workflows,
 and Web API thin.
 See [method mapping](docs/method-mapping.md) and [research design](docs/design.md).

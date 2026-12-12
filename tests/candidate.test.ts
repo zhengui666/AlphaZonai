@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {ctx} from '../src/store.ts';
 import {FactorRecord} from '../src/factor-library.ts';
 import {config,scores,success,workflow} from './workflow-fixture.ts';
 
@@ -11,7 +11,7 @@ const plan={fields:['price'],nativeFields:['price'],eventFields:[],operators:[]}
 test('format corrections stay in the responsible role, without spending a repair or replaying other roles',async t=>{
   const calls:{id:string;role?:string;prompt:string}[]=[];
   const app=await workflow(t,{contract:'CODER_SIGNATURES',operatorContract:'OPERATOR_SUMMARY',preflight:async()=>({plan})},async(...args)=>{
-    const [,,id,prompt,,role]=args;
+    const [,,id,prompt,role]=args;
     calls.push({id,prompt,role});
     if(id==='0.0:generation')return JSON.stringify({code:'impl',inputs:{minHistory:0}});
     return success(...args);
@@ -34,7 +34,7 @@ test('format corrections stay in the responsible role, without spending a repair
 test('unavailable design, unsupported implementation and runtime fixes share the same repair budget',async t=>{
   const calls:string[]=[];
   const app=await workflow(t,{preflight:async()=>({failure:'FACTOR_ENTRY'})},async(...args)=>{
-    const [,,id,,,role]=args;
+    const [,,id,,role]=args;
     calls.push(id);
     if(id==='0.0:generation:research')return JSON.stringify({...JSON.parse(await success(...args)),fields:['wrong']});
     if(role==='coder'&&id.endsWith(':0'))return JSON.stringify({status:'unsupported',reason:'Missing operator'});
@@ -56,7 +56,7 @@ for(const [name,before,after] of [
     preflight:async(_code,_config,_signal,_mode,inputs)=>{checks.push(inputs);return {plan};},
     score:async(_code,_config,_signal,_mode,inputs)=>{scored.push(inputs);return {scores:scores()};},
   },async(...args)=>{
-    const [,,id,prompt,,role]=args;
+    const [,,id,prompt,role]=args;
     if(role==='coder')return id==='0.0:generation'?JSON.stringify({code:'first',inputs:before}):
       JSON.stringify({code:'fixed',inputs:after,inputsReason:'A changed window is required.'});
     if(role==='reviewer'){
@@ -77,7 +77,7 @@ for(const [name,before,after] of [
 test('a declaration-only correction skips Coder and runs review again before scoring',async t=>{
   let coded=0,reviewed=0;
   const app=await workflow(t,{},async(...args)=>{
-    const role=args[5];
+    const role=args[4];
     if(role==='coder')coded++;
     if(role==='reviewer'&&reviewed++===0)return reject({minHistory:4,fields:['price']});
     return success(...args);

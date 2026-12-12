@@ -95,7 +95,7 @@ A separate comparison receipt binds the files to a phase, window, modes,
 horizon, quote and label clocks and optional fixed lag. The bridge checks
 the receipt before and after comparing definitions.
 
-Pi Durable retains measurements and scope. Temporary data and score caches
+SQLite retains measurements and scope. Temporary data and score caches
 can be released at completion. A digest can verify a later read when the
 catalog is still available. Recovering original data requires a retained
 source version. Different digests alone say nothing about time overlap.
@@ -311,7 +311,7 @@ An unchanged repair stops. Promotion uses a fresh reviewer session, and a
 failed review leaves the measurements in the report.
 
 `maxCandidates` bounds issued candidates. `maxModelCalls` counts distinct
-Pi requests including format corrections. Reattachment and provider
+Codex requests including format corrections. Reattachment and provider
 transport retries reuse their initial reservation. A generation can also
 end on missing support, exhausted budget or the planned terminal round.
 A configured plateau schedules a final round. A pause takes effect at a

@@ -19,9 +19,9 @@ function text(value:unknown,path:string){
   return value.trim();
 }
 function declaration(value:unknown,path:string){
-  const result=factorInputs.validate(value);
-  if(!result.ok)invalidReply(result.errors.map(e=>path+e.path+' '+e.message).join('\n'));
-  return result.value;
+  const result=factorInputs.safeParse(value);
+  if(!result.success)invalidReply(result.error.issues.map(e=>[path,...e.path].join('/')+' '+e.message).join('\n'));
+  return result.data;
 }
 function unsupported(reply:Answer){
   return {unsupported:text(reply.reason,'reason')};
@@ -78,7 +78,7 @@ export function readReview(reply:Answer){
 function parentSummary({name,hypothesis,formula,evaluationMode,inputs}:Revision){
   return {name,hypothesis,formula,evaluationMode,inputs};
 }
-const blocked='If an essential requirement is impossible, return {"status":"unsupported","reason":"<missing capability>"}.';
+const blocked='Set status to supported, or unsupported with a reason if an essential requirement is impossible. Use null for unused nullable fields and [] for empty lists.';
 export async function designPrompt(input:CandidateInput,driver:Driver,key:string,modes:EvaluationMode[],objection?:Objection,prior?:unknown,mutation?:Revision){
   const {config,role,ancestors,operation,benchmarkParents,sources}=input;
   const parents=mutation?[parentSummary(mutation)]:ancestors.map(p=>parentSummary(p.revisions.at(-1)!));
@@ -104,7 +104,7 @@ export async function implementationPrompt(input:CandidateInput,driver:Driver,de
     JSON.stringify({design,objection,...(previous&&{previous:{code:previous.code,inputs:previous.inputs}})})].filter(Boolean).join('\n');
 }
 
-const verdictFormat='Return JSON {"codeQuality":{"pass":true},"logic":{"pass":true}}. For each rejection set pass=false and give a reason identifying the expression or assumption and when it fails.';
+const verdictFormat='Give separate codeQuality and logic verdicts. Set pass=true and reason="" for acceptance and null for unused fields. For each rejection set pass=false and give a reason identifying the expression or assumption and when it fails.';
 const sparseReview='Trace warm-up, a known exclusion with another input missing, and an unknown input with no known exclusion.';
 export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:FactorResult['plan'],inputChange?:InputChange,evidence?:FactorResult){
   return [researchPromptContext(input.config,revision.evaluationMode,false),

@@ -1,19 +1,19 @@
 const $=id=>document.getElementById(id);
-const modelKey=m=>m.provider+':'+(m.id||m.model);
-const providerName=provider=>provider==='openai-codex'?'ChatGPT':provider==='openai'?'OpenAI API':provider;
+const modelKey=m=>m.connection+':'+(m.id||m.model);
+const connectionName=connection=>connection==='chatgpt'?'ChatGPT':connection==='api-key'?'OpenAI API':connection;
 
 export function modelUsageSummary(models,locale){
   const count=new Intl.NumberFormat(locale);
-  const usd=new Intl.NumberFormat(locale,{style:'currency',currency:'USD',maximumSignificantDigits:6});
-  const entries=Object.entries(models).sort(([a,left],[b,right])=>right.totalTokens-left.totalTokens||a.localeCompare(b));
-  const totalTokens=entries.reduce((total,[,usage])=>total+usage.totalTokens,0);
+  const format=value=>Number.isFinite(value)?count.format(value):'—';
+  const entries=Object.entries(models).sort(([a,left],[b,right])=>(right.totalTokens??-1)-(left.totalTokens??-1)||a.localeCompare(b));
+  const totalTokens=entries.reduce((total,[,usage])=>total+(usage.totalTokens??0),0);
   const rows=entries.map(([key,usage])=>{
-    const [provider,...model]=key.split('/');
-    const tokens=[usage.input,usage.output,usage.cacheRead,usage.cacheWrite,usage.totalTokens];
-    const estimate=provider==='openai'&&Number.isFinite(usage.cost?.total)?usd.format(usage.cost.total):'—';
-    return [model.join('/'),providerName(provider),...tokens.map(value=>count.format(value)),estimate];
+    const [connection,...model]=key.split('/');
+    const tokens=[usage.inputTokens,usage.cachedInputTokens,usage.cacheWriteInputTokens,usage.outputTokens,usage.reasoningOutputTokens,usage.totalTokens];
+    return [model.join('/'),connectionName(connection),...tokens.map(format),'—'];
   });
-  return {total:count.format(totalTokens),rows};
+  const incomplete=entries.some(([,usage])=>usage.incomplete||!Number.isFinite(usage.totalTokens));
+  return {total:incomplete&&!totalTokens?'—':format(totalTokens),rows,incomplete};
 }
 
 export function settingsPatch(previous,values,token,clearToken){
@@ -142,18 +142,23 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     }
     initial[name]=values(name);
   }
+  function optionLabel(kind,value){
+    const key=kind+'_'+value;
+    return t(key)===key?value:t(key);
+  }
   function modelOptions(preference){
     const f=modelFields;
     const current=settings.model.models.find(m=>modelKey(m)===f.model.value);
-    const levels=current?.thinking??(preference?.thinking?[preference.thinking]:[]);
-    const speeds=current?.speed??(preference?.speed?[preference.speed]:[]);
-    const effort=preference?preference.thinking:f.thinking.value,speed=preference?preference.speed:f.speed.value;
-    f.thinking.replaceChildren(...levels.map(level=>makeOption(level,t('effort_'+level))));
-    f.thinking.disabled=!current||f.inherit.checked;
-    if(levels.includes(effort))f.thinking.value=effort;
-    f.speed.replaceChildren(makeOption('',current||preference?.model?t('providerDefault'):'—'),...speeds.map(tier=>makeOption(tier,t('speed_'+tier))));
-    if(speeds.includes(speed))f.speed.value=speed;
-    f.speed.disabled=!current||!speeds.length||f.inherit.checked;
+    const levels=current?.efforts??(preference?.effort?[preference.effort]:[]);
+    const serviceTiers=current?.serviceTiers??(preference?.serviceTier?[preference.serviceTier]:[]);
+    const effort=preference?preference.effort??current?.defaultEffort:f.effort.value,serviceTier=preference?preference.serviceTier:f.serviceTier.value;
+    f.effort.replaceChildren(...levels.map(level=>makeOption(level,optionLabel('effort',level))));
+    f.effort.disabled=!current||f.inherit.checked;
+    if(levels.includes(effort))f.effort.value=effort;
+    const defaultLabel=current?.defaultServiceTier?t('serviceDefault')+' · '+optionLabel('serviceTier',current.defaultServiceTier):t('serviceDefault');
+    f.serviceTier.replaceChildren(makeOption('',current||preference?.model?defaultLabel:'—'),...serviceTiers.map(tier=>makeOption(tier,optionLabel('serviceTier',tier))));
+    if(serviceTiers.includes(serviceTier))f.serviceTier.value=serviceTier;
+    f.serviceTier.disabled=!current||!serviceTiers.length||f.inherit.checked;
     modelForm.querySelector('[type=submit]').disabled=!current&&!f.inherit.checked;
   }
   function showProfile(preferSaved){
@@ -161,9 +166,9 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     const saved=(f.inherit.checked?null:profiles?.[f.profile.value])??defaults;
     const key=saved&&modelKey(saved),old=select.value;
     const useSaved=preferSaved||f.inherit.checked||!models.some(m=>modelKey(m)===old);
-    select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+providerName(m.provider))));
+    select.replaceChildren(...models.map(m=>makeOption(modelKey(m),(m.name||m.id)+' / '+connectionName(m.connection))));
     if(useSaved&&saved&&!models.some(m=>modelKey(m)===key)){
-      const option=makeOption(key,saved.model+' / '+providerName(saved.provider)+' · '+t('MODEL_UNKNOWN'));
+      const option=makeOption(key,saved.model+' / '+connectionName(saved.connection)+' · '+t('MODEL_UNKNOWN'));
       option.disabled=true;select.prepend(option);
     }else if(!models.length||f.inherit.checked&&!saved){
       select.prepend(makeOption('',t(f.inherit.checked&&!saved?'noDefaultModel':'noAvailableModels')));
@@ -179,13 +184,13 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     f.inherit.closest('label').hidden=!profile;
     if(preferSaved)f.inherit.checked=Boolean(profile&&!model.profiles?.[profile]);
     showProfile(preferSaved);
-    $('modelConnection').textContent=t(model.connected?'providerOn':'providerOff');
+    $('modelConnection').textContent=t(model.connected?'connectionOn':'connectionOff');
     $('modelConnection').classList.toggle('is-connected',model.connected);
     $('disconnectModel').disabled=!model.connected;
     const pending=['starting','waiting'].includes(login?.status),code=login?.status==='waiting'?login.code:'';
     $('chatGPTStart').hidden=pending||model.chatGPTConnected;
     $('chatGPTCancel').hidden=!pending;$('chatGPTDisconnect').hidden=!model.chatGPTConnected;
-    $('chatGPTStatus').textContent=t(model.chatGPTConnected?'providerOn':pending?'signInPending':login?.status==='failed'?'chatGPTFailed':'providerOff');
+    $('chatGPTStatus').textContent=t(model.chatGPTConnected?'connectionOn':pending?'signInPending':login?.status==='failed'?'chatGPTFailed':'connectionOff');
     $('chatGPTStatus').classList.toggle('is-connected',model.chatGPTConnected);
     $('chatGPTDevice').hidden=!code;$('chatGPTCode').textContent=code;
     if(code)$('chatGPTLink').href=login.url;else $('chatGPTLink').removeAttribute('href');
@@ -202,16 +207,16 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   }
 
   function showUsage(){
-    const {total,rows}=modelUsageSummary(usage,document.documentElement.lang);
+    const {total,rows,incomplete}=modelUsageSummary(usage,document.documentElement.lang);
     $('modelUsageTokens').textContent=total;
     $('modelUsageSummary').hidden=false;
     const detail=$('modelUsageTable');
     detail.hidden=!rows.length;
     if(rows.length){
-      const headers=['model','usageProvider','usageInput','usageOutput','usageCacheRead','usageCacheWrite','usageTotal','usageCost'].map(t);
+      const headers=['model','usageConnection','usageInput','usageCacheRead','usageCacheWrite','usageOutput','usageReasoning','usageTotal','usageCost'].map(t);
       detail.replaceChildren(table(headers,rows));
     }else detail.replaceChildren();
-    message('modelUsageNotice',rows.length?null:'usageEmpty');
+    message('modelUsageNotice',incomplete?'usageIncomplete':rows.length?null:'usageEmpty');
   }
 
   async function refreshUsage(){
@@ -223,6 +228,9 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
     button.disabled=true;
     $('modelUsageSummary').hidden=$('modelUsageTable').hidden=true;
     message('modelUsageNotice','loading');
+    void api('/runtime',undefined,controller.signal).then(runtime=>{
+      if(!controller.signal.aborted)$('codexRuntime').textContent='Codex · '+runtime.version;
+    }).catch(()=>{if(!controller.signal.aborted)$('codexRuntime').textContent=t('runtimeUnavailable');});
     try{
       const result=await api('/settings/model/usage',undefined,controller.signal);
       if(controller.signal.aborted)return;
@@ -245,7 +253,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
       const result=await api('/settings/'+name,body);
       if(current!==visit)return;
       settings[name]=result[name];
-      const choiceSaved=body.action==='defaults'||body.action==='profile';
+      const choiceSaved=['set-default','set-profile','clear-profile'].includes(body.action);
       if(name==='model')showModel(choiceSaved);else fillForm(name);
       if(section===name)message('settingsFeedback',name!=='model'||choiceSaved?'settingsSaved':null);
     }catch(e){
@@ -264,7 +272,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
         };
         $('settingsFeedback').append(' '+changed.join(', ')+' ',reload);
       }else if(Array.isArray(e.params?.available)){
-        $('settingsFeedback').append(' '+e.params.available.map(value=>t((e.field==='speed'?'speed_':'effort_')+value)).join(', '));
+        $('settingsFeedback').append(' '+e.params.available.map(value=>optionLabel(e.field,value)).join(', '));
       }
     }
     finally{pane.inert=false;}
@@ -272,9 +280,9 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   keyForm.onsubmit=e=>{
     e.preventDefault();
     const key=keyForm.elements.key.value;keyForm.elements.key.value='';
-    void save('model',{action:'connect',key});
+    void save('model',{action:'connect-api-key',key});
   };
-  for(const [id,action] of [['disconnectModel','disconnect'],['chatGPTStart','chatgpt-start'],['chatGPTCancel','chatgpt-cancel'],['chatGPTDisconnect','chatgpt-disconnect']]){
+  for(const [id,action] of [['disconnectModel','disconnect-api-key'],['chatGPTStart','start-chatgpt-login'],['chatGPTCancel','cancel-chatgpt-login'],['chatGPTDisconnect','disconnect-chatgpt']]){
     $(id).onclick=()=>save('model',{action});
   }
   $('refreshModels').onclick=()=>refreshModel(true);
@@ -285,10 +293,10 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   modelForm.onsubmit=e=>{
     e.preventDefault();
     const f=modelFields,profile=f.profile.value;
-    if(profile&&f.inherit.checked)return void save('model',{action:'profile',profile,model:null});
+    if(profile&&f.inherit.checked)return void save('model',{action:'clear-profile',profile});
     const selected=settings.model.models.find(m=>modelKey(m)===f.model.value);
-    if(selected)void save('model',{...(profile?{action:'profile',profile}:{action:'defaults'}),
-      model:selected.id,provider:selected.provider,thinking:f.thinking.value,speed:f.speed.value||null});
+    if(selected)void save('model',{...(profile?{action:'set-profile',profile}:{action:'set-default'}),
+      model:selected.id,connection:selected.connection,effort:f.effort.value,serviceTier:f.serviceTier.value||null});
   };
   for(const [name,form] of Object.entries(forms)){
     const token=form.querySelector('input[type=password]'),clear=form.elements.clearToken;

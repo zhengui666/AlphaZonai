@@ -3,9 +3,8 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {createSession} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+import {ctx} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import {FactorRecord,saveLibraryRevision,setLibraryEvaluation,type FactorDefinition} from '../src/factor-library.ts';
 import {libraryAncestors} from '../src/evolution.ts';
 import {freezeLocalFactors,visibleFactors,prepareSearch,LocalFactorSearch,resolveSources} from '../src/research-tools.ts';
@@ -18,13 +17,13 @@ function local(runId:string,sourceEndNs?:string):FactorDefinition{
 
 test('a frozen search survives restart and exposes the same revisions by keyword and by ID',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-library-restart-'));
-  const db=join(dir,'pi.sqlite');
-  let session=createSession(await openNodeSqliteStorage(db));
+  const db=join(dir,'alpha.sqlite');
+  let session=new Store(db,[]);
   t.after(async()=>{await session.close(ctx);await rm(dir,{recursive:true,force:true});});
   const current='new-run',prior=local('early','100'),unknown=local('unknown'),future=local('future','101');
   const active=local(current,'1'),unconfirmed=local('unconfirmed','80');
   const cid=await session.commit(async tx=>{
-    const {id}=await tx.createConversation({ownership:{kind:'ownerless'}});
+    const id=crypto.randomUUID();
     for(const definition of [prior,future,unknown,active,unconfirmed]){
       await saveLibraryRevision(tx,definition);
       await setLibraryEvaluation(tx,definition.id,definition===unconfirmed?'evaluated':'eligible',
@@ -35,9 +34,9 @@ test('a frozen search survives restart and exposes the same revisions by keyword
     return id;
   },ctx);
   const query=async(query:string)=>{
-    const api={conversationId:cid,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
+    const api={sessionKey:cid,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
     const result=await LocalFactorSearch.execute({query},api,ctx);
-    return JSON.parse(result.output[0].text).results;
+    return JSON.parse(result).results;
   };
   const original=await query('volume');
   assert.deepEqual(original.map(r=>r.id),[unconfirmed.id,prior.id]);
@@ -49,7 +48,7 @@ test('a frozen search survives restart and exposes the same revisions by keyword
     await freezeLocalFactors(tx,current,'100');
   },ctx);
   await session.close(ctx);
-  session=createSession(await openNodeSqliteStorage(db));
+  session=new Store(db,[]);
   assert.deepEqual(await query('*'),original);
   assert.deepEqual((await visibleFactors(session,ctx,current)).map(r=>r.id),[prior.id]);
   const [exact]=await query(prior.id);
@@ -64,8 +63,8 @@ test('a frozen search survives restart and exposes the same revisions by keyword
 
 test('the library keeps both exact parents of a crossover and the intermediate step of its mutation',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-library-parents-'));
-  const db=join(dir,'pi.sqlite');
-  let session=createSession(await openNodeSqliteStorage(db));
+  const db=join(dir,'alpha.sqlite');
+  let session=new Store(db,[]);
   t.after(async()=>{await session.close(ctx);await rm(dir,{recursive:true,force:true});});
   const first=local('first'),second=local('second');
   const cross={...local('cross'),operator:'factor-crossover',parentRevisionIds:[first.id,second.id]};
@@ -74,7 +73,7 @@ test('the library keeps both exact parents of a crossover and the intermediate s
     for(const definition of [first,second,cross,child])await saveLibraryRevision(tx,definition);
   },ctx);
   await session.close(ctx);
-  session=createSession(await openNodeSqliteStorage(db));
+  session=new Store(db,[]);
   const lineage=[{libraryId:'local:current:0.0@1',parentLibraryIds:[child.id,first.id]}];
   const ancestors=await libraryAncestors(lineage,id=>session.snapshot(FactorRecord,id,ctx));
   assert.deepEqual(ancestors.map(a=>a.id),[first.id,second.id,cross.id,child.id]);

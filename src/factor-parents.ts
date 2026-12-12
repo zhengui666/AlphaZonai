@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import type {Tx} from '@earendil-works/pi-durable';
+import type {Tx} from './store.ts';
 import {saveLibraryRevision,type FactorDefinition,type FactorEntry} from './factor-library.ts';
 import type {FieldCatalog,PreflightFacts} from './driver.ts';
 import type {EvaluationMode,FactorInputs} from './method.ts';

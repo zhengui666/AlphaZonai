@@ -125,7 +125,7 @@ code,pre,kbd { font-family: var(--mono) }
 .rail-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: .89rem; font-weight: 560; line-height: 1.4 }
 .report-link small { grid-column: 2; font: .663rem/1.5 var(--mono); color: var(--muted) }
 .status-dot { height: 6px; width: 6px; border-radius: 50%; background: var(--status-neutral) }
-.status-dot:is([data-status=running],[data-status=pausing],[data-status=queued],[data-status=failed]) { background: var(--accent) }
+.status-dot:is([data-status=running],[data-status=pausing],[data-status=stopping],[data-status=queued],[data-status=blocked],[data-status=failed]) { background: var(--accent) }
 .status-dot[data-status=completed] { background: var(--green) }
 .preferences { margin-top: auto; padding: 11px 10px; border-top: 1px solid var(--line) }
 .preferences label { display: flex; align-items: center; gap: 10px; color: var(--muted) }
@@ -175,7 +175,7 @@ tbody tr:last-child td { border-bottom: 0 }
 }
 .state::before { content: ""; align-self: center; flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor }
 .state:is(.completed,.validated,.staged,.elite) { --tone: var(--green); --tint: var(--green-bg) }
-.state:is(.running,.pausing,.queued,.generating,.backtesting,.pushing,.failed) { --tone: var(--status-active); --tint: var(--rust-bg) }
+.state:is(.running,.pausing,.stopping,.queued,.generating,.backtesting,.pushing,.blocked,.failed) { --tone: var(--status-active); --tint: var(--rust-bg) }
 .state.qualified { --tone: var(--status-qualified); --tint: var(--qualified-bg) }
 .blank { display: grid; justify-items: center; align-content: center; gap: 9px; padding: 32px 20px; text-align: center; color: var(--muted) }
 .blank > .icon { color: var(--accent); height: 26px; width: 26px; margin-bottom: 1px }

@@ -1,7 +1,7 @@
 # Native strategy delivery
 
 A build turns confirmed factor revisions into a Python strategy for
-NautilusTrader 1.231.0. Pi Durable stores the request, generated plan and
+NautilusTrader 1.231.0. SQLite stores the request, generated plan and
 receipt. Backtesting and staging can run on separate hosts.
 
 ## Build and inspect a strategy
@@ -13,7 +13,7 @@ receipt. Backtesting and staging can run on separate hosts.
    target and dates. Add a brief if you have execution requirements. Select
    the source with `--evaluation-mode time_series|cross_sectional` and
    `--signal-kind continuous|binary` when more than one group qualifies.
-3. The build uses the original provider, model, reasoning and service tier.
+3. The build uses the original connection, model, reasoning and service tier.
    It takes up to eight confirmed revisions from one group in frozen
    discovery order. Each includes its original direction, discovery and
    confirmation results, inputs and revision ID. Source longer than 12,000
@@ -175,7 +175,7 @@ existing live node and never travel through AlphaZonai.
   bearer. For a build, send
   `{"action":"build","id":"<uuid>","target":"history","start":"2026-10-01","end":"2026-11-01","evaluationMode":"time_series","signalKind":"continuous","brief":"optional instructions"}`.
   For staging, send `{"action":"push","id":"<uuid>","target":"runtime"}`.
-- A build UUID is unique across research runs in the Pi session. Matching
+- A build UUID is unique across research runs in the application database. Matching
   retries return the recorded status even if the model or target was removed.
   Different build parameters or a different research owner return 409.
   Concurrent matching calls create one task. New tasks return 202.
@@ -191,7 +191,7 @@ existing live node and never travel through AlphaZonai.
 - Each deployment records the package digest, destination digest and
   dispatch time. A lost stage receipt or restart after dispatch leaves the
   result `unknown`. Check the UUID on the receiver before deciding what to
-  do next. Pi will not silently send the package again.
+  do next. AlphaZonai will not silently send the package again.
 - Receiver schema 3 uses one JSON request on stdin, one success receipt on
   stdout or a structured error on stderr. For example,
   `{"stage":"backtest","code":"STRATEGY_CASH_AUDIT_MISSING"}` means the
@@ -353,7 +353,7 @@ diagnostic bearer. A POST additionally requires same-origin browser
 headers and JSON `{"id":"<the configured pair ID>"}`; it cannot supply
 plans, paths, strategy flags, targets or dates. An authorized GET returns
 only status and sanitized counts, not the manifest, plan, fills ledger or
-performance. A private Pi document binds the pair ID to its manifest,
+performance. A private SQLite record binds the pair ID to its manifest,
 owner and dispatch time. It never enters research reports or exports.
 The API returns 202 only while the current process is running the pair.
 A restart without a saved result returns 200 with `unknown`, and the ID

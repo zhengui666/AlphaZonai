@@ -1,5 +1,5 @@
 import {createHash} from 'node:crypto';
-import type {JsonValue} from '@earendil-works/chord/json';
+import type {JSONType as JsonValue} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
 import type {Candidate,EvaluationMode,FactorInputs,Scores,SignalDirection} from './method.ts';
 import {independentSources,isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary} from './factor-discovery.ts';

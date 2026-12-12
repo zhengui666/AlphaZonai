@@ -1,6 +1,4 @@
-import type {ConversationId} from '@earendil-works/pi-durable';
-import type {JsonValue} from '@earendil-works/chord/json';
-import {arr,compile,int,num,obj,opt,str,type Static} from '@earendil-works/pi-schema';
+import {z,type JSONType as JsonValue} from 'zod';
 import type {ResearchEvaluationPlan} from './design-feasibility.ts';
 
 export const metrics = ['ic','rank_ic','icir','rank_icir','mi'] as const;
@@ -29,10 +27,12 @@ export function quantile(xs:number[], q:number) {if(!xs.length)return null;const
 export type EvaluationMode = 'time_series'|'cross_sectional';
 export type Scores = Record<string,number|null>;
 export type SignalDirection = 1|-1;
-const seconds=opt(num({exclusiveMinimum:0}));
-const inputsSchema=obj({fields:opt(arr(str({minLength:1}))),minHistory:opt(int({minimum:1,maximum:Number.MAX_SAFE_INTEGER})),windowSeconds:seconds,maxAgeSeconds:seconds});
-export const factorInputs=compile(inputsSchema);
-export type FactorInputs=Static<typeof inputsSchema>;
+const seconds=z.number().positive().optional();
+export const factorInputs=z.strictObject({
+  fields:z.array(z.string().min(1)).optional(),minHistory:z.int().positive().optional(),
+  windowSeconds:seconds,maxAgeSeconds:seconds,
+});
+export type FactorInputs=z.infer<typeof factorInputs>;
 export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflightWait'|'preflight'|'review'|'repair'|'reviewRepair'|'factorScoring',number>>;
 export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'factor-crossover'|'factor-repair'|'factor-improve';
 export type Revision = {
@@ -42,9 +42,9 @@ export type Revision = {
   change?:string; rationale?:string; evaluationPlan?:ResearchEvaluationPlan;
 };
 export type Candidate = {
-  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'research'|'coder'|'reviewer',ConversationId>>;
+  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'research'|'coder'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
-  promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:ConversationId;detail?:string};
+  promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   baselineId?:string;fixedControlRequired?:boolean;
   discoveryBenchmark?:Candidate['benchmark'];
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};

@@ -19,6 +19,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - run: npm run check:codex-protocol
       - run: pip install -r quant/requirements.txt
       - name: Require native evaluator and delivery fixtures
         run: |
@@ -35,6 +36,7 @@ jobs:
           docker build -t alphazonai:test .
           bash tests/check_image.sh alphazonai:test http
           bash tests/check_image.sh alphazonai:test isolated
+          bash tests/check_image.sh alphazonai:test codex
           echo "id=$(docker image inspect --format '{{.Id}}' alphazonai:test)" >> "$GITHUB_OUTPUT"
       - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         run: docker save alphazonai:test -o tested.tar

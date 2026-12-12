@@ -7,10 +7,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
-import {createModels} from '@earendil-works/pi-ai/models';
-import {createRegistry,Harness} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+import {ctx,withAbortSignal} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import {createCogAlpha,nautilusDriver} from '../src/extension.ts';
 import {RunRecord,createRun} from '../src/run-state.ts';
 import {config as fixtureConfig,startRun} from './workflow-fixture.ts';
@@ -94,15 +92,15 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
 
   const stateDir=join(dir,'state');
   await settingsStore(stateDir).edit(s=>{s.data.port=0;s.data.catalog=pathToFileURL(catalog).href;s.review.enabled=false;});
-  await writeFile(join(stateDir,'protocol.json'),JSON.stringify({version:2}));
+  await writeFile(join(stateDir,'protocol.json'),JSON.stringify({version:3,engine:'codex',database:'alpha.sqlite'}));
   const workers={stateDir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const reviewed:string[]=[];
   const plans:string[]=[];
-  const {Run,extension}=createCogAlpha(workers,nautilusDriver(workers),async (_api,_ctx,id,prompt)=>{
+  const {Run,jobs}=createCogAlpha(workers,nautilusDriver(workers),async (_api,_ctx,id,prompt)=>{
     if(id.startsWith('lead:')){
       plans.push(prompt);
       const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
-      return JSON.stringify({briefs:Object.fromEntries(lenses.map(role=>[role.name,'Test the current bar data.']))});
+      return JSON.stringify({briefs:lenses.map(role=>({lens:role.name,hypothesis:'Test the current bar data.'})),sourceIds:[]});
     }
     if(id.includes(':review:')||id.includes(':eligibility_review:')||id.endsWith(':promotion')){
       if(id.endsWith(':promotion'))reviewed.push(prompt);
@@ -113,23 +111,22 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     if(id.includes(':research'))return JSON.stringify({name,formula,hypothesis,fields:inputs.fields,change,rationale:rationale??hypothesis});
     return JSON.stringify({code,inputs:id.startsWith('0.1:')?{...inputs,minHistory:9999}:inputs});
   });
-  const registry=createRegistry();
-  registry.install(extension);
+
   const id='eeabca26-26ab-4a92-9a11-dcd000000026';
   const prior='46d96efb-92af-4ea1-97ce-24fb58000026';
   const priorLibraryId='local:'+prior+':0.1@1';
-  const harness=await Harness.open(await openNodeSqliteStorage(join(stateDir,'pi.sqlite')),{registry,models:createModels()},ctx);
+  const harness=new Store(join(stateDir,'alpha.sqlite'),jobs);
   let run;
   try{
-    const root=await harness.root(ctx);
+    const root=harness;
     const config=fixtureConfig(id,{catalog:pathToFileURL(catalog).href,data:{data_cls:'Bar'},direction:'Opening displacement and volume',
       start:'2026-01-01T00:00:00Z',end:'2026-01-01T08:32:00Z',horizon:1,
       seed:26,localFactorSearch:true,webResearch:true,factorSources:{local:[manifest],public:[publicUrl,missingUrl]},
       rules:{...minute,initial:2,parents:2,generations:1,parallel:2,maxCandidates:4,maxModelCalls:50}});
     const task=await root.commit(async tx=>{
       const task=await startRun(tx,Run,config);
-      const {preset,profiles,provider,model,thinking,speed,catalog,factorSources,id,...input}=config;
-      await createRun(tx,{id:prior,task,status:'completed',preset,profiles,provider,model,thinking,speed,
+      const {preset,profiles,connection,model,effort,serviceTier,catalog,factorSources,id,...input}=config;
+      await createRun(tx,{id:prior,task,status:'completed',preset,profiles,connection,model,effort,serviceTier,
         input:{...input,start:'2025-01-01',end:'2025-01-02'},admission:{},current:1,created:'2025-01-03',generations:[],
         limit:1,modelSubmissions:0,candidateSubmissions:0});
       for(const [i,factor] of [baseline,publicParent].entries()){
@@ -144,7 +141,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     const original=await harness.snapshot(FactorRecord,priorLibraryId,ctx);
     assert.equal(original?.validation,'eligible');
     harness.resume();
-    const settled=await harness.waitForTask(task,withAbortSignal(AbortSignal.timeout(120_000),ctx));
+    const settled=await harness.waitForJob(task,withAbortSignal(AbortSignal.timeout(120_000),ctx));
     run=await harness.snapshot(RunRecord,id,ctx);
     const fault=settled.state.status==='terminal'&&settled.state.outcome.status==='faulted'&&settled.state.outcome.error.message;
     assert.equal(run.status,'completed',run.error||fault||undefined);
@@ -239,7 +236,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     const response=await get(api+'/runs/'+id+'/export');
     assert.equal(response.status,200);
     const exported=await response.json();
-    assert.equal(exported.schemaVersion,4);
+    assert.equal(exported.schemaVersion,5);
     const status=await (await get(api+'/runs/'+id+'?view=status')).json();
     assert.equal(status.status,'completed');
     assert.equal(status.generations,undefined);

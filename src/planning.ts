@@ -13,12 +13,12 @@ export function parentModes(parent:ParentSource):EvaluationMode[]{
   return parent.compatibleModes??(mode?[mode]:[]);
 }
 type BenchmarkParent=Pick<DiscoveredFactor,'id'|'evaluationMode'|'adaptation'>;
-type PlannedBranch={id:string;sampling:number;role:{name:string;guide:string;tier?:number};mode:string;operation:string;ancestors:ParentSource[];
+type PlannedBranch={id:string;role:{name:string;guide:string;tier?:number};mode:string;operation:string;ancestors:ParentSource[];
   inheritedMode?:EvaluationMode;parentFallback?:string;
   benchmarkParents?:BenchmarkParent[];baselineId?:string};
 // Only the run needs model routing, source paths and the full Nautilus catalog query.
 export function candidateConfig(c:RunConfig){
-  const {profiles,provider,model,speed,thinking,catalog,data,factorSources,preparedBenchmarkReceipt,...context}=c;
+  const {profiles,connection,model,serviceTier,effort,catalog,data,factorSources,preparedBenchmarkReceipt,...context}=c;
   return context;
 }
 export type Branch=PlannedBranch&{feedback:Feedback|null;config:ReturnType<typeof candidateConfig>};
@@ -66,7 +66,8 @@ export function generationPlan(c:RunConfig,g:number,retained:ParentSource[],
     }
     const repeat=repeats.get(role.name)??0;
     repeats.set(role.name,repeat+1);
-    return {id:`${g}.${i}`,sampling:(7+Math.floor(random()*6))/10,role,
+    random(); // Preserve seeded parent selection after removing per-branch temperature.
+    return {id:`${g}.${i}`,role,
       mode:variations[repeat%variations.length]};
   };
   const plan:PlannedBranch[]=Array.from({length:Math.min(budget,count+(hasInjection?c.rules.inject:0))},(_,i)=>{

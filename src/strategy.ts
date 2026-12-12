@@ -2,8 +2,7 @@ import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {isJsonValue,type JsonValue} from '@earendil-works/chord/json';
-import {arr,bool,compile,int,lit,nul,nullable,num,obj,oneOf,opt,str,unknown as anyValue} from '@earendil-works/pi-schema';
+import {z,type JSONType as JsonValue} from 'zod';
 import type {Candidate,EvaluationMode,FrozenSelection} from './method.ts';
 import type {RunRecordData} from './run-state.ts';
 
@@ -73,7 +72,7 @@ export function validateStrategyPlan(value:unknown):StrategyPlan {
      typeof raw.source!=='string'||!raw.source.trim()||!raw.source.isWellFormed()||
      typeof raw.strategyClass!=='string'||!className.test(raw.strategyClass)||
      typeof raw.configClass!=='string'||!className.test(raw.configClass)||raw.strategyClass===raw.configClass||
-     raw.config===null||typeof raw.config!=='object'||Array.isArray(raw.config)||!isJsonValue(raw.config))throw Error('STRATEGY_PLAN_INVALID');
+     raw.config===null||typeof raw.config!=='object'||Array.isArray(raw.config)||!z.json().safeParse(raw.config).success)throw Error('STRATEGY_PLAN_INVALID');
   const title=raw.title.trim();
   if([...title].length>96)throw Error('STRATEGY_TITLE_TOO_LONG');
   if(Buffer.byteLength(raw.source)>256000)throw Error('STRATEGY_SOURCE_TOO_LARGE');
@@ -86,12 +85,12 @@ export function validateStrategyPlan(value:unknown):StrategyPlan {
 }
 export const planInstructions=`Write your own strategy for NautilusTrader 1.231.0.
 Return one JSON object with exactly these fields
-{"title": string, "source": string, "strategyClass": string, "configClass": string, "config": object}
+{"title": string, "source": string, "strategyClass": string, "configClass": string, "configJson": string}
 
 In source, define two top-level classes with different names in one self-contained Python module.
 Subclass nautilus_trader.trading.strategy.Strategy and accept the config in __init__.
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
-Put those class names in strategyClass and configClass, and the config values in config. The receiver supplies the module paths.
+Put those class names in strategyClass and configClass, and encode the config object as a JSON string in configJson. The receiver supplies the module paths.
 
 Implement the formulas on received market events. Multiply each signal by its discovery direction. The confirmation results describe out-of-sample evidence. Keep the recorded direction.`;
 
@@ -206,33 +205,33 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,opera
   });
 }
 
-const count=int({minimum:0,maximum:Number.MAX_SAFE_INTEGER});
-const text=str({minLength:1});
-const money=nullable(text);
-const statistic=obj({
-  version:lit(1),engine:lit('NautilusTrader/1.231.0'),status:oneOf(['not_computed','computed','unavailable']),
-  equityReturn:nul(),aggregate:nul(),accounts:arr(obj({account:text,venues:arr(text),currencies:arr(obj({
+const count=z.int().nonnegative();
+const text=z.string().min(1);
+const money=text.nullable();
+const statistic=z.strictObject({
+  version:z.literal(1),engine:z.literal('NautilusTrader/1.231.0'),status:z.enum(['not_computed','computed','unavailable']),
+  equityReturn:z.null(),aggregate:z.null(),accounts:z.array(z.strictObject({account:text,venues:z.array(text),currencies:z.array(z.strictObject({
     currency:text,openingBalance:money,closingBalance:money,balanceChange:money,realizedPnl:money,openPositions:count,
-    inventory:arr(obj({instrument:text,quantity:money,value:opt(text),price:opt(text),side:opt(oneOf(['bid','ask'])),
-      atNs:opt(str({pattern:'^[0-9]{1,20}$'})),reason:opt(text)})),
-    returns:obj({source:lit('position.realized_return'),frequency:lit('closed_position'),samples:count,mean:nullable(num()),annualization:nul()}),
+    inventory:z.array(z.strictObject({instrument:text,quantity:money,value:text.optional(),price:text.optional(),side:z.enum(['bid','ask']).optional(),
+      atNs:z.string().regex(/^[0-9]{1,20}$/).optional(),reason:text.optional()})),
+    returns:z.strictObject({source:z.literal('position.realized_return'),frequency:z.literal('closed_position'),samples:count,mean:z.number().nullable(),annualization:z.null()}),
   }))})),
 });
-const terminal=obj({version:lit(1),flat:bool(),allOrdersTerminal:bool(),openPositions:arr(anyValue(),{maxItems:256}),
-  orders:arr(obj({terminal:bool(),fills:arr(anyValue())},{open:true}),{maxItems:256})});
-const hash=str({pattern:'^[0-9a-f]{64}$'});
-const audit={version:lit(1),status:lit('reconciled')};
-const backtest=compile(obj({
-  strategy:obj({strategy_path:text,config_path:text,config:obj({},{open:true})}),source:text,
-  metrics:obj({
-    orders:count,filledOrders:count,positions:count,iterations:count,first:text,endExclusive:text,replayMs:opt(num({minimum:0})),
-    disposition:opt(lit('completed_no_fills')),terminalReceipt:opt(terminal),statistics:opt(statistic),
-    cashAudit:opt(obj({...audit,scope:lit('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
-      openingCash:text,closingCash:text,chargedCommission:text})),
-    sessionAudit:opt(obj({...audit,calendar:str({pattern:'^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$'}),
-      policySha256:hash,coverageSha256:hash,sessions:int({minimum:1,maximum:256}),fills:count})),
+const terminal=z.strictObject({version:z.literal(1),flat:z.boolean(),allOrdersTerminal:z.boolean(),openPositions:z.array(z.unknown()).max(256),
+  orders:z.array(z.looseObject({terminal:z.boolean(),fills:z.array(z.unknown())})).max(256)});
+const hash=z.string().regex(/^[0-9a-f]{64}$/);
+const audit={version:z.literal(1),status:z.literal('reconciled')};
+const backtest=z.looseObject({
+  strategy:z.strictObject({strategy_path:text,config_path:text,config:z.looseObject({})}),source:text,
+  metrics:z.strictObject({
+    orders:count,filledOrders:count,positions:count,iterations:count,first:text,endExclusive:text,replayMs:z.number().nonnegative().optional(),
+    disposition:z.literal('completed_no_fills').optional(),terminalReceipt:terminal.optional(),statistics:statistic.optional(),
+    cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
+      openingCash:text,closingCash:text,chargedCommission:text}).optional(),
+    sessionAudit:z.strictObject({...audit,calendar:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/),
+      policySha256:hash,coverageSha256:hash,sessions:z.int().min(1).max(256),fills:count}).optional(),
   }),
-},{open:true}));
+});
 
 export function validateReceipt(value:unknown,operation:Operation,id:string,
   {allowZeroFills,includeTerminalReceipt,requireCashAudit,requireSessionAudit}:Options&Pick<Target,'requireCashAudit'|'requireSessionAudit'>={}){
@@ -243,8 +242,9 @@ export function validateReceipt(value:unknown,operation:Operation,id:string,
     if(result.status!=='staged'||result.activated!==false||typeof result.instance!=='string')throw invalid();
     return;
   }
-  if(!backtest.check(value))throw invalid();
-  const metrics=value.metrics,{filledOrders,terminalReceipt:r,sessionAudit,cashAudit,statistics}=metrics;
+  const {data}=backtest.safeParse(value);
+  if(!data)throw invalid();
+  const metrics=data.metrics,{filledOrders,terminalReceipt:r,sessionAudit,cashAudit,statistics}=metrics;
   if(filledOrders>metrics.orders)throw invalid();
   if(filledOrders===0?(!allowZeroFills||!metrics.disposition||!metrics.iterations):!!metrics.disposition)throw invalid();
   if((requireCashAudit&&!cashAudit)||(requireSessionAudit&&!sessionAudit))throw invalid();

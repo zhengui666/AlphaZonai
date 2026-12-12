@@ -1,5 +1,5 @@
 import {isDeepStrictEqual} from 'node:util';
-import type {JsonValue} from '@earendil-works/chord/json';
+import type {JSONType as JsonValue} from 'zod';
 import type {EvaluationMode} from './method.ts';
 import type {Coverage} from './driver.ts';
 import {availableModes} from './design-feasibility.ts';
@@ -34,7 +34,7 @@ export const scopeFields=['start','end','horizon','data','fieldUnits','instrumen
   'decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds'] as const;
 const runFields=new Set<string>([...scopeFields,'id','preset','direction','seed','generations','parallel','plateauWindow',
   'maxCandidates','maxModelCalls','localFactorSearch','webResearch','parentRevisionIds','evaluationMode',
-  'benchmarkComparisons','fixedReturnControlLag','model','provider','thinking','speed']);
+  'benchmarkComparisons','fixedReturnControlLag','model','connection','effort','serviceTier']);
 
 // Keep native Nautilus query options and nanosecond timestamp strings intact.
 export function researchScope(raw:Record<string,unknown>){
@@ -78,7 +78,7 @@ export function runAdmission(raw:Record<string,unknown>){
   if(benchmarkComparisons!==undefined&&benchmarkComparisons!=='all')invalid('benchmarkComparisons','UNKNOWN_COMPARISON');
   if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
     invalid('parentRevisionIds','INVALID_REVISION_IDS');
-  if(raw.provider!==undefined&&raw.model===undefined)invalid('provider','MODEL_REQUIRED');
+  if(raw.connection!==undefined&&raw.model===undefined)invalid('connection','MODEL_REQUIRED');
   const scope=researchScope(raw);
   if(evaluationMode==='time_series'){
     for(const key of ['decisionIntervalSeconds','maxQuoteAgeSeconds'])if(raw[key]!==undefined)invalid(key,'CROSS_SECTIONAL_ONLY');
@@ -101,9 +101,9 @@ export function runAdmission(raw:Record<string,unknown>){
     ...(benchmarkComparisons&&{benchmarkComparisons:'all' as const}),
     ...(raw.fixedReturnControlLag!==undefined&&{fixedReturnControlLag:integer(raw.fixedReturnControlLag,'fixedReturnControlLag',2,256)}),
     ...(raw.model!==undefined&&{model:text(raw.model,'model')}),
-    ...(raw.provider!==undefined&&{provider:text(raw.provider,'provider')}),
-    ...(raw.thinking!==undefined&&{thinking:text(raw.thinking,'thinking')}),
-    ...(raw.speed!==undefined&&{speed:raw.speed===null?null:text(raw.speed,'speed')}),
+    ...(raw.connection!==undefined&&{connection:text(raw.connection,'connection')}),
+    ...(raw.effort!==undefined&&{effort:text(raw.effort,'effort')}),
+    ...(raw.serviceTier!==undefined&&{serviceTier:raw.serviceTier===null?null:text(raw.serviceTier,'serviceTier')}),
   };
 }
 

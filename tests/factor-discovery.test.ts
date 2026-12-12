@@ -6,8 +6,8 @@ import {join} from 'node:path';
 import test,{type TestContext} from 'node:test';
 import {discoverFactors,isPublicManifestUrl,manifestOrigin,pinDiscoveredFactors} from '../src/factor-discovery.ts';
 import {researchExamples} from '../src/factor-benchmark.ts';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {Store} from '../src/store.ts';
+import {ctx} from '../src/store.ts';
 import {saveLibraryRevision,setLibraryEvaluation,FactorRecord,relatedRevisions} from '../src/factor-library.ts';
 import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
 import type {PublicFinding} from '../src/public-research.ts';
@@ -108,7 +108,7 @@ test('retains the prior derivative revision and original parent citation across 
   const base={id:'baseline-previous',provenance:[{kind:'public',location:'https://sources.example/v1/data.json',revision:'v1',factorId:'P10'}]};
   const factorLibrary={selected:[base]};
   const derived={...original,id:'G1',baselineId:base.id,parentRevisionIds:['P10@1'],revisionId:'G1@3'};
-  const run={schemaVersion:4,run:'exported-run',input:{start:'2020',end:'2022'},factorLibrary,factors:[derived]};
+  const run={schemaVersion:5,run:'exported-run',input:{start:'2020',end:'2022'},factorLibrary,factors:[derived]};
   const path=await local(t,run);
   const result=await discoverFactors({...context,sources:{local:[path]}});
   const source=result.selected[0].provenance[0];
@@ -124,7 +124,7 @@ test('reimports unchanged baselines from an export without elites and retains ea
   const upstream={kind:'public',location:'https://research.example/v1.json',factorId:'upstream',revision:'1'};
   const citation={kind:'run',location:'origin',factorId:'branch',revision:'R0@1',end:'2024-01-01T10:21:01.123456789+01:00',
     derivedFrom:{id:'upstream',sources:[upstream]}};
-  const manifest={schemaVersion:4,run:'archive',factors:[],benchmarkWindows:{discovery:{endExclusiveNs:'100'},confirmation:{endExclusiveNs:'123'}},
+  const manifest={schemaVersion:5,run:'archive',factors:[],benchmarkWindows:{discovery:{endExclusiveNs:'100'},confirmation:{endExclusiveNs:'123'}},
     factorLibrary:{selected:[{...original,provenance:[citation]}]}};
   const path=await local(t,manifest);
   const malformed=await local(t,{factors:[original],coverage:{endExclusiveNs:'not a timestamp'}});
@@ -160,7 +160,7 @@ test('pins each selected manifest origin as a draft; equivalent historical revis
   const localEntries=[prior,{...prior,id:'failed',validation:'failed' as const}];
   const result=await discoverFactors({...context,localEntries,sources:{local:[path],public:[url]}});
   assert.deepEqual(result.skipped,[]);
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   const {validation,...definition}=prior;
   const scores={ic:0.1};
   try{
@@ -189,7 +189,7 @@ test('pins each selected manifest origin as a draft; equivalent historical revis
 });
 
 test('copies the explicitly selected public translation unchanged and identifies the new clock as an adaptation',async t=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   try{
     await session.commit(installPublicFactors,ctx);
     const alpha=publicFactorPins[0],entry=(await session.snapshot(FactorRecord,alpha.id,ctx))!;
@@ -206,7 +206,7 @@ test('copies the explicitly selected public translation unchanged and identifies
       assert.match(baseline.adaptation!,/daily formula/);
       assert.equal(baseline.provenance[0].adaptation,baseline.adaptation);
     }
-    const archive=await local(t,{schemaVersion:4,run:'exported',factors:[],factorLibrary:{selected}});
+    const archive=await local(t,{schemaVersion:5,run:'exported',factors:[],factorLibrary:{selected}});
     const ordinary=await local(t,{factors:[{...selected[0],id:'ordinary',adaptation:undefined}]});
     const reimport=await discoverFactors({...inputs,sources:{local:[ordinary,archive]}});
     const restored=await session.commit(tx=>pinDiscoveredFactors(tx,reimport),ctx);
@@ -227,7 +227,7 @@ test('web definitions become cited baseline pins while leads, failed sources and
   const lead={...published,url:'https://example.org/paper',definition:undefined};
   const unavailable:PublicFinding={status:'unavailable',url:'https://example.org/search',name:'Papers',citation:'Paper index',reason:'HTTP 503'};
   const incompatible={...published,url:'https://example.org/quotes',definition:{...published.definition!,inputs:{fields:['bid']}}};
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   t.after(()=>session.close(ctx));
   const otherLead={...lead,name:'Closing auctions',mechanism:'Auction imbalances affect the closing price.'};
   const result=await discoverFactors({...context,findings:[published,adapted,lead,lead,otherLead,unavailable,incompatible]});
@@ -262,7 +262,7 @@ test('a follow-up keeps four existing automatic slots and cites new sources only
     reason:'Uses price.',definition:{id,formula:'p × '+n,code:'def factor(df):\n    return df.price * '+n,
       evaluationMode:'time_series',inputs:{fields:['price']}}});
   const first=[1,2,3,4].map(i=>finding('factor-'+i,i));
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   t.after(()=>session.close(ctx));
   const initial=await discoverFactors({...context,findings:first});
   const previous=await session.commit(tx=>pinDiscoveredFactors(tx,initial),ctx);
@@ -293,7 +293,7 @@ test('web and configured archive imports preserve the same confirmation exclusio
     {metadata:{input:{end:'2023'},factorLibrary:{selected:[{id:'p',provenance:[older]}]}},record:archived},
     {metadata:{input:{end:'2023'},factorLibrary:{selected:[cached]}},record:cached},
   ]){
-    const archive={...metadata,schemaVersion:4,run:'source-run',factors:record===cached?[]:[record]};
+    const archive={...metadata,schemaVersion:5,run:'source-run',factors:record===cached?[]:[record]};
     const path=await local(t,archive);
     const finding:PublicFinding={status:'source',url:'https://example.org/archive/factors.json',citation:'Archive v1',reason:'Matches price.',
       name:original.name,definition:{...record,evaluationMode:'time_series'},manifestOrigin:manifestOrigin(archive,record)};
@@ -342,7 +342,7 @@ test('an unrelated manifest can be left unselected and an old application export
   const library=await discoverFactors({...context,direction:'funding',sources:{local:[path,archive]}});
   assert.deepEqual(library.selected,[]);
   assert.ok(library.skipped.some(s=>s.code==='NO_RELEVANCE'));
-  assert.ok(library.skipped.some(s=>s.reason.includes('version 4')));
+  assert.ok(library.skipped.some(s=>s.reason.includes('version 5')));
   const general=await discoverFactors({...context,direction:'',sources:{local:[path]}});
   assert.equal(general.selected.length,1);
 });

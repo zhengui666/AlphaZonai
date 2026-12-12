@@ -49,6 +49,11 @@ case "$check" in
     printf '%s\n' 'The image never served the expected runs response' >&2
     exit 1
     ;;
+  codex)
+    docker run --rm --network none --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+      --mount "type=bind,source=$(realpath tests),target=/app/tests,readonly" \
+      "$image" node --test tests/codex-isolation.test.ts
+    ;;
   isolated)
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
     smoke=$(mktemp)

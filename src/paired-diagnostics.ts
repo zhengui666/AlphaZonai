@@ -2,8 +2,8 @@ import {spawn} from 'node:child_process';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
-import {defineDocFamily,type Conversation} from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {tableRecord,type Store} from './store.ts';
+import {ctx} from './store.ts';
 import type {IncomingMessage,ServerResponse} from 'node:http';
 import {isAbsolute} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -60,8 +60,8 @@ function publishable(input:unknown):Summary{
 
 type Failure={status:'failed'|'timeout';stage?:'candidate'|'control'|'prepare'};
 type PairedState={dispatch?:{manifest:string;owner:string;startedAt:number};result?:Failure|Summary};
-const Paired=defineDocFamily<PairedState,null>({
-  kind:'alpha.private.paired',version:1,scope:'session',family:true,initial:()=>({}),checkpointWhen:()=>true,
+const Paired=tableRecord<PairedState,null>({
+  table:'paired_diagnostics',initial:()=>({}),
 });
 
 function execute(c:Config):Promise<unknown>{
@@ -106,7 +106,7 @@ function resultOf(c:Config,value:unknown):Summary|Failure{
   return publishable(x);
 }
 
-export async function pairedDiagnostics(root:Pick<Conversation,'commit'>,env=process.env,
+export async function pairedDiagnostics(root:Pick<Store,'commit'>,env=process.env,
   otherTokens:readonly string[]=[],run=execute){
   const c=await config(env,otherTokens);
   const owner=randomUUID();
@@ -118,7 +118,7 @@ export async function pairedDiagnostics(root:Pick<Conversation,'commit'>,env=pro
       try{result=resultOf(config,await run(config));}
       catch{result={status:'failed'};}
       await root.commit(async tx=>{
-        const state=await tx.doc(Paired,config.id,null);
+        const state=await tx.edit(Paired,config.id,null);
         if(state.dispatch?.owner===owner)state.result=result;
       },ctx);
     }catch{
@@ -157,7 +157,7 @@ export async function pairedDiagnostics(root:Pick<Conversation,'commit'>,env=pro
     }
     try{
       const lookup=await root.commit(async tx=>{
-        const state=await tx.doc(Paired,c.id,null);
+        const state=await tx.edit(Paired,c.id,null);
         if(!state.dispatch){
           if(req.method!=='POST')return {code:200,body:{id:c.id,status:'not_started'}};
           state.dispatch={manifest:c.manifest,owner,startedAt:Date.now()};

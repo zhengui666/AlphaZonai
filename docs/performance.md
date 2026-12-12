@@ -10,7 +10,7 @@ reviews that cite that snapshot.
 In **Settings → Performance review settings**, choose whether to run daily
 reviews and when to start them. Scheduling is off by default. The suggested
 time is 08:00 in Shanghai. At the
-selected time Pi Durable reviews the previous Shanghai calendar day, from local
+selected time AlphaZonai reviews the previous Shanghai calendar day, from local
 midnight up to the next midnight. Paper and live trading each get their
 own review. Each active environment sends a summary and selected fills,
 positions and parameters to the default model for two requests. The provider
@@ -55,7 +55,7 @@ inform the risk discussion even on a day with no fills. Its current quantity
 or later close P&L cannot establish its marked value at that midnight.
 
 The dashboard shows the review date, outcome and next scheduled time.
-Missing data and missing model credentials have separate statuses. Pi checks
+Missing data and missing model credentials have separate statuses. AlphaZonai checks
 on report imports, model changes and at most 30 minutes after a missing
 input. It retains the inputs of a
 review once submitted. After a service restart, the persisted scheduler
@@ -70,7 +70,7 @@ Choose up to eight snapshots, then select the type of review.
 | --- | ---: | --- |
 | Show fees | 0 | Exact decimal totals by mode, account, strategy and currency. Optionally select a Shanghai calendar day. |
 | Ask a question | 1 | A direct answer with references to the records. |
-| Full review | 2 | Findings followed by recommendations where supported. Pi saves the first response before asking for the second. |
+| Full review | 2 | Findings followed by recommendations where supported. AlphaZonai saves the first response before asking for the second. |
 
 The CLI accepts `--kind fees`, `--kind question` (the default) or
 `--kind full` with `alphazonai performance review`. For fees you may add
@@ -89,9 +89,9 @@ available through the source IDs.
 
 Questions and full reviews use the default model. They inherit the language
 and objective in **Performance review settings** unless overridden.
-The review uses the provider, model, reasoning level and speed recorded at
+The review uses the connection, model, reasoning level and service tier recorded at
 submission. The provider receives a compact selection of the reports plus
-the optional question. Pi persists progress so reopening the page can recover
+the optional question. AlphaZonai persists progress so reopening the page can recover
 the diagnosis and decisions. The local browser and authorized CLI can request
 a review. Research, order submission and configuration changes require their
 own workflows.
@@ -156,7 +156,7 @@ marked equity series.
 
 ## Storage
 
-The exporter reads Nautilus's own account, order and position records. Pi
+The exporter reads Nautilus's own account, order and position records. AlphaZonai
 Durable stores each snapshot and its list entry together in the existing
 SQLite store. `POST /api/performance` imports a report. Repeating the same
 file returns the existing ID. `GET /api/performance` lists summaries and

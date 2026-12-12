@@ -1,7 +1,7 @@
 # CLI and report API
 
 Use the standalone Node 24 CLI from the same release as the service. The
-[workflow examples](../cli/WORKFLOWS.md) cover exact commands. Pi Durable
+[workflow examples](../cli/WORKFLOWS.md) cover exact commands. AlphaZonai
 owns task execution and state. NautilusTrader reads market data and runs
 backtests. The dashboard displays results and manages settings. Research
 submissions and strategy delivery go through the CLI.
@@ -39,7 +39,7 @@ static defaults and compares the request with the one stored for its UUID.
 An identical run retry reuses the original admission even after model
 settings change. Different inputs require a new UUID.
 
-CLI contract 2 writes one JSON object to stdout on success or stderr on
+CLI contract 3 writes one JSON object to stdout on success or stderr on
 failure. Errors include `code` and `message`, with `field`, `reason` and
 displayable `params` when available. A 202 response confirms acceptance.
 Check the resulting record's status before reporting success. A request
@@ -48,7 +48,7 @@ read command and IDs from `error.reconcile` to check before retrying.
 Reconciliation data excludes credentials.
 
 The application starts with a fresh state directory and records protocol
-version 2 in `protocol.json`. Old Pi databases require a separate directory.
+version 3 in `protocol.json`. Old Pi databases require a separate directory.
 The market data catalog can stay in place.
 
 ## Read only what is needed

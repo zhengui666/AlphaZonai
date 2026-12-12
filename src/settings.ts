@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {mkdir,readFile,rename,rm,writeFile} from 'node:fs/promises';
 import {isIP,type Socket} from 'node:net';
 import {join,resolve} from 'node:path';
-import {arr,bool,compile,int,obj,oneOf,opt,str,unknown} from '@earendil-works/pi-schema';
+import {z} from 'zod';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import type {ModelState} from './model-settings.ts';
 import {isPublicManifestUrl,MAX_FACTOR_SOURCES,MAX_SOURCE_LENGTH,type FactorSources} from './factor-discovery.ts';
@@ -37,20 +37,31 @@ export async function cloudflareSettingsAccess(assertion:string|string[]|undefin
   }catch{return false;}
 }
 
-const pathPattern='^(?!\\s*$)[^\\u0000\\r\\n]+$';
-const pathValue=str({pattern:pathPattern});
-const manifestList=arr(str({pattern:pathPattern,maxLength:MAX_SOURCE_LENGTH}),{maxItems:MAX_FACTOR_SOURCES});
-const token=str({pattern:'^[!-~]*$'});
-const nautilusPatch=compile(obj({python:opt(pathValue),targets:opt(arr(unknown())),targetsRevision:opt(int({minimum:0})),strategyToken:opt(token)}));
-const reviewPatch=compile(obj({enabled:opt(bool()),time:opt(str({pattern:'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'})),
-  language:opt(oneOf(['zh-CN','en'])),objective:opt(str({maxLength:2000}))}));
-const dataPatch=compile(obj({catalog:opt(pathValue),stateDir:opt(pathValue),host:opt(str({minLength:1,maxLength:253})),
-  factorSources:opt(obj({local:opt(manifestList),public:opt(manifestList)})),
-  port:opt(int({minimum:1,maximum:65535})),agentToken:opt(token),
-  accessTeam:opt(str({pattern:'^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$'})),accessAud:opt(str({pattern:'^(?:[0-9a-f]{64})?$'}))}));
+const pathValue=z.string().regex(/^(?!\s*$)[^\u0000\r\n]+$/);
+const manifestList=z.array(pathValue.max(MAX_SOURCE_LENGTH)).max(MAX_FACTOR_SOURCES);
+const token=z.string().regex(/^[!-~]*$/);
+const nautilusPatch=z.strictObject({
+  python:pathValue,targets:z.array(z.unknown()),targetsRevision:z.int().nonnegative(),strategyToken:token,
+}).partial();
+const reviewPatch=z.strictObject({
+  enabled:z.boolean(),time:z.string().regex(/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/),
+  language:z.enum(['zh-CN','en']),objective:z.string().max(2000),
+}).partial();
+const dataPatch=z.strictObject({
+  catalog:pathValue,stateDir:pathValue,host:z.string().min(1).max(253),port:z.int().min(1).max(65535),agentToken:token,
+  factorSources:z.strictObject({local:manifestList,public:manifestList}).partial(),
+  accessTeam:z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$/),accessAud:z.string().regex(/^(?:[0-9a-f]{64})?$/),
+}).partial();
 
-export function applySettings(s:Settings,section:string,patch:unknown){
-  if(section==='nautilus'&&nautilusPatch.check(patch)){
+function parsePatch<T>(schema:z.ZodType<T>,value:unknown){
+  const result=schema.safeParse(value);
+  if(!result.success)throw Error('BAD_REQUEST');
+  return result.data;
+}
+
+export function applySettings(s:Settings,section:string,value:unknown){
+  if(section==='nautilus'){
+    const patch=parsePatch(nautilusPatch,value);
     const {targets,targetsRevision,...rest}=patch;
     if((targets===undefined)!==(targetsRevision===undefined))
       throw Object.assign(Error('BAD_REQUEST'),{field:'targetsRevision',reason:'REVISION_REQUIRED_WITH_TARGETS'});
@@ -58,10 +69,12 @@ export function applySettings(s:Settings,section:string,patch:unknown){
     s.nautilus={...s.nautilus,...rest,...(targets!==undefined&&{
       targets:validateTargets(targets),targetsRevision:s.nautilus.targetsRevision+1,
     })};
-  }else if(section==='review'&&reviewPatch.check(patch)){
+  }else if(section==='review'){
+    const patch=parsePatch(reviewPatch,value);
     s.review={...s.review,...patch};
     s.review.objective=s.review.objective.trim();
-  }else if(section==='data'&&dataPatch.check(patch)){
+  }else if(section==='data'){
+    const patch=parsePatch(dataPatch,value);
     if(patch.host&&!isIP(patch.host)&&!patch.host.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part)))
       throw Error('BAD_REQUEST');
     const {factorSources,...data}=patch;

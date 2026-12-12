@@ -1,5 +1,5 @@
-import {defineTask,type PhaseHandler,type TaskRuntime} from '@earendil-works/pi-durable';
-import type {Context} from '@earendil-works/chord/context';
+import {workflowJob,type PhaseHandler,type JobRuntime} from './store.ts';
+import type {Context} from './store.ts';
 import {ScoreResourceError} from './score-resources.ts';
 import type {Driver,FactorResult} from './driver.ts';
 import {askParsed,Calls,invalidReply,WorkflowError,type Ask} from './agent.ts';
@@ -35,7 +35,7 @@ type Draft=Cycle&{phase:'design';objection?:Objection;prior?:unknown;implementat
 type Code=Cycle&{phase:'code';design:Design;fix?:true;issue?:Objection};
 type Check=Cycle&{design:Design;inputChange?:InputChange};
 type State=Draft|Code|(Check&{phase:'preflight'})|(Check&{phase:'review';plan?:FactorResult['plan'];evidence?:FactorResult})|(Check&{phase:'score'});
-type Runtime=TaskRuntime<CandidateInput,State,Candidate,object>;
+type Runtime=JobRuntime<State,Candidate>;
 type Assessment=FactorResult & Pick<Candidate,'rawScores'|'direction'|'rawSelectionScores'>;
 type Transition={next?:State;assessment?:Assessment};
 const codeFailures=new Set(['FACTOR_INPUT','FACTOR_ENTRY','FACTOR_RUNTIME','UNSUPPORTED_FACTOR','OUTPUT_ALIGNMENT','LOOKAHEAD','NON_FINITE','MISSING_VALUES']);
@@ -89,7 +89,7 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     const mutation=key==='mutation'?current:undefined;
     const prompt=await designPrompt(input,driver,key,modes,state.objection,state.prior,mutation);
     const answer=await askParsed(id+':'+key+':research',(request,correction)=>
-      ask(api,ctx,request,prompt+correction,input.sampling,'research',{...target,cacheFamily:'research',
+      ask(api,ctx,request,prompt+correction,'research',{...target,
         ...(config.localFactorSearch&&{localFactorSearch:true}),...(input.sources&&{sources:input.sources}),
         ...(config.webResearch&&{publicSearch:{confirmationStartNs:config.confirmationStartNs}})}),
       async reply=>{
@@ -98,7 +98,7 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
           const ids=design.idea.sourceIds;
           let sources;
           await api.commit(async (tx):Promise<undefined>=>{
-            const cid=(await tx.doc(Calls,api.taskId)).byKey.research;
+            const cid=(await tx.edit(Calls,api.taskId)).byKey.research;
             if(cid)sources=await resolveSources(tx,cid,ids);
           },ctx);
           if(!sources)invalidReply('sourceIds must match references returned to this branch.');
@@ -124,7 +124,7 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     const previous=state.fix?current:undefined;
     const prompt=await implementationPrompt(input,driver,design,state.issue,previous);
     const answer=await askParsed(id+':'+key,(request,correction)=>
-      ask(api,ctx,request,prompt+correction,state.fix?0.8:input.sampling,'coder',{...target,cacheFamily:'coder'}),
+      ask(api,ctx,request,prompt+correction,'coder',target),
       reply=>readImplementation(reply,design,previous));
     if('unsupported' in answer)return redesign(answer.unsupported,design);
     return append(cycle,design,answer.code,answer.inputs,answer.inputChange);
@@ -143,7 +143,7 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     let verdict;
     try{
       verdict=await askParsed(id+':'+label+'review:'+used,(request,correction)=>
-        ask(api,ctx,request,prompt+correction,0.8,'reviewer',{...target,cacheFamily:'reviewer'}),readReview);
+        ask(api,ctx,request,prompt+correction,'reviewer',target),readReview);
     }catch(error){
       if(api.signal.aborted||!evidence||!(error instanceof WorkflowError)||error.message==='MODEL_BUDGET_EXHAUSTED')throw error;
       fail(row,evidence);
@@ -219,7 +219,7 @@ async function track(api:Runtime,ctx:Context,input:CandidateInput,stage:Activity
 }
 
 export function createCandidateTask(driver:Driver,ask:Ask){
-  const step:PhaseHandler<CandidateInput,State,State,Candidate,object>=async(task,api,ctx)=>{
+  const step:PhaseHandler<CandidateInput,State,State,Candidate>=async(task,api,ctx)=>{
     const input=task.input,{id,config}=input;
     const state=structuredClone(task.state.checkpoint);
     const {phase,row}=state,previous=row.revisions.at(-1),from=row.revisions.length;
@@ -249,13 +249,13 @@ export function createCandidateTask(driver:Driver,ask:Ask){
       }
       if(next)return {status:'running',checkpoint:next};
       row.timingsMs=finish(run.progress!,id,api.now());
-      const {research,coder,reviewer}=(await tx.doc(Calls,api.taskId)).byKey;
+      const {research,coder,reviewer}=(await tx.edit(Calls,api.taskId)).byKey;
       row.sessions={...(research&&{research}),...(coder&&{coder}),...(reviewer&&{reviewer})};
       return done(row);
     },ctx);
   };
-  return defineTask<CandidateInput,State,Candidate>({
-    name:'alphazonai.candidate',version:1,
+  return workflowJob<CandidateInput,State,Candidate>({
+    name:'alphazonai.candidate',
     initial:input=>{
       const crossover=input.operation.startsWith('crossover');
       return {phase:'design',row:initialCandidate(input),tag:crossover?'crossover':'final',
@@ -273,8 +273,8 @@ export function createCandidateTask(driver:Driver,ask:Ask){
 export type PromotionDecision={promotion:NonNullable<Candidate['promotion']>;reviews:Candidate['reviews']};
 type PromotionInput={id:string;revision:Revision;context:string;target:ResearchCallTarget;increment?:unknown;prediction?:unknown};
 export function createPromotionTask(_driver:Driver,ask:Ask){
-  return defineTask<PromotionInput,{phase:'confirm'},PromotionDecision>({
-    name:'alphazonai.confirm_promotion',version:1,initial:()=>({phase:'confirm'}),
+  return workflowJob<PromotionInput,{phase:'confirm'},PromotionDecision>({
+    name:'alphazonai.confirm_promotion',initial:()=>({phase:'confirm'}),
     abort:(_task,api,ctx)=>api.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),ctx),
     phases:{confirm:async(task,api,ctx)=>{
       const {id,revision,context,target,prediction,increment}=task.input;
@@ -282,7 +282,7 @@ export function createPromotionTask(_driver:Driver,ask:Ask){
       let decision:PromotionDecision;
       try{
         const verdict=await askParsed(id+':promotion',(key,correction)=>
-          ask(api,ctx,key,prompt+correction,0.8,'reviewer',{...target,cacheFamily:'promotion'}),readReview);
+          ask(api,ctx,key,prompt+correction,'reviewer',target),readReview);
         const reviews=[{stage:'promotion:code_quality',...verdict.codeQuality,revisionId:revision.revisionId},
           {stage:'promotion:judge',...verdict.logic,revisionId:revision.revisionId}];
         const objections=reviews.filter(review=>!review.pass).map(review=>review.reason);
@@ -294,7 +294,7 @@ export function createPromotionTask(_driver:Driver,ask:Ask){
         decision={reviews:[],promotion:{status:'unconfirmed',detail}};
       }
       return api.commit(async tx=>{
-        const reviewer=(await tx.doc(Calls,api.taskId)).byKey.reviewer;
+        const reviewer=(await tx.edit(Calls,api.taskId)).byKey.reviewer;
         if(reviewer)decision.promotion.sessionId=reviewer;
         return done(decision);
       },ctx);

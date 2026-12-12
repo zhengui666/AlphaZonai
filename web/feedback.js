@@ -30,12 +30,14 @@ export function feedbackExamples(feedback){
 // Progress and budgets are updated in place. Reload candidate and strategy
 // details only at an actual transition, even if the full read is slow.
 export function reportChanged(before,after){
-  if(before.status!==after.status||before.current!==after.current||before.cleanupPending!==after.cleanupPending||
+  if(before.blockedCallId!==after.blockedCallId||before.blockedReason!==after.blockedReason||before.possibleDuplicateCharges!==after.possibleDuplicateCharges||
+    before.usageComplete!==after.usageComplete||
+    before.status!==after.status||before.current!==after.current||before.cleanupPending!==after.cleanupPending||
     !!before.progress!==!!after.progress)return true;
   const previous=before.strategies??{},next=after.strategies??{};
   return Object.keys(previous).length!==Object.keys(next).length||Object.entries(next).some(([id,item])=>{
     const prior=previous[id];
-    if(item.status!==prior?.status)return true;
+    if(item.status!==prior?.status||item.blockedCallId!==prior?.blockedCallId)return true;
     const deliveries=Object.entries(item.deployments);
     return deliveries.length!==Object.keys(prior.deployments).length||
       deliveries.some(([key,op])=>prior.deployments[key]?.status!==op.status);

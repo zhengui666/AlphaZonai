@@ -32,35 +32,35 @@
   padding: var(--settings-pad);
   margin: 0;
 }
-#settings .section-heading, .provider-heading, .settings-actions, .settings-save {
+#settings .section-heading, .connection-heading, .settings-actions, .settings-save {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px 12px;
 }
-#settings .section-heading, .provider-heading { justify-content: space-between }
+#settings .section-heading, .connection-heading { justify-content: space-between }
 #settings .section-heading button { display: inline-flex; align-items: center; gap: 7px }
 #settings .section-heading, #settings .settings-card > h2 { margin: 0 0 20px }
 #settings .section-heading :is(h2,h3), #settings h3, #settings .settings-card p { margin: 0 }
-.provider-heading h3, .settings-group h3 { color: var(--ink); font-size: 1rem; font-weight: 650 }
-.provider-row + .provider-row { margin-top: 20px; padding-top: 20px; border-top: 1px solid var(--line) }
-.provider-heading { margin-bottom: 12px }
-.provider-status {
+.connection-heading h3, .settings-group h3 { color: var(--ink); font-size: 1rem; font-weight: 650 }
+#settings #codexRuntime, #settings .settings-defaults { grid-column: 1 / -1 }
+.connection-heading { margin-bottom: 12px }
+.connection-status {
   display: inline-flex;
   align-items: center;
   gap: 7px;
   color: var(--muted);
   font-size: .8rem;
 }
-.provider-status::before {
+.connection-status::before {
   content: "";
   width: 7px;
   height: 7px;
   border-radius: 50%;
   border: 1.5px solid currentColor;
 }
-.provider-status.is-connected { color: var(--green) }
-.provider-status.is-connected::before { background: currentColor }
+.connection-status.is-connected { color: var(--green) }
+.connection-status.is-connected::before { background: currentColor }
 #settings #chatGPTDevice { margin-top: 12px; line-height: 1.65; overflow-wrap: anywhere }
 #chatGPTCode { padding: 3px 7px; background: var(--surface); font-family: var(--mono); user-select: all }
 

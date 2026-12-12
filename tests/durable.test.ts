@@ -1,13 +1,13 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {ctx} from '../src/store.ts';
 import {setTimeout as delay} from 'node:timers/promises';
-import {defineTask,defineExtension} from '@earendil-works/pi-durable';
+import {workflowJob} from '../src/store.ts';
 import {RunIndex,RunRecord,controlRun,confirmCleanup,editRun,reconcileRuns,setRunParallel} from '../src/run-state.ts';
 import {generationPlan} from '../src/planning.ts';
 import {config,prepared,scores,startRun,success,until,workflow} from './workflow-fixture.ts';
 
-test('real Pi commits pause twice in generation zero, rejects stale resumes, and reopens a sleeping task',async t=>{
+test('SQLite commits pause twice in generation zero, rejects stale resumes, and reopens a sleeping task',async t=>{
   const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
   const calls:string[]=[];
   const app=await workflow(t,{},async(...args)=>{
@@ -65,11 +65,11 @@ test('a pending pause can be withdrawn before a boundary without consuming a sig
   assert.equal((await app.read()).status,'completed');
 });
 
-test('Pi family updates notify only their own run, and never copy model output to the index',async t=>{
+test('Record updates notify only their own run, and never copy model output to the index',async t=>{
   const app=await workflow(t);
   await Promise.all(['a','b'].map(async id=>app.wait(await app.start(config(id)))));
-  const a=await app.h.watchDoc(RunRecord,'a',ctx);
-  const index=await app.h.watchDoc(RunIndex,ctx);
+  const a=await app.h.watch(RunRecord,'a',ctx);
+  const index=await app.h.watch(RunIndex,ctx);
   const changed:string[]=[];
   a!.start(()=>{changed.push('a');});index!.start(()=>{changed.push('index');});
   await app.root.commit(async tx=>{(await editRun(tx,'b')).progress!.timingsMs.wall=1234;},ctx);
@@ -82,7 +82,7 @@ test('Pi family updates notify only their own run, and never copy model output t
   await a!.stop();await index!.stop();
 });
 
-test('failed phases reconcile with Pi, and release is retried only until acknowledged',async t=>{
+test('failed phases reconcile with the scheduler, and release is retried only until acknowledged',async t=>{
   let releases=0;
   const app=await workflow(t,{release:async()=>{if(!releases++)throw Error('fixture failed cleanup');}});
   const id=await app.start();
@@ -95,14 +95,14 @@ test('failed phases reconcile with Pi, and release is retried only until acknowl
   assert.equal(releases,2);
 
   // Bypass the run's own finish handler by faulting in a separate task definition.
-  const broken=defineTask({name:'test.fixture.fault',version:1,initial:()=>({phase:'start' as const}),
+  const broken=workflowJob({name:'test.fixture.fault',initial:()=>({phase:'start' as const}),
     phases:{start:async()=>{throw Error('sensitive test trace');}},abort:async()=>{}});
-  app.registry.install(defineExtension({name:'test.fixture',tasks:[broken]}));
+  app.h.register(broken);
   const fault=await app.root.commit(async tx=>{
-    const task=await tx.createTask(broken,{}, {ownership:{kind:'conversation'}});
+    const task=await tx.enqueue(broken,{});
     const run=await editRun(tx,'test');
     run.status='running';run.task=task;
-    (await tx.doc(RunIndex)).runs.test.status='running';
+    (await tx.edit(RunIndex)).runs.test.status='running';
     return task;
   },ctx);
   app.h.resume();
@@ -123,7 +123,7 @@ test('stop interrupts a busy candidate, closes the index, and prevents new work'
   }});
   const task=await app.start();
   await score.promise;
-  await app.h.abortTask(task,ctx);
+  await app.h.abortJob(task,ctx);
   assert.equal((await app.wait(task)).status,'aborted');
   assert.equal((await app.read()).status,'stopped');
   assert.equal((await app.h.snapshot(RunIndex,ctx))!.runs.test.status,'stopped');
@@ -131,7 +131,7 @@ test('stop interrupts a busy candidate, closes the index, and prevents new work'
   assert.equal(await app.root.commit(tx=>setRunParallel(tx,'test',2),ctx),false);
 });
 
-test('mixed infrastructure failures stop the first generation with a failed Pi outcome and counts',async t=>{
+test('mixed infrastructure failures stop the first generation with a failed job outcome and counts',async t=>{
   const calls:string[]=[];
   const app=await workflow(t,{score:async code=>{throw Error(code==='0.0'?'QUANT_WORKER_FAILED':'EVALUATOR_TIMEOUT');}},
     async(...args)=>{calls.push(args[2]);return success(...args);});
@@ -149,7 +149,7 @@ test('mixed infrastructure failures stop the first generation with a failed Pi o
 });
 
 test('persistent model format errors fail the run even if the candidate task handled them',async t=>{
-  const app=await workflow(t,{},async(...args)=>args[5]==='research'?'invalid':success(...args));
+  const app=await workflow(t,{},async(...args)=>args[4]==='research'?'invalid':success(...args));
   const c=config();c.rules.generations=3;
   assert.equal((await app.wait(await app.start(c))).status,'failed');
   const run=await app.read();
@@ -312,11 +312,11 @@ test('a confirmation worker outage preserves discovery measurements and cannot b
 test('a partial Lead retry fills only missing hypotheses, then the candidate cap stops further generations',async t=>{
   const planned:string[][]=[];
   const app=await workflow(t,{},async(...args)=>{
-    if(args[5]==='lead'){
+    if(args[4]==='lead'){
       const {briefs}=JSON.parse(await success(...args));
-      const names=Object.keys(briefs);
+      const names=briefs.map(({lens})=>lens);
       planned.push(names);
-      if(planned.length===1)delete briefs[names[1]];
+      if(planned.length===1)briefs.splice(1,1);
       return JSON.stringify({briefs});
     }
     return success(...args);

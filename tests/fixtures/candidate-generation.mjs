@@ -17,14 +17,14 @@ export function draft(branch, repairNumber) {
 }
 
 
-// Observe the actual role and stable Pi request ID at submission. The mock transport
+// Observe the actual role and stable request ID at submission. The mock transport
 // receives the same user text and never needs to infer a stage from instructions.
 export function script(ask) {
   const requests=new Map();
-  const submit=(api,ctx,id,prompt,sampling,role,target)=>{
-    const family=target.cacheFamily??role;
+  const submit=(api,ctx,id,prompt,role,target)=>{
+    const family=id.includes(':promotion')?'promotion':role;
     requests.set(prompt,{family,candidate:target.candidateId,id});
-    return ask(api,ctx,id,prompt,sampling,role,target);
+    return ask(api,ctx,id,prompt,role,target);
   };
   function reply(prompt){
     const request=requests.get(prompt);
@@ -33,7 +33,7 @@ export function script(ask) {
     let value;
     if(family==='lead'){
       const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":')));
-      value={briefs:Object.fromEntries(lenses.map(l=>[l.name,'Test whether observed size and price predict the next minute.']))};
+      value={briefs:lenses.map(l=>({lens:l.name,hypothesis:'Test whether observed size and price predict the next minute.'})),sourceIds:[]};
     }else if(family==='research'||family==='coder'){
       const retry=id.match(/:(?:logic_improvement|runtime_repair|code_repair):(\d+)/);
       const {name,hypothesis,formula,code,inputs}=draft(candidate,retry?Number(retry[1])+1:0);
