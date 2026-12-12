@@ -1,12 +1,12 @@
 import {createHash} from 'node:crypto';
 
 export type CacheArm = 'session' | 'family' | 'omit';
-export type CacheFamily = 'miner' | 'reviewer' | 'promotion';
+export type CacheFamily = 'research' | 'coder' | 'reviewer' | 'promotion';
 type RenderedRequest = {model: {provider: string; api: string; id: string}; payload: unknown};
 
 export function routePromptCache(arm: CacheArm, family: CacheFamily | 'lead' | undefined, {model, payload}: RenderedRequest) {
   if (arm === 'session' || model.provider !== 'openai-codex' || model.api !== 'openai-codex-responses') return;
-  if (family !== 'miner' && family !== 'reviewer' && family !== 'promotion') return;
+  if (family !== 'research' && family !== 'coder' && family !== 'reviewer' && family !== 'promotion') return;
   if (!payload || typeof payload !== 'object' || !('prompt_cache_key' in payload) || typeof payload.prompt_cache_key !== 'string') return;
   if (arm === 'omit') {
     const {prompt_cache_key, ...rest} = payload;

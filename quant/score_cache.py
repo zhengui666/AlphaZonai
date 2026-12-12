@@ -10,10 +10,12 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from preflight import FACTOR_RUNTIME_VERSION
+from factor_plan import FACTOR_RUNTIME_VERSION, MODES
 
 
 def label_file(mode):
+    if mode not in MODES:
+        raise ValueError("Specify time_series or cross_sectional")
     return "decision_labels.parquet" if mode == "cross_sectional" else "labels.parquet"
 
 
@@ -29,7 +31,10 @@ def cache_path(data, kind, mode, inputs, *settings):
         except FileNotFoundError:
             files.append((name, None))  # Let the scorer diagnose incomplete snapshots.
     runtime = (FACTOR_RUNTIME_VERSION, sys.version_info[:3], np.__version__, pd.__version__, pa.__version__)
-    key = json.dumps([runtime, mode, files, inputs or {}, settings], sort_keys=True).encode()
+    requirements = dict(inputs or {})
+    if "fields" in requirements:
+        requirements["fields"] = sorted(set(requirements["fields"]))
+    key = json.dumps([runtime, mode, files, requirements, settings], sort_keys=True).encode()
     directory = data / "score-cache"
     directory.mkdir(exist_ok=True)
     return directory / f"{kind}-{hashlib.blake2s(key, digest_size=20).hexdigest()}.parquet"

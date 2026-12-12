@@ -17,6 +17,10 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factor_plan import field_catalog
+
 
 class FactorOutput(ValueError):
     pass
@@ -40,7 +44,7 @@ def fields(steps, stream):
             columns.add(node[1])
         elif node[0] == "history":
             columns.update(["ts", "instrument"])
-            if stream and node[2] == "stream":
+            if stream:
                 columns.add("bar_type")
         elif node[0] == "cs_rank":
             columns.add("ts")
@@ -83,9 +87,9 @@ def evaluate_entry(steps, frame, panel, name):
         if op == "literal":
             return np.nan if args[0] is None else args[0]
         if op == "history":
-            method, group, child, options = args
+            method, child, options = args
             keys = [frame.instrument]
-            if not panel and group == "stream" and "bar_type" in frame:
+            if not panel and "bar_type" in frame:
                 keys.append(frame.bar_type)
             by_stream = series(apply(child)).groupby(keys, observed=True, sort=False)
             if method == "lag":
@@ -171,14 +175,8 @@ def execute_plan(plan, features, decisions=None, eligible=None):
     event = plan.get("event_signal", [])
     native_names = pq.read_schema(features).names
     decision_names = set(pq.read_schema(decisions).names) - {"source_row"}
-    derived = decision_names | ({"event_signal"} if event else set())
-    aliases = {name: name for name in native_names}
-    for name in derived & aliases.keys() - {"ts", "instrument"}:
-        alias = "native." + name
-        while alias in aliases:
-            alias = "native." + alias
-        aliases[alias] = aliases.pop(name)
-    needed = {name: aliases[name] for name in requested - derived if name in aliases}
+    aliases = field_catalog(native_names, "cross_sectional")["aliases"]
+    needed = {name: aliases[name] for name in requested if name in aliases}
     native = read_columns(features, fields(event, stream=True) | set(needed.values())) if needed or event else None
     panel = read_columns(decisions, {"source_row"} | (requested & decision_names))
     rows = panel.pop("source_row").to_numpy(dtype=int)

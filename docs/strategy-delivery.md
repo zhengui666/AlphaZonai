@@ -1,35 +1,58 @@
 # Native strategy delivery
 
-AlphaZonai uses Pi Durable to turn factor research into a complete native
-NautilusTrader strategy, not to select a fixed strategy family. It delivers the
-same source and configuration the selected Nautilus backtest instance evaluated.
-Backtest and deployment instances have separate configuration and may both be
-remote.
+A build turns confirmed factor revisions into a Python strategy for
+NautilusTrader 1.231.0. Pi Durable stores the request, generated plan and
+receipt. Backtesting and staging can run on separate hosts.
 
-## User workflow
+## Build and inspect a strategy
 
-1. Start research through the CLI and wait for a completed run with usable
-   elite candidates. You can set an optional research direction at admission.
-2. Use the CLI to choose a configured backtest target and a later UTC date
-   range. Add a free-text strategy brief if useful. The model receives the
-   original research direction and selected factor evidence.
-3. The build inherits the run's connected provider (OpenAI API or ChatGPT via
-   Pi's Codex OAuth), model, reasoning intensity and service tier. Defaults
-   changed after the run do not alter a build. Pi Durable generates a standalone native Python module: strategy class, config class and configuration values. The code can implement any native strategy compatible with the available Nautilus data and dependencies; there are no built-in strategy presets.
-4. The backtest target runs the requested module in an isolated NautilusTrader
-   engine. Inspect the technical receipt and the exact source and configuration
-   in the downloadable package.
-5. Use the CLI to push an inactive package to an independently configured deployment target. The receiver checks that the source and config
-   match the receipt, compiles syntax without importing it, and writes the
-   native package atomically. The verified receipt says which instance staged
-   it. It does not start a trading node or place any orders.
-6. Activation is a separate operator action in the target Nautilus setup. Review
-   source, configure live adapters/account/risk separately, then load the
-   importable configuration in the existing Nautilus instance. A generated
-   package is suitable for review and loading, not guaranteed profitable or
-   approved for unattended live operation.
+1. Choose a completed research run and a backtest interval starting at or
+   after the end of the research window. Start and end are UTC dates. The end
+   is exclusive.
+2. Use `alphazonai strategies build` with the run ID, a new strategy UUID,
+   target and dates. Add a brief if you have execution requirements. Select
+   the source with `--evaluation-mode time_series|cross_sectional` and
+   `--signal-kind continuous|binary` when more than one group qualifies.
+3. The build uses the original provider, model, reasoning and service tier.
+   It takes up to eight confirmed revisions from one group in frozen
+   discovery order. Each includes its original direction, discovery and
+   confirmation results, inputs and revision ID. Source longer than 12,000
+   code points is omitted and flagged. A formula longer than 1,500 code
+   points cannot be sent in full, so its revision is recorded in `skipped`.
+4. Inspect the generated source and the native receipt under **Backtests**.
+   `sourceCandidates` identifies the revisions given to the model. Check
+   the source to see how the strategy used them.
+5. An explicit `alphazonai strategies push` sends an inactive package to a
+   configured deployment target. The receiver checks the source and config
+   against the backtest receipt, compiles without importing the module and
+   publishes the package atomically. Review the destination and its receipt
+   before activating anything separately in NautilusTrader.
 
-The model generates the source; it may use the studied factors or implement a different proposition. Review the source and holdout evidence to understand what was actually tested.
+## Reading a backtest
+
+Global counts describe all processed events, orders with fills and positions.
+For ordinary receipts, `metrics.statistics` version 1 names the engine and
+groups accounts by their mapped venues. Each account has its own currency
+rows. With `run_analysis: false` its status is `not_computed`. If no account
+can be read, the status is `unavailable`.
+
+- Opening and closing balances come from the native account. Their difference
+  includes cash used to buy assets and any external funding. For example, a
+  cash purchase of 100 from a balance of 1,000 leaves 900 in cash. It does
+  not establish a loss of 100.
+- Realized P&L uses the native position amounts once per position cycle.
+  Fees already included by Nautilus are never deducted again. An incomplete
+  realized ledger has a null result.
+- Each open equity position has its signed quantity. With a usable quote
+  from the replay, the receipt also reports a bid mark for a long position
+  or an ask mark for a short position, its event time in UTC nanoseconds,
+  and the signed marked value. This is the last observed quote. Other
+  contracts and missing marks carry a reason.
+- Return samples come from `position.realized_return` for closed positions.
+  The mean is unannualized. Sample count and frequency appear alongside it.
+  There is no account daily Sharpe estimate, currency conversion or sum of
+  percentages. Aggregate equity return remains null without a complete
+  valuation and external-funding ledger.
 
 ## Profiles and entry points
 
@@ -38,10 +61,13 @@ targets. Supply the same token to authorized CLI commands with
 `--token-file FILE`. Run on a private interface, SSH forward, or authenticated
 TLS proxy. Each target specifies its allowed operations and the receiver on
 which they run. To apply the following object from a file, use
-`alphazonai settings set --section nautilus --file targets.json`.
+`alphazonai settings set --section nautilus --file targets.json`. Each
+replacement of `targets` must include the current `nautilus.targetsRevision`
+from `alphazonai settings get`. A new registry starts at zero.
 
 ```json
 {
+  "targetsRevision": 0,
   "targets": [
     {"id":"history","label":"Historical runner","kind":"local","roles":["backtest"],"profile":"/etc/alpha/history.json"},
     {"id":"runtime","label":"Remote strategy host","kind":"ssh","roles":["deploy"],"alias":"alpha-runtime","sshConfig":"/etc/alpha/ssh/config"}
@@ -61,10 +87,11 @@ port forwarding, for example:
 /path/to/python /path/to/strategy_receiver.py --profile /etc/alpha/receiver.json
 ```
 
-Install the strategy receiver, worker and audit modules from the same
-AlphaZonai release: `quant/strategy_receiver.py`, `quant/strategy_backtest.py`,
-`quant/strategy_cash_audit.py`, `quant/session_policy.py`, and
-`quant/strategy_session_audit.py`, and `quant/strategy_terminal_receipt.py`. Use NautilusTrader 1.231.0 in the receiver interpreter.
+Install the receiver and its dependencies together. Use the same release
+of `quant/strategy_receiver.py`, `strategy_backtest.py`, `strategy_statistics.py`,
+`strategy_fills.py`, `strategy_cash_audit.py`, `session_policy.py`,
+`strategy_session_audit.py`, `strategy_settlement_audit.py` and
+`strategy_terminal_receipt.py`. Use NautilusTrader 1.231.0 in the receiver interpreter.
 The Python environment should contain only runtime libraries, never secrets.
 A local target uses the Python interpreter set in **NautilusTrader settings**,
 read-only Catalog access and the same receiver. A remote backtest additionally needs Bubblewrap and a host policy
@@ -141,28 +168,44 @@ that process's Python import path and add the config to its native
 `ImportableStrategyConfig` list. Broker credentials are configured on the
 existing live node and never travel through AlphaZonai.
 
-## Durable operations, atomicity and protocol
+## Durable operations and protocol
 
-- `GET /api/strategy-targets` exposes only permitted IDs, labels and roles.
-- `POST /api/runs/:researchId/strategies` with Bearer token sends
-  `{"action":"build","id":UUID,"target":backtestId,"start":"YYYY-MM-DD","end":"YYYY-MM-DD","brief":"optional instructions"}`
-  or `{"action":"push","id":strategyId,"target":deploymentId}`. Reuse the
-  same UUID on a retry of the same build. A settings mismatch is rejected.
-- `GET /api/runs/:researchId/strategies?download=:strategyId` downloads the
-  validated bundle; the existing run state and SSE expose persisted stage
-  outcomes. The model does not choose the deployment target or initiate push.
-- Pi Durable checkpoints generated source and configuration before native
-  backtesting. Backtest is repeatable after interruption; only a complete
-  receipt with actual simulated fills can be staged. This is a technical
-  criterion, not a profitability threshold. Use separate risk evaluation.
-- Receiver protocol v2 is one JSON request on stdin and receipt on stdout.
-  The sender checks Nautilus version, operation, UUID, exact source and config.
-  Stage compares them again and fails before disk publication if modified.
-  Stage uses an atomic same-filesystem rename. The same UUID and same bytes
-  can be retried; different content is never overwritten. The receiver is a
-  user-controlled trusted endpoint, not an external attestation service.
-- No unpublished strategy is automatically activated, and no account,
-  leverage, adapter, position or live order state is modified.
+- `GET /api/strategy-targets` lists permitted IDs, labels and roles.
+- `POST /api/runs/:researchId/strategies` requires the current strategy
+  bearer. For a build, send
+  `{"action":"build","id":"<uuid>","target":"history","start":"2026-10-01","end":"2026-11-01","evaluationMode":"time_series","signalKind":"continuous","brief":"optional instructions"}`.
+  For staging, send `{"action":"push","id":"<uuid>","target":"runtime"}`.
+- A build UUID is unique across research runs in the Pi session. Matching
+  retries return the recorded status even if the model or target was removed.
+  Different build parameters or a different research owner return 409.
+  Concurrent matching calls create one task. New tasks return 202.
+- The task checks the configured endpoint, market notes and audit flags
+  before dispatch. A label change alone is harmless. The comparison covers
+  saved settings, including the profile path or SSH alias and config path.
+  The operator remains responsible for the files and remote host behind
+  those identifiers. No access token is frozen in the task.
+- `GET /api/runs/:researchId?view=strategy&strategy=<uuid>` reads one
+  strategy record. `GET /api/runs/:researchId/strategies?download=<uuid>`
+  downloads its validated bundle. `GET /api/backtests` lists results grouped
+  by research run.
+- Each deployment records the package digest, destination digest and
+  dispatch time. A lost stage receipt or restart after dispatch leaves the
+  result `unknown`. Check the UUID on the receiver before deciding what to
+  do next. Pi will not silently send the package again.
+- Receiver schema 3 uses one JSON request on stdin, one success receipt on
+  stdout or a structured error on stderr. For example,
+  `{"stage":"backtest","code":"STRATEGY_CASH_AUDIT_MISSING"}` means the
+  selected profile needs cash checkpoints. The API only recognizes known
+  error codes for the requested operation.
+- Plan titles allow 96 Unicode code points after trimming. Source allows
+  256,000 UTF-8 bytes. Config allows 64,000 bytes of compact UTF-8 JSON
+  with unescaped non-ASCII text and JavaScript number formatting. See
+  `tests/strategy-limits.json` for shared boundary cases.
+- The sender checks the UUID, operation, Nautilus version, source and
+  configuration. The receiver independently checks the package before
+  publication. Repeated delivery of identical files is idempotent.
+  A package with no actual fills or with terminal or settlement diagnostic
+  evidence cannot be staged.
 
 ## Verification
 
@@ -218,7 +261,7 @@ This is a backtest-only audit and does not change staging or the App API.
 ### Opt-in zero-fill replay diagnostics
 
 Trusted lower-level backtest callers may send the optional boolean
-`allow_zero_fills: true` in a schema 2 receiver request. The TypeScript
+`allow_zero_fills: true` in a schema 3 receiver request. The TypeScript
 `callTarget` backtest caller opts in with its final argument,
 `{allowZeroFills: true}`. Omitted or false retains the existing no-fills
 failure. The existing strategy build API and UI do not opt in.
@@ -236,7 +279,7 @@ proof, validation of the strategy, or evidence eligible for staging.
 A trusted receiver profile must set `allow_terminal_receipt: true` and
 `terminal_receipt_source_sha256` to the SHA-256 of the reviewed strategy
 source (UTF-8 bytes) to permit
-`include_terminal_receipt: true` in a schema 2 backtest request. The internal
+`include_terminal_receipt: true` in a schema 3 backtest request. The internal
 TypeScript `callTarget` opts in via its final argument,
 `{includeTerminalReceipt: true}`; request-body metadata does not opt in, and
 the existing build API and UI do not use this option. To accept a completed
@@ -250,7 +293,7 @@ duplicate, inconsistent or oversized evidence fails closed. The receipt
 describes terminal engine state, not coverage, a flat-at-close session audit,
 or strategy validation. Enable this only for operator-reviewed code within
 this trust boundary. It omits performance statistics and cannot be used
-for staging. The receiver does not enable these receipts for legacy requests.
+for staging. These receipts require an explicit request.
 
 ### Local sealed-pair diagnostics
 
@@ -283,7 +326,7 @@ compare performance, emit P&L or a package, or mark either arm validated.
 
 #### Optional loopback diagnostic API
 
-This API is disabled by default. The Strategy Portfolios page offers a
+This API is disabled by default. The Backtests page offers a
 collapsed Paired replay diagnostics panel only on loopback HTTP. Enter the
 separate token to check status, then explicitly start the sealed pair. The
 panel keeps the token only in page memory and clears it when closed. It is
@@ -305,15 +348,22 @@ proxy, or remote access. Configure the process environment explicitly:
   and pinned manifest digest. Both are checked again by the local CLI
   before starting the native workers.
 
-Both requests to `/api/portfolios?view=paired-diagnostics` require the
+Both requests to `/api/backtests?view=paired-diagnostics` require the
 diagnostic bearer. A POST additionally requires same-origin browser
 headers and JSON `{"id":"<the configured pair ID>"}`; it cannot supply
 plans, paths, strategy flags, targets or dates. An authorized GET returns
 only status and sanitized counts, not the manifest, plan, fills ledger or
-performance. The separately protected state directory retains a one-shot
-claim across restarts. An interrupted claim is not retried automatically.
-Ordinary portfolio and run reads, exports, downloads, staging and settings
-are unchanged.
+performance. A private Pi document binds the pair ID to its manifest,
+owner and dispatch time. It never enters research reports or exports.
+The API returns 202 only while the current process is running the pair.
+A restart without a saved result returns 200 with `unknown`, and the ID
+cannot be reused. Check any unfinished external actions before switching
+services and provision fresh execution IDs for the new service.
+
+The two arms share one deadline. The web process allows 180 seconds and
+reserves two seconds for returning the final summary. A `timeout` or
+`failed` result names the candidate or control when known. Neither arm
+is published on failure.
 
 ### Optional post-replay settlement evidence
 
@@ -393,5 +443,8 @@ with canonical instrument identifier ascending for ties. Rows with declared
 abstention are distinct from unexpected missing scores; missing census,
 quote, or factor output makes the cell unknown, even if other names could
 fill the quota. Known-but-insufficient support never silently lowers quota.
-Results include counts, fixed-quota overlap and ordered membership digests
-only, not selected names, factor values, returns, or fill assumptions.
+An unavailable arm reports its reason separately, such as `no_input`,
+`unsupported_formula`, `timeout`, `runtime_error` or `evaluator_unavailable`.
+A sufficient common sample only establishes that selection is possible.
+Results contain counts, fixed-quota overlap and ordered membership digests.
+They omit selected names, factor values, returns and fill assumptions.

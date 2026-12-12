@@ -126,7 +126,10 @@ async function fetchPapers(query: string, signal: AbortSignal) {
 }
 
 function enqueue(query: string): Request {
-  if (queued >= 8) throw Error('arXiv search queue is full.');
+  const now = Date.now();
+  if (retryAfter > now) throw Error('arXiv requested a retry after ' + Math.ceil((retryAfter - now) / 1000) + ' seconds.');
+  // Even an immediate response leaves its successor three seconds behind.
+  if (Math.max(0, nextStart - now) + queued * 3000 >= 8000) throw Error('arXiv queue wait exceeds the search deadline.');
   const controller = new AbortController();
   queued++;
   const result = serial.then(async () => {

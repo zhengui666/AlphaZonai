@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-from bridge import _run_factor
+from bridge import _run_factor, factor_failure
 
 NY = ZoneInfo("America/New_York")
 S = 1_000_000_000
@@ -134,22 +134,31 @@ def run_arm(arm, base, features, keys):
     require(0 < len(code) <= 32_000 and sha256(code).hexdigest() == arm["sourceSha256"],
             "factor source digest mismatch")
     if not keys:
-        return None
+        return "no_input"
     base.mkdir()
     script = base / "source.py"
     script.write_bytes(code)
     try:
         # Native per-instrument mode disallows cross-sectional ranks in source.
         # Only the trusted kernel receives strict quote fields, never labels.
-        if _run_factor(script, features, timeout=30).returncode:
-            return None
+        process = _run_factor(script, features, timeout=30)
+        if process.returncode:
+            failure = factor_failure(process, arm["source"])["failure"]
+            return {"UNSUPPORTED_FACTOR": "unsupported_formula", "FACTOR_INPUT": "missing_input",
+                    "EVALUATOR_TIMEOUT": "timeout", "EVALUATOR_RESOURCE": "resource_limit"}.get(failure, "runtime_error")
     except TimeoutExpired:
-        return None
-    values = np.load(base / "values.npy", allow_pickle=False)
-    flags = base / "abstain.npy"
-    abstain = np.load(flags, allow_pickle=False) if flags.exists() else np.zeros(len(keys), dtype=bool)
-    require(values.shape == abstain.shape == (len(keys),) and abstain.dtype == np.dtype("bool"),
-            "native output alignment failed")
+        return "timeout"
+    except (RuntimeError, OSError):
+        return "evaluator_unavailable"
+    try:
+        values = np.load(base / "values.npy", allow_pickle=False)
+        flags = base / "abstain.npy"
+        abstain = np.load(flags, allow_pickle=False) if flags.exists() else np.zeros(len(keys), dtype=bool)
+    except (OSError, ValueError, EOFError):
+        return "invalid_output"
+    if (values.shape != abstain.shape or values.shape != (len(keys),)
+            or abstain.dtype != np.dtype("bool") or values.dtype.kind not in "fiu"):
+        return "invalid_output"
     return {key: ("abstained" if flag else "finite" if np.isfinite(value) else "missing",
                   float(value) * arm["direction"]) for key, value, flag in zip(keys, values, abstain)}
 
@@ -169,11 +178,13 @@ def summary(cells, keys, arms, k):
         observed = [name for name in names if (t, name) in present]
         row.update(observed=len(observed), missingInput=len(names) - len(observed))
         for label, a in zip(("candidate", "baseline"), arms):
-            row[label] = None if a is None else {
-                code: sum(a[t, name][0] == code for name in observed)
-                for code in ("finite", "abstained", "missing")}
-        if any(a is None for a in arms):
-            row.update(status="unknown", reason="runtime_or_input_unavailable", common=None)
+            if isinstance(a, str) or not observed:
+                row[label] = {"reason": a if isinstance(a, str) else "no_input"}
+            else:
+                row[label] = {code: sum(a[t, name][0] == code for name in observed)
+                              for code in ("finite", "abstained", "missing")}
+        if not observed or any(isinstance(a, str) for a in arms):
+            row.update(status="unknown", reason="arm_unavailable", common=None)
             continue
         common = [name for name in observed if all(a[t, name][0] == "finite" for a in arms)]
         row["common"] = len(common)

@@ -1,57 +1,96 @@
-# CogAlpha method mapping
+# How AlphaZonai uses CogAlpha
 
-Reference: ACL 2026 final paper, §§3–4 and Appendices A–C.
-The implementation is independent; paper figures and upstream prompts are not vendored.
+[CogAlpha](https://aclanthology.org/2026.acl-long.538/), sections 3–4 and appendices A–C, is the reference for the search loop. [AlphaAgent](https://arxiv.org/abs/2502.16789) is a second reference for reviewing hypotheses. AlphaZonai implements the loop independently. It uses the operator’s NautilusTrader catalog, model profiles and thresholds. The paper’s market sample, model training, portfolios and reported investment performance have not been reproduced.
 
-| Method | Implementation | Engineering choices |
+The issue numbers below refer to the [engineering review](main-review-and-simplification.zh-CN.md). They identify the reasoning behind each choice. The source files and tests describe the current protocol.
+
+## Pick the measurement first
+
+| Question | Entry point | What the result means |
 |---|---|---|
-| Seven layers / 21 roles | `src/method.ts`, generation planning | Seeded 13-role selection per run and round-robin role allocation. Roles are discovery lenses, not a strategy allowlist. |
-| Five paraphrasing styles | Candidate guidance | For a seed or injection, Research receives the lens, Lead brief when available, and style selected by the seeded PRNG. It turns them into a hypothesis and formula for Coder. |
-| Four reviewer / repair roles | Pi Durable candidate phases | Each review records separate code-quality and logic verdicts. Both must pass before scoring. The Miner repairs implementation defects until the revision passes, including when the same defect recurs. Logic improvements and missing-output repairs each have their own budget per stage (default two) and stop on repeated diagnostics. |
-| Factor execution | `quant/causal.py`, `quant/bridge.py` and `quant/factor.py` | The isolated compiler translates supported expressions into point-in-time operators. Only trusted operators handle native columns, history and decision panels. Forward references and whole-window statistics have no corresponding operator. |
-| IC, RankIC, ICIR, RankICIR, MI | `quant/score.py` | Pearson IC, midrank Spearman IC and equal-frequency rank bins for bias-corrected MI in nats. Series or decision times supply the observations according to the candidate's declared evaluation mode. The authors do not specify this MI estimator. |
-| Qualified and elite pools | Generation selection and promotion review | For native factors, discovery sets the sign, checks oriented IC and ranks qualifying factors by oriented Rank IC. Independent confirmation uses the recorded direction, followed by reviewer assessment. |
-| Adaptive generation | Run settlement | Two seeded valid examples and up to two diagnostic or below-threshold examples. The report keeps available measurements and coverage for revisions with insufficient support. |
-| Evolution | Candidate planning and checks | Mutation, crossover, crossover-then-mutation, with independent checks; sample second parent without replacement. A one-parent pool runs mutations; an empty pool starts a new seed batch rather than silently weakening cutoffs. |
-| Periodic injection and elite retention | Run settlement | Add eight fresh candidates on eligible paper generations; check against peers and carry two prior elites. Eight is an engineering choice. |
-| Stop conditions | Run settlement | Fixed generation limit, or optional plateau using the mean first fitness metric of elite candidates; default off. |
-| Paper sampling | Native Pi provider hook | Output cap 4,096; generation and evolution temperatures from 0.7 to 1.2; reviews/repairs at 0.8. Providers or models that do not accept temperature use provider defaults. |
-| Stock experiments | Outside runtime | No market data recreation, model training, benchmark portfolio, or claimed performance reproduction. |
+| What happens after a price drop? | `events stats`, [evaluations.ts](../src/evaluations.ts), [bridge.py](../quant/bridge.py) | A conditional count and mean return for one interval. No model, search or fitted signal. |
+| How does this exact implementation behave on another interval? | `factors evaluate`, [factor-library.ts](../src/factor-library.ts), [evaluations.ts](../src/evaluations.ts) | One measurement of a fixed revision, with its own snapshot and direction provenance. No new candidate or holdout split. |
+| Which hypotheses deserve further study? | `runs start`, [run-tasks.ts](../src/run-tasks.ts) | A bounded search. Discovery selects hypotheses, then a later interval checks the frozen shortlist. |
 
-The Lead coordinates the discovery lenses. Each candidate has separate Pi
-conversations for Research, Coder and Reviewer. Seed, injection, crossover, mutation, repair and logic
-improvement each load a named Skill. Each new revision records the Skill and
-the exact revision IDs it derives from. A repaired crossover links to the
-crossover revision, which in turn links to both original parents. This keeps
-the causal mechanism inspectable through later generations. The original
-search method and an example of agent-based hypothesis review are described in
-[CogAlpha](https://aclanthology.org/2026.acl-long.538/) and
-[AlphaAgent](https://arxiv.org/abs/2502.16789).
+**Events (47, 49–50).** The implemented condition compares consecutive prices within the same instrument and bar stream. Both prices must be finite and the previous price positive. A drop must strictly exceed the fractional threshold. A move from 100 to 98 does not qualify at 0.02. The report separates eligible rows, hits, matured outcomes, missing outcomes, rises, flat outcomes and overlaps. The denominator for the up rate is matured hits. With cooldown enabled, a hit suppresses the next hits in that stream until its horizon expires. Without cooldown, overlapping returns may share price movements. An event count does not establish a causal effect.
 
-The minute preset uses separate starting floors. They are hypotheses to validate,
-not estimated optimal thresholds or evidence of out-of-sample performance.
+**Fixed revisions (48, 54–55).** The request identifies an immutable library revision. The evaluator uses its saved code, input requirements and evaluation mode. A recorded discovery sign can orient the new scores. An explicit `directionFrom` must identify a completed measurement of the same revision with a known sign and comparable scope. Without a source sign, use raw statistics. For example, a stored sign of −1 turns a new raw Rank IC of +0.03 into −0.03. Report interval overlap and scope changes separately. A later window alone does not establish an unchanged market or label definition. Each UUID identifies one request. Replaying it returns the same record, and changing its inputs conflicts. The factor page links to those records without replacing the source evaluation.
 
-Time-series IC and RankIC use at least five factor/return pairs from the same
-instrument and native series. Each valid native observation counts, including
-several at the same receipt time. MI needs 16 pairs. IRs use up to five
-consecutive, roughly equal-sized blocks per series. Observations received at
-the same instant stay together. Each block needs at least five pairs, with at least
-two valid blocks with a nonzero sample standard deviation of correlations.
-Scores average series equally within each instrument, then instruments equally.
+## From native observations to a score
 
-Cross-sectional ICs need at least five instruments at each of five decisions.
-MI needs at least 16 instruments at five decisions. Reports retain each
-computable metric. For promotion, a time-series factor needs at least two
-valid chronological blocks in one native series with non-overlapping label
-horizons. Cross-sectional factors need five such decisions with adequate
-instrument breadth. IC and Rank IC must agree on the chosen direction in
-a majority of independent decisions or blocks. Time-series support gives
-each instrument one vote. ICIR, RankICIR and MI remain descriptive.
+[NautilusTrader preparation](../quant/bridge.py) reads the configured catalog query in receipt order. The selected fields, timestamp roles, instrument mapping, bar stream, units, target, horizon and label coverage matter to interpretation. Each phase prepares its own interval and computes labels within that interval. A query digest identifies the full catalog selection even when the display omits long lists of files or instruments. A separate content digest identifies the prepared snapshot. Recording these digests allows a later equality check. It does not archive the underlying catalog.
 
-Coverage starts with labeled instrument rows in the selected mode. Legacy
-exact-timestamp runs keep their original denominator. The abstention rate is
-intentional abstentions divided by input-eligible rows. The missing-output rate
-is unexpected missing values divided by eligible rows remaining after
-abstentions. Only the latter rate is subject to the configured missing-output
-limit. Matched comparisons report the active observations and breadth shared
-with each reference.
+| Choice | Time series | Cross section |
+|---|---|---|
+| Sample | Every native observation, including ties in receipt time. Maintain separate histories per instrument and bar type. | Instruments observed on the same UTC decision clock. Resolve multiple bar streams for one instrument by selecting a single stream in the catalog query. |
+| Target (49–50) | The return to the last subsequent price available by the horizon, with data extending through that horizon. Optional `maxLabelAgeSeconds` limits the gap to the intended endpoint. Zero requires an exact endpoint. | The return between quote midpoints. Both receipt and exchange timestamps must satisfy the quote age rule. The reported target is `quote_mid`. |
+| Minimum correlation sample | Five valid pairs within one native series. | Five instruments at each of five valid decisions. |
+| Support for selection (51) | At least two usable chronological blocks with non-overlapping label horizons in a series. Only supported series contribute to selection scores. | At least five sufficiently broad independent decisions. |
+
+A requested five-minute label can otherwise use a trade from the first second if nothing else arrives by the endpoint. Inspect `labelStats` for the effective field, clock, valid count, coverage and endpoint gaps. The default decision interval is 60 seconds and the default quote-age limit is one interval. Both are separate from the horizon in minutes.
+
+[Field mapping and compilation](../quant/factor_plan.py), [preflight](../quant/preflight.py) and [trusted execution](../quant/factor.py) share the mode-specific field catalog (07–12, 22). Research can reference indices such as `ts`, native names and documented decision fields. If a native field collides with `quote_mid`, its exposed name may be `native.quote_mid`. The eligibility declaration uses the corresponding physical column from `aliases`. The derived midpoint and index fields are not physical input requirements. A factor reading `event_signal` must supply the associated event computation. The isolated compiler reports field reads and operators. The trusted kernels implement supported past-looking expressions and simultaneous cross-sectional ranks.
+
+A known lack of support can end a branch before a model request. An inconclusive preparation check leaves preflight to examine the actual declaration. History length, window duration and maximum input age describe eligibility. A time-based eligibility rule does not turn a row-count rolling operation into a fixed-duration calculation. Revisions preserve input changes and the reviewer’s evidence. Known warm-up or explicit no-signal rows can abstain. Coverage separates unavailable inputs, abstentions on eligible rows, unexpected missing outputs on the remaining expected rows and scored pairs. Only the unexpected missing-output rate is compared to the 0.30 limit.
+
+[Scoring](../quant/score.py) computes Pearson IC and Spearman Rank IC using average ranks for ties. In time series it averages streams within an instrument and then instruments equally. IR uses the mean correlation divided by its sample standard deviation, with at least two usable periods and nonzero dispersion. Series use up to five chronological blocks and keep simultaneous receipts together. Mutual information uses up to eight rank bins per axis, a finite-sample bias correction and natural logarithms. It needs 16 pairs, or at least 16 instruments at five decisions in a cross section. The MI estimator is an implementation choice.
+
+The full-sample statistics remain visible even when support is limited. `rawSelectionScores` and `selectionScores` distinguish the supported sample from the full one. Discovery chooses the sign from supported Rank IC. Apply that sign to correlations and IRs, leaving MI unchanged. IC and Rank IC must agree in sign in a strict majority of independent periods. Time-series direction votes aggregate within a stream, then within an instrument, then across instruments. Report the supported instruments, series and rows alongside the scores. These are empirical support rules, without a statistical significance guarantee.
+
+## Search and review
+
+| CogAlpha idea | AlphaZonai implementation | Engineering choices and differences |
+|---|---|---|
+| Seven layers, 21 roles | [method.ts](../src/method.ts), [planning.ts](../src/planning.ts) | Open-ended work uses a seeded selection of up to 13 lenses compatible with the available fields. A specific question prompts testable variations in timing, reversal, explanation, failure conditions or scaling. Parent branches receive their actual formulas and a concrete mutation or crossover task (14). |
+| Generate and review | [agent.ts](../src/agent.ts), [candidate-prompts.ts](../src/candidate-prompts.ts), [candidate.ts](../src/candidate.ts) | Lead allocates questions. Research proposes a hypothesis, formula, fields, rationale and adopted references. Coder supplies code and requirements. One Reviewer returns separate code-quality and logic judgments. Promotion gets a separate review (13–18). |
+| Match the task to the evaluator | [design-feasibility.ts](../src/design-feasibility.ts), [research-context.ts](../src/research-context.ts) | The runtime supplies a fixed clock, mode and comparison when known. Research chooses a mode only if more than one is available. The saved plan distinguishes predictive association from an aligned comparison. An unsupported design can stop explicitly. |
+| Repairs and sampling | [candidate.ts](../src/candidate.ts), [agent.ts](../src/agent.ts) | Up to two format corrections per malformed response. Implementation repairs and redesign share a bounded revision budget. A missing unit or broken evaluator has a separate failure path. Branch sampling uses 0.7–1.2, with 0.8 for reviews. The OpenAI Responses hook requests 4,096 output tokens for research roles and applies temperature only to compatible models. |
+| Adaptive generation | [run-results.ts](../src/run-results.ts) | Select up to two positive examples, two below-threshold or direction failures, and two unscored examples. Keep their reasons distinct. A settled generation supplies the next generation’s feedback without a separate model call (03–04, 17). |
+| Mutation and crossover | [planning.ts](../src/planning.ts), [evolution.ts](../src/evolution.ts) | Pair distinct compatible parents. With no compatible second parent, use mutation. With no parents, start another seed-sized batch. A crossover followed by mutation keeps the intermediate revision and both parent IDs (05). |
+| Injection and stopping | [planning.ts](../src/planning.ts), [run-tasks.ts](../src/run-tasks.ts) | Inject fresh ideas every second later generation with parents. Up to two previous elites may use remaining parent slots. Optional plateau detection compares two consecutive windows of mean elite fitness and schedules a terminal round. The default disables it. |
+
+The following are search settings. They do not imply a bar frequency or measured optimal thresholds. The request supplies the number of generations including the initial one, defaulting to one. Explicit candidate and model-submission limits cap work across the run.
+
+| Preset | Initial batch | Parent cap | Children | Injection | Rank IC floor | Elite floor |
+|---|---:|---:|---:|---:|---:|---:|
+| `minute` | 24 | 12 | 36 | 4 | 0.002 | 0.004 |
+| `paper` | 80 | 32 | 96 | 8 | 0.005 | 0.010 |
+
+**References (19–24, 54).** [Local search](../src/local-factor-search.ts) freezes visible IDs and their validation states at preparation. Both keywords and exact IDs use that set. Current-run revisions are excluded. An independent study also excludes prior studies with an unknown end or overlap with confirmation. [Research tools](../src/research-tools.ts) share results by run, provider and exact query. Lead and Research use the same outbound checks. Only IDs visible to a branch may appear in its adopted sources. Search history and adopted references serve different purposes. Turning off public research also excludes configured remote manifests. Local lookup stays separately selectable. A remote model can still require network access.
+
+[Public research](../src/public-research.ts) keeps papers and README passages as references. [Publication matching](../src/publication.ts) preserves DOI, preprint version and author evidence. [Factor discovery](../src/factor-discovery.ts) reads configured local files, HTTPS manifests, repository manifests and current exports through one parser. An adaptation without its original is a lead. Complete implementations must pass preflight to become comparisons. Equivalent syntax, clock and input requirements share a slot while retaining citations and an eligible parent if one exists. The run has four automatic slots shared across follow-up searches. A specific direction can yield zero matching comparisons. Explicit, compatible parent requests are counted separately.
+
+Only eligible historical revisions qualify automatically for mutation. The built-in public formulas are versioned, mode-specific drafts. An operator can explicitly request one as a starting point. A failed holdout does not make a revision eligible for later breeding. The separate fixed measurement path remains available, including use as a named comparator through `referenceIds` when the evaluation modes match. Additional terminal mutations count toward the candidate limit.
+
+## Decisions and evidence
+
+1. **Split before discovery (01–02, 53).** [factor-benchmark.ts](../src/factor-benchmark.ts) takes the first three quarters of the requested time interval for discovery. The final quarter remains sealed through the exploratory rounds. Each phase records its own boundaries and snapshot receipt.
+2. **Compare on matched rows (01–02, 09).** A derivative compares against its parents, current price and one-step return. A configured trailing-return control adds a required lag of 2–256 observations, including for seeds without a parent. Warm-up abstains. [benchmark.py](../quant/benchmark.py) recomputes each pair on their common eligible, active and finite observations. Additional comparisons can be requested for diagnostics.
+3. **Freeze ranks (51–52).** Exclude unsupported, misdirected and below-floor results before computing quantiles. Apply required discovery comparisons. Group by evaluation mode and binary or continuous output. Duplicate rank digests share one representative. Rank by oriented Rank IC, then IC and ID. Divide the parent cap among groups and use the 65th and 80th percentiles for parents and elites. A singleton uses the absolute floors. Ties cannot create extra places. ICIR, RankICIR and MI remain descriptive.
+4. **Check the shortlist (01–03, 53).** Persist the last round’s candidate IDs, revision IDs and signs before preparing confirmation. Confirmation can remove candidates only. A claim of improvement requires a distinct ranking and a Rank IC gain above 0.000001 against every required reference in both windows. Verify directions, definitions, receipts, coverage and the unique comparison for each pair. A measured absence of gain is `unsupported`. Missing or contradictory evidence is `unconfirmed`. The individual sign check and the comparison verdict are recorded separately.
+5. **Record the search cost and outcome (03, 06, 53).** Keep submissions, distinct implementations, admissions, passes, skip reasons and prior runs that examined overlapping confirmation windows. The overlap warning cannot correct for repeated experimentation. An all-infrastructure failure must remain distinguishable from a successful search with zero elites. [Strategy evidence](../src/strategy.ts) uses up to eight confirmed final elites in the chosen group’s discovery order. Omitted evidence is identified explicitly. Strategy creation, simulation and execution require separate actions.
+
+## State and reproducibility
+
+| Concern | Implementation and consequence |
+|---|---|
+| Orchestration (36–38, 56–57) | [Pi Durable tasks](../src/run-tasks.ts) own scheduling and checkpoints. [Run state](../src/run-state.ts) stores one record per run and a summary index. Pause signals include a sequence number. Reconciliation checks task outcomes and unfinished cleanup. |
+| Read paths (36–37) | [run-api.ts](../src/run-api.ts) provides compact status updates and per-run streams. Slow clients retain the newest pending status. Details and exports are separate reads. |
+| Protocol and lineage (39) | Use a fresh Pi store for this protocol. The version 4 export records source queries, selections, windows, benchmark evidence, revisions and external ancestors. Each revision is pinned when created. There is no reconstruction of missing parent edges or import path for previous application exports. |
+| Budgets and parallelism (40, 53) | Charge each candidate when dispatched and each distinct Pi model submission once, including format corrections. A provider retry or reattachment reuses its reservation. After the last Lead plan, set aside one review per four remaining submissions, capped by the branch count and parent limit. Once validation narrows the list, protect one first review for each remaining candidate that the budget can cover. Formatting retries cannot spend another candidate’s reserved call. Missing reviews leave their candidates unconfirmed. A lower parallelism setting limits future dispatch without changing the planned candidate count. |
+| Resource limits (41, 58) | [driver.ts](../src/driver.ts) serializes snapshot preparation and submits it to shared admission. [score-resources.ts](../src/score-resources.ts) reserves shared and per-worker memory, reports impossible or expired requests, and limits work when memory is unknown. Reservations estimate demand. Peak usage still needs measurement for each workload. |
+| Caching (41, 55) | [score_cache.py](../quant/score_cache.py) separates eligibility from final scoring. It canonicalizes the field set and includes mode, snapshot file identity and runtime versions. The final score also depends on source, horizon and missing-output limit. Temporary files can be released after settlement. Pi retains the evidence. |
+
+For regression examples, see [selection and export](../tests/method.test.ts), [frozen lookup after restart](../tests/factor-library-integration.test.ts), [manifest selection](../tests/factor-discovery.test.ts), [public queries](../tests/public-research.test.ts), [fixed measurements](../tests/evaluations.test.ts), [time-series scoring](../tests/test_series_score.py), [comparison coverage](../tests/test_factor_benchmark.py) and [resource admission](../tests/score-resources.test.ts). These tests check software behavior. They supply no market-performance evidence.
+
+### Cost of a progress update (36)
+
+Run `node tests/bench-run-state.mjs` to reproduce this [offline measurement](../tests/bench-run-state.mjs). Each case creates a fresh, temporary Pi SQLite store with one active run and the specified number of completed reports. Each synthetic report contains a 50,698-byte generation with 24 rows. After six warm-up writes, the script updates only the active run’s completed count 40 times. It checks that all 40 revisions are deltas for that run and that no other document changed.
+
+| Completed reports | Mean delta bytes | Mean WAL bytes per commit | Median commit time | P90 commit time |
+|---:|---:|---:|---:|---:|
+| 1 | 36 | 16,686 | 0.374 ms | 0.634 ms |
+| 10 | 36 | 16,686 | 0.241 ms | 0.440 ms |
+| 100 | 36 | 16,686 | 0.228 ms | 0.455 ms |
+
+This sample used Node 24.22.3 and Pi Durable 1.6.0. SQLite’s write-ahead log (WAL) includes full database pages and bookkeeping. Automatic WAL checkpointing was disabled for the measurement. Both byte counts stayed constant across the three cases. The timing differences can reflect warm caches and host load. The sample covers neither periodic full document checkpoints nor growth within a single long-running study.

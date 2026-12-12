@@ -5,7 +5,7 @@ Object.assign(en,{
   requireCashAudit:'Require simulated cash audit for backtests',requireSessionAudit:'Require regular-session backtest audit',pythonInterpreter:'Python interpreter',strategyTargets:'Strategy targets',strategyTarget:'Target',addTarget:'Add target',removeTarget:'Remove target',
   targetId:'Target ID',targetLabel:'Display name',targetKind:'Connection',localTarget:'Local',targetRole:'Role',backtestRole:'Backtest',deployRole:'Deploy',bothRoles:'Backtest and deploy',
   localProfile:'Local receiver profile · absolute path',sshAlias:'SSH host alias',sshConfig:'SSH configuration · absolute path',marketContext:'Market data available to the model (optional)',
-  enableDailyReview:'Enable daily reviews',reviewTime:'Daily review time · Shanghai',reviewLanguage:'Review language',defaultReviewObjective:'Default review question (optional)',
+  enableDailyReview:'Run daily reviews using the configured model (usage may incur charges)',reviewTime:'Daily review time · Shanghai',reviewLanguage:'Review language',defaultReviewObjective:'Default review question (optional)',
   catalogPath:'Nautilus catalog path or URI',stateDirectory:'State directory',listenHost:'Listen address',listenPort:'Port',agentToken:'Research access token',
   factorLibraries:'Factor libraries',localManifests:'Local JSON manifests (one service-side path per line)',publicManifests:'Public JSON manifests (one HTTPS URL per line)',
   accessTeam:'Cloudflare Access team name',accessAud:'Application audience (AUD)',
@@ -33,7 +33,7 @@ Object.assign(zh,{
   requireCashAudit:'回测必须提供模拟现金审计',requireSessionAudit:'回测必须通过常规交易时段审计',pythonInterpreter:'Python 解释器',strategyTargets:'策略目标实例',strategyTarget:'目标实例',addTarget:'添加实例',removeTarget:'移除实例',
   targetId:'实例 ID',targetLabel:'显示名称',targetKind:'连接方式',localTarget:'本机',targetRole:'用途',backtestRole:'回测',deployRole:'部署',bothRoles:'回测和部署',
   localProfile:'本机接收端配置文件绝对路径',sshAlias:'SSH 主机别名',sshConfig:'SSH 配置文件绝对路径',marketContext:'向模型说明可用行情数据（可选）',
-  enableDailyReview:'启用每日自动复盘',reviewTime:'每日复盘时间 · 北京时间',reviewLanguage:'复盘语言',defaultReviewObjective:'默认复盘问题（可选）',
+  enableDailyReview:'每日自动复盘（调用模型，可能产生费用）',reviewTime:'每日复盘时间 · 北京时间',reviewLanguage:'复盘语言',defaultReviewObjective:'默认复盘问题（可选）',
   catalogPath:'Nautilus 数据目录路径或 URI',stateDirectory:'状态目录',listenHost:'监听地址',listenPort:'端口',agentToken:'研究访问令牌',
   factorLibraries:'因子库',localManifests:'本地 JSON 清单（每行一个服务端文件路径）',publicManifests:'公开 JSON 清单（每行一个 HTTPS 地址）',
   accessTeam:'Cloudflare Access 团队名称',accessAud:'应用受众标识（AUD）',
@@ -53,7 +53,7 @@ Object.assign(zh,{
   usageTotal:'总 Token',usageCost:'OpenAI API 估算费用（美元）',usageEmpty:'本实例暂无模型用量记录。',
   usageFailed:'无法加载模型用量，请刷新重试。',
   speed:'推理速度',providerDefault:'服务默认',
-  MODEL_KEY_INVALID:'API Key 无效或没有访问权限',MODEL_CONNECTION_FAILED:'无法连接 OpenAI',
+  MODEL_KEY_INVALID:'OpenAI 拒绝了这个 API 密钥',MODEL_CONNECTION_FAILED:'无法连接 OpenAI',
   SPEED_UNSUPPORTED:'该模型不支持此推理速度',
 });
 Object.assign(en,{"strategyDelivery":"Strategy delivery","strategyToken":"Strategy access token","strategyBacktestTarget":"Backtest target","strategyBacktestStart":"Backtest start (UTC)","strategyBacktestEnd":"Backtest end (UTC)","strategyDeployTarget":"Deployment target","strategyBuild":"Generate and backtest","strategyBrief":"Strategy brief (optional)","strategyPackage":"Strategy package","strategyFills":"Filled orders","strategyBacktestMetrics":"Native backtest metrics","strategyDownload":"Download package","strategyPush":"Push inactive package","strategy_generating":"Generating","strategy_backtesting":"Backtesting","strategy_validated":"Backtest completed","strategy_failed":"Failed","strategy_pushing":"Pushing","strategy_staged":"Staged, not running","STRATEGY_AUTH_REQUIRED":"A strategy access token is required.","STRATEGY_TARGET_MISSING":"Target unavailable.","STRATEGY_RUN_INCOMPLETE":"Finish factor research first.","STRATEGY_NO_ELITES":"This run has no eligible elite factors.","STRATEGY_BACKTEST_DATES":"Choose a later, non-overlapping backtest window.","STRATEGY_ID_CONFLICT":"This request ID already has different settings.","STRATEGY_NOT_VALIDATED":"Complete a qualifying backtest before pushing.","STRATEGY_PLAN_INVALID":"The model returned an invalid strategy plan.","STRATEGY_BUILD_FAILED":"Strategy generation stopped.","STRATEGY_BACKTEST_FAILED":"The backtest target could not complete this job.","STRATEGY_PUSH_FAILED":"The deployment target could not stage the package.","STRATEGY_CONFIG_MISMATCH":"The package differs from the source or configuration that was backtested.","STRATEGY_NO_FILLS":"The backtest produced no executed orders.","STRATEGY_RECEIPT_INVALID":"The target returned an invalid receipt."});
@@ -61,14 +61,14 @@ Object.assign(zh,{"strategyDelivery":"策略交付","strategyToken":"策略访�
 Object.assign(en, {
   methodLabel:'Research method', methodTitle:'Factor evolution',
   methodGenerate:'Generate', methodReview:'Review', methodSelect:'Select',
-  methodGenerateDetail:'Miners draft candidate factors from research hypotheses.',
-  methodReviewDetail:'Miners revise factors after code and logic review.',
+  methodGenerateDetail:'Propose a hypothesis and write a factor.',
+  methodReviewDetail:'Check the implementation and revise it if needed.',
   methodSelectDetail:'Scores and a fresh review select parents and elites.',
 });
 Object.assign(zh, {
   methodLabel:'研究方法', methodTitle:'因子演化',
   methodGenerate:'生成', methodReview:'评审', methodSelect:'筛选',
-  methodGenerateDetail:'挖掘代理根据研究假设编写候选因子。',
+  methodGenerateDetail:'提出假设，写出因子公式。',
   methodReviewDetail:'评审代码与逻辑，再根据反馈修订候选因子。',
   methodSelectDetail:'结合评分和独立评审，选出亲代与精英因子。',
 });
@@ -76,7 +76,6 @@ export const packs={'en':en,'zh-CN':zh};
 
 export function catalogSourceRows(query,t){
   if(!query)return [];
-  if(typeof query==='string')return [[t('dataSource'),query]];
   const {data_cls='Bar',...filters}=query;
   const labels={identifiers:'catalogIdentifiers',instrumentOrBarTypeCount:'catalogIdentifierCount',bar_types:'sourceBars',files:'catalogFiles'};
   const rows=[];
@@ -107,16 +106,6 @@ export function utcNanos(ns){
   const fraction=(time%second+second)%second;
   const stamp=new Date(Number((time-fraction)/1_000_000n)).toISOString().slice(0,-5).replace('T',' ');
   return fraction?stamp+'.'+String(fraction).padStart(9,'0').replace(/0+$/,''):stamp;
-}
-export function foldReason(fold,locale){
-  const labels=packs[locale],reason=code=>labels[code]||code;
-  if(fold.test){
-    const {scores,failure,detail}=fold.test;
-    if(!failure&&scores&&Object.values(scores).some(value=>!Number.isFinite(value)))return labels.partialTestScores;
-    return [reason(failure),detail].filter(Boolean).join(' · ');
-  }
-  const failures=new Set(fold.train.filter(row=>row.failure).map(row=>reason(row.failure)));
-  return [fold.train.length?labels.noTrainingScores:labels.noDiscoveryElites,...failures].join(' ');
 }
 Object.assign(en,{
   settingsModelsTab:'Models',settingsReviewsTab:'Reviews',settingsDataTab:'Data & access',
@@ -180,7 +169,8 @@ export function candidateCoverage(c,locale){
   for(const [label,value,total] of [
     ['scoringRows',c.scoringRows],['inputUnavailable',c.inputUnavailable,c.scoringRows],['eligibleRows',c.eligibleRows,c.scoringRows],
     ['abstained',c.abstained,c.eligibleRows],['outputMissing',c.outputMissing,expected],['scoredRows',c.scoredRows],
-    ['assetCount',c.instruments],['scoredSeries',c.series],['scoredSamples',c.samples],['irWindows',c.irWindows],
+    ['assetCount',c.instruments],['supportedInstruments',c.supportedInstruments,c.instruments],
+    ['scoredSeries',c.series],['supportedSeries',c.supportedSeries,c.series],['scoredSamples',c.samples],['irWindows',c.irWindows],
     ['testedPeriods',c.periods],['miPeriods',c.miPeriods],['independentBlocks',c.independentBlocks],
   ]){
     if(Number.isFinite(value))rows.push([labels[label],Number.isFinite(total)?count.format(value)+' / '+count.format(total):count.format(value)]);
@@ -220,7 +210,7 @@ Object.assign(en,{
   PERFORMANCE_REPORT_MISSING:'A selected performance snapshot is unavailable.',PERFORMANCE_REVIEW_FAILED:'The review could not finish.',
   winCount:'Winning closes',worstClose:'Lowest close P&L',medianClose:'Lower median close P&L',bestClose:'Highest close P&L',
   beforeWindow:'Cumulative P&L before window',atWindowEnd:'Cumulative P&L through window end',feeCount:'Commissions in snapshot',
-  minFee:'Lowest commission',medianFee:'Lower median commission',maxFee:'Highest commission',windowStart:'Common window start · UTC',windowEnd:'Common window end · UTC',
+  minFee:'Lowest commission',medianFee:'Lower median commission',maxFee:'Highest commission',reviewWindowStart:'Common window start · UTC',reviewWindowEnd:'Common window end (inclusive) · UTC',
   windowFeeCount:'Commissions in window',windowMedianFee:'Lower median commission in window',windowMaxFee:'Highest commission in window',openSnapshot:'Open source snapshot',
   REVIEW_ID_CONFLICT:'This review ID belongs to a different request.',WEB_READ_ONLY:'Open this page on the local host or use the CLI to start a review.'
 });
@@ -246,7 +236,7 @@ Object.assign(zh,{
   PERFORMANCE_REPORT_MISSING:'找不到本次复盘所选的快照。',PERFORMANCE_REVIEW_FAILED:'本次复盘未能完成。',
   winCount:'盈利平仓笔数',worstClose:'最低单笔平仓盈亏',medianClose:'单笔平仓盈亏下中位数',bestClose:'最高单笔平仓盈亏',
   beforeWindow:'区间开始前累计盈亏',atWindowEnd:'截至区间结束累计盈亏',feeCount:'快照内手续费笔数',
-  minFee:'单笔最低手续费',medianFee:'单笔手续费下中位数',maxFee:'单笔最高手续费',windowStart:'共同比较起点 · UTC',windowEnd:'共同比较终点 · UTC',
+  minFee:'单笔最低手续费',medianFee:'单笔手续费下中位数',maxFee:'单笔最高手续费',reviewWindowStart:'共同区间起点 · UTC',reviewWindowEnd:'共同区间截至（含）· UTC',
   windowFeeCount:'区间内手续费笔数',windowMedianFee:'区间单笔手续费下中位数',windowMaxFee:'区间单笔最高手续费',openSnapshot:'查看来源快照',
   REVIEW_ID_CONFLICT:'此复盘编号已被另一项请求使用。',WEB_READ_ONLY:'请从本机页面或 CLI 发起复盘。'
 });
@@ -281,13 +271,9 @@ Object.assign(zh,{
 });
 
 Object.assign(en,{
-  leadPlan:'Lead research plan',leadBrief:'Lead brief',leadSession:'Lead session',minerSession:'Miner session',reviewerSession:'Reviewer session',
+  leadPlan:'Lead research plan',leadBrief:'Lead brief',leadSession:'Lead session',reviewerSession:'Reviewer session',
   researchSession:'Research session',coderSession:'Coder session',
-  revision:'Revision',parentRevisions:'Parent revisions',discoveryScores:'Discovery scores',discoveryEnd:'Discovery end (exclusive) · UTC',walkForward:'Recorded walk-forward results',plannedFolds:'Originally planned folds',
-  fold:'Fold',trainStart:'Training start · UTC',testStart:'Test start · UTC',testEnd:'Test end (exclusive) · UTC',selectedFactor:'Selected factor',trainScores:'Training scores',outOfSample:'Out-of-sample results',
-  scoredFolds:'Scored folds',meanTestScores:'Mean out-of-sample scores',noTrainingScores:'No candidate had complete training scores.',noDiscoveryElites:'No elites from discovery.',
-  partialTestScores:'Partial metrics (excluded from the mean)',
-  WALK_FORWARD_WINDOWS_MISSING:'Data preparation did not return the requested walk-forward windows.',WALK_FORWARD_EVALUATION_FAILED:'Walk-forward evaluation failed.',
+  revision:'Revision',parentRevisions:'Parent revisions',discoveryScores:'Discovery scores',discoveryEnd:'Discovery end (exclusive) · UTC',
   observedTimestamps:'Distinct timestamps',catalogQuery:'Nautilus catalog query',instrumentField:'Instrument field',targetField:'Forward-return field',labelRows:'Rows with forward returns',featureColumns:'Feature columns',
   activeCandidates:'Active candidates',timing_queue:'Candidate queue wait',timing_generation:'Draft generation',timing_preflightWait:'Waiting for preflight resources',timing_preflight:'Local checks',timing_review:'Review',timing_repair:'Repair',timing_reviewRepair:'Review and repair',timing_factorScoring:'Local factor scoring',replayTime:'Nautilus replay time',
   generationWall:'Generation wall time',leadPlanning:'Lead planning',promotion:'Promotion review',promotionSession:'Promotion reviewer session',
@@ -309,16 +295,12 @@ Object.assign(en,{
   evaluationMode:'Evaluation mode',time_series:'Within-instrument time series',cross_sectional:'Cross-instrument ranking',decisionIntervalSeconds:'Decision interval · seconds',maxQuoteAgeSeconds:'Maximum quote age · seconds',quoteRows:'Source quotes',decisionRows:'Decision rows',decisionLabelRows:'Decision rows with forward quote returns',INSUFFICIENT_TIME_SERIES:'Insufficient time-series observations',scoredSeries:'Scored series',scoredSamples:'Scored observations',irWindows:'ICIR windows',
   NO_RESEARCH_OBSERVATIONS:'The catalog query returned no observations.',
   NO_RESEARCH_LABELS:'No forward returns were available for this evaluation. Check the selected period, prediction horizon and data coverage.',
-  skip:'Skip to content',overview:'Overview',research:'Research',reports:'Research reports',report:'Research report',loading:'Loading',noReports:'No research reports yet',noGenerations:'No completed generations yet',noScores:'No score',activeRuns:'Active runs',created:'Created',direction:'Research direction',researchParameters:'Research parameters',generationProgress:'Generation progress',retainedParents:'Retained parents',chartData:'Chart data',qualifiedThreshold:'Qualification threshold',eliteThreshold:'Elite threshold',minScore:'Min',maxScore:'Max',scores:'Factor scores',feedback:'Generation feedback',hypothesis:'Hypothesis',formula:'Formula',testedPeriods:'Tested periods',miPeriods:'MI periods',missingValues:'Overall missing rate',researchRole:'Research role',stage:'Stage',reason:'Reason',passed:'Passed',evaluated:'Evaluated',endExclusive:'Requested end (exclusive)',sourceBars:'Source bars',firstObservation:'First observation',lastObservation:'Last observation',runStopReason:'Stop reason',runId:'Run ID',orders:'Orders',positions:'Positions',simulatedEvents:'Simulated events',pnl:'Profit and loss statistics',returns:'Return statistics',statistic:'Statistic',value:'Value',sourceFactors:'Source factors',deploymentReceipts:'Deployment receipts',instance:'Instance',defaultModel:'Default model',metric_ic:'IC',metric_rank_ic:'Rank IC',metric_icir:'ICIR',metric_rank_icir:'Rank ICIR',metric_mi:'Mutual information',
+  skip:'Skip to content',overview:'Overview',research:'Research',reports:'Research reports',report:'Research report',loading:'Loading',noReports:'No research reports yet',noGenerations:'No completed generations yet',noScores:'No score',activeRuns:'Active runs',created:'Created',direction:'Research direction',researchParameters:'Research parameters',generationProgress:'Generation progress',retainedParents:'Retained parents',chartData:'Chart data',qualifiedThreshold:'Qualification threshold',eliteThreshold:'Elite threshold',minScore:'Min',maxScore:'Max',scores:'Factor scores',feedback:'Generation feedback',hypothesis:'Hypothesis',formula:'Formula',testedPeriods:'Tested periods',miPeriods:'MI periods',missingValues:'Overall missing rate',researchRole:'Research role',stage:'Stage',reason:'Reason',passed:'Passed',evaluated:'Evaluated',endExclusive:'Requested end (exclusive)',sourceBars:'Source bars',firstObservation:'First observation',lastObservation:'Last observation',runStopReason:'Stop reason',runId:'Run ID',orders:'Orders',positions:'Positions',simulatedEvents:'Simulated events',pnl:'Profit and loss statistics',returns:'Return statistics',statistic:'Statistic',value:'Value',sourceFactors:'Source candidates supplied to the model',deploymentReceipts:'Deployment receipts',instance:'Instance',defaultModel:'Default model',metric_ic:'IC',metric_rank_ic:'Rank IC',metric_icir:'ICIR',metric_rank_icir:'Rank ICIR',metric_mi:'Mutual information',
 });
 Object.assign(zh,{
-  leadPlan:'Lead 研究计划',leadBrief:'Lead 研究指令',leadSession:'Lead 会话',minerSession:'Miner 会话',reviewerSession:'Reviewer 会话',
+  leadPlan:'Lead 研究计划',leadBrief:'Lead 研究指令',leadSession:'Lead 会话',reviewerSession:'Reviewer 会话',
   researchSession:'Research 会话',coderSession:'Coder 会话',
-  revision:'修订',parentRevisions:'父修订',discoveryScores:'发现期评分',discoveryEnd:'发现期终点（不含）· UTC',walkForward:'历史滚动前推验证结果',plannedFolds:'原计划折数',
-  fold:'折次',trainStart:'训练起点 · UTC',testStart:'测试起点 · UTC',testEnd:'测试终点（不含）· UTC',selectedFactor:'入选因子',trainScores:'训练评分',outOfSample:'样本外结果',
-  scoredFolds:'已评分折数',meanTestScores:'样本外平均分',noTrainingScores:'本折没有训练指标完整的候选。',noDiscoveryElites:'发现期没有精英因子。',
-  partialTestScores:'仅部分指标可计算，本折未计入均值',
-  WALK_FORWARD_WINDOWS_MISSING:'数据准备阶段未能生成请求的滚动验证窗口。',WALK_FORWARD_EVALUATION_FAILED:'滚动验证执行失败。',
+  revision:'修订',parentRevisions:'父修订',discoveryScores:'发现期评分',discoveryEnd:'发现期终点（不含）· UTC',
   observedTimestamps:'不同时间戳数',catalogQuery:'Nautilus 数据查询',instrumentField:'标的字段',targetField:'计算未来收益的字段',labelRows:'可计算未来收益的行数',featureColumns:'特征列',
   activeCandidates:'运行中的候选',timing_queue:'候选排队等待',timing_generation:'草稿生成',timing_preflightWait:'等预检资源',timing_preflight:'本地预检',timing_review:'评审',timing_repair:'修复',timing_reviewRepair:'评审与修复',timing_factorScoring:'本地因子评分',replayTime:'Nautilus 回放耗时',
   generationWall:'整代耗时',leadPlanning:'Lead 规划耗时',promotion:'晋级复核',promotionSession:'晋级复核会话',
@@ -340,17 +322,15 @@ Object.assign(zh,{
   evaluationMode:'评分方式',time_series:'标的自身时间序列',cross_sectional:'跨标的排名',decisionIntervalSeconds:'决策间隔 · 秒',maxQuoteAgeSeconds:'报价最长有效时间 · 秒',quoteRows:'原始报价条数',decisionRows:'决策行数',decisionLabelRows:'有远期报价收益的决策行数',INSUFFICIENT_TIME_SERIES:'可用时序样本不足',scoredSeries:'参与评分的序列数',scoredSamples:'参与评分的观测数',irWindows:'ICIR 分段数',
   NO_RESEARCH_OBSERVATIONS:'目录查询未返回任何记录。',
   NO_RESEARCH_LABELS:'本次评分没有可用的未来收益。请核对查询时段、预测窗口和数据覆盖。',
-  skip:'跳至内容',overview:'总览',research:'研究',reports:'研究报告',report:'研究报告',loading:'加载中',noReports:'暂无研究报告',noGenerations:'暂无已完成代次',noScores:'暂无评分',activeRuns:'进行中',created:'创建日期',direction:'研究方向',researchParameters:'研究参数',generationProgress:'代次进展',retainedParents:'保留亲代',chartData:'图表数据',qualifiedThreshold:'合格阈值',eliteThreshold:'精英阈值',minScore:'最低',maxScore:'最高',scores:'因子评分',feedback:'本代反馈',hypothesis:'假设',formula:'公式',testedPeriods:'评估期数',miPeriods:'互信息期数',missingValues:'总缺失率',researchRole:'研究视角',stage:'阶段',reason:'原因',passed:'通过',evaluated:'已评估',endExclusive:'请求终点（不含）',sourceBars:'K 线规格',firstObservation:'首条记录时间',lastObservation:'末条记录时间',runStopReason:'结束原因',runId:'运行编号',orders:'订单数',positions:'仓位数',simulatedEvents:'模拟事件数',pnl:'盈亏统计',returns:'收益统计',statistic:'统计项',value:'数值',sourceFactors:'来源因子',deploymentReceipts:'部署回执',instance:'实例',defaultModel:'默认模型',metric_ic:'IC',metric_rank_ic:'秩 IC',metric_icir:'ICIR',metric_rank_icir:'秩 ICIR',metric_mi:'互信息',
+  skip:'跳至内容',overview:'总览',research:'研究',reports:'研究报告',report:'研究报告',loading:'加载中',noReports:'暂无研究报告',noGenerations:'暂无已完成代次',noScores:'暂无评分',activeRuns:'进行中',created:'创建日期',direction:'研究方向',researchParameters:'研究参数',generationProgress:'代次进展',retainedParents:'保留亲代',chartData:'图表数据',qualifiedThreshold:'合格阈值',eliteThreshold:'精英阈值',minScore:'最低',maxScore:'最高',scores:'因子评分',feedback:'本代反馈',hypothesis:'假设',formula:'公式',testedPeriods:'评估期数',miPeriods:'互信息期数',missingValues:'总缺失率',researchRole:'研究视角',stage:'阶段',reason:'原因',passed:'通过',evaluated:'已评估',endExclusive:'请求终点（不含）',sourceBars:'K 线规格',firstObservation:'首条记录时间',lastObservation:'末条记录时间',runStopReason:'结束原因',runId:'运行编号',orders:'订单数',positions:'仓位数',simulatedEvents:'模拟事件数',pnl:'盈亏统计',returns:'收益统计',statistic:'统计项',value:'数值',sourceFactors:'生成时提供的候选因子',deploymentReceipts:'部署回执',instance:'实例',defaultModel:'默认模型',metric_ic:'IC',metric_rank_ic:'秩 IC',metric_icir:'ICIR',metric_rank_icir:'秩 ICIR',metric_mi:'互信息',
 });
 
 Object.assign(en,{
-  factorAnalysis:'Factor analysis',foldAnalysis:'Walk-forward',reportSections:'Report sections',
-  plannedFoldWindows:'Planned training and test windows',noRecordedFolds:'No fold results were recorded.',
+  factorAnalysis:'Factor analysis',reportSections:'Report sections',
   inspectGeneration:'Select a generation to inspect its factors.',backToCandidates:'Back to candidates',
 });
 Object.assign(zh,{
-  factorAnalysis:'因子分析',foldAnalysis:'滚动验证',reportSections:'报告章节',
-  plannedFoldWindows:'原计划训练和测试窗口',noRecordedFolds:'此报告未记录滚动验证结果。',
+  factorAnalysis:'因子分析',reportSections:'报告章节',
   inspectGeneration:'选择代次以查看候选因子。',backToCandidates:'返回候选列表',
 });
 
@@ -366,7 +346,7 @@ Object.assign(en,{
   sourceKind_run:'Prior run',sourceKind_local:'Local library',sourceKind_public:'Public source',
   sourceSkip_unavailable:'Unavailable',sourceSkip_inspiration:'Research inspiration',sourceSkip_incompatible:'Incompatible inputs or mode',sourceSkip_lower_rank:'Lower relevance',
   unchangedParent:'Unchanged parent',derivedFactor:'Derived factor',factorChange:'Change to the parent',changeRationale:'Reason for the change',
-  improvementEvidence:'Improvement evidence',derivative_supported:'Supported on held-out data',derivative_unsupported:'Unsupported',derivative_unconfirmed:'Unconfirmed',
+  improvementEvidence:'Improvement evidence',derivative_supported:'Beat the listed references in both periods.',derivative_unsupported:'Unsupported',derivative_unconfirmed:'Unconfirmed',
   benchmarkEvidence:'Benchmark results',phase_discovery:'Discovery',phase_confirmation:'Held-out confirmation',
   confirmationShortlist:'Revisions selected for confirmation',emptyShortlist:'No discovery revision qualified for confirmation.',
   factorDirection:'Discovery direction',directDirection:'Direct (+1)',inverseDirection:'Inverse (−1)',rawScore:'Raw score',orientedScore:'Oriented score',
@@ -392,7 +372,7 @@ Object.assign(zh,{
   sourceKind_run:'历史运行',sourceKind_local:'本地因子库',sourceKind_public:'公开来源',
   sourceSkip_unavailable:'来源不可用',sourceSkip_inspiration:'仅供研究参考',sourceSkip_incompatible:'输入或评分方式不兼容',sourceSkip_lower_rank:'相关性较低',
   unchangedParent:'原始亲代',derivedFactor:'衍生因子',factorChange:'对亲代的修改',changeRationale:'修改原因',
-  improvementEvidence:'改进证据',derivative_supported:'留出样本支持改进',derivative_unsupported:'证据不支持改进',derivative_unconfirmed:'尚未确认',
+  improvementEvidence:'改进证据',derivative_supported:'两段时间都超过了列出的对照。',derivative_unsupported:'证据不支持改进',derivative_unconfirmed:'尚未确认',
   benchmarkEvidence:'基准比较结果',phase_discovery:'发现期',phase_confirmation:'留出样本确认期',
   confirmationShortlist:'发现期选入确认的版本',emptyShortlist:'本次发现期没有符合确认条件的版本。',
   factorDirection:'发现期确定的方向',directDirection:'正向（+1）',inverseDirection:'反向（−1）',rawScore:'原始评分',orientedScore:'定向后评分',
@@ -427,8 +407,6 @@ Object.assign(en,{
   copyArgument:'Copy argument',argumentCopied:'Argument copied',copySelectedText:'Use your copy shortcut to copy the selected argument.',
   parentLimit:'A run accepts up to 32 parent revisions.',libraryParents:'Library parent selection',skippedParents:'Skipped',
   requestedParents:'Requested revisions',selectionDecision:'Selection result',previousPage:'Previous page',nextPage:'Next page',
-  'Revision is unavailable.':'Revision is unavailable.',
-  'No distinct second parent supports the same evaluation mode. Used mutation.':'No distinct second parent supports the same evaluation mode. Used mutation.',
 });
 Object.assign(zh,{
   library:'因子库',backToLibrary:'全部修订',refreshLibrary:'刷新因子库',searchFactors:'搜索因子修订',
@@ -450,44 +428,241 @@ Object.assign(zh,{
   copyArgument:'复制参数',argumentCopied:'已复制参数',copySelectedText:'请使用复制快捷键复制已选中的参数。',
   parentLimit:'一次运行最多接受 32 个亲代修订。',libraryParents:'因子库亲代选择',skippedParents:'已跳过',
   requestedParents:'指定的修订',selectionDecision:'选择结果',previousPage:'上一页',nextPage:'下一页',
-  'Revision is unavailable.':'该修订不可用。',
-  'No distinct second parent supports the same evaluation mode. Used mutation.':'没有支持相同评分方式的第二个亲代，已改用变异。',
 });
 Object.assign(en,{
   pairedTitle:'Paired replay diagnostics',pairedIntro:'Enter the separate local diagnostic token to check the configured pair. This shows native order activity, not performance or data coverage.',
-  pairedToken:'Local diagnostic token',pairedCheck:'Check status',pairedStart:'Run sealed pair',pairedCancel:'Stop waiting',pairedClear:'Clear',
-  pairedIdle:'No diagnostic requested.',pairedNotStarted:'The sealed pair is ready to run.',pairedPending:'Replay pending or interrupted. Check status for an update.',
-  pairedFailed:'Replay failed. No pair result was published.',pairedCompleted:'Both native replays completed.',pairedUnresolved:'Terminal state unresolved',
+  pairedToken:'Local diagnostic token',pairedCheck:'Check status',pairedStart:'Replay candidate and control',pairedCancel:'Stop waiting',pairedClear:'Clear',
+  pairedIdle:'No diagnostic requested.',pairedNotStarted:'The candidate and control are ready to replay.',pairedRunning:'Replay in progress.',pairedUnknown:'The last replay has no complete result. Check its ID. It will not restart automatically.',pairedTimeout:'The replay timed out.',
+  pairedFailed:'Replay failed. No pair result was published.',pairedCompleted:'Both native replays completed.',pairedUnresolved:'Order or position status at the end is unknown.',
   pairedUnavailable:'Local paired diagnostics are unavailable.',pairedAuth:'Token not accepted.',pairedWaitCanceled:'Stopped waiting and cleared the token. A submitted run may continue.',
   pairedCandidate:'Candidate',pairedControl:'Control',pairedNoFills:'Completed with no fills',pairedWithFills:'Completed with fills',
   pairedFillEvents:'Fill events',pairedOpenPositions:'Open positions',
-  portfolios:'Portfolios',portfoliosTitle:'Strategy portfolios',portfoliosUnavailable:'Could not load strategy portfolios.',
-  portfolioScope:'Browse individual backtests by research run. This view does not combine strategies or share capital across them.',
+  backtests:'Backtests',backtestsTitle:'Strategy backtests',backtestsUnavailable:'Could not load strategy backtests.',
+  portfolioScope:'Backtests are grouped by research run. Balances and realized P&L are listed separately by account and currency.',
   portfolioLibrary:'Strategy directory',portfolioGroupBy:'Grouped by research',portfolioChoose:'Select a strategy',
   portfolioGroupCounts:'Strategies {total} · Backtests {tested}',
   portfolioEmpty:'No strategies yet',portfolioEmptyHint:'Use the CLI to build strategies from completed research, then view their NautilusTrader backtests here.',
-  portfolioBrowseResearch:'Browse research reports',portfolioMissing:'This strategy selection is unavailable',portfolioAll:'All strategy portfolios',
+  portfolioBrowseResearch:'Browse research reports',portfolioMissing:'This strategy selection is unavailable',portfolioAll:'All strategy backtests',
   portfolioBacktest:'Strategy backtest',portfolioNoResult:'No backtest result recorded',portfolioPnl:'Total P&L',portfolioReturn:'Total return',
   portfolioOutcomes:'Results by currency',portfolioExecution:'Backtest activity',portfolioWindow:'Backtest window · UTC',portfolioEndExclusive:'End date excluded',
   portfolioSharpe:'Sharpe ratio (252 days)',portfolioDrawdown:'Max drawdown',portfolioDetails:'Backtest details',
   portfolioNoCurrency:'No currency statistics were recorded.',
 });
 Object.assign(zh,{
-  pairedTitle:'配对回放诊断',pairedIntro:'输入独立的本地诊断令牌，查看已配置的组合。这里只显示原生订单活动，不评估收益或数据覆盖。',
-  pairedToken:'本地诊断令牌',pairedCheck:'查看状态',pairedStart:'运行已封存的配对',pairedCancel:'停止等待',pairedClear:'清除',
-  pairedIdle:'尚未请求诊断。',pairedNotStarted:'已封存的配对可以运行。',pairedPending:'回放正在等待处理或已中断，请查看状态。',
-  pairedFailed:'回放失败，未发布配对结果。',pairedCompleted:'两组原生回放均已完成。',pairedUnresolved:'终态未确认',
+  pairedTitle:'配对回放诊断',pairedIntro:'输入独立的本地诊断令牌，核对候选和对照策略的订单与持仓。',
+  pairedToken:'本地诊断令牌',pairedCheck:'查看状态',pairedStart:'回放候选和对照策略',pairedCancel:'停止等待',pairedClear:'清除',
+  pairedIdle:'尚未请求诊断。',pairedNotStarted:'候选和对照策略已就绪。',pairedRunning:'正在回放。',pairedUnknown:'上次回放没有留下完整结果。请核对编号，系统不会自动重跑。',pairedTimeout:'回放超时。',
+  pairedFailed:'回放失败，未发布配对结果。',pairedCompleted:'两组原生回放均已完成。',pairedUnresolved:'回放结束时的订单或持仓状态不明',
   pairedUnavailable:'本地配对诊断不可用。',pairedAuth:'令牌未通过验证。',pairedWaitCanceled:'已停止等待并清除令牌；已提交的任务仍可能继续运行。',
   pairedCandidate:'候选组',pairedControl:'对照组',pairedNoFills:'回放完成，未成交',pairedWithFills:'回放完成，有成交',
   pairedFillEvents:'成交事件',pairedOpenPositions:'未平仓仓位',
-  portfolios:'策略组合',portfoliosTitle:'策略组合',portfoliosUnavailable:'策略组合加载失败。',
-  portfolioScope:'这里按研究报告展示各策略的独立回测，不合并策略或共用资金。',
+  backtests:'策略回测',backtestsTitle:'策略回测',backtestsUnavailable:'策略回测加载失败。',
+  portfolioScope:'按研究分组。余额和已实现损益按账户和币种分列。',
   portfolioLibrary:'策略目录',portfolioGroupBy:'按来源研究分组',portfolioChoose:'选择策略',
   portfolioGroupCounts:'策略 {total} · 已回测 {tested}',
-  portfolioEmpty:'暂无策略组合',portfolioEmptyHint:'用 CLI 为已完成的研究生成策略后，即可在这里查看各策略的 NautilusTrader 回测。',
-  portfolioBrowseResearch:'查看研究报告',portfolioMissing:'找不到所选的策略记录',portfolioAll:'全部策略组合',
+  portfolioEmpty:'暂无策略回测',portfolioEmptyHint:'用 CLI 为已完成的研究生成策略后，即可在这里查看各策略的 NautilusTrader 回测。',
+  portfolioBrowseResearch:'查看研究报告',portfolioMissing:'找不到所选的策略记录',portfolioAll:'全部策略回测',
   portfolioBacktest:'策略回测',portfolioNoResult:'暂无回测结果',portfolioPnl:'总盈亏',portfolioReturn:'总收益率',
   portfolioOutcomes:'分币种回测结果',portfolioExecution:'回测执行',portfolioWindow:'回测区间 · UTC',portfolioEndExclusive:'不含结束日期',
   portfolioSharpe:'夏普比率（252 天）',portfolioDrawdown:'最大回撤',portfolioDetails:'回测明细',
   portfolioNoCurrency:'本次回测未记录分币种统计。',
+});
+
+Object.assign(en,{
+  libraryFieldUnits:'Field units',librarySnapshot:'Snapshot digest',libraryQueryDigest:'Catalog query digest',librarySourceEnd:'Source study end (exclusive)',librarySelectionScores:'Scores on supported series',
+  libraryKnownFormula:'Published formula, untested here',libraryPlan:'Evaluation plan',libraryClock:'Clock',libraryMethod:'Method',
+  library_observations:'Observation times',library_decisions:'Decision times',library_predictive_association:'Association with forward returns',
+  library_aligned_baseline:'Comparison on common observations',librarySources:'Sources used',libraryMeasurements:'Independent measurements',
+  library_passed:'Passed',library_failed:'Failed',library_unconfirmed:'Unconfirmed',
+});
+Object.assign(zh,{
+  libraryFieldUnits:'字段单位',librarySnapshot:'快照摘要',libraryQueryDigest:'目录查询摘要',librarySourceEnd:'来源研究终点（不含）',librarySelectionScores:'达到样本要求的序列得分',
+  libraryKnownFormula:'公开公式，尚未在本数据上验证',libraryPlan:'评价计划',libraryClock:'取样时间',libraryMethod:'评价方法',
+  library_observations:'观测时点',library_decisions:'决策时点',library_predictive_association:'与未来收益的相关性',
+  library_aligned_baseline:'共同样本上的基线比较',librarySources:'采用的来源',libraryMeasurements:'单独复测记录',
+  library_passed:'通过',library_failed:'未通过',library_unconfirmed:'未确认',
+});
+
+Object.assign(en,{
+  MODEL_LIST_FORBIDDEN:'This API key cannot list models. Check its permissions.',
+  MODEL_PROVIDER_REQUIRED:'This model is offered by multiple providers. Choose one.',
+  TARGETS_CHANGED:'Another edit changed the targets. Your draft has not been saved. Changed IDs',
+  reloadTargets:'Discard draft and load current targets',
+  strategy_unknown:'No staging receipt',STRATEGY_GROUP_REQUIRED:'Select a scoring mode and signal type.',
+  STRATEGY_RECEIVER_TIMEOUT:'No reply from the receiver before the deadline.',
+  STRATEGY_TITLE_TOO_LONG:'Use up to 96 Unicode characters for the strategy title.',
+  STRATEGY_SOURCE_TOO_LARGE:'Strategy source can use up to 256,000 UTF-8 bytes.',
+  STRATEGY_CONFIG_TOO_LARGE:'Compact JSON configuration can use up to 64,000 UTF-8 bytes.',
+  EVENT_UNAVAILABLE:'Event measurement is unavailable.',SCORE_UNAVAILABLE:'No factor scores are available.',
+  ABORTED:'Measurement stopped.',BENCHMARK_SNAPSHOT_MISMATCH:'The comparison data changed.',
+  STRATEGY_CASH_AUDIT_MISSING:'Cash checks are missing on this target. Check its audit times.',
+  STRATEGY_SESSION_AUDIT_MISSING:'Trading hours checks are missing on this target. Check its session times.',
+  STRATEGY_TARGET_CHANGED:'The receiver configuration changed. Check the target before trying again.',
+  STRATEGY_STAGE_UNKNOWN:'The receiver may have staged this package. Check it before sending again.',
+  STRATEGY_SESSION_OUTSIDE:'A fill occurred outside trading hours.',STRATEGY_SESSION_BLOCKED:'A fill occurred during a blocked period.',
+  STRATEGY_SESSION_OPEN:'A position was still open at the close.',STRATEGY_SESSION_QUOTES:'No fresh quote near the close.',
+  STRATEGY_CASH_CHECKPOINT:'A fill and cash check had the same timestamp.',
+  SOURCE_OVERLAP:'The source overlaps the holdout period.',PARENT_INELIGIBLE:'This revision is ineligible as a parent.',
+  FACTOR_REVISION_MISSING:'This revision is unavailable.',MISSING_FIELDS:'Required fields are missing.',
+  MODE_MISMATCH:'The scoring mode does not match.',EVALUATOR_UNAVAILABLE:'The evaluator is unavailable.',
+  PREFLIGHT_FAILED:'The initial check failed.',NO_RELEVANCE:'No match for the research question.',
+  SLOTS_FULL:'All available slots were filled.',SOURCE_INCOMPLETE:'The source is incomplete.',
+  FORMULA_TOO_LONG:'The formula exceeds 1,500 characters.',MISSING_REVISION:'No saved revision.',
+  MISSING_EVIDENCE:'No verified measurement for this revision.',
+  SOURCE_ADAPTED:'Adapted from an existing formula.',NO_COMPATIBLE_SECOND_PARENT:'No compatible second parent. Used mutation.',
+  descriptiveOnly:'Reference only',notShortlisted:'Not shortlisted',INSUFFICIENT_SUPPORT:'Too few independent samples',
+  DIRECTION_OR_FLOOR:'Inconsistent direction or score below the minimum',DISCOVERY_COMPARISON:'Did not beat discovery references',
+  DUPLICATE_RANKS:'Same ranking as another candidate',BELOW_GROUP_CUTOFF:'Outside the group shortlist',
+  CONFIRMATION_FAILED:'Failed on holdout',UNCONFIRMED:'Could not verify on holdout',
+  COMPARISON_UNCONFIRMED:'No confirmed gain over references',REVIEW_REJECTED:'Did not pass review',
+  signal_binary:'Binary',signal_continuous:'Continuous',withQuantile:'Group quantile applied',withoutQuantile:'Single candidate, absolute minimum only',
+  noRankedGroup:'No candidate qualified for ranking.',example_positive:'Selected',example_negative:'Not selected',example_unscored:'Unscored',
+  executionDetails:'Execution details',enabled:'On',disabled:'Off',candidateBudget:'Candidates used / limit',
+  submissionBudget:'Model submissions / limit',webResearch:'Public research',localFactorSearch:'Local factor search',
+  MODEL_BUDGET_EXHAUSTED:'Reached the model submission limit.',CANDIDATE_BUDGET_EXHAUSTED:'Reached the candidate limit.',
+  reusedWindow:'The holdout overlaps an earlier run.',measured_distinctImplementations:'Distinct implementations',
+  measured_admitted:'Admitted to holdout',measured_passed:'Passed holdout',
+  supportedInstruments:'Instruments with cross-period evidence',supportedSeries:'Series with cross-period evidence',
+  supportedRaw:'Raw · supported subset',selectionScores:'Used for selection',
+  discovery_supported:'Beat the discovery references.',discovery_unsupported:'Did not beat the discovery references.',
+  discovery_unconfirmed:'Could not complete the discovery comparison.',
+  NO_GAIN:'No gain over the reference',RECYCLED:'Same ranking as the reference',NOT_MEASURED:'Not measured',
+  SNAPSHOT_MISMATCH:'The prepared data changed.',CANDIDATE_DIRECTION:'No fixed direction for this candidate.',
+  DEFINITION_MISSING_OR_CHANGED:'Reference definition missing or changed',DIRECTION_MISMATCH:'Direction changed',
+  PAIR_MISSING_OR_DUPLICATE:'Comparison missing or duplicated',INCONSISTENT_GAIN:'Reported gain does not match the scores',
+  OVERLAPPING_OR_UNKNOWN_SOURCE:'Source period overlaps or cannot be verified.',UNAVAILABLE:'Unavailable',
+  controlPrice:'Price level',controlStep:'One-step return',controlLag:'Trailing return over {n} observations',
+  labelQuality:'Forward returns',labelClock:'Price clock',clock_observations:'Observations',clock_decisions:'Decisions',
+  labelAge:'Allowed gap (s)',noAgeLimit:'Unrestricted',labelCoverage:'Coverage',p50Gap:'Median gap (s)',p95Gap:'95th percentile gap (s)',maxGap:'Max gap (s)',
+  evaluation:'Evaluation',evaluations:'Measurements',measurementId:'Measurement',measurementHistory:'Recent measurements',noEvaluations:'No measurements yet',
+  measurementPreview:'Preview a measurement in the CLI',directionFrom:'Direction taken from measurement',
+  rankDifference:'Rank IC difference',measurementDetails:'Full measurement details',
+  kind_event:'Event study',kind_factor:'Factor retest',hits:'Hits',matured:'With a horizon price',up:'Up',meanReturn:'Mean return',
+  noMatured:'No event has a usable horizon price.',dropGreaterThan:'One-step drop greater than',minutes:'minutes',
+  eventCooldown:'Wait one horizon after each event',eventEvery:'Count every event',requestedCondition:'Requested condition',
+  measuredCondition:'Measured condition',missing:'Missing horizon prices',flat:'Unchanged',overlapping:'Overlapping windows',
+  suppressed:'Ignored during cooldown',overlapCaution:'These windows overlap. The observations are not independent.',
+  noDirection:'No prior direction. Showing raw scores.',sampleWindow:'Compared with the earlier period',
+  overlap_overlap:'Periods overlap',overlap_later:'Later period',overlap_unknown:'No verified earlier period',
+  overlap_earlier:'Earlier period',previousMeasurement:'Previous measurement on the same scope and period',
+  measurementContent:'Data since the previous measurement',measurementContent_same:'Identical',measurementContent_changed:'Changed',
+  previousSnapshot:'Previous snapshot ID',currentSnapshot:'This snapshot ID',
+  scopeMatch:'Measurement scope',scope_same:'Same',scope_changed:'Different',scope_unknown:'No verified reference',
+  snapshotDetails:'Data snapshot',SNAPSHOT_CHANGED:'The input data changed during this measurement.',
+  DIRECTION_SCOPE_CHANGED:'The price field or data selection changed. Choose a measurement with matching inputs.',
+  EVENT_CONDITION_MISMATCH:'The measured event did not match the requested condition.',
+});
+Object.assign(zh,{
+  MODEL_LIST_FORBIDDEN:'这个密钥无权读取模型列表。请检查密钥权限。',
+  MODEL_PROVIDER_REQUIRED:'多个服务商提供同名模型。请选择服务商。',
+  TARGETS_CHANGED:'其他人已修改目标列表。草稿还在，尚未保存。变更的实例为',
+  reloadTargets:'放弃草稿，载入最新目标',
+  strategy_unknown:'未收到暂存回执',STRATEGY_GROUP_REQUIRED:'请选择评分方式和信号类型。',
+  STRATEGY_RECEIVER_TIMEOUT:'接收端未在时限内回复。',
+  STRATEGY_TITLE_TOO_LONG:'策略标题最多 96 个 Unicode 字符。',
+  STRATEGY_SOURCE_TOO_LARGE:'策略源码最多 256,000 个 UTF-8 字节。',
+  STRATEGY_CONFIG_TOO_LARGE:'配置转成紧凑 JSON 后最多 64,000 个 UTF-8 字节。',
+  EVENT_UNAVAILABLE:'暂时无法统计事件。',SCORE_UNAVAILABLE:'没有可用的因子评分。',
+  ABORTED:'测量已停止。',BENCHMARK_SNAPSHOT_MISMATCH:'用于比较的数据已变更。',
+  STRATEGY_CASH_AUDIT_MISSING:'目标未配置现金核对。请检查现金核对时点。',
+  STRATEGY_SESSION_AUDIT_MISSING:'目标未配置时段核对。请检查交易时段。',
+  STRATEGY_TARGET_CHANGED:'接收端配置已更改。请先核对目标。',
+  STRATEGY_STAGE_UNKNOWN:'接收端可能已暂存策略包。请先核对，避免重复发送。',
+  STRATEGY_SESSION_OUTSIDE:'有成交发生在交易时段外。',STRATEGY_SESSION_BLOCKED:'有成交发生在禁止交易的时段。',
+  STRATEGY_SESSION_OPEN:'收盘时仍有持仓。',STRATEGY_SESSION_QUOTES:'临近收盘时没有有效报价。',
+  STRATEGY_CASH_CHECKPOINT:'成交与现金核对发生在同一时刻。',
+  SOURCE_OVERLAP:'来源与留出期重叠。',PARENT_INELIGIBLE:'此修订不能用作亲代。',
+  FACTOR_REVISION_MISSING:'此修订不可用。',MISSING_FIELDS:'缺少所需字段。',
+  MODE_MISMATCH:'评分方式不同。',EVALUATOR_UNAVAILABLE:'评价器不可用。',
+  PREFLIGHT_FAILED:'初次检查未通过。',NO_RELEVANCE:'与研究问题无关。',
+  SLOTS_FULL:'名额已满。',SOURCE_INCOMPLETE:'来源信息不全。',
+  FORMULA_TOO_LONG:'公式超过 1,500 字符。',MISSING_REVISION:'找不到已保存的修订。',MISSING_EVIDENCE:'本次修订缺少可核实的测量结果。',
+  SOURCE_ADAPTED:'改编自已有公式。',NO_COMPATIBLE_SECOND_PARENT:'没有评分方式相同的第二个亲代，已改为单亲变异。',
+  descriptiveOnly:'分布参考',notShortlisted:'未入围',INSUFFICIENT_SUPPORT:'独立样本不足',
+  DIRECTION_OR_FLOOR:'方向不一致或未达到最低分',DISCOVERY_COMPARISON:'发现期未超过对照',
+  DUPLICATE_RANKS:'与其他候选排序相同',BELOW_GROUP_CUTOFF:'未进入本组名单',
+  CONFIRMATION_FAILED:'留出期未通过',UNCONFIRMED:'留出期无法验证',
+  COMPARISON_UNCONFIRMED:'尚未证实超过对照',REVIEW_REJECTED:'复核未通过',
+  signal_binary:'二值信号',signal_continuous:'连续信号',withQuantile:'按组内分位筛选',withoutQuantile:'只有一个候选，只看最低要求',
+  noRankedGroup:'没有候选满足排名条件。',example_positive:'入选',example_negative:'未入选',example_unscored:'未评分',
+  executionDetails:'运行明细',enabled:'已开启',disabled:'已关闭',candidateBudget:'候选数 / 上限',
+  submissionBudget:'模型提交次数 / 上限',webResearch:'公开检索',localFactorSearch:'本地因子检索',
+  MODEL_BUDGET_EXHAUSTED:'达到模型提交次数上限。',CANDIDATE_BUDGET_EXHAUSTED:'达到候选总数上限。',
+  reusedWindow:'留出期与以下研究重叠，不能视为独立验证。',measured_distinctImplementations:'不同实现数',
+  measured_admitted:'进入留出期',measured_passed:'留出期通过',
+  supportedInstruments:'有跨期证据的标的',supportedSeries:'有跨期证据的序列',
+  supportedRaw:'跨期样本原始分',selectionScores:'筛选用分数',
+  discovery_supported:'发现期领先。',discovery_unsupported:'发现期未超过对照。',discovery_unconfirmed:'发现期无法完成比较。',
+  NO_GAIN:'未超过对照',RECYCLED:'排序与对照相同',NOT_MEASURED:'未测',
+  SNAPSHOT_MISMATCH:'本次数据与准备时不一致。',CANDIDATE_DIRECTION:'候选方向未固定。',
+  DEFINITION_MISSING_OR_CHANGED:'对照定义缺失或已变更',DIRECTION_MISMATCH:'信号方向变更',
+  PAIR_MISSING_OR_DUPLICATE:'缺少比较记录或记录重复',INCONSISTENT_GAIN:'差值与评分不符',
+  OVERLAPPING_OR_UNKNOWN_SOURCE:'来源时间重叠或无法核实。',UNAVAILABLE:'不可用',
+  controlPrice:'当前价格',controlStep:'一步收益',controlLag:'前 {n} 步收益',
+  labelQuality:'到期价格与收益',labelClock:'价格取样',clock_observations:'原始观测',clock_decisions:'决策时刻',
+  labelAge:'允许偏差（秒）',noAgeLimit:'未限制',labelCoverage:'有效比例',p50Gap:'偏差中位数（秒）',p95Gap:'偏差 95 分位（秒）',maxGap:'最大偏差（秒）',
+  evaluation:'评估',evaluations:'测量记录',measurementId:'测量编号',measurementHistory:'最近测量',noEvaluations:'还没有测量记录',
+  measurementPreview:'在命令行预览测量请求',directionFrom:'沿用此测量的方向',rankDifference:'秩 IC 差值',measurementDetails:'完整测量明细',
+  kind_event:'事件统计',kind_factor:'因子复测',hits:'命中',matured:'有到期价',up:'上涨',meanReturn:'平均收益',
+  noMatured:'没有可验证的到期记录。',dropGreaterThan:'单次跌幅超过',minutes:'分钟',
+  eventCooldown:'每次触发后等一个预测周期',eventEvery:'逐次触发',requestedCondition:'指定条件',
+  measuredCondition:'实际计算条件',missing:'缺到期价',flat:'收益为零',overlapping:'重叠窗口',
+  suppressed:'冷却期内跳过',overlapCaution:'部分窗口重叠，这些观测并不独立。',
+  noDirection:'没有先前确定的方向，仅列原始分。',sampleWindow:'与先前区间比较',
+  overlap_overlap:'时间重叠',overlap_later:'时间更晚',overlap_unknown:'先前区间无法核实',
+  overlap_earlier:'在来源期之前',previousMeasurement:'同一区间、同一口径的上次测量',
+  measurementContent:'与上次测量的数据对比',measurementContent_same:'相同',measurementContent_changed:'数据已变更',
+  previousSnapshot:'上次快照编号',currentSnapshot:'本次快照编号',
+  scopeMatch:'测量范围',scope_same:'相同',scope_changed:'已改变',scope_unknown:'缺少参照',
+  snapshotDetails:'数据快照',SNAPSHOT_CHANGED:'测量期间输入数据发生变化。',
+  DIRECTION_SCOPE_CHANGED:'价格字段或数据范围变了。请从口径相同的测量中选取方向。',
+  EVENT_CONDITION_MISMATCH:'实际执行的事件条件与指定条件不一致。',
+});
+
+Object.assign(en,{
+  TASK_FAULTED:'The task stopped unexpectedly.',TASK_ORPHANED:'The scheduler has no active task for this run.',
+  PREPARATION_FAILED:'Could not prepare the selected market data.',phase_both:'Discovery and holdout',
+  cleanupPending:'Temporary files are still pending removal.',notHeldOut:'Not selected for the holdout period.',
+});
+Object.assign(zh,{
+  TASK_FAULTED:'任务异常中止。',TASK_ORPHANED:'调度器中找不到这次研究的任务。',
+  PREPARATION_FAILED:'所选行情数据准备失败。',phase_both:'发现期和留出期',
+  cleanupPending:'临时文件尚未清理。',notHeldOut:'未进入留出名单。',
+});
+
+export function benchmarkDetail(detail,t){
+  const label=id=>{
+    if(id==='control:price-level')return t('controlPrice');
+    if(id==='control:one-step-return')return t('controlStep');
+    if(id.startsWith('control:trailing-return:'))return t('controlLag').replace('{n}',id.split(':').at(-1));
+    if(id==='discovery + confirmation')return t('phase_both');
+    if(['discovery','confirmation'].includes(id))return t('phase_'+id);
+    return t(id);
+  };
+  return detail.split(' · ').map(part=>part.split(', ').map(label).join(', ')).join(' · ');
+}
+
+Object.assign(en,{
+  reviewChoice:'Review type',reviewKind_question:'Ask a question',reviewKind_full:'Run a full review',reviewKind_fees:'Show fees without a model',
+  reviewFeeDate:'Shanghai date (blank for all captured fills)',review_preparing:'Reading records',review_answering:'Answering',
+  knownFeeCount:'Fills with known fees',knownFees:'Known fees',reviewFee_duplicateCount:'Duplicate records',reviewFee_missing:'Missing fees',
+  reviewFee_invalid:'Invalid amounts',reviewFee_conflicts:'Conflicting records',reviewPartialFees:'Coverage is incomplete. Totals include only recorded fills.',
+  'ref_fee-total':'Fee total',daily_completed:'Completed',daily_failed:'Failed',REVIEW_INTERRUPTED:'Review interrupted'
+});
+Object.assign(zh,{
+  reviewChoice:'复盘方式',reviewKind_question:'提问',reviewKind_full:'完整复盘',reviewKind_fees:'查看费用（不调用模型）',
+  reviewFeeDate:'上海日期（留空统计快照内全部成交）',review_preparing:'正在读取记录',review_answering:'正在回答',
+  knownFeeCount:'费用已知的成交笔数',knownFees:'已知费用',reviewFee_duplicateCount:'重复记录',reviewFee_missing:'缺少费用记录',
+  reviewFee_invalid:'金额无法解析',reviewFee_conflicts:'记录冲突',reviewPartialFees:'无法确认覆盖了全部时段，仅统计已记录的成交。',
+  'ref_fee-total':'手续费合计',daily_completed:'已完成',daily_failed:'失败',REVIEW_INTERRUPTED:'复盘已中断'
+});
+Object.assign(en,{
+  NOT_SHORTLISTED:'Not selected for holdout.',NO_HOLDOUT:'No separate holdout period is available.',
+  NO_HOLDOUT_SCORE:'No holdout score was recorded.',DIRECTION_NOT_REPRODUCED:'The direction did not hold in the later period.',
+  candidateFailures:'Unscored candidates in the latest generation',firstFailure:'First execution failure',omittedFactors:'Factors omitted from the build',
+});
+Object.assign(zh,{
+  NOT_SHORTLISTED:'未进入留出名单。',NO_HOLDOUT:'没有可用的独立留出期。',NO_HOLDOUT_SCORE:'没有可用的留出期评分。',
+  DIRECTION_NOT_REPRODUCED:'发现期的信号方向在留出期不成立。',candidateFailures:'最近一代未评分的候选',
+  firstFailure:'首次执行失败',omittedFactors:'生成策略时跳过的因子',
 });

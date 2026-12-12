@@ -9,11 +9,11 @@ import {isPublicManifestUrl,MAX_FACTOR_SOURCES,MAX_SOURCE_LENGTH,type FactorSour
 import {validateTargets,type ReceiverSettings} from './strategy.ts';
 
 export type ReviewSettings={enabled:boolean;time:string;language:'zh-CN'|'en';objective:string};
-export const defaultReview:ReviewSettings={enabled:true,time:'08:00',language:'zh-CN',objective:''};
+export const defaultReview:ReviewSettings={enabled:false,time:'08:00',language:'zh-CN',objective:''};
 type AccessSettings={accessTeam?:string;accessAud?:string};
 export type Settings={
   model:ModelState;
-  nautilus:ReceiverSettings & {strategyToken:string};
+  nautilus:ReceiverSettings & {strategyToken:string;targetsRevision:number};
   review:ReviewSettings;
   data:{catalog:string;stateDir:string;host:string;port:number;agentToken:string;factorSources?:FactorSources} & AccessSettings;
 };
@@ -41,7 +41,7 @@ const pathPattern='^(?!\\s*$)[^\\u0000\\r\\n]+$';
 const pathValue=str({pattern:pathPattern});
 const manifestList=arr(str({pattern:pathPattern,maxLength:MAX_SOURCE_LENGTH}),{maxItems:MAX_FACTOR_SOURCES});
 const token=str({pattern:'^[!-~]*$'});
-const nautilusPatch=compile(obj({python:opt(pathValue),targets:opt(arr(unknown())),strategyToken:opt(token)}));
+const nautilusPatch=compile(obj({python:opt(pathValue),targets:opt(arr(unknown())),targetsRevision:opt(int({minimum:0})),strategyToken:opt(token)}));
 const reviewPatch=compile(obj({enabled:opt(bool()),time:opt(str({pattern:'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$'})),
   language:opt(oneOf(['zh-CN','en'])),objective:opt(str({maxLength:2000}))}));
 const dataPatch=compile(obj({catalog:opt(pathValue),stateDir:opt(pathValue),host:opt(str({minLength:1,maxLength:253})),
@@ -51,8 +51,13 @@ const dataPatch=compile(obj({catalog:opt(pathValue),stateDir:opt(pathValue),host
 
 export function applySettings(s:Settings,section:string,patch:unknown){
   if(section==='nautilus'&&nautilusPatch.check(patch)){
-    const {targets,...rest}=patch;
-    s.nautilus={...s.nautilus,...rest,targets:targets===undefined?s.nautilus.targets:validateTargets(targets)};
+    const {targets,targetsRevision,...rest}=patch;
+    if((targets===undefined)!==(targetsRevision===undefined))
+      throw Object.assign(Error('BAD_REQUEST'),{field:'targetsRevision',reason:'REVISION_REQUIRED_WITH_TARGETS'});
+    if(targets!==undefined&&targetsRevision!==s.nautilus.targetsRevision)throw Error('TARGETS_CHANGED');
+    s.nautilus={...s.nautilus,...rest,...(targets!==undefined&&{
+      targets:validateTargets(targets),targetsRevision:s.nautilus.targetsRevision+1,
+    })};
   }else if(section==='review'&&reviewPatch.check(patch)){
     s.review={...s.review,...patch};
     s.review.objective=s.review.objective.trim();
@@ -78,7 +83,7 @@ export function settingsStore(dir:string,defaultHost='127.0.0.1'){
   async function read():Promise<Settings>{
     try{return JSON.parse(await readFile(file,'utf8'));}
     catch(e:any){if(e.code!=='ENOENT')throw e;}
-    return {model:{},nautilus:{python:'python3',targets:[],strategyToken:''},review:{...defaultReview},
+    return {model:{},nautilus:{python:'python3',targets:[],strategyToken:'',targetsRevision:0},review:{...defaultReview},
       data:{catalog:'/catalog',stateDir:resolve(dir),host:defaultHost,port:8787,agentToken:''}};
   }
   function edit<T>(change:(s:Settings)=>T|Promise<T>){

@@ -55,7 +55,7 @@ test('a run admitted with four explicit profiles keeps its choices on a repeated
   });
   const id='00000000-0000-4000-a000-000000000036';
   const request={method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({id,preset:'minute',start:'2026-10-01',end:'2026-10-02',horizon:5,seed:1})};
+    body:JSON.stringify({id,preset:'minute',start:'2026-10-01',end:'2026-10-02',horizon:5,seed:1,maxCandidates:2,maxModelCalls:10})};
   await withServer(cwd,async port=>{
     assert.equal((await fetch('http://127.0.0.1:'+port+'/api/runs',request)).status,202);
   });
@@ -98,7 +98,7 @@ test('model settings report persisted per-provider usage across conversations to
   }finally{await session.close(ctx);}
 
   await withServer(cwd,async port=>{
-    assert.deepEqual(await readUsage(port,'remote.example'),{status:403,body:{error:'SETTINGS_ACCESS'}});
+    assert.deepEqual(await readUsage(port,'remote.example'),{status:403,body:{code:'SETTINGS_ACCESS'}});
     assert.deepEqual(await readUsage(port),{status:200,body:{models:{
       'openai/shared-model':usage(3),'openai-codex/shared-model':usage(4),
     }}});

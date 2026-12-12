@@ -2,6 +2,7 @@
 import argparse
 from hashlib import sha256
 import ast
+from decimal import Decimal
 from importlib.metadata import version
 import json
 import os
@@ -15,7 +16,7 @@ import tempfile
 from datetime import datetime, timezone
 from session_policy import ns, validate_policy
 
-SCHEMA = 2
+SCHEMA = 3
 NAUTILUS = "1.231.0"
 WORKER = Path(__file__).with_name("strategy_backtest.py")
 CASH_AUDIT = WORKER.with_name("strategy_cash_audit.py")
@@ -23,13 +24,55 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 CLASS = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,99}")
 
 
+class ReceiverError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def config_size(config):
+    """Compact UTF-8 JSON, with JSON.stringify's decimal/exponent boundaries."""
+    encoded = json.dumps(config, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    size = len(encoded)
+    pending = [config]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, dict):
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+        elif isinstance(item, float):
+            raw = repr(item)
+            if item == 0:
+                text = "0"
+            elif 1e-6 <= abs(item) < 1e21:
+                text = format(Decimal(raw), "f").removesuffix(".0")
+            else:
+                text = raw.replace("e-0", "e-")
+            size += len(text) - len(raw)
+    return size
+
+
 def package_definition(id_, plan):
+    try:
+        return _package_definition(id_, plan)
+    except ReceiverError:
+        raise
+    except (ValueError, SyntaxError, TypeError) as exc:
+        raise ReceiverError("STRATEGY_PLAN_INVALID", "Invalid strategy plan") from exc
+
+
+def _package_definition(id_, plan):
     if not isinstance(plan, dict) or set(plan) != {"title", "source", "strategyClass", "configClass", "config"}:
         raise ValueError("Invalid generated strategy plan")
-    if not isinstance(plan["title"], str) or not 1 <= len(plan["title"].strip()) <= 96:
+    if not isinstance(plan["title"], str) or not plan["title"].strip():
         raise ValueError("Invalid strategy title")
-    if not isinstance(plan["source"], str) or not 1 <= len(plan["source"].encode()) <= 256_000:
-        raise ValueError("Invalid strategy module size")
+    if len(plan["title"].strip()) > 96:
+        raise ReceiverError("STRATEGY_TITLE_TOO_LONG", "Title exceeds 96 code points")
+    if not isinstance(plan["source"], str) or not plan["source"].strip():
+        raise ValueError("Empty strategy module")
+    if len(plan["source"].encode()) > 256_000:
+        raise ReceiverError("STRATEGY_SOURCE_TOO_LARGE", "Source exceeds 256000 bytes")
     tree = ast.parse(plan["source"], filename="generated_strategy.py")
     definitions = {n.name for n in tree.body if isinstance(n, ast.ClassDef)}
     names = [plan["strategyClass"], plan["configClass"]]
@@ -37,9 +80,8 @@ def package_definition(id_, plan):
         raise ValueError("Two distinct top-level strategy and config classes required")
     if not isinstance(plan["config"], dict):
         raise ValueError("Strategy config must be an object")
-    encoded = json.dumps(plan["config"], allow_nan=False).encode()
-    if len(encoded) > 64_000:
-        raise ValueError("Strategy config exceeds transport limit")
+    if config_size(plan["config"]) > 64_000:
+        raise ReceiverError("STRATEGY_CONFIG_TOO_LARGE", "Config exceeds 64000 bytes")
     module = "alpha_strategy_" + id_.replace("-", "")
     native = {"strategy_path": module + ":" + names[0], "config_path": module + ":" + names[1], "config": plan["config"]}
     return module, native
@@ -88,17 +130,20 @@ def isolated_result(command, payload, seconds=900):
                     detail = json.loads(output).get("error", "")
                 except (ValueError, AttributeError):
                     detail = ""
-                raise ValueError("Native isolated backtest failed" + (": " + detail[:260] if isinstance(detail, str) and detail else ""))
+                allowed = ("STRATEGY_CASH_CHECKPOINT", "STRATEGY_SESSION_OUTSIDE", "STRATEGY_SESSION_BLOCKED",
+                           "STRATEGY_SESSION_OPEN", "STRATEGY_SESSION_QUOTES")
+                code = detail if detail in allowed else "STRATEGY_BACKTEST_FAILED"
+                raise ReceiverError(code, "Native isolated backtest failed")
             return json.loads(output)
         finally:
             if p.poll() is None:
                 p.kill()
 
 
-def run_backtest(profile, request):
+def run_backtest(profile, request, *, deadline=None):
     start, end, research_end = map(normalize_time, (request["start"], request["end"], request["research_end"]))
     if start < research_end or end <= start:
-        raise ValueError("Use a later, non-overlapping backtest interval")
+        raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
     module, native = package_definition(request["id"], request["plan"])
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):
@@ -106,13 +151,13 @@ def run_backtest(profile, request):
     terminal = request.get("include_terminal_receipt") is True
     if terminal:
         if profile.get("allow_terminal_receipt") is not True:
-            raise ValueError("Terminal receipt not enabled on receiver profile")
+            raise ReceiverError("STRATEGY_TARGET_MISSING", "Terminal receipt not enabled on receiver profile")
         if profile.get("terminal_receipt_source_sha256") != sha256(request["plan"]["source"].encode()).hexdigest():
-            raise ValueError("Terminal receipt requires a profile-pinned trusted strategy source")
+            raise ReceiverError("STRATEGY_CONFIG_MISMATCH", "Terminal receipt requires a profile-pinned trusted strategy source")
     allow_zero_fills = request.get("allow_zero_fills") is True
     audit = "cash_audit_checkpoints" in profile
     if request.get("require_cash_audit") is True and not audit:
-        raise ValueError("Cash audit required but not configured")
+        raise ReceiverError("STRATEGY_CASH_AUDIT_MISSING", "Cash audit required but not configured")
     settlement = request.get("include_settlement_audit") is True
     if settlement:
         from strategy_settlement_audit import validate
@@ -123,7 +168,7 @@ def run_backtest(profile, request):
         _, settlement_digest = validate(settlement_policy, profile.get("settlement_audit_sha256"), ns(start), ns(end))
     session = "session_audit" in profile
     if request.get("require_session_audit") is True and not session:
-        raise ValueError("Session audit required but not configured")
+        raise ReceiverError("STRATEGY_SESSION_AUDIT_MISSING", "Session audit required but not configured")
     session_digest = validate_policy(profile["session_audit"], ns(start), ns(end)) if session else None
     with tempfile.TemporaryDirectory(prefix="alpha-backtest-") as tmp:
         temp = Path(tmp)
@@ -143,6 +188,8 @@ def run_backtest(profile, request):
             "--setenv", "OMP_NUM_THREADS", "1", "--setenv", "LANG", "C.UTF-8",
             "--dev", "/dev", "--size", "67108864", "--tmpfs", "/tmp", "--dir", "/work", "--dir", "/input",
             "--ro-bind", str(WORKER), "/work/strategy_backtest.py",
+            "--ro-bind", str(WORKER.with_name("strategy_statistics.py")), "/work/strategy_statistics.py",
+            "--ro-bind", str(WORKER.with_name("strategy_fills.py")), "/work/strategy_fills.py",
             *(["--ro-bind", str(WORKER.with_name("strategy_terminal_receipt.py")),
                "/work/strategy_terminal_receipt.py"] if terminal else []),
             *([arg for name in ("session_policy.py", "strategy_settlement_audit.py")
@@ -169,14 +216,19 @@ def run_backtest(profile, request):
                 payload["settlement_audit_sha256"] = settlement_digest
             if session:
                 payload["session_audit"] = profile["session_audit"]
-            metrics = isolated_result(sandbox, json.dumps(payload).encode())
-        except (OSError, subprocess.TimeoutExpired):
+            seconds = 900 if deadline is None else min(900, deadline - time.monotonic())
+            if seconds <= 0:
+                raise subprocess.TimeoutExpired("backtest", 0)
+            metrics = isolated_result(sandbox, json.dumps(payload).encode(), seconds=seconds)
+        except subprocess.TimeoutExpired:
+            raise ReceiverError("STRATEGY_RECEIVER_TIMEOUT", "Backtest timed out") from None
+        except OSError:
             raise ValueError("Native isolated backtest unavailable") from None
         fills = metrics.get("filledOrders")
         if type(fills) is not int or fills < 0:
             raise ValueError("Invalid native fill count")
         if fills == 0 and not allow_zero_fills:
-            raise ValueError("No executed orders in backtest")
+            raise ReceiverError("STRATEGY_NO_FILLS", "No executed orders in backtest")
         if fills == 0:
             if (metrics.get("disposition") != "completed_no_fills" or
                     type(metrics.get("iterations")) is not int or metrics["iterations"] <= 0):
@@ -185,7 +237,7 @@ def run_backtest(profile, request):
             raise ValueError("Unexpected zero-fill replay evidence")
         evidence = metrics.get("terminalReceipt")
         if terminal:
-            if (not isinstance(evidence, dict) or evidence.get("version") != 1 or
+            if ("statistics" in metrics or not isinstance(evidence, dict) or evidence.get("version") != 1 or
                     not isinstance(evidence.get("orders"), list) or len(evidence["orders"]) != metrics["orders"] or
                     sum(bool(o["fills"]) for o in evidence["orders"]) != fills):
                 raise ValueError("Missing same-run terminal receipt evidence")
@@ -194,13 +246,13 @@ def run_backtest(profile, request):
         if audit:
             summary = metrics.get("cashAudit")
             if not isinstance(summary, dict) or summary.get("version") != 1 or summary.get("status") != "reconciled":
-                raise ValueError("Required cash audit did not reconcile")
+                raise ReceiverError("STRATEGY_RECEIPT_INVALID", "Required cash audit did not reconcile")
         diagnostic = metrics.get("settlementAudit")
         if settlement:
             if (not isinstance(diagnostic, dict) or diagnostic.get("version") != 1 or
                     diagnostic.get("policySha256") != settlement_digest or
                     diagnostic.get("status") not in ("covered", "insufficient", "unresolved", "no_purchases") or
-                    "pnl" in metrics or "returns" in metrics):
+                    "pnl" in metrics or "returns" in metrics or "statistics" in metrics):
                 raise ValueError("Missing settled-cash diagnostic evidence")
         elif "settlementAudit" in metrics:
             raise ValueError("Unexpected settled-cash diagnostic evidence")
@@ -213,20 +265,32 @@ def run_backtest(profile, request):
                     summary.get("calendar") != policy["calendar"] or
                     type(summary.get("sessions")) is not int or summary["sessions"] != len(policy["windows"]) or
                     type(summary.get("fills")) is not int or summary["fills"] < metrics["filledOrders"]):
-                raise ValueError("Required session audit did not reconcile")
+                raise ReceiverError("STRATEGY_RECEIPT_INVALID", "Required session audit did not reconcile")
     return {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS,
             "strategy": native, "source": request["plan"]["source"], "metrics": metrics}
+
+
+def package_bytes(value):
+    # Python equality treats True and 1 as interchangeable. The wire format does not.
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
 
 
 def stage(profile, request):
     bundle = request["bundle"]
     plan = bundle["plan"]
     module, native = package_definition(request["id"], plan)
-    if (bundle["schema"], bundle["nautilus"], bundle["id"], bundle["strategy"]) != (SCHEMA, NAUTILUS, request["id"], native):
-        raise ValueError("Unsupported or inconsistent strategy package")
+    definition = package_bytes(native)
+    if ((bundle["schema"], bundle["nautilus"], bundle["id"]) != (SCHEMA, NAUTILUS, request["id"])
+            or package_bytes(bundle["strategy"]) != definition):
+        raise ReceiverError("STRATEGY_CONFIG_MISMATCH", "Unsupported or inconsistent strategy package")
     receipt = bundle["backtest"]
-    if (receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"], receipt["strategy"], receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, native, plan["source"]) or type(receipt["metrics"]["filledOrders"]) is not int or receipt["metrics"]["filledOrders"] < 1 or "disposition" in receipt["metrics"] or "terminalReceipt" in receipt["metrics"] or "settlementAudit" in receipt["metrics"]:
-        raise ValueError("Source or config differs from evidence")
+    metrics = receipt["metrics"]
+    if ((receipt["schema"], receipt["kind"], receipt["id"], receipt["nautilus"],
+         receipt["source"]) != (SCHEMA, "backtest", request["id"], NAUTILUS, plan["source"])
+            or package_bytes(receipt["strategy"]) != definition
+            or type(metrics["filledOrders"]) is not int or metrics["filledOrders"] < 1
+            or any(k in metrics for k in ("disposition", "terminalReceipt", "settlementAudit"))):
+        raise ReceiverError("STRATEGY_CONFIG_MISMATCH", "Source or config differs from evidence")
     # Compile only. Importing a Python module can execute top-level statements.
     # Inactive staging must not execute untrusted code on the deployment host.
     compiled_source = plan["source"].encode()
@@ -235,8 +299,8 @@ def stage(profile, request):
     dest = root / request["id"]
     expected = {
         module + ".py": compiled_source,
-        "importable-strategy.json": json.dumps(native, sort_keys=True, ensure_ascii=False, allow_nan=False).encode(),
-        "strategy-package.json": json.dumps(bundle, sort_keys=True, ensure_ascii=False, allow_nan=False).encode(),
+        "importable-strategy.json": definition,
+        "strategy-package.json": package_bytes(bundle),
     }
     with tempfile.TemporaryDirectory(prefix=".alpha-", dir=root) as tmp:
         work = Path(tmp) / "package"
@@ -246,8 +310,12 @@ def stage(profile, request):
         try:
             work.rename(dest)
         except OSError:
-            if not dest.is_dir() or dest.is_symlink() or any((dest / n).is_symlink() or (dest / n).read_bytes() != c for n,c in expected.items()):
+            if not dest.exists():
                 raise
+            if (not dest.is_dir() or dest.is_symlink()
+                    or any((dest / name).is_symlink() or not (dest / name).is_file() or
+                           (dest / name).read_bytes() != content for name, content in expected.items())):
+                raise ReceiverError("STRATEGY_CONFIG_MISMATCH", "Conflicting staged package") from None
     return {"schema": SCHEMA, "kind": "stage", "id": request["id"], "nautilus": NAUTILUS,
             "instance": profile["instance"], "status": "staged", "activated": False}
 
@@ -256,23 +324,35 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile", type=Path, required=True)
     args = parser.parse_args()
-    profile = json.loads(args.profile.read_text())
-    request = json.load(sys.stdin)
+    op = "request"
+    try:
+        request = json.load(sys.stdin)
+        if request.get("kind") in ("backtest", "stage"):
+            op = request["kind"]
+        profile = json.loads(args.profile.read_text())
+        result = receive(profile, request, op)
+        print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
+    except Exception as exc:
+        fallback = "STRATEGY_PUSH_FAILED" if op == "stage" else "STRATEGY_BACKTEST_FAILED"
+        code = exc.code if isinstance(exc, ReceiverError) else fallback
+        print(json.dumps({"stage": op, "code": code}), file=sys.stderr)
+        raise SystemExit(1) from None
+
+
+def receive(profile, request, op):
     if version("nautilus_trader") != NAUTILUS or request.get("schema") != SCHEMA or not UUID.fullmatch(request.get("id", "")):
         raise ValueError("Unsupported NautilusTrader version or request")
-    op = request.get("kind")
-    if "allow_zero_fills" in request and (op != "backtest" or type(request["allow_zero_fills"]) is not bool):
-        raise ValueError("Invalid allow_zero_fills option")
-    if "include_terminal_receipt" in request and (op != "backtest" or type(request["include_terminal_receipt"]) is not bool):
-        raise ValueError("Invalid include_terminal_receipt option")
-    if "include_settlement_audit" in request and (op != "backtest" or type(request["include_settlement_audit"]) is not bool):
-        raise ValueError("Invalid include_settlement_audit option")
+    for option in ("require_cash_audit", "require_session_audit", "allow_zero_fills",
+                   "include_terminal_receipt", "include_settlement_audit"):
+        if option in request and (op != "backtest" or type(request[option]) is not bool):
+            raise ValueError("Invalid diagnostic option")
     if op not in profile["allow"]:
-        raise ValueError("Operation not allowed by this instance")
-    result = run_backtest(profile, request) if op == "backtest" else stage(profile, request) if op == "stage" else None
-    if result is None:
-        raise ValueError("Unsupported receiver operation")
-    print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",",":")))
+        raise ReceiverError("STRATEGY_TARGET_MISSING", "Operation not allowed by this instance")
+    if op == "backtest":
+        return run_backtest(profile, request)
+    if op == "stage":
+        return stage(profile, request)
+    raise ValueError("Unsupported receiver operation")
 
 
 if __name__ == "__main__":

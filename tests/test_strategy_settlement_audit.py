@@ -122,25 +122,25 @@ class SettlementAuditTest(unittest.TestCase):
             iso=lambda t:datetime.fromtimestamp(t//S,timezone.utc).isoformat()
             plan = {"title":"Synthetic replay only","source":SOURCE,"strategyClass":"Probe","configClass":"Config",
                     "config":{"instrument":str(inst.id),"clocks":CLOCKS}}
-            req = {"schema":2,"id":ID,"kind":"backtest","plan":plan,"start":iso(START),
+            req = {"schema":3,"id":ID,"kind":"backtest","plan":plan,"start":iso(START),
                    "research_end":iso(START),"end":iso(END)}
 
             def call(payload):
                 return subprocess.run([sys.executable,str(QUANT/"strategy_receiver.py"),"--profile",str(f)],
                                       input=json.dumps(payload),capture_output=True,text=True,timeout=30)
 
-            legacy, audited = call(req), call({**req,"include_settlement_audit":True})
-            for r in (legacy, audited):
+            ordinary, audited = call(req), call({**req,"include_settlement_audit":True})
+            for r in (ordinary, audited):
                 self.assertEqual(r.returncode,0,r.stderr)
-            old, new = json.loads(legacy.stdout)["metrics"], json.loads(audited.stdout)
+            old, new = json.loads(ordinary.stdout)["metrics"], json.loads(audited.stdout)
             self.assertEqual(old["filledOrders"],8)
             self.assertEqual(new["metrics"]["filledOrders"],8)
             self.assertEqual(new["metrics"]["cashAudit"],old["cashAudit"])
             self.assertNotIn("settlementAudit",old)
-            self.assertNotIn("pnl",new["metrics"])
+            self.assertNotIn("statistics",new["metrics"])
             s = new["metrics"]["settlementAudit"]
             self.assertEqual((s["status"],s["insufficientGroups"],s["unresolvedGroups"]),("insufficient",2,0))
-            bundle={"schema":2,"id":ID,"nautilus":"1.231.0","plan":plan,"strategy":new["strategy"],"backtest":new}
-            staged=call({"schema":2,"id":ID,"kind":"stage","bundle":bundle})
+            bundle={"schema":3,"id":ID,"nautilus":"1.231.0","plan":plan,"strategy":new["strategy"],"backtest":new}
+            staged=call({"schema":3,"id":ID,"kind":"stage","bundle":bundle})
             self.assertNotEqual(staged.returncode,0)
             self.assertFalse((root/ID).exists())

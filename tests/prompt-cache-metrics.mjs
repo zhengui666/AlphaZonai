@@ -49,7 +49,7 @@ function summarize(rows) {
 
 // Use the planned pairs and arms so unfinished pairs and unused promotion follow-ups remain visible.
 export function summarizePromptCache(samples, {pairs, arms}) {
-  const families = ['miner', 'reviewer', 'promotion'];
+  const families = ['research', 'coder', 'reviewer', 'promotion'];
   if (samples.some(row => row.family === 'lead')) families.push('lead');
   for (const row of samples) {
     if (!pairs.includes(row.pair) || !arms.includes(row.arm) || !families.includes(row.family) || !turns.includes(row.turn)) {

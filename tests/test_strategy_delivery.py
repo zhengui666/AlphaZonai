@@ -75,7 +75,7 @@ class StrategyDeliveryTest(unittest.TestCase):
                 p = root / f'{profile["instance"]}.json'
                 p.write_text(json.dumps(profile))
                 return subprocess.run([sys.executable, str(RECEIVER), "--profile", str(p)],
-                                      input=json.dumps({"schema": 2, "id": ID, **request}), text=True,
+                                      input=json.dumps({"schema": 3, "id": ID, **request}), text=True,
                                       env={**os.environ, "ALPHA_TEST_STAGE_PHASE": "1"},
                                       capture_output=True, timeout=30)
 
@@ -89,7 +89,7 @@ class StrategyDeliveryTest(unittest.TestCase):
                    "end": "2025-03-03T00:00:00Z", "research_end": "2025-03-02T00:00:00Z"}
             rejected = receiver(backtest, {**req, "research_end": "2025-03-02T01:00:00Z"})
             self.assertNotEqual(rejected.returncode, 0)
-            self.assertIn("non-overlapping", rejected.stderr)
+            self.assertIn("STRATEGY_BACKTEST_DATES", rejected.stderr)
             started = monotonic()
             completed = receiver(backtest, req)
             self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
@@ -98,7 +98,7 @@ class StrategyDeliveryTest(unittest.TestCase):
             self.assertGreaterEqual(result["metrics"]["replayMs"], 0)
             self.assertLessEqual(result["metrics"]["replayMs"], (monotonic() - started) * 1000)
             self.assertEqual(result["source"], SOURCE)
-            bundle = {"schema": 2, "id": ID, "nautilus": "1.231.0", "plan": plan,
+            bundle = {"schema": 3, "id": ID, "nautilus": "1.231.0", "plan": plan,
                       "strategy": result["strategy"], "backtest": result}
             live = {"instance": "separate-runtime", "allow": ["stage"], "staging_dir": str(stage_dir)}
             changed = {**bundle, "plan": {**plan, "source": SOURCE + "\n# tampered"}}
@@ -174,7 +174,7 @@ class Probe(Strategy):
                         time_in_force=TimeInForce.GTC if mode in ("open", "partial") else TimeInForce.IOC)
         self.submit_order(order)
 """
-            common = {"schema": 2, "kind": "backtest", "id": ID, "start": "2030-01-03T14:00:00Z",
+            common = {"schema": 3, "kind": "backtest", "id": ID, "start": "2030-01-03T14:00:00Z",
                       "research_end": "2030-01-03T14:00:00Z", "end": "2030-01-03T16:00:00Z"}
 
             def receiver(request):
@@ -186,9 +186,9 @@ class Probe(Strategy):
                         "config": {"instrument": str(inst.id), "mode": mode}}
                 return receiver({**common, "plan": plan, **options}), plan
 
-            legacy, _ = replay("canceled")
-            self.assertNotEqual(legacy.returncode, 0)
-            self.assertIn("No executed orders in backtest", legacy.stderr)
+            ordinary, _ = replay("canceled")
+            self.assertNotEqual(ordinary.returncode, 0)
+            self.assertIn("STRATEGY_NO_FILLS", ordinary.stderr)
             for mode, orders in [("no-attempt", 0), ("canceled", 1)]:
                 result, plan = replay(mode, allow_zero_fills=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -197,9 +197,9 @@ class Probe(Strategy):
                 self.assertEqual(receipt["metrics"]["filledOrders"], 0)
                 self.assertEqual(receipt["metrics"]["disposition"], "completed_no_fills")
                 self.assertGreater(receipt["metrics"]["iterations"], 0)
-                bundle = {"schema": 2, "id": ID, "nautilus": "1.231.0", "plan": plan,
+                bundle = {"schema": 3, "id": ID, "nautilus": "1.231.0", "plan": plan,
                           "strategy": receipt["strategy"], "backtest": receipt}
-                response = receiver({"schema": 2, "id": ID, "kind": "stage", "bundle": bundle})
+                response = receiver({"schema": 3, "id": ID, "kind": "stage", "bundle": bundle})
                 self.assertNotEqual(response.returncode, 0)
                 self.assertFalse((stage_dir / ID).exists())
             filled, _ = replay("filled", allow_zero_fills=True)
@@ -208,25 +208,26 @@ class Probe(Strategy):
             self.assertEqual(receipt["metrics"]["filledOrders"], 1)
             self.assertNotIn("disposition", receipt["metrics"])
             for mode, details, expected in [
-                ("error", {}, "synthetic replay failure"),
-                ("open", {}, "terminal state"),
-                ("no-attempt", {"end": "2030-01-03T14:01:00Z"}, "Native isolated backtest failed"),
-                ("no-attempt", {"allow_zero_fills": "true"}, "Invalid allow_zero_fills option"),
+                ("error", {}, "STRATEGY_BACKTEST_FAILED"),
+                ("open", {}, "STRATEGY_BACKTEST_FAILED"),
+                ("no-attempt", {"end": "2030-01-03T14:01:00Z"}, "STRATEGY_BACKTEST_FAILED"),
+                ("no-attempt", {"allow_zero_fills": "true"}, "STRATEGY_BACKTEST_FAILED"),
             ]:
                 result, _ = replay(mode, **{"allow_zero_fills": True, **details})
                 self.assertNotEqual(result.returncode, 0, mode)
-                self.assertIn(expected, result.stderr, mode)
+                self.assertEqual(json.loads(result.stderr), {"stage":"backtest", "code":expected}, mode)
+                self.assertNotIn("synthetic replay failure", result.stderr)
 
 
             # The terminal receipt is profile- and source-pinned, not a build flag.
             from hashlib import sha256
             rejected, _ = replay("filled", include_terminal_receipt=True)
-            self.assertIn("not enabled on receiver profile", rejected.stderr)
+            self.assertIn("STRATEGY_TARGET_MISSING", rejected.stderr)
             profile_config = json.loads(profile.read_text())
             profile_config.update(allow_terminal_receipt=True, terminal_receipt_source_sha256="0" * 64)
             profile.write_text(json.dumps(profile_config))
             rejected, _ = replay("filled", include_terminal_receipt=True)
-            self.assertIn("profile-pinned trusted strategy", rejected.stderr)
+            self.assertIn("STRATEGY_CONFIG_MISMATCH", rejected.stderr)
             profile_config["terminal_receipt_source_sha256"] = sha256(source.encode()).hexdigest()
             profile.write_text(json.dumps(profile_config))
             self.assertNotIn("terminalReceipt", receipt["metrics"])
@@ -237,6 +238,7 @@ class Probe(Strategy):
                 metrics = terminal["metrics"]
                 self.assertNotIn("pnl", metrics)
                 self.assertNotIn("returns", metrics)
+                self.assertNotIn("statistics", metrics)
                 ev = metrics["terminalReceipt"]
                 self.assertTrue(ev["allOrdersTerminal"])
                 self.assertEqual(ev["flat"], mode in ("no-attempt", "canceled"))
@@ -260,8 +262,8 @@ class Probe(Strategy):
                     self.assertEqual(fills[0]["atNs"], str(ts))
                     self.assertEqual(fills[1]["atNs"], str(ts + 1))
                 self.assertEqual(ev["openPositions"][0]["quantity"], "7" if mode == "partial" else "1")
-                bundle = {"schema": 2, "id": ID, "nautilus": "1.231.0", "plan": plan,
+                bundle = {"schema": 3, "id": ID, "nautilus": "1.231.0", "plan": plan,
                           "strategy": terminal["strategy"], "backtest": terminal}
-                response = receiver({"schema": 2, "id": ID, "kind": "stage", "bundle": bundle})
+                response = receiver({"schema": 3, "id": ID, "kind": "stage", "bundle": bundle})
                 self.assertNotEqual(response.returncode, 0)
                 self.assertFalse((stage_dir / ID).exists())

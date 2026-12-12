@@ -6,7 +6,7 @@ import {discoverFactors,manifestOrigin,pinDiscoveredFactors} from '../src/factor
 import type {Publication} from '../src/publication.ts';
 import type {PublicFinding} from '../src/public-research.ts';
 
-const context={runId:'research',runs:{},featureColumns:['bid','ask']};
+const context={runId:'research',check:async()=>({}),fieldCatalog:{time_series:{native:['bid','ask'],index:[],derived:[],aliases:{ask:'ask',bid:'bid'}}}};
 const title='Order flow and prices',authors=['Ana Gómez','John Wayne Smith'];
 const journalDoi='10.1234/market';
 function journal(doi=journalDoi,overrides:Partial<Publication>={}):PublicFinding {
@@ -64,12 +64,12 @@ test('requires a unique journal and verified author roster when a preprint has n
   }
 });
 
-test('a fresh DOI observation fills an older checkpoint and an updated preprint keeps its known journal DOI',async()=>{
-  const article=journal(),{publication:omitted,...legacy}=article;
-  const before=await discoverFactors({...context,findings:[legacy]});
+test('a journal DOI added after the preprint remains linked when a later edition omits it',async()=>{
+  const article=journal(),first=preprint(1);
+  const before=await discoverFactors({...context,findings:[first]});
   const old=preprint(1,{doi:journalDoi});
   const linked=await discoverFactors({...context,previous:before,findings:[article,old]});
-  assert.equal(before.skipped[0].provenance[0].publication,undefined);
+  assert.equal(before.skipped[0].provenance[0].publication?.doi,undefined);
   assert.equal(linked.skipped.length,1);
   const revision=preprint(2,{title:'Revised title'});
   const latest=await discoverFactors({...context,previous:linked,findings:[revision]});

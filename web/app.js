@@ -1,14 +1,17 @@
-import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,signalDirection,utcNanos} from './locale.js';
-import {feedbackParagraphs} from './feedback.js';
-import {factorBenchmarks} from './factor-benchmarks.js';
-import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId} from './factor-library.js';
+import {benchmarkDetail,catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,providerAttempts,signalDirection,utcNanos} from './locale.js';
+import {distributionData,selectionLabel,feedbackExamples,reportChanged} from './feedback.js';
+import {benchmarkRows,factorBenchmarks} from './factor-benchmarks.js';
+import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId,sourceLink} from './factor-library.js';
 import {methodStage} from './method-stage.js';
 import {settingsPage} from './settings.js';
-import {backtestActivity,mountPairedDiagnostics,nativeStatisticPanels,renderPortfolios} from './portfolios.js';
+import {backtestActivity,mountPairedDiagnostics,nativeStatisticPanels,renderBacktests} from './backtests.js';
 import {aiReview,nearestCurvePoint,reviewPath,reviewRoute} from './reviews.js';
 
+import {evaluationsPage,labelTable} from './evaluations.js';
+
 const $=id=>document.getElementById(id);
-const savedLang=localStorage.getItem('alpha.locale');
+let savedLang;
+try{savedLang=localStorage.getItem('alpha.locale');}catch{}
 let lang=Object.hasOwn(packs,savedLang)?savedLang:(navigator.language.startsWith('zh')?'zh-CN':'en');
 let runs=[],loaded=false,active,stream,selectedId,candidate,generation,errorCode,view,routeVersion=0;
 let benchmarkSelection={};
@@ -16,7 +19,7 @@ let runListError=false;
 let portfolioRun,portfolioId,portfolioItems,portfolioRequest,portfolioError=false;
 let reviewMode='paper',reviewId,reviewList,reviewData,reviewError,reviewRef=[],aiController;
 const targets=new Map();
-const t=k=>packs[lang][k]||packs.en[k]||k;
+const t=k=>Object.hasOwn(packs[lang],k)?packs[lang][k]:k;
 const node=(name,text,cls)=>{const el=document.createElement(name);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el;};
 const number=(v,digits=5)=>v==null?'—':typeof v==='number'?new Intl.NumberFormat(lang,{maximumFractionDigits:digits}).format(v):v;
 const paired=mountPairedDiagnostics($('pairedDiagnostics'),{t,node,number});
@@ -35,13 +38,14 @@ function err(code){errorCode=code;$('error').hidden=!code;$('error').textContent
 async function api(path,body,signal){
   const init=body===undefined?{signal}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal};
   const r=await fetch('/api'+path,init);const payload=await r.json();
-  if(!r.ok)throw Error(payload.error||'SERVER_ERROR');return payload;
+  if(!r.ok)throw Object.assign(Error(payload.code||'SERVER_ERROR'),{field:payload.field,reason:payload.reason,params:payload.params});
+  return payload;
 }
 function updateTargets(items){
   targets.clear();
   for(const target of items)targets.set(target.id,target.label);
   if(view==='run')render();
-  else if(view==='portfolios'&&portfolioItems)drawPortfolios();
+  else if(view==='backtests'&&portfolioItems)drawBacktests();
 }
 const settings=settingsPage({t,makeOption,table,api,updateTargets});
 const runTitle=r=>{
@@ -49,7 +53,9 @@ const runTitle=r=>{
   return dir?([...dir].length>150?[...dir].slice(0,150).join('')+'…':dir):t(r.preset);
 };
 const hashFor=(id,revisionId)=>'#run/'+encodeURIComponent(id)+(revisionId?'?revision='+encodeURIComponent(revisionId):'');
-const library=factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,scoreTable,coverageRows:c=>candidateCoverage(c,lang),state,blank,hashFor});
+const library=factorLibraryPage({$,api,t,node,link,number,date,labelTable,lookup,properties,table,scoreTable,coverageRows:c=>candidateCoverage(c,lang),state,blank,hashFor});
+const evaluations=evaluationsPage($('evaluations'),{api,t,node,mast,link,number,date,table,state,blank,panel,detailPanel,properties,scoreTable,
+  coverageRows:c=>candidateCoverage(c,lang)});
 const runUrl=id=>'/api/runs/'+encodeURIComponent(id);
 const onAir=new Set(['queued','running','pausing']);
 const timingLabel=stage=>t('timing_'+stage);
@@ -98,10 +104,14 @@ function table(headers,rows){
   el.append(body);const wrapper=node('div',undefined,'table-scroll');wrapper.tabIndex=0;wrapper.append(el);return wrapper;
 }
 function scoreTable(result,format=number){
-  const {scores,rawScores,direction}=result;
-  const heading=rawScores?t('orientedScore')+' · '+signalDirection(direction,t):t('scores');
-  return table([t('statistic'),...(rawScores?[t('rawScore')]:[]),heading],Object.entries(scores).map(([key,value])=>
-    [lookup(key),...(rawScores?[format(rawScores[key])]:[]),format(value)]));
+  const {scores,rawScores,selectionScores,rawSelectionScores,direction}=result;
+  const columns=[];
+  if(rawScores)columns.push([t('rawScore'),rawScores]);
+  if(scores)columns.push([rawScores?t('orientedScore')+' · '+signalDirection(direction,t):t('scores'),scores]);
+  if(rawSelectionScores)columns.push([t('supportedRaw'),rawSelectionScores]);
+  if(selectionScores)columns.push([t('selectionScores'),selectionScores]);
+  return table([t('statistic'),...columns.map(([heading])=>heading)],
+    Object.keys(rawScores??scores??{}).map(key=>[lookup(key),...columns.map(([,values])=>format(values[key]))]));
 }
 function candidateTable(headers,rows){
   const wrapper=table(headers,rows);
@@ -149,7 +159,7 @@ function drawRuns(){
     a.append(dot,node('span',runTitle(r),'rail-title'),node('small',r.id.slice(0,8)+' · '+date(r.created)));
     return a;
   }));
-  for(const [id,mode] of [['overviewLink','overview'],['libraryLink','library'],['portfoliosLink','portfolios'],['performanceLink','performance'],['settingsLink','settings']]){
+  for(const [id,mode] of [['overviewLink','overview'],['libraryLink','library'],['evaluationsLink','evaluations'],['backtestsLink','backtests'],['performanceLink','performance'],['settingsLink','settings']]){
     if(view===mode)$(id).setAttribute('aria-current','page');else $(id).removeAttribute('aria-current');
   }
   $('overviewLink').classList.toggle('parent-link',view==='run');
@@ -158,7 +168,8 @@ function drawRuns(){
   document.title=context+' · AlphaZonai';
 }
 function overview(){
-  if(!$('methodMount').firstChild)$('methodMount').append(methodStage(t,node,svg));
+  $('methodMount').hidden=!loaded||!!runs.length;
+  if(!$('methodMount').hidden&&!$('methodMount').firstChild)$('methodMount').append(methodStage(t,node,svg));
   $('latestReport').hidden=!runs.length;
   if(runs.length)$('latestReport').href=hashFor(runs[0].id);
   const counts={totalRuns:runs.length,activeRuns:runs.filter(r=>onAir.has(r.status)).length,
@@ -200,7 +211,11 @@ function drawRegister(){
       created.dateTime=r.created;
       created.append(node('small',r.created.slice(11,16),'record-time'));
     }
-    return [title,state(r.status),number(r.current,0),created];
+    const status=node('div');
+    status.append(state(r.status));
+    if(r.error)status.append(node('p',t(r.error),'problem'));
+    else if(r.stopReason&&r.stopReason!=='limit')status.append(node('p',t(r.stopReason),'subtle'));
+    return [title,status,number(r.current,0),created];
   });
   const ledger=table([t('research'),t('status'),t('generation'),t('createdUtc')],rows);
   ledger.classList.add('run-table');ledger.removeAttribute('tabindex');el.replaceChildren(ledger);
@@ -209,8 +224,10 @@ function drawRegister(){
 async function refreshRuns(){
   showToday();
   try{
-    const items=take(await api('/runs')).map(({progress,...summary})=>summary);
-    if(loaded&&!runListError&&JSON.stringify(items)===JSON.stringify(runs))return;
+    const items=take(await api('/runs'));
+    if(loaded&&!runListError&&items.length===runs.length&&items.every((item,i)=>
+      item.id===runs[i].id&&item.status===runs[i].status&&item.current===runs[i].current&&
+      item.error===runs[i].error&&item.stopReason===runs[i].stopReason))return;
     runs=items;loaded=true;runListError=false;drawRuns();if(view==='overview')overview();
   }catch{runListError=true;if(view==='overview')overview();}
 }
@@ -238,29 +255,58 @@ async function open(id,version,revisionId){
     }
     render();
     if(revisionId)focusRevision(revisionId);
-    stream=new EventSource('/api/runs/'+encodeURIComponent(id)+'/events');
-    stream.onmessage=e=>{
-      if(selectedId!==id||version!==routeVersion)return;
+    const source=stream=new EventSource(runUrl(id)+'/events');
+    let previous=active,refreshing=false,pending=false;
+    const stillHere=()=>selectedId===id&&version===routeVersion;
+    async function refresh(){
+      pending=true;
+      if(refreshing)return;
+      refreshing=true;
+      try{
+        while(pending&&stillHere()){
+          pending=false;
+          const report=await api('/runs/'+encodeURIComponent(id));
+          if(!stillHere())return;
+          active=report;render();err();
+        }
+      }catch{if(stillHere()){previous=undefined;err('SERVER_ERROR');}}
+      finally{refreshing=false;}
+    }
+    source.onopen=()=>{if(previous?.version)previous=undefined;};
+    source.onmessage=e=>{
+      if(!stillHere())return;
       try{
         const next=JSON.parse(e.data);
-        if(next.id!==id||JSON.stringify(next)===JSON.stringify(active))return;
-        active=next;
-        const summary=runs.find(r=>r.id===id),direction=active.input?.direction??active.direction??'';
-        if(summary&&(summary.direction!==direction||summary.status!==active.status||summary.current!==active.current)){
-          Object.assign(summary,{direction,status:active.status,current:active.current});
+        if(next.id!==id||next.version===previous?.version)return;
+        const summary=runs.find(r=>r.id===id);
+        if(summary&&(summary.status!==next.status||summary.current!==next.current)){
+          Object.assign(summary,{status:next.status,current:next.current,error:next.error,stopReason:next.stopReason});
           drawRuns();
         }
-        render();
+        const change=!previous||reportChanged(previous,next);
+        previous=next;
+        if(change){void refresh();return;}
+        active.candidateSubmissions=next.candidateSubmissions;
+        active.modelSubmissions=next.modelSubmissions;
+        $('candidateBudget').textContent=used(active.candidateSubmissions,active.input.rules.maxCandidates);
+        $('submissionBudget').textContent=used(active.modelSubmissions,active.input.rules.maxModelCalls);
+        if(next.progress){
+          const live=$('generationProgress');
+          if(!live)return;
+          active.progress=next.progress;
+          live.replaceWith(progressView(active));
+        }
       }catch{err('SERVER_ERROR');}
     };
-  }catch(e){if(selectedId===id&&version===routeVersion){$('detail').replaceChildren(blank(t(e.message)));}}
+  }catch(e){if(selectedId===id&&version===routeVersion)$('detail').replaceChildren(blank(t(e.message)));}
 }
 function route(){
   const version=++routeVersion;
   const hash=location.hash.slice(1);
   const review=reviewRoute(hash);
+  const measurement=hash.match(/^evaluations(?:\/([0-9a-f-]{36}))?$/);
   const factor=libraryRoute(hash);
-  const portfolio=hash.match(/^portfolios(?:\/([^/]+)(?:\/([^/]+))?)?$/);
+  const portfolio=hash.match(/^backtests(?:\/([^/]+)(?:\/([^/]+))?)?$/);
   const settingsRoute=hash.match(/^settings(?:\/(model|nautilus|review|data))?$/);
   reviewRef=review?.parts||[];
   aiController?.abort();
@@ -268,11 +314,13 @@ function route(){
   const id=path.replace(/^run\//,'');
   const prior=selectedId,previousView=view;
   selectedId=/^[0-9a-f-]{36}$/i.test(id)?id:undefined;
-  view=selectedId?'run':factor?'library':portfolio?'portfolios':review?'performance':settingsRoute?'settings':'overview';
+  view=selectedId?'run':measurement?'evaluations':factor?'library':portfolio?'backtests':review?'performance':settingsRoute?'settings':'overview';
   stream?.close();stream=undefined;err();
   $('overview').hidden=view!=='overview';$('detail').hidden=view!=='run';$('settings').hidden=view!=='settings';$('performance').hidden=view!=='performance';
-  $('library').hidden=view!=='library';$('portfolios').hidden=view!=='portfolios';
+  $('library').hidden=view!=='library';$('backtests').hidden=view!=='backtests';
   if(view==='library')library.open(factor.id);else library.close();
+  $('evaluations').hidden=!measurement;
+  if(measurement)void evaluations.open(measurement[1]);else evaluations.close();
   if(!portfolio){portfolioRequest?.abort();portfolioRequest=undefined;paired.clear();}
   if(prior!==selectedId){active=undefined;candidate=undefined;generation=undefined;}
   drawRuns();
@@ -280,13 +328,13 @@ function route(){
   if(view==='run')void open(selectedId,version,new URLSearchParams(params).get('revision'));
   else if(portfolio){
     [,portfolioRun,portfolioId]=portfolio;
-    if(previousView==='portfolios')drawPortfolios();else void loadPortfolios();
+    if(previousView==='backtests')drawBacktests();else void loadBacktests();
   }
   else if(view==='performance')void openReview(review.mode,review.id,version);
   else if(view==='overview')overview();
 }
 
-function drawPortfolios(){
+function drawBacktests(){
   const content=$('portfolioContent');
   $('portfolioProblem').hidden=!portfolioError;
   $('portfolioRefresh').disabled=Boolean(portfolioRequest);
@@ -295,7 +343,7 @@ function drawPortfolios(){
     const ui={t,node,link,icon,number,date,table,state,blank,makeOption,targets,lang,duration,detailPanel,properties};
     const focused=content.contains(document.activeElement)?document.activeElement:null;
     const href=focused?.getAttribute('href'),scroll=content.querySelector('.portfolio-list')?.scrollTop;
-    content.replaceChildren(renderPortfolios(portfolioItems,portfolioRun,portfolioId,ui));
+    content.replaceChildren(renderBacktests(portfolioItems,portfolioRun,portfolioId,ui));
     const list=content.querySelector('.portfolio-list');
     if(scroll&&list)list.scrollTop=scroll;
     if(href)[...content.querySelectorAll('a')].find(a=>a.getAttribute('href')===href)?.focus({preventScroll:true});
@@ -303,20 +351,20 @@ function drawPortfolios(){
   }else if(portfolioError)content.replaceChildren();
   else content.replaceChildren(blank(t('loading')));
 }
-async function loadPortfolios(){
+async function loadBacktests(){
   const request=new AbortController();
-  portfolioRequest=request;portfolioError=false;drawPortfolios();
+  portfolioRequest=request;portfolioError=false;drawBacktests();
   try{
-    const {portfolios}=await api('/portfolios',undefined,request.signal);
+    const {backtests}=await api('/backtests',undefined,request.signal);
     if(request.signal.aborted)return;
-    portfolioItems=portfolios;
+    portfolioItems=backtests;
   }catch{
     if(request.signal.aborted)return;
     portfolioError=true;
   }
-  portfolioRequest=undefined;drawPortfolios();
+  portfolioRequest=undefined;drawBacktests();
 }
-$('portfolioRefresh').onclick=loadPortfolios;
+$('portfolioRefresh').onclick=loadBacktests;
 
 function svg(tag,attrs={}){
   const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
@@ -578,13 +626,11 @@ function generationChart(generations){
     table([t('generation'),...labels.map(t)],rows.map(row=>row.map(v=>number(v,0))))));
   return figure;
 }
-function distribution(g,k){
+function distribution(g,group,k,rules){
   const fig=node('figure',undefined,'distribution');
-  const vals=take(g.rows).map(row=>row.scores?.[k]).filter(Number.isFinite).sort((a,b)=>a-b);
-  fig.append(node('figcaption',lookup(k)));
+  const {values:vals,thresholds:ref}=distributionData(g,group,k,rules);
+  fig.append(node('figcaption',lookup(k)+(k==='rank_ic'?'':' · '+t('descriptiveOnly'))));
   if(!vals.length){fig.append(node('p',t('noScores'),'subtle'));return fig;}
-  const idx=take(g.keys).indexOf(k);
-  const ref=[take(g.qualified)[idx],take(g.elite)[idx]];
   const bounds=[...vals,...ref.filter(Number.isFinite)];
   const min=Math.min(...bounds),max=Math.max(...bounds);
   const range=max-min;
@@ -627,72 +673,48 @@ function factorLink(reference){
   };
   return b;
 }
-function walkForwardReport(run){
-  const report=run.walkForward;
-  const planned=take(run.coverage?.walkForward?.folds);
-  const scores=values=>Object.entries(values||{}).filter(([,value])=>Number.isFinite(value))
-    .map(([key,value])=>lookup(key)+' '+number(value)).join(' · ');
-  const dates=(fold,i)=>[number(i+1,0),utcNanos(fold.trainStartNs),utcNanos(fold.testStartNs),utcNanos(fold.testEndNs)];
-  const headers=[t('fold'),t('trainStart'),t('testStart'),t('testEnd')];
-  const rows=take(report?.folds).map((fold,i)=>{
-    const result=[foldReason(fold,lang),scores(fold.test?.scores)].filter(Boolean).join(' · ')||t('noScores');
-    const selected=fold.train.find(row=>row.id===fold.selected);
-    return [...dates(fold,i),
-      fold.selected?factorLink(fold.selectedRevisionId??fold.selected):null,selected?scores(selected.scores):null,result];
-  });
-  const body=node('div',undefined,'fold-results');
-  body.append(properties([[t('scoredFolds'),number(report?.scoredFolds,0)],
-    ...(planned.length?[[t('plannedFolds'),number(planned.length,0)]]:[]),
-    ...(report?.meanTestScores?[[t('meanTestScores'),scores(report.meanTestScores)]]:[])]));
-  if(rows.length)body.append(table([...headers,t('selectedFactor'),t('trainScores'),t('outOfSample')],rows));
-  else body.append(node('p',t('noRecordedFolds'),'subtle'));
-  if(planned.length)body.append(detailPanel(t('plannedFoldWindows'),table(headers,planned.map(dates))));
-  return panel(t('walkForward'),body,'fold-panel');
-}
-function sourcePanel(row){
-  const latest=take(row.revisions).at(-1);
+function sourcePanel(row,g){
+  const latest=row.revisions.at(-1);
   const content=node('div',undefined,'candidate-content');
-  content.append(properties([[t('candidate'),row.id],[t('researchRole'),row.role],[t('operator'),t(row.operation==='seed'?'seedOp':row.operation||'empty')]]));
-  if(row.parentFallback)content.append(properties([[t('selectionDecision'),t(row.parentFallback)]]));
-  if(row.brief)content.append(properties([[t('leadBrief'),row.brief]]));
-  if(row.sessions)content.append(properties([
-    ...(row.sessions.miner?[[t('minerSession'),row.sessions.miner]]:[]),
-    ...(row.sessions.research?[[t('researchSession'),row.sessions.research]]:[]),
-    ...(row.sessions.coder?[[t('coderSession'),row.sessions.coder]]:[]),
-    ...(row.sessions.reviewer?[[t('reviewerSession'),row.sessions.reviewer]]:[]),
-  ]));
+  if(latest){
+    content.append(properties([[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula],
+      [t('evaluationMode'),t(latest.evaluationMode)]]));
+    if(latest.sources?.length)content.append(properties(latest.sources.map(source=>
+      [t('sourceCitation'),source.url?sourceLink(source.url,link,source.title):source.title])));
+  }
+  for(const [label,measurement] of [['discoveryScores',row],['phase_confirmation',row.confirmation]]){
+    if(!measurement)continue;
+    if(measurement.scores||measurement.coverage||measurement.status)content.append(node('h3',t(label)));
+    if(measurement.status)content.append(properties([[t('status'),t('confirmation_'+measurement.status)]]));
+    if(measurement.scores)content.append(scoreTable(measurement));
+    if(measurement.coverage)content.append(properties(candidateCoverage(measurement.coverage,lang)));
+    if(measurement.detail)content.append(node('p',t(measurement.detail),'subtle'));
+  }
+  const compare=benchmarkRows(row,t);
+  if(compare.length)content.append(properties(compare));
+  const pairs=take(g.benchmarks).flatMap(group=>['discovery','confirmation'].flatMap(phase=>
+    take(group[phase]?.comparisons).filter(c=>c.candidateId===row.id).map(c=>[
+      t('phase_'+phase),c.referenceKind==='control'?benchmarkDetail(c.referenceId,t):factorLink(c.referenceId),
+      t('comparison_'+c.status),number(c.delta?.rank_ic),number(c.coverage?.pairedRows,0),
+    ])));
+  if(pairs.length)content.append(table([t('stage'),t('referenceScore'),t('status'),t('rankDifference'),t('pairedRows')],pairs));
+  content.append(properties([[t('selectionDecision'),t(selectionLabel(g,row))]]));
   if(row.promotion)content.append(properties([
     [t('promotion'),t('promotion_'+row.promotion.status)],
-    ...(row.promotion.detail?[[t('reason'),Object.hasOwn(packs[lang],row.promotion.detail)?t(row.promotion.detail):row.promotion.detail]]:[]),
-    ...(row.promotion.sessionId?[[t('promotionSession'),row.promotion.sessionId]]:[]),
+    ...(row.promotion.detail?[[t('reason'),t(row.promotion.detail)]]:[]),
   ]));
-  const timings=candidateTimingStages([row]);
-  if(timings.length)content.append(properties(timings.map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)])));
-  if(latest)content.append(properties([...(latest.evaluationMode?[[t('evaluationMode'),t(latest.evaluationMode)]]:[]),[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula]]));
   if(row.baselineId)content.append(properties([
     [t(active.factorLibrary?.selected?.find(f=>f.id===row.baselineId)?.adaptation?'adaptedParent':'unchangedParent'),factorLink(row.baselineId)],
     [t('factorChange'),latest?.change],[t('changeRationale'),latest?.rationale],
-    ...(row.benchmark?[[t('improvementEvidence'),t('derivative_'+row.benchmark.status)],...(row.benchmark.detail?[[t('reason'),row.benchmark.detail]]:[])]:[]),
   ]));
-  if(row.failure)content.append(properties([[t('runStopReason'),[t(row.failure),row.detail].filter(Boolean).join('\n')]]));
-  if(row.rawScores&&row.scores)content.append(node('h3',t('discoveryScores')),scoreTable(row));
-  if(row.confirmation){
-    const result=row.confirmation;
-    content.append(node('h3',t('phase_confirmation')),properties([[t('status'),t('confirmation_'+result.status)],
-      ...(result.detail?[[t('reason'),result.detail]]:[])]));
-    if(result.scores)content.append(scoreTable(result));
-  }
-  if(row.coverage){
-    const rows=candidateCoverage(row.coverage,lang);
-    if(rows.length)content.append(node('h3',t('coverage')),properties(rows));
-  }
+  if(row.parentFallback)content.append(properties([[t('selectionDecision'),t(row.parentFallback)]]));
   const parentLinks=node('div',undefined,'actions');
   parentLinks.append(...take(row.parents).map(factorLink));
   if(parentLinks.childNodes.length)content.append(node('h3',t('lineage')),parentLinks);
   for(const [i,revision] of take(row.revisions).entries()){
-    const ref=revision.revisionId??row.id+'@'+(i+1),body=node('div');
+    const ref=revision.revisionId,body=node('div');
     body.append(link(t('openLibraryRevision'),libraryPath(runLibraryId(active.id,row,i)),'revision-library-link'));
-    const refs=revision.parentLibraryIds??revision.parentRevisionIds;
+    const refs=revision.parentLibraryIds;
     if(refs?.length){
       const parents=node('div',undefined,'actions');
       parents.append(node('span',t('parentRevisions')),...refs.map(factorLink));body.append(parents);
@@ -705,8 +727,17 @@ function sourcePanel(row){
     const linked=row.reviews.some(r=>r.revisionId);
     const reports=table([...(linked?[t('revision')]:[]),t('stage'),t('status'),t('reason')],row.reviews.map(x=>[
       ...(linked?[x.revisionId?factorLink(x.revisionId):null]:[]),x.stage,state(x.pass?'passed':'failed',x.pass?'completed':'failed'),x.reason]));
-    content.append(node('h3',t('reviews')),reports);
+    content.append(detailPanel(t('reviews'),reports));
   }
+  const details=detailPanel(t('executionDetails'),properties([
+    [t('candidate'),row.id],[t('researchRole'),row.role],[t('operator'),t(row.operation==='seed'?'seedOp':row.operation)],
+    ...(row.brief?[[t('leadBrief'),row.brief]]:[]),
+    ...Object.entries(row.sessions??{}).map(([role,id])=>[t(role+'Session'),id]),
+    ...(row.promotion?.sessionId?[[t('promotionSession'),row.promotion.sessionId]]:[]),
+    ...candidateTimingStages([row]).map(stage=>[timingLabel(stage),duration(row.timingsMs[stage],lang)]),
+  ]));
+  details.id='execution-'+row.id;
+  content.append(details);
   const result=panel(latest?.name||row.id,content,'candidate-result');
   const header=node('div',undefined,'section-heading');
   const back=node('button',t('backToCandidates'),'secondary');back.type='button';
@@ -721,19 +752,21 @@ function strategyReport(strategies,runId){
   for(const item of Object.values(strategies)){
     const sec=node('article',undefined,'panel strategy');
     const header=node('div',undefined,'section-heading');
-    const title=node('h3');title.append(link(item.plan?.title||item.id,'#portfolios/'+runId+'/'+item.id));
+    const title=node('h3');title.append(link(item.plan?.title||item.id,'#backtests/'+runId+'/'+item.id));
     header.append(title,state('strategy_'+item.status,item.status));
     if(item.bundle)header.append(link(t('strategyDownload'),runUrl(runId)+'/strategies?download='+encodeURIComponent(item.id),'button secondary'));
     sec.append(header,properties([[t('strategyBacktestTarget'),targets.get(item.target)||item.target],[t('strategyBacktestStart'),date(item.start)],[t('strategyBacktestEnd'),date(item.end)],[t('strategyBrief'),item.brief||'—']]));
     if(item.error)sec.append(node('p',t(item.error),'problem'));
+    if(item.skipped?.length)sec.append(detailPanel(t('omittedFactors'),table([t('candidate'),t('reason')],
+      item.skipped.map(record=>[record.id,t(record.reason)]))));
     const metrics=item.bundle?.backtest?.metrics;
     if(metrics){
       const stats=node('div',undefined,'stat-grid');
       for(const [label,value] of backtestActivity(metrics,{t,number,duration,lang}))stats.append(stat(label,value));
       sec.append(node('h4',t('strategyBacktestMetrics')),stats);
-      sec.append(...nativeStatisticPanels(metrics,{t,number,detailPanel,table}));
+      sec.append(...nativeStatisticPanels(metrics,{t,number,detailPanel,table,lang}));
       if(take(item.bundle.sourceCandidates).length)sec.append(properties([[t('sourceFactors'),item.bundle.sourceCandidates.join(' · ')]]));
-      if(item.bundle.plan?.source)sec.append(detailPanel(t('code'),node('pre',item.bundle.plan.source)));
+      if(item.plan?.source)sec.append(detailPanel(t('code'),node('pre',item.plan.source)));
     }
     const ops=Object.entries(item.deployments||{});
     if(ops.length)sec.append(node('h4',t('deploymentReceipts')),table([t('strategyDeployTarget'),t('status'),t('instance'),t('reason')],ops.map(([id,op])=>[
@@ -750,15 +783,34 @@ function runLibraryParents(selection){
   details.append(node('summary',summary));
   details.ontoggle=()=>{
     if(!details.open||details.children.length>1)return;
-    const reasons=new Map(skipped.map(item=>[item.id,item.reason]));
+    const reasons=new Map(skipped.map(item=>[item.id,item]));
     const rows=requested.map(id=>{
       const reason=reasons.get(id);
-      const ref=reason==='Revision is unavailable.'?node('code',id):libraryRef(id,t,link);
-      return [ref,reason?t('skippedParents'):t('parentEligible'),reason?t(reason):null];
+      const ref=reason?.code==='FACTOR_REVISION_MISSING'?node('code',id):libraryRef(id,t,link);
+      return [ref,reason?t('skippedParents'):t('parentEligible'),reason?t(reason.code??reason.reason):null];
     });
     details.append(table([t('requestedParents'),t('selectionDecision'),t('reason')],rows));
   };
   return details;
+}
+const used=(value,limit)=>number(value,0)+' / '+number(limit,0);
+function progressView(run){
+  const {progress,current,status}=run;
+  const info=node('div',undefined,'run-progress');
+  info.id='generationProgress';
+  const caption=node('div',undefined,'section-heading');
+  caption.append(node('h2',t('generation')+' '+number(current,0)),node('strong',used(progress.completed,progress.total)));
+  info.append(caption);
+  if(onAir.has(status)){
+    const bar=node('progress');
+    bar.max=progress.total;bar.value=progress.completed;
+    bar.setAttribute('aria-label',t('generationProgress'));info.append(bar);
+    const activeCount=progress.activeCount??Object.keys(progress.active??{}).length;
+    info.append(node('span',t('activeCandidates')+' · '+number(activeCount,0)));
+  }
+  if(progress.promotion)info.append(node('span',t('promotion')+' · '+used(progress.promotion.completed,progress.promotion.total)));
+  appendGenerationTiming(info,{startedAt:progress.startedAt,timingsMs:progress.timingsMs},current,onAir.has(status));
+  return info;
 }
 function render(){
   if(!active)return;
@@ -776,54 +828,55 @@ function render(){
   if(direction)head.append(node('p',direction,'report-direction'));
   head.append(meta);output.push(head);
   if(r.error)output.push(node('p',t(r.error),'problem'));
+  if(r.cleanupPending)output.push(node('p',t('cleanupPending'),'subtle'));
   const cov=r.discoveryCoverage??r.coverage;
   const stats=node('div',undefined,'stat-grid report-stats');
-  const observations=cov?.observedMinutes!=null && cov.observedTimestamps==null
-    ?stat(t('observedMinutes'),number(cov.observedMinutes,0),cov.expectedMinutes!=null?t('expectedMinutes')+' · '+number(cov.expectedMinutes,0):null)
-    :stat(t('observedTimestamps'),number(cov?.observedTimestamps,0));
+  const observations=stat(t('observedTimestamps'),number(cov?.observedTimestamps,0));
   const labeled=cov?.labelRows==null?null:t('labelRows')+' · '+number(cov.labelRows,0);
   stats.append(stat(t('assetCount'),number(cov?.instruments,0)),observations,stat(t(r.discoveryCoverage?'discoveryRows':'rows'),number(cov?.rows,0),labeled),stat(t('generations'),number(generations.length,0)));
   output.push(stats);
   const summary=node('section',undefined,'report-section'),analysis=node('section',undefined,'report-section');
-  const sections=[['overview',summary]];
-  if(r.progress?.total>0&&!generations.some(g=>g.index===r.current)){
-    const live=onAir.has(r.status);
-    const info=node('div',undefined,'run-progress');
-    const caption=node('div',undefined,'section-heading');
-    caption.append(node('h2',t('generation')+' '+number(r.current,0)),node('strong',number(r.progress.completed,0)+' / '+number(r.progress.total,0)));
-    info.append(caption);
-    if(live){
-      const progress=node('progress');progress.max=r.progress.total;progress.value=r.progress.completed;
-      progress.setAttribute('aria-label',t('generationProgress'));info.append(progress);
+  const last=generations.at(-1);
+  if(last&&Object.keys(last.failures).length){
+    const failures=Object.entries(last.failures).map(([code,count])=>[t(code),number(count,0)]);
+    const failed=panel(t('candidateFailures'),table([t('reason'),t('candidates')],failures));
+    if(last.firstFailure){
+      const {code,candidateId,stage}=last.firstFailure;
+      const first=node('p',[t('firstFailure'),t(stage),t(code)].join(' · ')+' ');
+      first.append(factorLink(candidateId));failed.append(first);
     }
-    if(r.progress.promotion)info.append(node('span',t('promotion')+' · '+number(r.progress.promotion.completed,0)+' / '+number(r.progress.promotion.total,0)));
-    appendGenerationTiming(info,r.progress,r.current,live);
-    summary.append(info);
-    const working=Object.entries(r.progress.active||{});
-    if(live&&working.length){
-      const stages=candidateTimingStages(working.map(([,activity])=>activity));
-      const rows=working.map(([id,activity])=>[id,timingLabel(activity.stage),
-        ...stages.map(stage=>timingValue(activity.timingsMs?.[stage],stage===activity.stage?activity.since:undefined))]);
-      summary.append(panel(t('activeCandidates'),candidateTable([t('candidate'),t('stage'),...stages.map(timingLabel)],rows),'table-panel'));
-    }
+    summary.append(failed);
   }
-  const input=r.input||{};
+  const sections=[['overview',summary]];
+  if(r.progress?.total>0&&!generations.some(g=>g.index===r.current))summary.append(progressView(r));
+  const input=r.input;
+  const candidateBudget=node('span',used(r.candidateSubmissions,input.rules.maxCandidates));
+  const submissionBudget=node('span',used(r.modelSubmissions,input.rules.maxModelCalls));
+  candidateBudget.id='candidateBudget';submissionBudget.id='submissionBudget';
+  summary.append(properties([[t('candidateBudget'),candidateBudget],[t('submissionBudget'),submissionBudget],
+    [t('webResearch'),t(input.webResearch?'enabled':'disabled')],[t('localFactorSearch'),t(input.localFactorSearch?'enabled':'disabled')]]));
+  if(r.stopReason)summary.append(node('p',t(r.stopReason),'subtle'));
+  if(r.exposure?.priorRuns?.length)summary.append(node('p',t('reusedWindow')+' '+r.exposure.priorRuns.join(' · '),'problem'));
+  if(r.measurements)summary.append(properties(['distinctImplementations','admitted','passed'].map(key=>
+    [t('measured_'+key),number(r.measurements[key],0)])));
+  for(const [label,source] of [['phase_discovery',cov],['phase_confirmation',r.confirmationCoverage]]){
+    if(source?.labelStats)summary.append(panel(t(label)+' · '+t('labelQuality'),labelTable(source.labelStats,{t,number,table})));
+  }
   const settings=properties([[t(r.profiles?'defaultModel':'model'),r.model],[t('thinking'),packs[lang]['effort_'+r.thinking]||r.thinking],[t('speed'),packs[lang]['speed_'+r.speed]||r.speed||t('providerDefault')],
     [t('horizon'),number(input.horizon,0)],[t('startDate'),input.start],[t('endExclusive'),input.end],
-    ...(cov?.walkForward?.discoveryEndNs!=null?[[t('discoveryEnd'),utcNanos(cov.walkForward.discoveryEndNs)]]:[]),
+    ...(r.benchmarkWindows?.discovery?[[t('discoveryEnd'),utcNanos(r.benchmarkWindows.discovery.endExclusiveNs)]]:[]),
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
     ...(input.benchmarkComparisons==='all'?[[t('factorBenchmarks'),t('allBenchmarkComparisons')]]:[]),
     ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
     ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
-    ...(input.data?catalogSourceRows(input.data,t):input.barSpec?[[t('sourceBars'),input.barSpec]]:[]),
+    ...catalogSourceRows(input.data,t),
     ...(input.instrumentField?[[t('instrumentField'),input.instrumentField]]:[]),
-    ...(input.targetField||cov?.targetField?[[t('targetField'),cov?.targetField??input.targetField]]:[]),
+    ...(input.evaluationMode!=='cross_sectional'&&(input.targetField||cov?.targetField)?[[t('targetField'),cov?.targetField??input.targetField]]:[]),
     ...(cov?[[t('firstObservation'),cov.from],[t('lastObservation'),cov.through]]:[]),
     ...(cov?.columns?.length?[[t('featureColumns'),cov.columns.join(', ')]]:[]),
-    ...(r.stopReason?[[t('runStopReason'),t(r.stopReason==='limit'?'limit':r.stopReason)]]:[]),
     [t('runId'),r.id],...(direction?[[t('direction'),direction]]:[])]);
   if(direction)settings.lastElementChild.className='parameter-direction';
-  const shortlist=r.confirmationShortlist??generations.at(-1)?.confirmationShortlist;
+  const shortlist=r.confirmationShortlist;
   if(shortlist)summary.append(detailPanel(t('confirmationShortlist')+' · '+number(shortlist.length,0),shortlist.length?
     table([t('revision'),t('factorDirection')],shortlist.map(item=>[factorLink(item.revisionId),signalDirection(item.direction,t)])):
     node('p',t('emptyShortlist'))));
@@ -837,11 +890,16 @@ function render(){
     sel.onchange=()=>{inspectGeneration(Number(sel.value));$('generationPicker').focus();};
     sel.id='generationPicker';
     const chartHeader=node('div',undefined,'section-heading');
-    chartHeader.append(node('h2',current.rows?.some(c=>c.direction)?t('orientedScore'):t(cov?.walkForward?'discoveryScores':'scores')),sel);
+    chartHeader.append(node('h2',current.rows?.some(c=>c.direction)?t('orientedScore'):t('discoveryScores')),sel);
     const score=node('section',undefined,'panel score-panel');
-    const plots=node('div',undefined,'distributions');
-    plots.append(...take(current.keys).map(k=>distribution(current,k)));
-    score.append(chartHeader,plots);appendGenerationTiming(score,current,current.index);
+    score.append(chartHeader);
+    if(!current.selection.groups.length)score.append(node('p',t('noRankedGroup'),'subtle'));
+    for(const group of current.selection.groups){
+      const plots=node('div',undefined,'distributions');
+      plots.append(...current.keys.map(k=>distribution(current,group,k,input.rules)));
+      score.append(node('h3',[t(group.mode),t('signal_'+group.signalKind),number(group.ordered.length,0)+' '+t('candidates'),
+        t(group.quantileApplied?'withQuantile':'withoutQuantile')].join(' · ')),plots);
+    }
     analysis.append(score);
     if(take(current.rows).length){
       const rows=current.rows.map(c=>{
@@ -851,21 +909,20 @@ function render(){
         if(name&&name!==c.id)b.append(node('small',c.id));
         b.type='button';b.onclick=()=>{candidate=c.id;render();$('candidate-result')?.focus();};
         if(c.id===candidate)b.setAttribute('aria-pressed','true');
-        const failureStyle=c.failure?.startsWith('INSUFFICIENT_')||c.failure==='MISSING_VALUES'?'':'failed';
-        const status=c.failure?state(c.failure,failureStyle):c.promotion&&c.promotion.status!=='confirmed'?state('promotion_'+c.promotion.status):
-          current.elites.includes(c.id)?state('elite'):current.parents.includes(c.id)?state('retainedParents','qualified'):Number.isFinite(c.scores?.ic)?state('evaluated','evaluated'):state('noScores','');
-        return [b,status,...take(current.keys).map(k=>number(c.scores?.[k]))];
+        const key=selectionLabel(current,c);
+        const status=state(key,key==='elite'?'elite':key==='retainedParents'?'qualified':c.failure?'failed':'evaluated');
+        return [b,status,...current.keys.map(k=>number((c.selectionScores??c.scores)?.[k]))];
       });
       const focus=current.rows.find(c=>c.id===candidate);
-      if(focus)analysis.append(sourcePanel(focus));
+      if(focus)analysis.append(sourcePanel(focus,current));
       analysis.append(panel(t('candidates'),candidateTable([t('candidate'),t('status'),...take(current.keys).map(lookup)],rows),'table-panel candidates-panel'));
     }
-    const feedback=feedbackParagraphs(current.feedback?.notes);
-    if(feedback.length){
-      const prose=node('div',undefined,'report-prose');
-      prose.append(...feedback.map(paragraph=>node('p',paragraph)));
-      analysis.append(panel(t('feedback'),prose));
-    }
+    const examples=feedbackExamples(current.feedback);
+    if(examples.length)analysis.append(panel(t('feedback'),table([t('status'),t('candidate'),t('hypothesis'),t('reason')],
+      examples.map(row=>[t('example_'+row.group),factorLink(row.id),row.hypothesis,t(row.reason??row.failure??'—')]))));
+    const audit=node('div');
+    appendGenerationTiming(audit,current,current.index);
+    if(audit.childElementCount)analysis.append(detailPanel(t('executionDetails'),audit));
     if(current.lead){
       const plan=node('div',undefined,'lead-plan');
       if(current.lead.sessionId)plan.append(properties([[t('leadSession'),current.lead.sessionId]]));
@@ -882,10 +939,9 @@ function render(){
     parameters.append(table(['modelProfile','model','thinking','speed'].map(t),rows));
   }
   summary.append(parameters);
-  if(r.factorLibrary||r.webSearches?.length||generations.some(g=>g.benchmarks?.length)){
+  if(r.factorLibrary||r.webSearches?.length||r.researchSearches?.length||generations.some(g=>g.benchmarks?.length)){
     sections.push(['factorBenchmarks',factorBenchmarks(r,benchmarkSelection,{t,lang,node,link,number,lookup,factorLink,panel,detailPanel,properties,table,scoreTable})]);
   }
-  if(r.walkForward?.folds?.length||cov?.walkForward?.folds?.length)sections.push(['foldAnalysis',walkForwardReport(r)]);
   if(Object.keys(r.strategies||{}).length){
     sections.push(['strategyDelivery',strategyReport(r.strategies,r.id)]);
   }
@@ -911,10 +967,16 @@ function render(){
   const previousFocus=document.activeElement;
   const priorControls=[...el.querySelectorAll('a,button,select,summary,[tabindex]')];
   const focusIndex=priorControls.indexOf(previousFocus);
-  const expanded=[...el.querySelectorAll('details[open] > summary')].map(s=>s.textContent);
+  const expanded=new Set([...el.querySelectorAll('details[open]')].map(item=>item.dataset.key));
   el.replaceChildren(...output);
   updateTimers();
-  for(const details of el.querySelectorAll('details'))details.open=expanded.includes(details.firstChild.textContent);
+  for(const [sectionId,section] of sections){
+    const scope=sectionId==='factorAnalysis'?[generation??generations.at(-1)?.index,candidate]:[];
+    for(const [i,item] of section.querySelectorAll('details').entries()){
+      item.dataset.key=[r.id,sectionId,...scope,item.id||i].join('/');
+      if(expanded.has(item.dataset.key))item.open=true;
+    }
+  }
   if(focusIndex>=0){
     const nextControl=previousFocus.id?$(previousFocus.id):el.querySelectorAll('a,button,select,summary,[tabindex]')[focusIndex];
     if(nextControl?.tagName===previousFocus.tagName&&nextControl.textContent===previousFocus.textContent)
@@ -929,9 +991,9 @@ function localize(){
   $('methodMount').replaceChildren();
   showToday();
   err(errorCode);drawRuns();
-  if(view==='overview')overview();else if(view==='run')render();else if(view==='library')library.render();else if(view==='portfolios')drawPortfolios();else if(view==='performance')renderReview();else if(view==='settings')settings.localize();
+  if(view==='overview')overview();else if(view==='run')render();else if(view==='library')library.render();else if(view==='evaluations')evaluations.render();else if(view==='backtests')drawBacktests();else if(view==='performance')renderReview();else if(view==='settings')settings.localize();
 }
-$('lang').onchange=e=>{lang=e.target.value;localStorage.setItem('alpha.locale',lang);localize();};
+$('lang').onchange=e=>{lang=e.target.value;try{localStorage.setItem('alpha.locale',lang);}catch{}localize();};
 document.querySelector('.skip').onclick=e=>{e.preventDefault();$('main').focus();};
 window.addEventListener('hashchange',()=>{window.scrollTo(0,0);route();});
 localize();route();void refreshRuns();

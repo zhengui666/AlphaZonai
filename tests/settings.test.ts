@@ -21,13 +21,13 @@ test('section edits persist together and a rejected edit leaves the saved values
   await assert.rejects(save('data',{port:0}),/BAD_REQUEST/);
   await assert.rejects(save('data',{accessTeam:'outside.example/path'}),/BAD_REQUEST/);
   await assert.rejects(save('data',{accessAud:'wrong application tag'}),/BAD_REQUEST/);
-  await assert.rejects(save('nautilus',{strategyToken:'',targets:[{}]}),/STRATEGY_TARGET_CONFIG/);
+  await assert.rejects(save('nautilus',{strategyToken:'',targetsRevision:0,targets:[{}]}),/STRATEGY_TARGET_CONFIG/);
   await save('data',{catalog:join(dir,'catalog')});
   const saved=await settingsStore(dir).read();
   assert.equal(saved.data.stateDir,dataDir);
   assert.equal(saved.data.agentToken,'research-token');
   assert.deepEqual(saved.review,{enabled:false,time:'23:30',language:'zh-CN',objective:''});
-  assert.deepEqual(saved.nautilus,{python:'/usr/bin/python3',targets:[],strategyToken:'delivery-token'});
+  assert.deepEqual(saved.nautilus,{python:'/usr/bin/python3',targets:[],targetsRevision:0,strategyToken:'delivery-token'});
   await save('data',{agentToken:''});
   assert.equal((await store.read()).data.agentToken,'');
 
@@ -45,7 +45,7 @@ test('cash audit target setting survives target changes and can be turned off',a
   const store=settingsStore(dir);
   const target={id:'history',label:'History',kind:'local',profile:'/history.json',
     roles:['backtest','deploy'],requireCashAudit:true,requireSessionAudit:true};
-  const save=(next:typeof target)=>store.edit(s=>applySettings(s,'nautilus',{targets:[next]}));
+  const save=(next:typeof target)=>store.edit(s=>applySettings(s,'nautilus',{targets:[next],targetsRevision:s.nautilus.targetsRevision}));
   await save(target);
   assert.equal((await settingsStore(dir).read()).nautilus.targets[0].requireCashAudit,true);
   await save({...target,label:'Renamed'});
@@ -103,4 +103,27 @@ test('remote settings accept only a signed, unexpired token for the configured A
   assert.equal(await cloudflareSettingsAccess(undefined,config),false);
   assert.equal(await cloudflareSettingsAccess(valid,{}),false);
   assert.equal(fetchKeys.mock.callCount(),1);
+});
+
+test('two pages cannot overwrite another target or lose an unrelated change',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-stale-targets-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const store=settingsStore(dir);
+  const save=(patch:unknown)=>store.edit(s=>applySettings(s,'nautilus',patch));
+  const targets=['x','y'].map(id=>({id,label:id,kind:'local',profile:'/'+id+'.json',roles:['backtest']}));
+  const initial=await store.read();
+  assert.equal(initial.review.enabled,false);
+  await assert.rejects(save({targets}),{field:'targetsRevision'});
+  await save({targets,targetsRevision:0});
+  const a=(await store.read()).nautilus,b=structuredClone(a);
+  await store.edit(s=>applySettings(s,'review',{time:'12:00'}));
+  a.targets[0].requireCashAudit=true;
+  b.targets[1].label='New name';
+  await save(a);
+  await assert.rejects(save(b),/TARGETS_CHANGED/);
+  const result=await store.read();
+  assert.equal(result.nautilus.targets[0].requireCashAudit,true);
+  assert.equal(result.nautilus.targets[1].label,'y');
+  assert.equal(result.nautilus.targetsRevision,2);
+  assert.equal(result.review.time,'12:00');
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 
-// Scripted hypotheses and reviewer decisions, shared across both prompt protocols.
+// Scripted hypotheses and reviewer decisions, for the current role protocol.
 const expressions = ['size', 'price', 'size + price', 'size', 'price', 'size - price'];
 const codes = ["df['size']", "df['price']", "df['size'] + df['price']", "df['size']", "df['price']", "df['size'] - df['price']"];
 export function draft(branch, repairNumber) {
@@ -13,36 +13,40 @@ export function draft(branch, repairNumber) {
   if (index === 3 || (index === 5 && repairNumber === 0)) expression = '-(' + expression + ')';
   return {name:'Signal ' + branch, hypothesis:'A higher ' + formula + ' predicts a higher next-minute return.',
     formula, code:'def factor(df):\n    return ' + expression,
-    inputs:{fields:['price', 'size']}, evaluationMode:'time_series'};
+    inputs:{fields:['price','size'].filter(f=>expression.includes(f))}};
 }
 
-export function reply(prompt, repairs) {
-  const line = prompt.split('\n').find(s => s.startsWith('{"lenses":'));
-  if (line) return ['lead', {briefs:Object.fromEntries(JSON.parse(line).lenses.map(l => [l.name, 'Test whether the observed size and price predict the next minute.']))}];
-  if (prompt.includes('{"summary":"..."}')) return ['feedback', {summary:'Recorded factor scores and both review gates.'}];
-  if (prompt.includes('{"guidance":"..."}')) return ['guidance', {guidance:'Test observed size and price.'}];
-  const promotion = prompt.includes('Independently confirm this revision for promotion.');
-  const combined = prompt.includes('codeQuality') && prompt.includes('logic');
-  const quality = prompt.includes('Check syntax, column access');
-  const logic = prompt.includes('Trace the prediction through');
-  if (promotion || combined || quality || logic) {
-    const codeQuality = prompt.includes('.reset_index(drop=True)')
-      ? {pass:false, reason:'reset_index discards the required timestamp/instrument index.'}
-      : {pass:true, reason:'The aligned series preserves the input index.'};
-    const reasoning = prompt.includes('return -(')
-      ? {pass:false, reason:'The implementation negates the positive relationship claimed by the hypothesis.'}
-      : {pass:true, reason:'The sign of the implementation matches the formula.'};
-    if (combined || promotion) return [promotion ? 'confirmation' : 'review', {codeQuality, logic:reasoning}];
-    return quality ? ['quality', codeQuality] : ['logic', reasoning];
+
+// Observe the actual role and stable Pi request ID at submission. The mock transport
+// receives the same user text and never needs to infer a stage from instructions.
+export function script(ask) {
+  const requests=new Map();
+  const submit=(api,ctx,id,prompt,sampling,role,target)=>{
+    const family=target.cacheFamily??role;
+    requests.set(prompt,{family,candidate:target.candidateId,id});
+    return ask(api,ctx,id,prompt,sampling,role,target);
+  };
+  function reply(prompt){
+    const request=requests.get(prompt);
+    assert.ok(request,'Provider prompt must have an originating task submission');
+    const {family,candidate,id}=request;
+    let value;
+    if(family==='lead'){
+      const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":')));
+      value={briefs:Object.fromEntries(lenses.map(l=>[l.name,'Test whether observed size and price predict the next minute.']))};
+    }else if(family==='research'||family==='coder'){
+      const retry=id.match(/:(?:logic_improvement|runtime_repair|code_repair):(\d+)/);
+      const {name,hypothesis,formula,code,inputs}=draft(candidate,retry?Number(retry[1])+1:0);
+      value=family==='research'?{name,hypothesis,formula,fields:inputs.fields,rationale:'Trade pressure could persist.'}:{code,inputs};
+    }else{
+      const codeQuality=prompt.includes('.reset_index(drop=True)')?{pass:false,reason:'The index is lost.'}:{pass:true};
+      const logic=prompt.includes('return -(')?{pass:false,reason:'The sign contradicts the prediction.'}:{pass:true};
+      value={codeQuality,logic};
+    }
+    return {...request,value};
   }
-  const branch = prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
-  assert.ok(branch, 'Unknown prompt: ' + prompt.slice(-160));
-  const repair = prompt.includes('\n{"candidate":');
-  const repairNumber = repair ? (repairs.get(branch) ?? 0) + 1 : 0;
-  if (repair) repairs.set(branch, repairNumber);
-  return [repair ? 'repair' : 'draft', draft(branch, repairNumber)];
+  return {submit,reply};
 }
-
 // Real Nautilus catalog ingestion and isolated Python factor scoring on fixed observations.
 export function makeCatalog(path, python) {
   execFileSync(python, ['-c', `

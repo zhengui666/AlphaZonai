@@ -1,31 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {authorizedStrategyWrite,callTarget,strategyEvidence,strategyPortfolios,strategyWindow,validateStrategyPlan,validateTargets} from '../src/strategy.ts';
+import {readFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {createModels} from '@earendil-works/pi-ai/models';
+import {Harness,createRegistry,defineExtension,createSession,MemoryStorage} from '@earendil-works/pi-durable';
+import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {createStrategyTasks,submitStrategy,targetDigest,hasPendingStrategies,reconcileStrategies} from '../src/strategy-tasks.ts';
+import {RunIndex,RunRecord,createRun,editRun} from '../src/run-state.ts';
+import {nativeStatisticPanels} from '../web/backtests.js';
+import {receiverProblem,validateReceipt,authorizedStrategyWrite,callTarget,strategyEvidence,strategyPortfolios,strategyWindow,validateStrategyPlan,validateTargets} from '../src/strategy.ts';
 const plan={title:'Control',strategyClass:'MyStrategy',configClass:'MyConfig',
   source:'class MyStrategy(Strategy):\n  pass\nclass MyConfig(StrategyConfig):\n  pass',config:{unknownConfigChoice:42}};
 
 test('portfolio records retain native metrics and pending builds under their originating run',()=>{
-  const metrics={filledOrders:4,pnl:{USD:{'PnL (total)':0},BTC:{'PnL (total)':-0.05}},returns:{'Sharpe Ratio (252 days)':null}};
-  const legacy={status:'validated',bundle:{strategy:{strategy_path:'legacy:Signal',config:{plan:{title:'Prior signals'}}},backtest:{metrics}}};
+  const metrics={filledOrders:4,statistics:{version:1,status:'not_computed',accounts:[]}};
+  const saved={status:'validated',plan,bundle:{backtest:{metrics}}};
   const portfolios=strategyPortfolios({
-    first:{created:'2026-10-01',direction:'Original direction',strategies:{shared:legacy}},
+    first:{created:'2026-10-01',input:{direction:'Original direction'},strategies:{firstBuild:saved}},
     unused:{created:'2026-11-20'},
     recent:{created:'2026-11-01',preset:'minute',input:{direction:'Liquidity'},strategies:{
       shared:{status:'backtesting',plan,end:'2026-11-15',target:'history'},
       failed:{status:'failed',error:'STRATEGY_NO_FILLS',end:'2026-11-12'},
     }},
   });
-  assert.deepEqual(portfolios.map(p=>[p.runId,p.strategies.map(s=>s.id)]),[['recent',['shared','failed']],['first',['shared']]]);
+  assert.deepEqual(portfolios.map(p=>[p.runId,p.strategies.map(s=>s.id)]),[['recent',['shared','failed']],['first',['firstBuild']]]);
   const [recent,first]=portfolios;
   assert.deepEqual([recent.runPreset,recent.runDirection,first.runDirection],['minute','Liquidity','Original direction']);
   const [pending,failed]=recent.strategies;
   const [previous]=first.strategies;
   assert.deepEqual([pending.title,pending.strategyClass,pending.metrics],['Control','MyStrategy',null]);
   assert.deepEqual([failed.error,failed.metrics],['STRATEGY_NO_FILLS',null]);
-  assert.deepEqual([previous.title,previous.strategyClass,previous.metrics],['Prior signals','Signal',metrics]);
+  assert.deepEqual([previous.title,previous.strategyClass,previous.metrics],['Control','MyStrategy',metrics]);
   assert.ok(!Object.hasOwn(pending,'plan'));
 });
 
@@ -66,149 +71,246 @@ test('receiver settings accept local and SSH targets and restrict each target to
   await assert.rejects(callTarget({python:'python3',targets},'history','stage',{},new AbortController().signal),/STRATEGY_TARGET_MISSING/);
 });
 
-test('an opted-in target refuses a legacy receipt without cash evidence',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'alpha-audit-'));
-  try{
-    const script=join(dir,'receiver.cjs'), executable=join(dir,'receiver');
-    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
-        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
-        metrics:{filledOrders:1,...(req.require_cash_audit&&req.id==='supported'
-          &&{cashAudit:{version:1,status:'reconciled'}})}}));`);
-    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
-    const raw={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
-    const request=(required:boolean,id:string)=>callTarget({python:executable,
-      targets:validateTargets([{...raw,requireCashAudit:required}])},'history','backtest',{id},new AbortController().signal);
-    assert.equal((await request(false,'unsupported')).metrics.filledOrders,1);
-    await assert.rejects(request(true,'unsupported'),/STRATEGY_RECEIPT_INVALID/);
-    assert.equal((await request(true,'supported')).metrics.cashAudit.status,'reconciled');
-    assert.throws(()=>validateTargets([{...raw,requireCashAudit:'true'}]),/STRATEGY_TARGET_CONFIG/);
-  }finally{
-    await rm(dir,{recursive:true,force:true});
+test('sender and receiver share the same UTF-8 and Unicode limits',()=>{
+  const samples=JSON.parse(readFileSync(new URL('./strategy-limits.json',import.meta.url),'utf8'));
+  for(const x of samples){
+    const config={x:x.char.repeat(x.length),...(x.numbers&&{n:x.numbers})};
+    const check=()=>validateStrategyPlan({...plan,title:'📈'.repeat(x.title),config});
+    if(x.pass)assert.doesNotThrow(check);
+    else assert.throws(check,x.title>96?/STRATEGY_TITLE_TOO_LONG/:/STRATEGY_CONFIG_TOO_LARGE/);
   }
+  const source=plan.source+'\n#';
+  const full=source+'中'.repeat(Math.floor((256000-Buffer.byteLength(source))/3));
+  assert.doesNotThrow(()=>validateStrategyPlan({...plan,source:full}));
+  assert.throws(()=>validateStrategyPlan({...plan,source:full+'中'}),/STRATEGY_SOURCE_TOO_LARGE/);
+  assert.throws(()=>validateStrategyPlan({...plan,config:{x:'\ud800'}}),/STRATEGY_PLAN_INVALID/);
 });
 
-test('an opted-in target requires a valid native session receipt',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'alpha-session-audit-'));
-  try{
-    const executable=join(dir,'receiver'), script=join(dir,'receiver.cjs');
-    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-      const audit={version:1,status:'reconciled',calendar:'fixture-v1',sessions:1,fills:1,
-        coverageSha256:req.id==='bad-coverage'?'invalid':'b'.repeat(64),
-        policySha256:req.id==='bad-digest'?'invalid':'a'.repeat(64)};
-      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
-        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
-        metrics:{filledOrders:1,...(req.require_session_audit&&req.id!=='legacy'&&{sessionAudit:audit})}}));`);
-    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
-    const raw={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
-    const request=(required:boolean,id:string)=>callTarget({python:executable,
-      targets:validateTargets([{...raw,requireSessionAudit:required}])},'history','backtest',{id},new AbortController().signal);
-    assert.equal((await request(false,'legacy')).metrics.filledOrders,1);
-    await assert.rejects(request(true,'legacy'),/STRATEGY_RECEIPT_INVALID/);
-    await assert.rejects(request(true,'bad-digest'),/STRATEGY_RECEIPT_INVALID/);
-    await assert.rejects(request(true,'bad-coverage'),/STRATEGY_RECEIPT_INVALID/);
-    assert.equal((await request(true,'supported')).metrics.sessionAudit.status,'reconciled');
-    assert.throws(()=>validateTargets([{...raw,requireSessionAudit:'true'}]),/STRATEGY_TARGET_CONFIG/);
-  }finally{
-    await rm(dir,{recursive:true,force:true});
+function factors(){
+  const rows=Array.from({length:10},(_,i)=>({id:String(i),direction:-1,scores:{rank_ic:.5-i*.01},
+    rawScores:{rank_ic:-(.5-i*.01)},confirmation:{status:'passed',scores:{rank_ic:i*.02}},
+    revisions:[{name:'Signal',formula:'lag(close, 1)',inputs:{minHistory:2},code:'c'+i,
+      evaluationMode:'time_series',revisionId:i+'@1'}]}));
+  const ordered=rows.map(r=>r.id);
+  const group={mode:'time_series',signalKind:'continuous',ordered,elites:ordered.slice()};
+  return {exploratory:false,rows,elites:ordered.slice(),selection:{groups:[group]}};
+}
+
+test('preserves discovery order, includes only the chosen group and never truncates code or formulas',()=>{
+  const generation=factors(),run={generations:[generation]};
+  const top=strategyEvidence(run);
+  assert.deepEqual(top.map(row=>row.id),['0','1','2','3','4','5','6','7']);
+  assert.equal(top[0].direction,-1);
+  assert.equal(top[0].revisionId,'0@1');
+  assert.equal(top[0].inputs.minHistory,2);
+  assert.equal(top[0].confirmation.scores.rank_ic,0);
+  generation.rows[0].revisions[0].code='x'.repeat(13000);
+  generation.rows[1].revisions[0].formula='x'.repeat(1600);
+  generation.rows[2].confirmation.status='failed';
+  const skipped=[];
+  const result=strategyEvidence(run,{},skipped);
+  assert.equal(result[0].source,undefined);
+  assert.deepEqual(result[0].omitted,['source']);
+  assert.equal(result[0].formula,'lag(close, 1)');
+  assert.equal(result[1].id,'3');
+  assert.deepEqual(skipped.map(row=>row.id),['1','2']);
+  generation.selection.groups.push({mode:'time_series',signalKind:'binary',ordered:['9'],elites:['9']});
+  generation.selection.groups[0].elites.pop();
+  assert.throws(()=>strategyEvidence(run),/STRATEGY_GROUP_REQUIRED/);
+  assert.deepEqual(strategyEvidence(run,{signalKind:'binary'}).map(x=>x.id),['9']);
+});
+
+const receipt={schema:3,id:'test',kind:'backtest',nautilus:'1.231.0',source:'source',strategy:{
+  strategy_path:'a:S',config_path:'a:C',config:{}}};
+const statistics={version:1,aggregate:null,equityReturn:null,status:'not_computed',engine:'NautilusTrader/1.231.0',accounts:[]};
+function check(metrics,options={}){
+  return validateReceipt({...receipt,metrics:{orders:1,positions:1,iterations:10,first:'2025-02-01',
+    endExclusive:'2025-03-01',...metrics}},'backtest',receipt.id,options);
+}
+test('only the requested diagnostic can satisfy its audit requirement',()=>{
+  const sessionAudit={version:1,status:'reconciled',calendar:'fixed',sessions:1,fills:2,
+    policySha256:'a'.repeat(64),coverageSha256:'b'.repeat(64)};
+  const cashAudit={version:1,status:'reconciled',scope:'simulated_equity_cash',currency:'USD',
+    checkpoints:2,fills:2,openingCash:'100',closingCash:'101',chargedCommission:'0.2'};
+  const required={requireCashAudit:true,requireSessionAudit:true};
+  const normal={filledOrders:1,statistics};
+  check({...normal,cashAudit,sessionAudit},required);
+  const visible=JSON.stringify(nativeStatisticPanels({...normal,cashAudit,sessionAudit},
+    {lang:'zh-CN',t:String,number:String,table:(_,rows)=>rows,detailPanel:(title,rows)=>({title,rows})}));
+  assert.match(visible,/现金核对通过/);
+  assert.match(visible,/交易时段核对通过/);
+  assert.throws(()=>check({...normal,secretOutput:'private'}),/STRATEGY_RECEIPT_INVALID/);
+  for(const extra of [{cashAudit},{sessionAudit},{cashAudit,sessionAudit:{...sessionAudit,coverageSha256:'bad'}}]){
+    assert.throws(()=>check({...normal,...extra},required),/STRATEGY_RECEIPT_INVALID/);
   }
+  assert.throws(()=>check({...normal,settlementAudit:{status:'covered'}}),/STRATEGY_RECEIPT_INVALID/);
+  const zero={filledOrders:0,statistics,iterations:1,disposition:'completed_no_fills'};
+  assert.throws(()=>check(zero),/STRATEGY_RECEIPT_INVALID/);
+  check(zero,{allowZeroFills:true});
+  assert.throws(()=>check({...zero,iterations:0},{allowZeroFills:true}),/STRATEGY_RECEIPT_INVALID/);
+  const terminalReceipt={version:1,flat:true,openPositions:[],allOrdersTerminal:true,orders:[{terminal:true,fills:[{}]}]};
+  const diagnostic={filledOrders:1,orders:1,terminalReceipt};
+  check(diagnostic,{includeTerminalReceipt:true});
+  assert.throws(()=>check(diagnostic),/STRATEGY_RECEIPT_INVALID/);
+  assert.throws(()=>check({...diagnostic,statistics},{includeTerminalReceipt:true}),/STRATEGY_RECEIPT_INVALID/);
+  assert.throws(()=>check({...diagnostic,terminalReceipt:{...terminalReceipt,flat:false}},{includeTerminalReceipt:true}),/STRATEGY_RECEIPT_INVALID/);
 });
 
-test('strategy generation receives shortlisted factors and their discovery scores',()=>{
-  const r={generations:[{elites:['1.2'],rows:[{id:'1.2',scores:{ic:0.2},rawScores:{ic:-0.2},direction:-1,coverage:{scoredRows:20},revisions:[{name:'One',formula:'some formula',code:'factor source',evaluationMode:'time_series',inputs:{minHistory:5}}]},{id:'1.3',revisions:[]}]}]};
-  const e=strategyEvidence(r);
-  assert.equal(e.length,1);
-  assert.equal(e[0].id,'1.2');
-  assert.equal(e[0].source,'factor source');
-  assert.deepEqual(e[0].scores,{ic:0.2});
-  assert.deepEqual(e[0].rawScores,{ic:-0.2});
-  assert.equal(e[0].direction,-1);
-  assert.ok(!Object.hasOwn(e[0],'walkForward'));
-  assert.equal(e[0].evaluationMode,'time_series');
-  assert.deepEqual(e[0].inputs,{minHistory:5});
-  assert.equal(e[0].coverage.scoredRows,20);
-});
-
-test('a walk-forward selection from earlier discovery stays in the bounded strategy handoff',()=>{
-  const rows=Array.from({length:10},(_,i)=>({id:String(i),revisions:[{code:'c'+i,revisionId:i+'@1'}]}));
-  const testWindow={testStartNs:'100',testEndNs:'200',test:{scores:{ic:-0.1}}};
-  const result=strategyEvidence({generations:[{elites:rows.map(row=>row.id),rows}],
-    walkForward:{folds:[{selected:'0',...testWindow}]}});
-  assert.equal(result.length,8);
-  const winner=result.find(row=>row.id==='0');
-  assert.equal(winner?.revisionId,'0@1');
-  assert.deepEqual(winner?.walkForward,[testWindow]);
-  assert.deepEqual(result.find(row=>row.id==='9')?.walkForward,[]);
-});
-
-test('completed no-fills receipts require explicit caller opt-in and populated replay evidence',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'alpha-zero-fills-'));
-  try{
-    const executable=join(dir,'receiver'), script=join(dir,'receiver.cjs');
-    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-      if(req.id==='unforwarded'&&Object.hasOwn(req,'allow_zero_fills')) throw Error('caller opted in implicitly');
-      if(req.id==='old-worker'){console.error('No executed orders in backtest');process.exit(1);}
-      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
-        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
-        metrics:{filledOrders:req.id==='filled'||req.id==='unforwarded'?1:0,
-          iterations:req.id==='empty'?0:10,
-          ...(req.allow_zero_fills&&req.id!=='filled'&&req.id!=='missing'&&{disposition:'completed_no_fills'})}}));`);
-    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
-    const target={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
-    const call=(id:string,yes?:boolean)=>callTarget({python:executable,targets:validateTargets([target])},
-      'history','backtest',{id,allow_zero_fills:true},new AbortController().signal,{allowZeroFills:yes});
-    assert.equal((await call('unforwarded')).metrics.filledOrders,1);
-    assert.equal((await call('filled',true)).metrics.filledOrders,1);
-    assert.equal((await call('zero',true)).metrics.disposition,'completed_no_fills');
-    await assert.rejects(call('zero'),/STRATEGY_RECEIPT_INVALID/);
-    await assert.rejects(call('empty',true),/STRATEGY_RECEIPT_INVALID/);
-    await assert.rejects(call('missing',true),/STRATEGY_RECEIPT_INVALID/);
-    await assert.rejects(call('old-worker',true),/STRATEGY_NO_FILLS/);
-  }finally{
-    await rm(dir,{recursive:true,force:true});
+test('receiver issues are limited to structured codes for the expected operation',()=>{
+  assert.equal(receiverProblem('backtest','No executed orders in backtest'),'STRATEGY_BACKTEST_FAILED');
+  for(const code of ['STRATEGY_NO_FILLS','STRATEGY_CASH_AUDIT_MISSING','STRATEGY_SESSION_AUDIT_MISSING','STRATEGY_RECEIVER_TIMEOUT']){
+    const line=JSON.stringify({stage:'backtest',code});
+    assert.equal(receiverProblem('backtest',line),code);
+    assert.equal(receiverProblem('stage',line),'STRATEGY_STAGE_UNKNOWN');
   }
+  assert.equal(receiverProblem('backtest','{"stage":"backtest","code":"secret"}'),'STRATEGY_BACKTEST_FAILED');
 });
 
-test('terminal evidence is explicit, consistent, and unavailable through request metadata',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'alpha-terminal-'));
-  try{
-    const executable=join(dir,'receiver'), script=join(dir,'receiver.cjs');
-    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-      if(req.id==='unforwarded'&&Object.hasOwn(req,'include_terminal_receipt')) throw Error('untrusted opt-in');
-      const audit=req.include_terminal_receipt&&req.id!=='absent' || req.id==='unexpected';
-      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
-        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
-        metrics:{filledOrders:1,orders:1,...(audit&&{terminalReceipt:{version:1,flat:req.id!=='bad-flat',
-          openPositions:[],allOrdersTerminal:true,orders:[{terminal:true,fills:[{}]}]}}),
-          ...(req.id==='performance'&&{pnl:{}})}}));`);
-    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
-    const target={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
-    const call=(id:string,includeTerminalReceipt=false)=>callTarget({python:executable,targets:validateTargets([target])},
-      'history','backtest',{id,include_terminal_receipt:true},new AbortController().signal,{includeTerminalReceipt});
-    assert.equal((await call('unforwarded')).metrics.terminalReceipt,undefined);
-    assert.equal((await call('opted-in',true)).metrics.terminalReceipt.flat,true);
-    await assert.rejects(call('unexpected'),/STRATEGY_RECEIPT_INVALID/);
-    for(const id of ['absent','bad-flat','performance'])
-      await assert.rejects(call(id,true),/STRATEGY_RECEIPT_INVALID/);
-  }finally{
-    await rm(dir,{recursive:true,force:true});
-  }
+test('statistics preserve account scope and disabled analysis, without an aggregate equity return',()=>{
+  const ui={t:k=>k,number:String,table:(_,rows)=>rows,detailPanel:(title,rows)=>({title,rows}),lang:'zh-CN'};
+  const currencies=[{currency:'USD',openingBalance:'1000',closingBalance:'900',balanceChange:'-100',realizedPnl:'0',
+    openPositions:1,inventory:[{instrument:'A',quantity:'1',value:'100',side:'bid',price:'100',atNs:'123000000'}],
+    returns:{samples:1,mean:.1,source:'position.realized_return',frequency:'closed_position',annualization:null}}];
+  const accounts=['A','B'].map(account=>({account,venues:[account+'X'],currencies}));
+  const computed={...statistics,status:'computed',accounts};
+  check({filledOrders:1,statistics:computed});
+  const text=JSON.stringify(nativeStatisticPanels({statistics:computed},ui));
+  assert.match(text,/AX · A · USD/);assert.match(text,/BX · B · USD/);
+  assert.match(text,/逐仓平均回报/);assert.match(text,/余额变化/);assert.match(text,/未合计/);assert.match(text,/未年化/);
+  assert.doesNotMatch(text,/总盈亏|总收益率|夏普/);
+  assert.match(JSON.stringify(nativeStatisticPanels({statistics},ui)),/没有启用统计/);
 });
 
-test('legacy strategy caller cannot opt in to settlement diagnostics via request metadata',async()=>{
-  const dir=await mkdtemp(join(tmpdir(),'alpha-cash-diagnostic-'));
+test('a single Pi claim binds a build to its research and pins the destination before dispatch',async()=>{
+  const session=createSession(new MemoryStorage());
   try{
-    const executable=join(dir,'receiver'),script=join(dir,'receiver.cjs');
-    await writeFile(script,`const req=JSON.parse(require('node:fs').readFileSync(0,'utf8'));
-      if(Object.hasOwn(req,'include_settlement_audit'))throw Error('untrusted opt-in');
-      console.log(JSON.stringify({schema:2,kind:'backtest',id:req.id,nautilus:'1.231.0',
-        strategy:{strategy_path:'strategy:S',config_path:'strategy:C'},source:'strategy',
-        metrics:{filledOrders:1,...(req.id==='unexpected'&&{settlementAudit:{status:'covered'}})}}));`);
-    await writeFile(executable,`#!/bin/sh\nexec "${process.execPath}" "${script}"\n`,{mode:0o700});
-    const target={id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/test'};
-    const call=(id:string)=>callTarget({python:executable,targets:validateTargets([target])},'history','backtest',
-      {id,include_settlement_audit:true},new AbortController().signal);
-    assert.equal((await call('ordinary')).metrics.filledOrders,1);
-    await assert.rejects(call('unexpected'),/STRATEGY_RECEIPT_INVALID/);
-  }finally{await rm(dir,{recursive:true,force:true});}
+    const root={id:(await session.commit(tx=>tx.createConversation({ownership:{kind:'ownerless'}}),ctx)).id,
+      commit:session.commit.bind(session)};
+    const run={id:randomUUID(),preset:'minute',created:'2025-01-01',current:1,status:'completed',input:{end:'2025-01-01',direction:'test',horizon:1},generations:[factors()]};
+    const other={...run,id:randomUUID()};
+    for(const r of [run,other])await root.commit(tx=>createRun(tx,r),ctx);
+    const target={id:'receiver',kind:'local',profile:'/example',label:'History',roles:['backtest','deploy']};
+    const settings={python:'unused',targets:[target]};
+    let conversations=0,asks=0;
+    const tasks=createStrategyTasks({stateDir:'unused',nautilusSettings:async()=>settings},async()=>{asks++;throw Error('No model in this test');});
+    const api={root,ctx,run,...tasks,settings,model:async()=>({provider:'openai',model:'test',speed:null,thinking:'low'}),
+      modelConversation:tx=>{conversations++;return tx.createConversation({ownership:{kind:'ownerless'}});}};
+    const raw={action:'build',id:randomUUID(),target:target.id,brief:'  sample ',start:'2025-02-01',end:'2025-03-01'};
+    const pending=await Promise.all([1,2,3].map(()=>submitStrategy({...api,raw})));
+    assert.deepEqual(pending.map(r=>r.status).sort(),[200,200,202]);
+    assert.equal(conversations,1);
+    const entries=(await session.snapshot(RunIndex,ctx)).runs;
+    assert.equal(entries[run.id].hasStrategies,true);
+    assert.ok(!entries[other.id].hasStrategies);
+    const offline={...api,settings:{...settings,targets:[]},model:async()=>{throw Error('Disabled');}};
+    assert.equal((await submitStrategy({...offline,raw:{...raw,brief:'sample'}})).status,200);
+    assert.equal((await submitStrategy({...offline,raw,run:other})).status,409);
+    assert.equal((await submitStrategy({...offline,raw:{...raw,brief:'changed'}})).status,409);
+    const key={runId:run.id,id:raw.id,target:target.id,targetDigest:targetDigest(settings,target)};
+    target.label='Display only';
+    assert.equal(targetDigest(settings,target),key.targetDigest);
+    target.requireCashAudit=true;
+    assert.notEqual(targetDigest(settings,target),key.targetDigest);
+    const runtime={commit:root.commit,signal:new AbortController().signal,snapshot:session.snapshot.bind(session)};
+    await tasks.StrategyBuild.definition.phases.plan({input:key},runtime,ctx);
+    const read=async()=>(await session.snapshot(RunRecord,run.id,ctx)).strategies[raw.id];
+    assert.equal(asks,0);
+    assert.equal((await read()).error,'STRATEGY_TARGET_CHANGED');
+    await root.commit(async tx=>{
+      const item=(await editRun(tx,run.id)).strategies[raw.id];
+      item.status='validated';item.bundle={id:raw.id,plan};delete item.error;
+    },ctx);
+    const push={action:'push',id:raw.id,target:target.id};
+    assert.equal((await submitStrategy({...api,raw:push})).status,202);
+    await root.commit(async tx=>{(await editRun(tx,run.id)).strategies[raw.id].deployments.receiver.dispatchedAt=123;},ctx);
+    await tasks.StrategyPush.definition.phases.stage({input:key},runtime,ctx);
+    const retry=await submitStrategy({...offline,raw:push});
+    assert.equal(retry.status,200);
+    assert.equal(retry.body.status,'unknown');
+    assert.equal(retry.body.error,'STRATEGY_STAGE_UNKNOWN');
+  }finally{await session.close(ctx);}
+});
+
+test('orphaned builds stop waiting and interrupted deployments preserve uncertainty after dispatch',async()=>{
+  const session=createSession(new MemoryStorage());
+  const id=randomUUID();
+  try{
+    const run={id,preset:'minute',created:'2025-01-01',current:1,status:'completed',input:{direction:'x'},strategies:{
+      build:{status:'generating',task:912,deployments:{}},
+      stage:{status:'validated',task:913,deployments:{
+        before:{status:'pushing',task:914},after:{status:'pushing',task:915,dispatchedAt:0},
+      }},
+    }};
+    await session.commit(async tx=>{
+      await createRun(tx,run);
+      (await tx.doc(RunIndex)).runs[id].hasStrategies=true;
+    },ctx);
+    assert.ok(hasPendingStrategies(run));
+    await session.commit(tx=>reconcileStrategies(tx),ctx);
+    const saved=await session.snapshot(RunRecord,id,ctx);
+    assert.ok(!hasPendingStrategies(saved));
+    assert.equal(saved.strategies.build.error,'TASK_ORPHANED');
+    const {before,after}=saved.strategies.stage.deployments;
+    assert.equal(before.status,'failed');
+    assert.equal(after.status,'unknown');
+    assert.equal(after.error,'STRATEGY_STAGE_UNKNOWN');
+    await session.commit(tx=>reconcileStrategies(tx,id),ctx);
+    assert.deepEqual(await session.snapshot(RunRecord,id,ctx),saved);
+  }finally{await session.close(ctx);}
+});
+
+test('Pi builds, records one dispatch and returns the same receipt on retry with mocked model and receiver',{timeout:5000},async()=>{
+  const id=randomUUID(),run={id:randomUUID(),preset:'minute',created:'2025-01-01',current:1,status:'completed',
+    input:{end:'2025-01-01',direction:'Fixture',horizon:1},generations:[factors()]};
+  const target={id:'receiver',kind:'local',profile:'/unused',label:'History',roles:['backtest','deploy']};
+  const settings={python:'unused',targets:[target],targetsRevision:2};
+  const calls=[];
+  const build={action:'build',target:target.id,id,start:'2025-02-01',end:'2025-03-01'};
+  const stage={action:'push',target:target.id,id};
+  const tasks=createStrategyTasks({stateDir:'unused',nautilusSettings:async()=>settings},
+    async(_api,_ctx,_key,prompt)=>{
+      calls.push('model');
+      assert.match(prompt,/0@1/);
+      return JSON.stringify(plan);
+    },async(_settings,_target,operation,payload)=>{
+      calls.push(operation);
+      const module='alpha_strategy_'+id.replaceAll('-','');
+      if(operation==='backtest'){
+        assert.deepEqual(payload.plan,plan);
+        return {...receipt,id,source:plan.source,strategy:{strategy_path:module+':MyStrategy',config_path:module+':MyConfig',config:plan.config},
+          metrics:{filledOrders:1,statistics}};
+      }
+      const state=await read();
+      assert.equal(typeof state.deployments.receiver.dispatchedAt,'number');
+      assert.equal(payload.bundle.researchRun,run.id);
+      assert.equal(payload.bundle.schema,3);
+      assert.equal(payload.bundle.sourceCandidates[0],'0@1');
+      return {kind:'stage',schema:3,id,nautilus:'1.231.0',instance:target.id,status:'staged',activated:false};
+    });
+  const registry=createRegistry();
+  registry.install(defineExtension({name:'fixture',tasks:[tasks.StrategyBuild,tasks.StrategyPush]}));
+  const h=await Harness.open(new MemoryStorage(),{models:createModels(),registry},ctx);
+  const read=async()=>(await h.snapshot(RunRecord,run.id,ctx)).strategies[id];
+  try{
+    const root=await h.root(ctx);
+    await root.commit(tx=>createRun(tx,run),ctx);
+    const api={root,ctx,run,...tasks,settings,model:async()=>({provider:'openai',model:'test',speed:null,thinking:'low'}),
+      modelConversation:tx=>tx.createConversation({ownership:{kind:'ownerless'}})};
+    assert.equal((await submitStrategy({...api,raw:build})).status,202);
+    h.resume();
+    await h.waitForTask((await read()).task,ctx);
+    const record=await read();
+    assert.equal(record.status,'validated');
+    assert.equal(record.targetsRevision,2);
+    assert.equal((await submitStrategy({...api,raw:stage})).status,202);
+    h.resume();
+    await h.waitForTask((await read()).deployments.receiver.task,ctx);
+    const offline={...api,settings:{python:'unused',targets:[]},model:async()=>{throw Error('Offline');}};
+    const prior=await submitStrategy({...offline,raw:build});
+    assert.deepEqual(prior.body,{id,status:'validated'});
+    const staged=await submitStrategy({...offline,raw:stage});
+    assert.equal(staged.status,200);
+    assert.equal(staged.body.receipt.activated,false);
+    assert.deepEqual(calls,['model','backtest','stage']);
+  }finally{await h.close(ctx);}
 });

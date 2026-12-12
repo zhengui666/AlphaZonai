@@ -1,4 +1,7 @@
 """Factor comparisons on one immutable snapshot. Factor code runs only in score_frame's sandbox."""
+from hashlib import sha256
+import json
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
@@ -13,26 +16,31 @@ MINIMUM_RANK_IC_GAIN = 1e-6
 def controls(mode, target_field, return_lag=None):
     field = "quote_mid" if mode == "cross_sectional" else target_field
     inputs = {"fields": [field]} if field and mode != "cross_sectional" else {}
-    common = {"kind": "control", "version": "1", "inputs": inputs, "requiredData": [field] if field else []}
+    common = {"kind": "control", "version": "2", "inputs": inputs, "requiredData": [field] if field else []}
     if not field:
         common["unavailable"] = "No native price field was selected for the return label."
     price = f"df[{field!r}]"
     level = {"id": "control:price-level", "name": "Current price", "formula": f"current {field}",
              "code": f"def factor(df):\n    return {price}\n", **common}
-    momentum = {"id": "control:one-step-return", "name": "One-step return",
-                "formula": f"{field} / previous {field} within the same series - 1",
+
+    def trailing(lag):
+        return {"id": "control:one-step-return" if lag == 1 else f"control:trailing-return:{lag}",
+                "name": "One-step return" if lag == 1 else "Fixed trailing return",
+                "formula": f"{field} / {field} lagged by {lag} observations - 1",
                 "code": f"def factor(df):\n    price = {price}\n"
-                        "    previous = lag(price, 1)\n"
-                        "    return price / previous.where(previous != 0) - 1\n", **common}
-    standard = [level, momentum]
-    if return_lag is None:
-        return standard
-    if type(return_lag) is not int or not 2 <= return_lag <= 256:
-        raise ValueError("fixedReturnControlLag must be an integer in [2, 256]")
-    return [*standard, {**momentum, "id": f"control:trailing-return:{return_lag}",
-                        "name": "Fixed trailing return",
-                        "formula": f"{field} / {field} lagged by {return_lag} observations - 1",
-                        "code": momentum["code"].replace("lag(price, 1)", f"lag(price, {return_lag})")}]
+                        f"    previous = lag(price, {lag})\n"
+                        f"    warmup = cumsum(1) <= {lag}\n"
+                        "    value = (price / previous.where(previous != 0) - 1).where(~warmup)\n"
+                        "    return pd.DataFrame({'factor': value, 'abstain': warmup})\n", **common}
+
+    standard = [level, trailing(1)]
+    if return_lag is not None:
+        if type(return_lag) is not int or not 2 <= return_lag <= 256:
+            raise ValueError("fixedReturnControlLag must be an integer in [2, 256]")
+        standard.append(trailing(return_lag))
+    for entry in standard:
+        entry["definitionDigest"] = sha256(entry["code"].encode()).hexdigest()
+    return standard
 
 
 def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None):
@@ -70,16 +78,16 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
         reversed_order[:] &= (ranks == len(group) + 1 - first).all(axis=0)
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
-    coverage["scoredRows"] = coverage["samples"]
+    coverage["scoredRows"] = coverage.get("supportedSamples", coverage["samples"]) if "selectionScores" in result else 0
     if "supportedDirections" in result:
         coverage["supportedDirections"] = {key: result["supportedDirections"][col] for key, col in zip(ids, columns)}
-    scores = {key: result["scores"][column] for key, column in zip(ids, columns)} if "scores" in result else {}
+    scores = {key: result["selectionScores"][column] for key, column in zip(ids, columns)} if "selectionScores" in result else {}
     copied = {key: bool(a or b) for key, a, b in zip(ids, same, reversed_order)} if scores else {}
     return coverage, scores, copied, result.get("failure")
 
 
 def compare_snapshot(data, config, score_frame, score_batch=None):
-    mode = config.get("evaluationMode")
+    mode = config["evaluationMode"]
     max_nan = config["nanLimit"]
     directions = config.get("directions", {})
 
@@ -131,8 +139,9 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     if config.get("horizon"):
         labels.attrs.setdefault("horizonNs", config["horizon"] * 60_000_000_000)
     labeled = labels.loc[labels.instrument.notna() & labels.target.notna(), ["ts", "instrument"]]
-    scoring_rows = len(labels) if mode is None else len(labeled)
-    scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds", "maxQuoteAgeSeconds") if k in config}
+    scoring_rows = len(labeled)
+    scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
+                                    "maxQuoteAgeSeconds", "maxLabelAgeSeconds") if k in config}
     scope.update(evaluationMode=mode, targetField="quote_mid" if mode == "cross_sectional" else config.get("targetField"),
                  observations=len(labels), scoringRows=scoring_rows, labeledRows=len(labeled),
                  instruments=labeled.instrument.nunique(), firstTsNs=str(labeled.ts.min()) if len(labeled) else None,
@@ -150,6 +159,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     eligibility = {}
 
     def orient(raw, direction):
+        if direction not in (1, -1):
+            return {"rawScores": raw}
         return {"rawScores": raw, "scores": {k: v * direction if k != "mi" and v is not None else v
                                              for k, v in raw.items()}, "direction": direction}
 
@@ -172,16 +183,25 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 result = {"failure": "FACTOR_INPUT", "detail": f"{type(exc).__name__} processing this definition or its declared inputs."}
                 frame = None
         if "scores" in result:
-            raw = result["scores"]
-            if direction not in (1, -1):
-                direction = -1 if raw["rank_ic"] < 0 else 1
-            result = {**result, **orient(raw, direction)}
+            result = result.copy()
+            raw = result.pop("scores")
+            supported = result.pop("selectionScores", None)
+            if supported and direction not in (1, -1) and config.get("benchmarkPhase") != "evaluation":
+                direction = -1 if supported["rank_ic"] < 0 else 1
+            result.update(orient(raw, direction))
+            if supported:
+                result["rawSelectionScores"] = supported
+                if "direction" in result:
+                    result["selectionScores"] = orient(supported, direction)["scores"]
         row = {k: entry[k] for k in ("id", "kind", "name", "parentId", "parentIds") if k in entry}
         if entry["kind"] == "control":
-            row.update({k: entry[k] for k in ("formula", "code", "inputs", "requiredData", "version")})
+            row.update({k: entry[k] for k in ("formula", "code", "inputs", "requiredData", "version", "definitionDigest")})
+        elif isinstance(entry.get("code"), str):
+            definition = [mode, entry["code"], entry.get("inputs") or {}]
+            row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         standalone.append({**row, **result})
         results[key] = result
-        if frame is not None and "scores" in result:
+        if frame is not None and "rawSelectionScores" in result:
             if "inputEligible" in frame and not frame.inputEligible.all():
                 eligibility[key] = frame.inputEligible.to_numpy()
             if "abstain" in frame and frame.abstain.any():
@@ -205,7 +225,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         # All scoreable members of a derivative's family share one intersection.
         # Keep an unavailable member visible and compare unrelated baselines
         # pairwise so their data requirements cannot erase another comparison.
-        family_ids = [rid for rid in family if rid in signals and "scores" in results[rid]]
+        family_ids = [rid for rid in family if rid in signals]
         grouped = None
         for reference in references:
             rid = reference["id"]
@@ -215,7 +235,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             problems = [f"{i}: {results[i]['failure']}. {results[i].get('detail', '')}".rstrip()
                         for i in (key, rid) if "failure" in results[i]]
             if key not in signals or rid not in signals:
-                comparison.update(status="unavailable", reason=" ".join(problems),
+                comparison.update(status="unavailable", reason=" ".join(problems) or "Insufficient independent time blocks.",
                                   coverage={"factorIds": [key, rid], "scoringRows": scoring_rows,
                                             "pairedRows": None, "scoredRows": None})
                 comparisons.append(comparison)
@@ -231,17 +251,21 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 problems.append(f"{failure}: insufficient common statistical support.")
             if coverage.get("sufficientSupport") is False:
                 problems.append("Common signals have insufficient independent time blocks.")
-            if key in coverage.get("supportedDirections", {}) and coverage["supportedDirections"][key] != results[key]["direction"]:
+            if "direction" not in results[key] or "direction" not in results[rid]:
+                problems.append("A direction was not fixed before evaluation.")
+            elif key in coverage.get("supportedDirections", {}) and coverage["supportedDirections"][key] != results[key]["direction"]:
                 problems.append("The common observations do not support the candidate's discovery direction across time blocks.")
             if coverage["expectedRows"] and coverage["outputMissing"] / coverage["expectedRows"] > max_nan:
                 problems.append("Unexpected missing outputs on eligible, non-abstaining common rows exceed the run's limit.")
             if scores:
-                candidate_score = orient(scores[key], results[key]["direction"])
-                reference_score = orient(scores[rid], results[rid]["direction"])
-                a, b = candidate_score["scores"], reference_score["scores"]
-                delta = {metric: a[metric] - b[metric] if a[metric] is not None and b[metric] is not None else None for metric in a}
+                candidate_score = orient(scores[key], results[key].get("direction"))
+                reference_score = orient(scores[rid], results[rid].get("direction"))
                 comparison.update(candidate={**candidate_score, "coverage": coverage}, reference={**reference_score, "coverage": coverage},
-                                  delta=delta, recycled=copied[rid])
+                                  recycled=copied[rid])
+                if "scores" in candidate_score and "scores" in reference_score:
+                    a, b = candidate_score["scores"], reference_score["scores"]
+                    delta = {metric: a[metric] - b[metric] if a[metric] is not None and b[metric] is not None else None for metric in a}
+                    comparison["delta"] = delta
             if problems:
                 comparison.update(status="unavailable", reason=" ".join(problems))
             elif copied[rid]:

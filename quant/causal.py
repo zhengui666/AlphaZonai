@@ -38,11 +38,6 @@ def compile_entry(fn):
     steps = []
 
     def temporal(node, op, value, args, kwargs):
-        group = "stream"
-        if value[0] == "group":
-            _, group, value = value
-        if group == "ts":
-            reject(node, "History operators require an instrument series.")
         if op in ROLLING:
             if kwargs.pop("center", False) is not False:
                 reject(node, "Centered windows read future observations.", "LOOKAHEAD")
@@ -68,7 +63,7 @@ def compile_entry(fn):
             options = [periods]
         if kwargs:
             reject(node, f"Unsupported argument to {op}.")
-        return ["history", op, group, value, options]
+        return ["history", op, value, options]
 
     def expr(n):
         if isinstance(n, ast.Constant) and type(n.value) in (type(None), bool, int, float, str):
@@ -86,8 +81,6 @@ def compile_entry(fn):
             base = expr(n.value)
             if base == ["frame"]:
                 return ["field", n.attr]
-            if base[0] == "group" and base[2] == ["frame"]:
-                return ["group", base[1], ["field", n.attr]]
         if isinstance(n, ast.Subscript):
             base = expr(n.value)
             if base[0] == "output" and literal(n.slice) == ["factor", "abstain"]:
@@ -95,8 +88,6 @@ def compile_entry(fn):
             if isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str):
                 if base == ["frame"]:
                     return ["field", n.slice.value]
-                if base[0] == "group" and base[2] == ["frame"]:
-                    return ["group", base[1], ["field", n.slice.value]]
             reject(n, "Only literal column names can index a frame. Row indexing is unavailable.")
         if isinstance(n, ast.BinOp) and type(n.op) in BINARY:
             return [BINARY[type(n.op)], expr(n.left), expr(n.right)]
@@ -105,7 +96,7 @@ def compile_entry(fn):
         if isinstance(n, ast.UnaryOp) and type(n.op) in (ast.USub, ast.UAdd, ast.Invert):
             return [{ast.USub: "neg", ast.UAdd: "pos", ast.Invert: "invert"}[type(n.op)], expr(n.operand)]
         if not isinstance(n, ast.Call):
-            reject(n, "Migrate this Python expression to point-in-time field, arithmetic or history operators.")
+            reject(n, "Use point-in-time field, arithmetic or history operators.")
         func = n.func
         if isinstance(func, ast.Name):
             method, receiver = func.id, None
@@ -134,24 +125,8 @@ def compile_entry(fn):
         if method == "get_level_values" and isinstance(receiver, ast.Attribute) and receiver.attr == "index":
             if len(args) == 1 and not kwargs and expr(receiver.value) == ["frame"] and literal(args[0]) in ("instrument", "ts"):
                 return ["field", literal(args[0])]
-        if method == "groupby" and receiver is not None and not args:
-            level = literal(kwargs["level"]) if "level" in kwargs else None
-            if (level in ("ts", "instrument") and kwargs.keys() <= {"level", "sort"}
-                    and ("sort" not in kwargs or type(literal(kwargs["sort"])) is bool)):
-                return ["group", level, expr(receiver)]
-        if method == "transform" and receiver is not None and len(args) == 1 and not kwargs and isinstance(args[0], ast.Lambda):
-            group, fn_arg = expr(receiver), args[0]
-            if (group[0] == "group" and len(fn_arg.args.args) == 1 and not fn_arg.args.defaults and not fn_arg.args.kwonlyargs
-                    and not fn_arg.args.vararg and not fn_arg.args.kwarg and not fn_arg.args.posonlyargs):
-                name = fn_arg.args.args[0].arg
-                old = names.get(name)
-                names[name] = group
-                result = expr(fn_arg.body)
-                if old is None:
-                    del names[name]
-                else:
-                    names[name] = old
-                return result
+        if method in {"groupby", "transform"}:
+            reject(n, "History already runs per instrument and bar type. Use lag or rolling operators, or cs_rank at a panel decision.")
         if method in {"sum", "mean", "std", "min", "max"}:
             if (isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute)
                     and receiver.func.attr == "rolling" and not args and not kwargs):
@@ -166,12 +141,9 @@ def compile_entry(fn):
             return temporal(n, op, value, list(map(literal, args if receiver is not None else args[1:])),
                             {k: literal(v) for k, v in kwargs.items()})
         if method in {"rank", "cs_rank"}:
-            if method == "rank" and receiver is not None and not args:
-                group = expr(receiver)
-                if group[:2] != ["group", "ts"]:
-                    reject(n, "Only the current decision universe can be ranked.", "LOOKAHEAD")
-                value = group[2]
-            elif method == "cs_rank" and receiver is None and len(args) == 1:
+            if method == "rank":
+                reject(n, "Only the current decision universe can be ranked. Use cs_rank(value).", "LOOKAHEAD")
+            if method == "cs_rank" and receiver is None and len(args) == 1:
                 value = expr(args[0])
             else:
                 reject(n, "Use cs_rank(value) at a cross-sectional decision.")

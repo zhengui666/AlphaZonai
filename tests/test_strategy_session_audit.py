@@ -93,7 +93,8 @@ class SessionPolicyTest(TestCase):
         native = TestEventStubs.order_filled(native_order, INST, position_id=PositionId("P-1"))
         for event, processing in ((S-1,S), (2*S-1,2*S)):
             e = OrderFilled.from_dict(dict(OrderFilled.to_dict(native), ts_event=T+event, ts_init=T+processing))
-            order = SimpleNamespace(events=[e], filled_qty=e.last_qty)
+            order = SimpleNamespace(events=[e], filled_qty=e.last_qty, account_id=e.account_id,
+                                    instrument_id=e.instrument_id, side=e.order_side, client_order_id=e.client_order_id)
             cache = SimpleNamespace(orders=lambda:[order])
             with self.subTest(event=event, processing=processing), self.assertRaisesRegex(ValueError, "known no-trading"):
                 actor.reconcile(cache)
@@ -122,7 +123,7 @@ class NativeSessionAuditTest(TestCase):
             path.write_text(json.dumps(profile))
             def stamp(delta):
                 return datetime.fromtimestamp((T+delta)//S, timezone.utc).isoformat()
-            request = {"schema": 2, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
+            request = {"schema": 3, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
                        "start": stamp(0), "end": stamp(10*S), "research_end": stamp(-S),
                        "require_session_audit": required, "require_cash_audit": cash,
                        **({"allow_zero_fills": True} if zero else {}),
@@ -138,7 +139,7 @@ class NativeSessionAuditTest(TestCase):
 
     def reject(self, result, error):
         self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn(error, result.stderr)
+        self.assertEqual(json.loads(result.stderr), {"stage":"backtest", "code":error})
 
     def test_flat_daily_receipt_can_coexist_with_cash_audit(self):
         windows = [(0,4*S),(6*S,9*S)]
@@ -152,15 +153,15 @@ class NativeSessionAuditTest(TestCase):
         for outside in (4*S,4*S+1,5*S):
             with self.subTest(offset=outside):
                 self.reject(self.backtest([S],[outside],[(0,4*S),(6*S,9*S)]),
-                            "fill outside a regular session")
+                            "STRATEGY_SESSION_OUTSIDE")
 
     def test_nonflat_day_cannot_be_repaired_in_next_session(self):
         # A fill at the next open is in-session, but cannot flatten the preceding session.
-        self.reject(self.backtest([S],[4*S],[(0,4*S),(4*S,9*S)]),"non-flat inventory at close")
-        self.reject(self.backtest([S],[],[(0,4*S)]),"non-flat inventory at close")
+        self.reject(self.backtest([S],[4*S],[(0,4*S),(4*S,9*S)]),"STRATEGY_SESSION_OPEN")
+        self.reject(self.backtest([S],[],[(0,4*S)]),"STRATEGY_SESSION_OPEN")
 
     def test_flat_cache_with_truncated_feed_remains_unresolved(self):
-        self.reject(self.backtest([S],[2*S],[(0,4*S)],quotes=[0,S,2*S]),"lacks near-close quote evidence")
+        self.reject(self.backtest([S],[2*S],[(0,4*S)],quotes=[0,S,2*S]),"STRATEGY_SESSION_QUOTES")
 
     def test_recent_processing_cannot_rescue_stale_or_future_quote_events(self):
         for receipt,event,valid in ((4*S-1,2*S,False),(4*S-2,4*S-1,False),(4*S-1,4*S-2,True)):
@@ -169,7 +170,7 @@ class NativeSessionAuditTest(TestCase):
                 if valid:
                     self.assertEqual(self.success(result)["sessionAudit"]["status"], "reconciled")
                 else:
-                    self.reject(result,"lacks near-close quote evidence")
+                    self.reject(result,"STRATEGY_SESSION_QUOTES")
 
     def test_known_no_trading_exact_native_boundaries(self):
         windows, blocked = [(0,4*S)], [(S,2*S)]
@@ -178,12 +179,12 @@ class NativeSessionAuditTest(TestCase):
         self.assertEqual(receipt["sessionAudit"]["fills"],2)
         self.assertEqual(receipt["sessionAudit"]["sessions"],1)  # May hold through the prohibition.
         self.assertEqual(receipt["sessionAudit"]["policySha256"], validate_policy(policy(windows,blocked),T,T+10*S))
-        legacy = self.success(self.backtest([S-1],[S],windows,quotes=quotes))
-        self.assertEqual(legacy["sessionAudit"]["fills"],2)  # The simulator fills at the trigger absent the audit.
+        unblocked = self.success(self.backtest([S-1],[S],windows,quotes=quotes))
+        self.assertEqual(unblocked["sessionAudit"]["fills"],2)  # The simulator fills at the trigger absent the audit.
         for sell in (S,2*S-1):
             with self.subTest(sell=sell):
                 result = self.backtest([S-1],[sell],windows,quotes=quotes,prohibitions=blocked)
-                self.reject(result,"fill in a known no-trading window")
+                self.reject(result,"STRATEGY_SESSION_BLOCKED")
                 self.assertEqual(result.stdout, "")
 
     def test_no_fill_needs_valid_close_quote_outside_prohibition(self):
@@ -191,13 +192,13 @@ class NativeSessionAuditTest(TestCase):
         for quote in ((4*S-1,4*S-2),(4*S-1,4*S-4),4*S-2,4*S-4):
             with self.subTest(quote=quote):
                 self.reject(self.backtest([],[],windows,quotes=[0,quote],prohibitions=blocked,zero=True),
-                            "lacks near-close quote evidence")
+                            "STRATEGY_SESSION_QUOTES")
         metrics = self.success(self.backtest([],[],windows,quotes=[0,4*S-1],prohibitions=blocked,zero=True))
         self.assertEqual(metrics["disposition"],"completed_no_fills")
         self.assertEqual(metrics["sessionAudit"]["fills"],0)
 
-    def test_legacy_compatibility_and_required_fail_closed(self):
-        self.reject(self.backtest([S],[4*S]),"Session audit required but not configured")
+    def test_optional_and_required_session_audit(self):
+        self.reject(self.backtest([S],[4*S]),"STRATEGY_SESSION_AUDIT_MISSING")
         receipt = self.success(self.backtest([S],[4*S],required=False))
         self.assertEqual(receipt["filledOrders"],2)
         self.assertNotIn("sessionAudit",receipt)

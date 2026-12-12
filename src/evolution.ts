@@ -16,31 +16,32 @@ export function operatorFor(stage:string,operation:string):FactorOperator {
     default: throw Error('Unknown factor draft stage: '+stage);
   }
 }
-export function loadOperator(operator:FactorOperator) {
-  return readFile(new URL('../skills/'+operator+'/SKILL.md',import.meta.url),'utf8');
+export async function loadOperator(operator:FactorOperator) {
+  const source=await readFile(new URL('../skills/'+operator+'/SKILL.md',import.meta.url),'utf8');
+  return source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/,'').trim();
 }
 
 type Source = Pick<Candidate,'id'|'revisions'>;
-export function recordedScores({scores,rawScores,direction}:Pick<Candidate,'scores'|'rawScores'|'direction'>) {
-  return {...(scores&&{scores}),...(rawScores&&{rawScores}),...(direction&&{direction})};
+export function recordedScores({scores,rawScores,direction,selectionScores,rawSelectionScores}:Pick<Candidate,'scores'|'rawScores'|'direction'|'selectionScores'|'rawSelectionScores'>) {
+  return {...(scores&&{scores}),...(rawScores&&{rawScores}),...(selectionScores&&{selectionScores}),
+    ...(rawSelectionScores&&{rawSelectionScores}),...(direction&&{direction})};
 }
 export function revisionId(row:Source,index=row.revisions.length-1) {
-  return row.revisions[index]?.revisionId??`${row.id}@${index+1}`;
-}
-export function localRevisionId(runId:string,id:string) {
-  return id.startsWith('local:')||id.startsWith('public:')?id:`local:${runId}:${id}`;
-}
-export function revisionReferences(runId:string,row:Source,index:number,legacyParents:string[] = []) {
   const revision=row.revisions[index];
-  const alias=revisionId(row,index);
-  const parents=revision.parentRevisionIds??(index?[revisionId(row,index-1)]:legacyParents);
-  return {revisionId:alias,libraryId:revision.libraryId??localRevisionId(runId,alias),parentRevisionIds:parents,
-    parentLibraryIds:revision.parentLibraryIds??parents.map(id=>localRevisionId(runId,id))};
+  if(!revision?.revisionId)throw Error('FACTOR_REVISION_MISSING');
+  return revision.revisionId;
 }
-export function revisionLineage(row:Candidate,operator:FactorOperator,ancestors:Source[]) {
-  const sources=row.revisions.length?[row]:ancestors;
-  return {revisionId:`${row.id}@${row.revisions.length+1}`,operator,
-    parentRevisionIds:sources.filter(s=>s.revisions.length).map(s=>revisionId(s))};
+
+export function revisionLineage(row:Candidate,operator:FactorOperator,ancestors:Source[],runId:string) {
+  const parents=row.revisions.length?[row]:ancestors;
+  const id=`${row.id}@${row.revisions.length+1}`;
+  const parentLibraryIds=parents.map(parent=>{
+    const libraryId=parent.revisions.at(-1)?.libraryId;
+    if(!libraryId)throw Error('FACTOR_PARENT_MISSING');
+    return libraryId;
+  });
+  return {revisionId:id,libraryId:`local:${runId}:${id}`,operator,parentLibraryIds,
+    parentRevisionIds:parents.map(parent=>revisionId(parent))};
 }
 
 type FactorRun = {
@@ -57,25 +58,16 @@ export function eliteCandidates(run:FactorRun):Candidate[] {
 }
 export function factorExport(run:FactorRun & {id:string}) {
   const rows=run.generations.flatMap(g=>g.rows);
-  const latest=new Map(rows.filter(row=>row.revisions.length).map(row=>[row.id,revisionId(row)]));
-  const baselines=new Map(run.factorLibrary?.selected.map(parent=>[parent.id,parent]));
   function linked(row:Candidate,i:number) {
-    const legacyParents=row.parents.map(id=>{
-      if(id===row.baselineId||id.startsWith('public:')||id.startsWith('local:'))return id;
-      return latest.get(id);
-    }).filter(id=>id!==undefined);
     const revision=row.revisions[i];
-    const refs=revisionReferences(run.id,row,i,legacyParents);
-    if(!revision.parentLibraryIds&&row.baselineId){
-      const parent=baselines.get(row.baselineId);
-      refs.parentLibraryIds=refs.parentRevisionIds.map((id,j)=>id===row.baselineId?(parent?.libraryId??id):refs.parentLibraryIds[j]);
-    }
-    return {...revision,origin:'local' as const,runId:run.id,...refs,
+    const {libraryId,parentLibraryIds}=revision;
+    if(!libraryId||!parentLibraryIds)throw Error('FACTOR_REVISION_MISSING');
+    return {...revision,origin:'local' as const,runId:run.id,libraryId,parentLibraryIds,
       ...(row.parentFallback&&{parentFallback:row.parentFallback})};
   }
   const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,...recordedScores(row),
-    ...(row.confirmation&&{confirmation:row.confirmation}),
-    ...(row.baselineId&&{baselineId:row.baselineId,benchmark:row.benchmark}),
+    ...(row.confirmation&&{confirmation:row.confirmation}),...(row.discoveryBenchmark&&{discoveryBenchmark:row.discoveryBenchmark}),
+    ...(row.fixedControlRequired&&{fixedControlRequired:true}),...(row.baselineId&&{baselineId:row.baselineId}),...(row.benchmark&&{benchmark:row.benchmark}),
     ...(row.coverage&&{coverage:row.coverage}),...(row.revisions.length?linked(row,row.revisions.length-1):{})}));
   const lineage=rows.flatMap(row=>row.revisions.map((_,i)=>{
     const revision=linked(row,i);
@@ -83,13 +75,13 @@ export function factorExport(run:FactorRun & {id:string}) {
     return {candidateId:row.id,...revision,...(row.sessions&&{sessions:row.sessions}),...(reviews.length&&{reviews})};
   }));
   const benchmarks=run.generations.flatMap((g,index)=>{
-    if(!g.benchmarks?.length&&!g.confirmationShortlist&&!g.rows.some(row=>row.baselineId||row.rawScores))return [];
     const candidates=g.rows.map(row=>{
-      const revision=latest.get(row.id);
-      return {id:row.id,...(revision&&{revisionId:revision,libraryId:row.revisions.at(-1)?.libraryId??localRevisionId(run.id,revision)}),
+      const revision=row.revisions.at(-1);
+      return {id:row.id,...(revision&&{revisionId:revision.revisionId,libraryId:revision.libraryId}),
         parents:row.parents,operation:row.operation,...(row.baselineId&&{baselineId:row.baselineId}),...recordedScores(row),
         ...(row.coverage&&{coverage:row.coverage}),
         ...(row.confirmation&&{confirmation:row.confirmation}),
+        ...(row.discoveryBenchmark&&{discoveryBenchmark:row.discoveryBenchmark}),...(row.fixedControlRequired&&{fixedControlRequired:true}),
         ...(row.benchmark&&{benchmark:row.benchmark}),...(row.promotion&&{promotion:row.promotion}),
         ...(row.failure&&{failure:row.failure,detail:row.detail})};
     });
@@ -111,7 +103,7 @@ export async function libraryAncestors(lineage:{libraryId:string;parentLibraryId
     if(seen.has(id))return;
     seen.add(id);
     const entry=await read(id);
-    if(!entry)return;
+    if(!entry)throw Error('FACTOR_PARENT_MISSING: '+id);
     for(const parent of entry.parentRevisionIds)await visit(parent);
     ancestors.push(entry);
   }

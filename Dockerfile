@@ -10,13 +10,14 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
 WORKDIR /app
 COPY package*.json ./
 COPY quant/requirements.txt /tmp/requirements.txt
-RUN npm ci --omit=dev --ignore-scripts && pip install --no-cache-dir -r /tmp/requirements.txt
-COPY src src
-COPY quant quant
-COPY web web
-COPY skills skills
-COPY cli cli
-RUN chmod 0755 cli/alphazonai.mjs && ln -s /app/cli/alphazonai.mjs /usr/local/bin/alphazonai
+RUN --mount=type=secret,id=build-ca \
+    if [ -f /run/secrets/build-ca ]; then \
+      export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca PIP_CERT=/run/secrets/build-ca; \
+    fi && chmod 0644 package*.json && npm ci --omit=dev --ignore-scripts && pip install --no-cache-dir -r /tmp/requirements.txt
+RUN --mount=type=bind,target=/build \
+    cp -R /build/src /build/quant /build/web /build/skills /build/cli . \
+    && chmod -R a+rX src quant web skills cli && chmod 0755 cli/alphazonai.mjs \
+    && ln -s /app/cli/alphazonai.mjs /usr/local/bin/alphazonai
 USER alpha
 EXPOSE 8787
 CMD ["node", "src/server.ts", "--container"]

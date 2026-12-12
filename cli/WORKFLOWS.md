@@ -5,10 +5,12 @@ The standalone CLI runs on Node.js 24+. The examples use `alphazonai` in place o
 ## Reading CLI output
 
 - `schema` lists commands. `schema strategies push` and `strategies push --help` show options and access for that command. `doctor` reads advertised models, receiver roles and whether strategy writes are enabled.
-- Success writes `{ok:true,contract:1,data,meta}` to stdout. Errors write `{ok:false,contract:1,error:{code,message,...}}` to stderr. Exit codes are 1 for an unexpected CLI error, 2 for input or file errors, 3 for an API error or missing record, 4 for a transport or response error and 5 for a wait timeout.
-- HTTP 202 means the server accepted the request. Check `data.status` on the subsequent read or wait. A wait can return successfully with a failed operation. Runs return on `completed`, `failed`, `stopped` or `paused`. Strategy builds return on `validated` or `failed`, staging on `staged` or `failed`.
+- Success writes `{ok:true,contract:2,data,meta}` to stdout. Errors write `{ok:false,contract:2,error:{code,message,...}}` to stderr. Exit codes are 1 for an unexpected CLI error, 2 for input or file errors, 3 for an API error or missing record, 4 for a transport or response error and 5 for a wait timeout.
+- HTTP 202 means the server accepted the request. Check `data.status` on the subsequent read or wait. A failed operation or missing staging receipt makes `wait` exit 3 with `error.lastStatus` and `error.reconcile`. Check the receiver before repeating a staging attempt. Successful waits return the record on `completed`, `stopped` or `paused` for runs, `completed` for measurements, `validated` for builds and `staged` for staging.
 - Use `--pretty` to indent JSON. `--output FILE` writes the raw export to a new file. `--dry-run` previews a POST locally. For settings, the preview shows the section URL and submitted field names.
 - If a write returns `outcome: "unknown"`, use `error.reconcile` to read the resource before retrying. Keep the original UUID and inputs for a run, build or manual review. After a wait timeout, resume polling with the same IDs.
+
+For a remote request, use the `origin` in `reconcile` as `--url`. Provide credentials separately. A request timing out gives `REQUEST_TIMEOUT` (exit 4). Reaching `--wait-ms` while polling, reading the response or sleeping gives `WAIT_TIMEOUT` (exit 5). The CLI reports the last known status when available. It only polls status until it needs the full result.
 
 ## Settings
 
@@ -17,8 +19,8 @@ The CLI defaults to `http://127.0.0.1:8787`. For initial setup, connect on the s
 | Section | Fields and behavior |
 | --- | --- |
 | `model` | Connect OpenAI with `{"action":"connect","key":"…"}`. For ChatGPT, send `{"action":"chatgpt-start"}` and read `data.model.chatGPT` in `settings get` for the device prompt when `status` is `waiting`. Use the `defaults` action to set `provider`, `model`, `thinking` and `speed`. The `profile` action sets these fields for one of `lead`, `research`, `coder` or `reviewer`. Choose supported values from `models list`. A null speed uses the provider default. |
-| `nautilus` | `python` selects the interpreter. A supplied `targets` array replaces the receiver list. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
-| `review` | `enabled` schedules daily reviews at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
+| `nautilus` | `python` selects the interpreter. To replace the receiver list, send `targets` with the `targetsRevision` you read from `data.nautilus`. After `TARGETS_CHANGED`, read the current list and merge your edits. `strategyToken` authorizes CLI strategy and performance writes. [Local and SSH receiver fields](../docs/strategy-delivery.md) |
+| `review` | `enabled` schedules daily model reviews (off by default) at `time` in Shanghai-local `HH:MM`. `language` (`zh-CN` or `en`) and `objective` set review defaults. |
 | `data` | `catalog` accepts a path or URI. `factorSources.local` lists JSON manifests on the service host and `factorSources.public` lists HTTPS manifest URLs. Supply an empty array to clear that list. Changes to `host`, `port` and `stateDir` apply after restart. `agentToken` authorizes research writes. An empty token allows local research writes only. |
 
 ```sh
@@ -45,7 +47,7 @@ cloudflared access token --app "$APP_URL" | alphazonai settings get --url "$APP_
 cloudflared access token --app "$APP_URL" | alphazonai settings set --url "$APP_URL" --token-file - --section review --file review.json
 ```
 
-## From research to staging
+## Choose a measurement
 
 Choose a period in the Nautilus catalog. Research uses an inclusive start and an exclusive end. Dates, ISO timestamps and nanosecond timestamps are accepted. The prediction horizon is in minutes. Use `--data-file FILE` or `--data-file -` for a native query. This `query.json` selects trade ticks.
 
@@ -55,26 +57,64 @@ Choose a period in the Nautilus catalog. Research uses an inclusive start and an
 
 Omitting the query selects bars across instruments and bar types. Supply `identifiers` for specific instrument or bar type IDs. Nautilus’s Rust backend accepts a SQL predicate in `where`. Arrow reads accept a `filter_expr` such as `field("ts_event") > 0`. An ISO time such as `2026-10-01T09:30:00.000000001Z` preserves nanoseconds.
 
-Generate `RUN_ID` once from `data.id`. Supply the agent token for protected research writes.
+Generate a separate UUID for each request with `alphazonai id`. Save its `data.id` and reuse it to look up the result. Add `--token-file agent.token` to protected research writes.
+
+### Retest a factor
+
+Choose an exact executable revision from `factors list`. Each retest measures the entire requested period once. It needs no model. If the revision has no prior direction, the report shows raw scores. Use `--direction-from UUID` to specify a prior measurement of that revision with the same scoring scope and a known direction.
+
+```sh
+alphazonai factors show --revision "$REVISION_ID"
+alphazonai factors evaluate --id "$MEASUREMENT_ID" --revision "$REVISION_ID" \
+  --start 2026-10-01 --end 2026-10-08 --horizon 5 --data-file query.json
+alphazonai evaluations wait --id "$MEASUREMENT_ID"
+alphazonai evaluations show --id "$MEASUREMENT_ID"
+```
+
+Check `result.overlap` and `result.scopeMatch` before comparing periods. If the same revision has already been measured with that scope and effective interval, `previousMeasurement.content` reports whether the data has changed. The dashboard’s **Measurements** page links each result to its source revision and the earlier measurement.
+
+To compare on shared observations, add `--reference-revisions "$REFERENCE_IDS_JSON"`. Supply a JSON array of up to 32 other revision IDs using the same scoring mode. Revisions that failed earlier checks can serve as references. A comparison with insufficient support is reported as unavailable. Read `result.comparison.comparisons` for the measured differences and paired row counts.
+
+### Count events
+
+This measures a strict drop of more than 2% from the preceding price in the same stream. It reports how often prices rose five minutes later and what the mean return was. Zero valid horizon prices produces a missing rate and mean. Overlapping return windows count separately. Add `--cooldown` to skip new triggers within one horizon.
+
+```sh
+alphazonai events stats --id "$EVENT_ID" --data-file query.json --target-field price \
+  --drop-threshold 0.02 --horizon 5 --max-label-age-seconds 30 \
+  --start 2026-10-01 --end 2026-10-08
+alphazonai evaluations show --id "$EVENT_ID"
+alphazonai evaluations list
+```
+
+### Explore new factors
+
+Set both `--max-candidates` and `--max-model-calls`. They limit total candidates and logical model submissions for the whole run, including planning, reviews and repairs. Provider transport retries can add HTTP attempts. `--generations` counts the first generation and defaults to one. `--parallel` limits simultaneous candidates without changing the budget. Public and local searches default to off.
+
+Inspect the local preview before sending the request. Use `--speed provider` to clear a saved speed. An explicit model starts with its own settings. Specify `--provider` when the same model appears under multiple providers.
 
 ```sh
 alphazonai doctor
 alphazonai id
 alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
+  --max-candidates 8 --max-model-calls 40 --parallel 2 \
   --data-file query.json --direction-file direction.txt --dry-run
 alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
+  --max-candidates 8 --max-model-calls 40 --parallel 2 \
   --data-file query.json --direction-file direction.txt --token-file agent.token
 alphazonai runs wait --id "$RUN_ID" --wait-ms 30000
 alphazonai runs get --id "$RUN_ID"
 alphazonai runs export --id "$RUN_ID" --output factors.json
 ```
 
-Each candidate chooses a scoring mode unless the request sets `--evaluation-mode`.
+To pause between generations, use `alphazonai runs pause --id "$RUN_ID"` and wait for `paused`. Use `alphazonai runs resume --id "$RUN_ID" --pause-seq "$PAUSE_SEQ"` with the returned `data.pauseSeq` so a delayed retry cannot resume a later pause.
 
-- `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
+Candidates can use either scoring mode unless the request sets `--evaluation-mode`.
+
+- `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. Set `--max-label-age-seconds` to reject stale horizon prices. Zero requires an exact match. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
 - `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
 
-New runs search public papers and repositories and use prior local research and configured factor sources, even with empty manifest lists. To include a particular local or public library, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)
+Use `--web-research` to allow public searches and public manifests. Use `--local-factor-search` to allow local searches and local manifests. Explicit parent revisions are separate. To include a particular local or public library, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)
 
 ```json
 {
@@ -87,7 +127,7 @@ New runs search public papers and repositories and use prior local research and 
 
 `runs get` records the catalog query, columns, timestamps and rows with forward returns. If the query returns no observations or usable labels, the run stops before candidate generation. Native research reserves the last quarter of the effective query interval for independent confirmation. The report records the actual windows and any confirmation failure. Discovery determines the `confirmationShortlist` of revisions and their signal directions before any confirmation measurement. An empty shortlist leaves the reserved interval unread.
 
-The Lead assigns briefs to Miners and summarizes measured results and Reviewer findings in `generations[].feedback.notes`. Read each generation’s `lead.briefs`, then follow the candidate’s sessions, reviews and operator revisions.
+Each generation records its planned hypotheses in `lead.briefs`, selection groups and thresholds in `selection.groups` and exclusion reasons in `reasons`. `feedback.sample` separates positive, negative and unscored examples. Inspect `firstFailure` and `failures` when a generation fails.
 
 ### Reuse a saved factor
 
@@ -98,12 +138,12 @@ alphazonai factors list --validation eligible
 alphazonai factors list --origin public --q 'Alpha #101'
 alphazonai factors show --revision "$REVISION_ID"
 alphazonai runs start --id "$NEXT_RUN_ID" --start 2026-10-08 --end 2026-10-15 \
-  --parent-revisions "$PARENT_IDS_JSON"
+  --max-candidates 8 --max-model-calls 40 --parent-revisions "$PARENT_IDS_JSON"
 ```
 
 `PARENT_IDS_JSON` is a JSON array of exact library IDs. One compatible parent enables mutation. Two distinct compatible parents also enable crossover and crossover followed by mutation. Read `parentSelection.skipped` in the run report for requested revisions the run could not use. Offspring go through the run’s usual checks and scoring.
 
-In export schema 3, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
+In export schema 4, `factors` contains the elites and `lineage` contains all revisions from settled generations. Follow `parentLibraryIds` to a `libraryId` in that lineage or an `id` in `libraryAncestors`. Each external ancestor includes its pinned definition, provenance and any evaluation recorded by its source run. `sourceCatalogQueries` contains the exact catalog selection once per source run that recorded a query.
 
 In `factors.json`, `webSearches` lists each query, any gap that triggered it and the returned URLs. Match a derivative’s `baselineId` to the `id` in `factorLibrary.selected`. Use its `libraryId` with `factors show --revision` to open the pinned definition. The snapshot includes the formula, code, inputs and source provenance. For web discoveries, provenance includes the citation and reason it fits. The `adaptation` field describes changes such as applying a daily formula on the run’s clock. In `factorLibrary.skipped`, inspiration-only entries can inform hypotheses, while unavailable or incompatible entries explain why a comparison was skipped.
 
@@ -126,7 +166,7 @@ jq '.benchmarks[]?.evaluations[]?.confirmation.comparisons[]? |
 
 ### Strategy build and staging
 
-A strategy request uses a completed run with elite factors, a new strategy UUID and a target with the backtest role. Choose target IDs from `strategies targets`. Backtest start and exclusive end are UTC dates (`YYYY-MM-DD`), with start at or after the research end. Strategy writes use the strategy token.
+A strategy request uses a completed run with elite factors, a new strategy UUID and a target with the backtest role. Choose target IDs from `strategies targets`. Backtest start and exclusive end are UTC dates (`YYYY-MM-DD`), with start at or after the research end. Strategy writes use the strategy token. If the run contains more than one eligible group, select it with `--evaluation-mode` and `--signal-kind` (binary or continuous).
 
 ```sh
 alphazonai strategies targets
@@ -166,7 +206,7 @@ alphazonai performance review-list
 alphazonai performance review-show --review "$REVIEW_ID"
 ```
 
-For a manual review, configure a default model and generate a review UUID. Supply the main report and up to seven distinct comparison reports. Omit `--language` and `--objective` to use review settings.
+For a single question, configure a default model and generate a review UUID. Supply the main report and up to seven distinct comparison reports. Omit `--language` and `--objective` to use review settings.
 
 ```sh
 alphazonai performance review --id "$LIVE_REPORT" --with "$PAPER_REPORT" \
@@ -175,19 +215,10 @@ alphazonai performance review --id "$LIVE_REPORT" --with "$PAPER_REPORT" \
 alphazonai performance review-show --review "$REVIEW_ID"
 ```
 
-`diagnosing` and `deciding` are in progress. A completed review gives a judgment for the strategy, portfolio and parameters. If the decision step fails, the diagnosis remains available.
+The default `--kind question` answers the specified question. Use `--kind full` for diagnosis and decisions about strategy, portfolio and parameters. A fee summary needs no model. Set `--date` to select a Shanghai calendar day.
 
-### Run independent seeds only
-
-Use `alphazonai runs start … --seed-only` (`seedOnly: true` in API input)
-to complete generation zero without inherited executable factor definitions,
-library discovery or parented branches. Do not combine it with selected
-parent revisions or a nonzero additional-generation limit. Default
-`--generations 1` without this option means the seed generation plus one
-additional generation, not seed-only. A run ID is bound to its admitted mode;
-use a new ID to change it.
-
-Seed-only still supports feedback, repairs within a candidate's own lineage,
-and the ordinary discovery/confirmation rules. It does not establish novelty
-or prevent reuse of concepts already known to the model or supplied in your
-research direction.
+```sh
+alphazonai performance review --id "$REPORT_ID" --kind fees --date 2026-10-08 \
+  --review "$FEE_REVIEW_ID" --token-file strategy.token
+alphazonai performance review-show --review "$FEE_REVIEW_ID"
+```

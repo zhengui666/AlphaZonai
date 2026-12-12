@@ -1,0 +1,363 @@
+import {defineTask,type TaskId,type Tx} from '@earendil-works/pi-durable';
+import type {Coverage,Driver,Workers} from './driver.ts';
+import {Calls,WorkflowError,leadPrompt,readLead,formatCorrections,type Ask} from './agent.ts';
+import {initialCandidate,createCandidateTask,createPromotionTask,type CandidateInput,type PromotionDecision} from './candidate.ts';
+import {candidateConfig,generationPlan,libraryParent,parentModes,type Branch,type ParentSource} from './planning.ts';
+import {select,type Candidate,type FrozenSelection} from './method.ts';
+import {interruptResearchCalls} from './provider-timings.ts';
+import {resolveLibraryParents} from './factor-parents.ts';
+import {FactorRecord,type FactorEntry} from './factor-library.ts';
+import {discoverFactors,pinDiscoveredFactors,type DiscoveredFactor} from './factor-discovery.ts';
+import {benchmarkParents,incrementalEvidence,researchExamples,splitBenchmarkWindow,type ModeBenchmark} from './factor-benchmark.ts';
+import {researchPromptContext} from './research-context.ts';
+import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
+import {RunRecord,Resume,closeRun,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,
+  type RunConfig,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
+import {failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,saveResults,validateShortlist} from './run-results.ts';
+
+type GenInput={config:CandidateInput['config'];plan:Omit<CandidateInput,'config'|'feedback'|'sources'>[];
+  feedback:Feedback|null;sources?:Lead['sources'];queuedAt:number};
+type Dispatch={phase:'dispatch';rows:Candidate[];pending:TaskId<Candidate>[]};
+type Round={
+  g:number;parents:ParentSource[];elite:Candidate[];library:ParentSource[];feedback:Feedback|null;
+  history:(number|null)[];dataContext:Partial<RunConfig>;terminalAfterPlateau?:boolean;
+};
+type Discover=Round & {phase:'discover';lead?:Lead;entries?:PublicSearchEntry[];parentDefinitions?:FactorEntry[]};
+type Boundary=Round & {phase:'boundary';lead?:Lead};
+type Plan=Round & {phase:'lead';lenses:Branch['role'][];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
+type Measured=Round & {lead:Lead;terminal:boolean;rows:Candidate[];selection:FrozenSelection;shortlist:Shortlist;benchmarks:ModeBenchmark[]};
+type Promote=Measured & {phase:'promote';pending:Record<string,TaskId<PromotionDecision>>;reviews:Record<string,PromotionDecision>};
+type RunState={phase:'prepare'}|Discover|Boundary|Plan|
+  (Round & {phase:'benchmark';lead:Lead;terminal:boolean;child:TaskId<Candidate[]>})|
+  (Measured & {phase:'prepareConfirmation'})|(Measured & {phase:'validate'})|Promote|
+  (Measured & {phase:'settle'})|{phase:'finish';error?:string;stopReason?:string};
+const next=(checkpoint:RunState)=>({status:'running' as const,checkpoint});
+const finish=(stopReason:string)=>next({phase:'finish',stopReason});
+const fail=(error:string)=>error==='MODEL_BUDGET_EXHAUSTED'?finish(error):next({phase:'finish',error});
+const owner=(taskId:TaskId)=>({ownership:{kind:'task' as const,taskId}});
+const parentsOf=(st:Round)=>[...st.parents,...st.library];
+
+function interimRows(rows:Candidate[],reviews:Record<string,PromotionDecision>){
+  return rows.map(row=>{
+    const result=reviews[row.id];
+    return result?{...row,promotion:result.promotion,reviews:[...row.reviews,...result.reviews]}:row;
+  });
+}
+
+async function pause(tx:Tx,run:RunRecordData,checkpoint:Boundary){
+  run.pauseSeq=(run.pauseSeq??0)+1;
+  run.waitingFor=run.id+':'+run.pauseSeq;
+  run.status='paused';
+  await indexRun(tx,run);
+  return {status:'sleeping' as const,checkpoint,signals:[Resume.key(run.waitingFor)]};
+}
+
+function checkDefinition(driver:Driver,c:RunConfig,signal:AbortSignal){
+  const check=driver.preflight;
+  return check&&((entry:Pick<DiscoveredFactor,'inputs'|'evaluationMode'|'code'>)=>check(entry.code,c,signal,entry.evaluationMode,entry.inputs));
+}
+
+export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
+  const CandidateTask=createCandidateTask(driver,ask);
+  const PromotionTask=createPromotionTask(driver,ask);
+  const release=async(id:string,api:{report:(e:unknown)=>void})=>{
+    try{await driver.release?.(id);return true;}
+    catch(e){api.report(e);return false;}
+  };
+  const Gen=defineTask<GenInput,Dispatch,Candidate[]>({
+    name:'alphazonai.generation',version:1,
+    initial:()=>({phase:'dispatch',rows:[],pending:[]}),
+    abort:(_task,api,ctx)=>api.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),ctx),
+    phases:{
+      dispatch:(task,api,ctx)=>api.commit(async tx=>{
+        const {plan,config,feedback,sources,queuedAt}=task.input;
+        const run=await editRun(tx,config.id);
+        const progress=run.progress!;
+        const parallel=runParallel(run,run.input.rules.parallel)??plan.length;
+        const rows=[...task.state.checkpoint.rows],pending:TaskId<Candidate>[]=[];
+        for(const childId of task.state.checkpoint.pending){
+          const child=(await tx.task(childId))!;
+          if(child.state.status!=='terminal'){pending.push(childId);continue;}
+          const item=child.input as CandidateInput,outcome=child.state.outcome;
+          if(outcome.status==='completed')rows.push(outcome.result as Candidate);
+          else {
+            interruptResearchCalls(progress.modelCalls,item.id);
+            rows.push({...initialCandidate(item),failure:'CANDIDATE_INTERRUPTED'});
+          }
+          if(progress.active)delete progress.active[item.id];
+        }
+        progress.completed=rows.length;
+        for(let i=rows.length+pending.length;i<plan.length&&pending.length<parallel;i++){
+          pending.push(await tx.createTask(CandidateTask,{...plan[i],config,feedback,...(sources&&{sources}),queuedAt},owner(api.taskId)));
+          run.candidateSubmissions++;
+        }
+        if(pending.length)return {status:'waiting',checkpoint:{phase:'dispatch',rows,pending},on:pending,
+          policy:rows.length+pending.length===plan.length?'allSettled':'any'};
+        const byId=new Map(rows.map(row=>[row.id,row]));
+        return {status:'terminal',outcome:{status:'completed',result:plan.map(item=>byId.get(item.id)!)}};
+      },ctx),
+    },
+  });
+
+  const Run=defineTask<RunConfig,RunState,null>({
+    name:'alphazonai.run',version:1,initial:()=>({phase:'prepare'}),
+    abort:async(task,api,ctx)=>{
+      const clean=await release(task.input.id,api);
+      await api.commit(async tx=>closeRun(tx,await editRun(tx,task.input.id),{status:'aborted'},api.now(),!clean),ctx);
+    },
+    phases:{
+      prepare:async(task,api,ctx)=>{
+        const c=task.input;
+        let coverage:Coverage,metadata:Coverage|undefined,windows:ReturnType<typeof splitBenchmarkWindow>;
+        try{
+          metadata=await driver.describe?.(c,api.signal);
+          windows=metadata?.queryWindow&&splitBenchmarkWindow(metadata.queryWindow);
+          coverage=await driver.prepare(windows?{...c,benchmarkPhase:'discovery',benchmarkWindow:windows.discovery}:c,api.signal);
+        }catch(error){
+          api.signal.throwIfAborted();
+          return api.commit(()=>fail(error instanceof Error?error.message:'PREPARATION_FAILED'),ctx);
+        }
+        const problem=insufficientData(coverage,c.evaluationMode);
+        const dataContext:Partial<RunConfig>={...preparedContext(c,coverage),...(windows&&{
+          start:windows.discovery.startNs,end:windows.discovery.endExclusiveNs,benchmarkPhase:'discovery',discoveryWindow:windows.discovery,confirmationStartNs:windows.confirmation.startNs})};
+        const requested=c.parentRevisionIds??[];
+        const entries=problem?[]:await Promise.all(requested.map(id=>api.snapshot(FactorRecord,id,ctx)));
+        const config={...c,...dataContext};
+        const {eligible,skipped,modesById}=await resolveLibraryParents(entries,requested,config,checkDefinition(driver,config,api.signal),api.signal);
+        const library=eligible.map(entry=>libraryParent(entry,modesById[entry.id]));
+        return api.commit(async tx=>{
+          const run=await editRun(tx,c.id);
+          run.coverage=metadata??coverage;
+          if(windows){run.benchmarkWindows=windows;run.discoveryCoverage=coverage;}
+          else if(metadata?.queryWindow)run.benchmarkWindows={discovery:metadata.queryWindow,confirmationFailure:'NO_HOLDOUT'};
+          if(problem)return finish(problem);
+          if(requested.length)run.parentSelection={requested,eligible:library.map(parent=>parent.id),skipped};
+          if(c.localFactorSearch)await freezeLocalFactors(tx,c.id,windows?.confirmation.startNs);
+          const st:Round={g:0,parents:[],elite:[],history:[],feedback:null,dataContext,library};
+          return c.localFactorSearch||c.factorSources||eligible.length?
+            next({...st,phase:'discover',parentDefinitions:eligible}):next({...st,phase:'boundary'});
+        },ctx);
+      },
+      discover:async(task,api,ctx)=>{
+        const {entries=[],parentDefinitions,...st}=task.state.checkpoint;
+        const c={...task.input,...st.dataContext};
+        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const previous=run.factorLibrary;
+        const localEntries=!previous&&c.localFactorSearch?await visibleFactors(api,ctx,c.id):[];
+        const modesById=Object.fromEntries(st.library.map(parent=>[parent.id,parentModes(parent)]));
+        const library=await discoverFactors({runId:c.id,localEntries,readRevision:id=>api.snapshot(FactorRecord,id,ctx),direction:c.direction,fieldCatalog:c.fieldCatalog,
+          preflightFacts:c.preflightFacts,evaluationMode:c.evaluationMode,sources:c.factorSources,
+          findings:entries.flatMap(entry=>entry.findings),previous,confirmationStartNs:run.benchmarkWindows?.confirmation?.startNs,
+          signal:api.signal,python:(await workers.nautilusSettings()).python,check:checkDefinition(driver,c,api.signal),
+          ...(parentDefinitions&&{parents:{entries:parentDefinitions,modesById,scope:{start:task.input.start,end:task.input.end,
+            horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds}}})});
+        return api.commit(async tx=>{
+          const record=await editRun(tx,c.id);
+          const pinned=await pinDiscoveredFactors(tx,library);
+          record.factorLibrary=pinned;
+          const retained=st.library.filter(parent=>pinned.selected.some(f=>f.canDerive&&f.requestedParentIds?.includes(parent.id)));
+          if(record.parentSelection){
+            record.parentSelection.eligible=retained.map(p=>p.id);
+            for(const p of st.library)if(!retained.includes(p))record.parentSelection.skipped.push({id:p.id,code:'SOURCE_INCOMPLETE',reason:'No independent usable definition.'});
+          }
+          if(entries.length)(record.webSearches??=[]).push(...entries.map(entry=>entry.record));
+          return next({...st,phase:'boundary',library:retained});
+        },ctx);
+      },
+      boundary:(task,api,ctx)=>api.commit(async tx=>{
+        const st=task.state.checkpoint;
+        const c={...task.input,...st.dataContext};
+        const run=await editRun(tx,c.id);
+        if(run.status==='pausing')return pause(tx,run,st);
+        if(run.modelSubmissions>=c.rules.maxModelCalls)return finish('MODEL_BUDGET_EXHAUSTED');
+        const budget=c.rules.maxCandidates-run.candidateSubmissions;
+        if(budget<=0)return finish('CANDIDATE_BUDGET_EXHAUSTED');
+        const terminal=!!st.terminalAfterPlateau||st.g+1>=c.rules.generations;
+        const plan=generationPlan(c,st.g,st.parents,st.library,run.factorLibrary?.selected,terminal,budget);
+        run.status='running';run.current=st.g;
+        await indexRun(tx,run);
+        if(!st.lead){
+          run.progress={completed:0,total:plan.length,startedAt:api.now(),leadStartedAt:api.now(),timingsMs:{}};
+          const lenses=[...new Map(plan.map(({role})=>[role.name,role])).values()];
+          return next({...st,phase:'lead',lenses,briefs:{},attempt:0,sourceIds:[]});
+        }
+        const lead=st.lead;
+        const branches=plan.map(item=>({...item,brief:lead.briefs[item.role.name]}));
+        const final=terminal||plan.length>=budget;
+        if(final){
+          // Each full design costs at least one Research, Coder and Reviewer request.
+          // Leave one final review per affordable branch, up to the selection cap.
+          const available=c.rules.maxModelCalls-run.modelSubmissions;
+          run.progress!.promotionReserve=Math.min(branches.length,c.rules.parents,Math.floor(available/4));
+        }
+        const child=await tx.createTask(Gen,{config:candidateConfig(c),plan:branches,feedback:st.feedback,
+          ...(lead.sources&&{sources:lead.sources}),queuedAt:api.now()},owner(api.taskId));
+        run.progress!.total=branches.length;
+        return {status:'waiting',checkpoint:{...st,phase:'benchmark',child,lead,terminal:final},on:[child],policy:'allSettled'};
+      },ctx),
+      lead:async(task,api,ctx)=>{
+        const {lenses,briefs,sourceIds,attempt,correction,...st}=task.state.checkpoint;
+        const c={...task.input,...st.dataContext};
+        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const examples=researchExamples(run.factorLibrary,run.benchmarkWindows?.confirmation,c,run.webSearches?.at(-1)?.urls);
+        const searches=run.webSearches?.map(({query,provider,found})=>({query,provider,found}))??[];
+        const missing=lenses.filter(lens=>!briefs[lens.name]);
+        let reply:ReturnType<typeof readLead>|undefined,issue:string|undefined;
+        try{
+          const key='lead:'+st.g+(attempt?':format:'+attempt:'');
+          const prompt=leadPrompt(c,driver,missing,st.feedback,examples,searches,correction);
+          const answer=await ask(api,ctx,key,prompt,0.8,'lead',{runId:c.id,generation:st.g,localFactorSearch:c.localFactorSearch,
+            ...(c.webResearch&&{publicSearch:{confirmationStartNs:c.confirmationStartNs}})});
+          reply=readLead(answer,missing);
+        }catch(error){
+          api.signal.throwIfAborted();
+          if(!(error instanceof WorkflowError)){api.report(error);return api.commit(()=>fail('MODEL_UNANSWERED'),ctx);}
+          if(error.message!=='MODEL_FORMAT'&&error.message!=='MODEL_EMPTY')return api.commit(()=>fail(error.message),ctx);
+          issue=error.detail??'Reply with a JSON object containing briefs.';
+        }
+        return api.commit(async tx=>{
+          const sessionId=(await tx.doc(Calls,api.taskId)).byKey.lead;
+          const ids=[...sourceIds,...reply?.sourceIds??[]];
+          const sources=ids.length&&sessionId?(await resolveSources(tx,sessionId,ids))?.sources:undefined;
+          const invalidSource=ids.length&&!sources;
+          const accepted=invalidSource?briefs:{...briefs,...reply?.briefs};
+          const omitted=lenses.filter(l=>!accepted[l.name]);
+          if(omitted.length||invalidSource){
+            if(attempt>=formatCorrections)return fail('MODEL_FORMAT');
+            const correction=invalidSource?'Only cite source IDs from your search results.':issue??'Missing hypotheses for '+omitted.map(l=>l.name).join(', ')+'.';
+            return next({...st,phase:'lead',lenses,briefs:accepted,attempt:attempt+1,sourceIds:invalidSource?sourceIds:ids,correction});
+          }
+          const lead:Lead={briefs:accepted,...(sessionId&&{sessionId}),...(sources&&{sources})};
+          const entries=c.webResearch&&sessionId?await leadSearches(tx,sessionId):[];
+          finishLeadTiming((await editRun(tx,c.id)).progress,api.now());
+          return entries.length?next({...st,phase:'discover',lead,entries}):next({...st,phase:'boundary',lead});
+        },ctx);
+      },
+      benchmark:async(task,api,ctx)=>{
+        const {child,...st}=task.state.checkpoint;
+        const [generation]=await api.outcomes([child],ctx);
+        if(generation.status!=='completed')return api.commit(()=>fail('GENERATION_FAILED'),ctx);
+        const c={...task.input,...st.dataContext};
+        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const windows:Partial<NonNullable<RunRecordData['benchmarkWindows']>>=run.benchmarkWindows??{};
+        const frozen=await freezeSelection(driver,c,generation.result,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal);
+        return api.commit(async tx=>{
+          const measured={...st,...frozen};
+          if(!st.terminal||failures(frozen.rows).fatal)return next({...measured,phase:'settle'});
+          (await editRun(tx,c.id)).confirmationShortlist=frozen.shortlist;
+          if(frozen.shortlist.length&&windows.confirmation&&!windows.confirmationFailure)return next({...measured,phase:'prepareConfirmation'});
+          return next({...measured,phase:'validate'});
+        },ctx);
+      },
+      prepareConfirmation:async(task,api,ctx)=>{
+        const c=task.input;
+        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const window=run.benchmarkWindows!.confirmation!;
+        let coverage:Coverage|undefined,problem:string|undefined;
+        try{
+          coverage=await driver.prepare({...c,benchmarkPhase:'confirmation',benchmarkWindow:window},api.signal);
+          problem=insufficientData(coverage,c.evaluationMode);
+        }catch(error){
+          api.signal.throwIfAborted();
+          problem=error instanceof Error?error.message:'BENCHMARK_PREPARATION_FAILED';
+        }
+        return api.commit(async tx=>{
+          const record=await editRun(tx,c.id);
+          if(problem)record.benchmarkWindows!.confirmationFailure=problem;
+          if(coverage)record.confirmationCoverage=coverage;
+          if(!problem)await markExposure(tx,record,window);
+          return next({...task.state.checkpoint,phase:'validate'});
+        },ctx);
+      },
+      validate:async(task,api,ctx)=>{
+        const st=task.state.checkpoint,c=task.input;
+        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const config:RunConfig={...c,...preparedContext(c,run.confirmationCoverage??{}),benchmarkPhase:'confirmation'};
+        const readParallel=async()=>runParallel((await api.snapshot(RunRecord,c.id,ctx))!,c.rules.parallel);
+        const result=await validateShortlist(driver,config,st.rows,run.factorLibrary?.selected??[],parentsOf(st),
+          run.benchmarkWindows??{},api.signal,st.benchmarks,st.shortlist,readParallel);
+        return api.commit(()=>next({...st,...result,phase:'promote',pending:{},reviews:{}}),ctx);
+      },
+      promote:(task,api,ctx)=>api.commit(async tx=>{
+        const {pending:before,reviews:completed,...st}=task.state.checkpoint;
+        const c={...task.input,...st.dataContext};
+        const run=await editRun(tx,c.id);
+        const reviews={...completed},pending:Promote['pending']={};
+        for(const [id,taskId] of Object.entries(before)){
+          const child=(await tx.task(taskId))!;
+          if(child.state.status!=='terminal')pending[id]=taskId;
+          else reviews[id]=child.state.outcome.status==='completed'?child.state.outcome.result as PromotionDecision:
+            {reviews:[],promotion:{status:'unconfirmed',detail:'PROMOTION_INTERRUPTED'}};
+        }
+        const rows=interimRows(st.rows,reviews);
+        const retained=select(rows,[],c.rules,driver.keys,false,st.selection).positive;
+        const unchecked=retained.filter(row=>!row.promotion&&!(row.id in pending));
+        const inFlight=Object.keys(pending).length;
+        if(!inFlight&&!Object.keys(reviews).length)
+          run.progress!.promotionReserve=Math.min(unchecked.length,c.rules.maxModelCalls-run.modelSubmissions);
+        const slots=Math.max(0,(runParallel(run,c.rules.parallel)??rows.length)-inFlight);
+        const baselines=run.factorLibrary?.selected??[],parents=parentsOf(st);
+        for(const row of unchecked.slice(0,slots)){
+          const {id,revisions,direction,rawScores,scores,selectionScores,coverage,confirmation}=row;
+          const revision=revisions.at(-1)!;
+          const ids=benchmarkParents(row,baselines);
+          const group=st.benchmarks.find(b=>b.evaluationMode===revision.evaluationMode);
+          const definitions=ids.map(id=>{
+            const def=baselines.find(b=>b.id===id)??parents.find(p=>p.id===id)?.revisions.at(-1);
+            return def&&{id,name:def.name,formula:def.formula,code:def.code,inputs:def.inputs,evaluationMode:def.evaluationMode};
+          });
+          const increment=group&&row.benchmark&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,
+            ...incrementalEvidence(row,group,ids)};
+          const prediction={direction,rawScores,scores,selectionScores,coverage,confirmation};
+          pending[id]=await tx.createTask(PromotionTask,{id,revision,context:researchPromptContext(c,revision.evaluationMode,false),
+            ...(increment&&{increment}),prediction,target:{runId:c.id,generation:st.g,candidateId:id}},owner(api.taskId));
+        }
+        const waiting=Object.values(pending);
+        const count=Object.keys(reviews).length;
+        const total=count+inFlight+unchecked.length;
+        if(total)run.progress!.promotion={completed:count,total};
+        if(waiting.length)return {status:'waiting',checkpoint:{...st,phase:'promote',reviews,pending},on:waiting,
+          policy:unchecked.length>slots?'any':'allSettled'};
+        return next({...st,phase:'settle',rows});
+      },ctx),
+      settle:(task,api,ctx)=>api.commit(async tx=>{
+        const st=task.state.checkpoint,c=task.input;
+        const run=await editRun(tx,c.id);
+        const sel=select(st.rows,st.terminal?[]:st.elite,c.rules,driver.keys,!st.terminal,st.selection);
+        const sample=feedback(sel,c.seed+st.g*65537);
+        const {fatal,...diagnosis}=failures(st.rows,st.shortlist);
+        finishTiming(run.progress,api.now());
+        const {startedAt,timingsMs,modelCalls}=run.progress!;
+        await saveResults(tx,run,{index:st.g,lead:st.lead,startedAt,timingsMs,...(modelCalls&&{modelCalls}),
+          exploratory:!st.terminal,keys:[...driver.keys],rows:st.rows,...diagnosis,feedback:sample,
+          selection:st.selection,reasons:sel.reasons,parents:sel.parents.map(row=>row.id),elites:st.terminal?sel.elites.map(row=>row.id):[],
+          ...(st.benchmarks.length&&{benchmarks:st.benchmarks}),...(st.terminal&&{confirmationShortlist:st.shortlist})});
+        delete run.progress!.modelCalls;
+        delete run.progress!.promotionReserve;
+        if(fatal)return fail(fatal);
+        if((!st.terminal&&run.modelSubmissions>=c.rules.maxModelCalls)||st.rows.some(row=>
+          row.failure==='MODEL_BUDGET_EXHAUSTED'||row.promotion?.detail==='MODEL_BUDGET_EXHAUSTED'))return finish('MODEL_BUDGET_EXHAUSTED');
+        if(st.terminal){
+          if(st.terminalAfterPlateau)return finish('plateau');
+          if(run.candidateSubmissions>=c.rules.maxCandidates)return finish('CANDIDATE_BUDGET_EXHAUSTED');
+          return finish('limit');
+        }
+        const mean=sel.elites.length?sel.elites.reduce((sum,row)=>sum+(row.selectionScores??row.scores)![driver.keys[0]]!,0)/sel.elites.length:null;
+        const history=[...st.history,mean];
+        const plateau=reachedPlateau(history,c.rules);
+        return next({phase:'boundary',g:st.g+1,parents:sel.parents,elite:sel.elites,feedback:sample,history,
+          dataContext:st.dataContext,library:st.library,...(plateau&&{terminalAfterPlateau:true})});
+      },ctx),
+      finish:async(task,api,ctx)=>{
+        const clean=await release(task.input.id,api);
+        await api.commit(async tx=>{
+          const run=await editRun(tx,task.input.id);
+          const {error,stopReason}=task.state.checkpoint;
+          if(stopReason)run.stopReason=stopReason;
+          return closeRun(tx,run,error?{status:'failed',error:{message:error}}:{status:'completed',result:null},api.now(),!clean);
+        },ctx);
+      },
+    },
+  });
+  return {Run,Gen,CandidateTask,PromotionTask};
+}

@@ -1,6 +1,9 @@
 """Predictive statistics on native series and point-in-time quote panels."""
+from hashlib import sha256
 import numpy as np
 import pandas as pd
+
+from factor_plan import MODES
 
 MIN_PAIRS = 5
 MIN_MI_PAIRS = 16
@@ -19,6 +22,16 @@ def _decision_clock(received, start, stop, interval, max_age):
     return np.concatenate(ticks) if ticks else np.empty(0, dtype=np.int64)
 
 
+def ambiguous_streams(frame):
+    if "bar_type" not in frame:
+        return None
+    streams = frame[["instrument", "bar_type"]].drop_duplicates()
+    mixed = streams[streams.duplicated("instrument", keep=False)]
+    if not mixed.empty:
+        names = sorted(map(str, mixed.bar_type.unique()))
+        return "Choose a single bar stream per instrument in data.identifiers. Found: " + ", ".join(names[:12])
+
+
 def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
                     decision_interval_seconds, max_quote_age_seconds):
     """Map UTC decisions into the receipt-ordered native frame and price their horizons."""
@@ -26,8 +39,11 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     max_age = interval if max_quote_age_seconds is None else max_quote_age_seconds * 1_000_000_000
     if interval <= 0 or max_age <= 0:
         raise ValueError("Decision interval and quote age must be positive")
+    conflict = ambiguous_streams(frame)
+    if conflict:
+        raise ValueError(conflict)
     horizon_ns = horizon * 60_000_000_000
-    columns = ["ts", "instrument", "source_row", "quote_ts", "quote_bid", "quote_ask", "quote_mid", "target"]
+    columns = ["ts", "instrument", "source_row", "quote_ts", "quote_bid", "quote_ask", "quote_mid", "target", "targetTs"]
     parts = []
     native = frame.groupby("instrument", sort=False).indices
     native_ts = frame.ts.to_numpy(dtype=np.int64)
@@ -59,26 +75,29 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
             continue
         source = rows[event_times.searchsorted(decisions, side="right") - 1]
         targets = np.full(len(decisions), np.nan)
+        target_ts = np.full(len(decisions), pd.NaT.value, dtype=np.int64)
         within = np.flatnonzero(decisions < end_exclusive_ns - horizon_ns)
         if len(within):
             later, fresh = asof(decisions[within] + horizon_ns)
-            updated = fresh & (received[later] > decisions[within])
+            subsequent = received[later] > decisions[within]
+            target_ts[within[subsequent]] = received[later[subsequent]]
+            updated = fresh & subsequent
             selected = within[updated]
             targets[selected] = mid[later[updated]] / mid[at[selected]] - 1
         parts.append(pd.DataFrame({"ts": decisions, "instrument": asset, "source_row": source,
                                    "quote_ts": received[at], "quote_bid": bid[at], "quote_ask": ask[at],
-                                   "quote_mid": mid[at], "target": targets}))
+                                   "quote_mid": mid[at], "target": targets, "targetTs": target_ts}))
     panel = (pd.concat(parts, ignore_index=True).sort_values(["ts", "instrument"], ignore_index=True)
              if parts else pd.DataFrame(columns=columns))
-    labels = panel[["ts", "instrument", "target"]]
+    labels = panel[["ts", "instrument", "target", "targetTs"]]
     labels.attrs["horizonNs"] = horizon_ns
-    return panel.drop(columns="target"), labels
+    return panel.drop(columns=["target", "targetTs"]), labels
 
 
-def _statistics(group, minimum=MIN_PAIRS, min_distinct=3, with_mi=True, column="factor"):
+def _statistics(group, minimum=MIN_PAIRS, with_mi=True, column="factor"):
     x, y = group[column], group.target
     size = len(group)
-    if size < minimum or x.min() == x.max() or y.min() == y.max() or (min_distinct > 2 and x.nunique() < min_distinct):
+    if size < minimum or x.min() == x.max() or y.min() == y.max():
         return None
     rx, ry = x.rank(method="average"), y.rank(method="average")
     mi = None
@@ -157,6 +176,11 @@ class _SeriesSupport:
         return None
 
 
+def _decision_count(frame, min_assets):
+    decisions = frame.groupby("ts", sort=False)
+    return int(((decisions.instrument.nunique() >= min_assets) & (decisions.target.min() < decisions.target.max())).sum())
+
+
 def _support_gap(frame, mode, min_assets, min_periods):
     if mode == "time_series":
         support = _SeriesSupport()
@@ -164,12 +188,46 @@ def _support_gap(frame, mode, min_assets, min_periods):
         return support.gap()
     if frame.empty:
         return "No eligible rows have an instrument and a forward return at the configured horizon."
-    minimum = min_assets if mode else max(min_assets, MIN_MI_PAIRS)
-    decisions = frame.groupby("ts", sort=False)
-    periods = int(((decisions.instrument.nunique() >= minimum) & (decisions.target.min() < decisions.target.max())).sum())
+    periods = _decision_count(frame, min_assets)
     if periods < min_periods:
-        return f"Only {periods} decisions have {minimum} eligible instruments and varying returns. At least {min_periods} decisions are required."
+        return f"Only {periods} decisions have {min_assets} eligible instruments and varying returns. At least {min_periods} decisions are required."
     return None
+
+
+def snapshot_support(labels, mode):
+    labeled = labels.loc[labels.instrument.notna() & labels.target.notna()]
+    if mode == "time_series":
+        support = _SeriesSupport()
+        support.update(labeled)
+        gap = support.gap()
+        facts = {"longestSeries": support.longest}
+    else:
+        count = _decision_count(labeled, MIN_PAIRS)
+        gap = _support_gap(labeled, mode, MIN_PAIRS, MIN_PAIRS) if count < MIN_PAIRS else None
+        facts = {"validDecisions": count}
+    return {**facts, **({"status": "insufficient", "detail": gap} if gap else {"status": "supported"})}
+
+
+class _Ranks:
+    """Summarize comparable rows only. Negating the entire signal preserves its identity."""
+    def __init__(self):
+        self.groups = []
+        self.binary = True
+
+    def update(self, group, column):
+        keys = [name for name in ("ts", "instrument", "bar_type", "_ordinal") if name in group]
+        identity = pd.util.hash_pandas_object(group[keys], index=False).to_numpy()
+        ranks = group[column].rank(method="average").to_numpy(dtype="<f8")
+        self.binary &= group[column].nunique() == 2
+        base = sha256(identity.tobytes())
+        self.groups.append(tuple(sha256(base.digest() + values.tobytes()).digest()
+                                 for values in (ranks, len(group) + 1 - ranks)))
+
+    def summary(self):
+        if not self.groups:
+            return {}
+        digests = [sha256(b"".join(sorted(items))).hexdigest() for items in zip(*self.groups)]
+        return {"rankDigest": min(digests), "signalKind": "binary" if self.binary else "continuous"}
 
 
 class _TimeSeriesStats:
@@ -182,17 +240,19 @@ class _TimeSeriesStats:
         self.samples = 0
         self.windows = 0
         self.independent = 0
+        self.instruments = {}
+        self.supported_rows = 0
+        self.ranks = _Ranks()
+        self.binary = True
 
     def update(self, frame, on_group=None):
         horizon = frame.attrs.get("horizonNs", 1)
         for _, group in _series(frame):
             if not group.ts.is_monotonic_increasing:
                 group = group.sort_values("ts", kind="stable")
-            stats = [_statistics(group, min_distinct=2, column=column) for column in self.columns]
+            stats = [_statistics(group, column=column) for column in self.columns]
             if any(result is None for result in stats):
                 continue
-            if on_group is not None:
-                on_group(group)
             size = len(group)
             times = group.ts.to_numpy()
             cuts = np.linspace(0, size, min(5, size // MIN_PAIRS) + 1, dtype=int)[1:-1]
@@ -204,7 +264,7 @@ class _TimeSeriesStats:
             for a, b in zip(edges, edges[1:]):
                 block = group.iloc[a:b]
                 measures = stats if len(edges) == 2 else [
-                    _statistics(block, min_distinct=2, with_mi=False, column=column) for column in self.columns]
+                    _statistics(block, with_mi=False, column=column) for column in self.columns]
                 if all(measure is not None for measure in measures):
                     valid.append(measures)
                     if next_start is None or int(times[a]) >= next_start:
@@ -216,11 +276,23 @@ class _TimeSeriesStats:
             # could silently change the instrument weights of a comparison.
             irs = [[_ir([block[i][metric] for block in valid]) for i in range(len(self.columns))] for metric in (0, 1)]
             instrument = group.instrument.iat[0]
+            has_support = len(independent_series) >= 2
+            counts = self.instruments.setdefault(str(instrument), {"series": 0, "supportedSeries": 0})
+            counts["series"] += 1
+            if has_support:
+                counts["supportedSeries"] += 1
+                self.supported_rows += size
+                if on_group is not None:
+                    on_group(group)
+                else:
+                    self.ranks.update(group, self.columns[0])
+            elif on_group is None:
+                self.binary &= group[self.columns[0]].nunique() == 2
             for i, column in enumerate(self.columns):
-                if len(independent_series) >= 2:
+                if has_support:
                     vote = _majority(_direction(block[i]) for block in independent_series)
                     self.votes[column].setdefault(instrument, []).append(vote)
-                self.by_series[column].append({"instrument": instrument, "ic": stats[i][0],
+                self.by_series[column].append({"instrument": instrument, "supported": has_support, "ic": stats[i][0],
                                                "rank_ic": stats[i][1], "mi": stats[i][2],
                                                "icir": irs[0][i] if None not in irs[0] else None,
                                                "rank_icir": irs[1][i] if None not in irs[1] else None})
@@ -231,17 +303,28 @@ class _TimeSeriesStats:
         first = self.by_series[self.columns[0]]
         coverage.update(instruments=len({s["instrument"] for s in first}), series=len(first),
                         samples=self.samples, irWindows=self.windows, independentBlocks=self.independent,
-                        sufficientSupport=self.independent >= 2)
+                        supportedInstruments=sum(item["supportedSeries"] > 0 for item in self.instruments.values()),
+                        supportedSeries=sum(item["supportedSeries"] for item in self.instruments.values()),
+                        supportedSamples=self.supported_rows, instrumentSupport=self.instruments,
+                        sufficientSupport=self.independent >= 2, **self.ranks.summary())
         if not first:
             return {"failure": "INSUFFICIENT_TIME_SERIES", "coverage": coverage}
+        if not self.supported_rows and len(self.columns) == 1:
+            coverage["signalKind"] = "binary" if self.binary else "continuous"
         # Equal weight per instrument, including when it has multiple native bar streams.
-        scores = {}
-        for column, series in self.by_series.items():
-            means = pd.DataFrame(series).set_index("instrument").astype(float).groupby(level=0).mean().mean()
-            scores[column] = {k: float(v) if np.isfinite(v) else None for k, v in means.items()}
+        def mean_scores(series):
+            frame = pd.DataFrame(series).drop(columns="supported").set_index("instrument")
+            means = frame.astype(float).groupby(level=0).mean().mean()
+            return {k: float(v) if np.isfinite(v) else None for k, v in means.items()}
+
+        scores = {column: mean_scores(series) for column, series in self.by_series.items()}
+        selection = {}
+        if self.supported_rows:
+            selection["selectionScores"] = {k: mean_scores([item for item in series if item["supported"]])
+                                            for k, series in self.by_series.items()}
         supported = {k: _majority(_majority(streams) for streams in instruments.values())
                      for k, instruments in self.votes.items()}
-        return {"scores": scores, "coverage": coverage, "supportedDirections": supported}
+        return {"scores": scores, **selection, "coverage": coverage, "supportedDirections": supported}
 
 
 def _input_coverage(total, available):
@@ -274,13 +357,15 @@ def _output_result(coverage, expected, produced, scored_rows, max_nan, evaluatio
     coverage.update(abstained=abstained, abstentionRate=abstained / available if available else None,
                     outputMissing=missing, outputMissingRate=missing_rate, scoredRows=scored_rows,
                     missing=(total - produced) / total if total else None)
-    if not total and evaluation_mode is None:
-        return {"failure": "MISSING_VALUES", "detail": "There are no factor observations.", "coverage": coverage}
     if missing_rate is None or missing_rate <= max_nan:
         result = measure(coverage)
         if "scores" in result:
             result["scores"] = result["scores"]["factor"]
+            if "selectionScores" in result:
+                result["selectionScores"] = result["selectionScores"]["factor"]
             coverage["supportedDirection"] = result.pop("supportedDirections")["factor"]
+        elif produced and not support_gap("paired"):
+            result.setdefault("detail", "No scoring group has a varying finite signal and varying forward returns.")
         if "failure" not in result or not (abstained or missing):
             return result
         gap = support_gap("paired")
@@ -310,6 +395,7 @@ class TimeSeriesScore:
         self.expected = 0
         self.produced = 0
         self.observable = _SeriesSupport()
+        self.unfiltered = _SeriesSupport()
         self.active = _SeriesSupport()
         self.paired = _SeriesSupport()
         self.stats = _TimeSeriesStats(["factor"])
@@ -321,11 +407,14 @@ class TimeSeriesScore:
         self.total += int(labeled.sum())
         self.available += int(observable.sum())
         if track_inputs:
+            self.unfiltered.update(frame, labeled)
             self.observable.update(frame, observable)
         return observable
 
     def input_failure(self):
-        return _input_failure(_input_coverage(self.total, self.available), self.observable.gap(), "time_series", self.inputs)
+        raw_gap = self.unfiltered.gap()
+        return _input_failure(_input_coverage(self.total, self.available), raw_gap or self.observable.gap(),
+                              "time_series", None if raw_gap else self.inputs)
 
     def update(self, frame, *, track_inputs=True):
         observable = self.update_inputs(frame, track_inputs=track_inputs)
@@ -336,7 +425,7 @@ class TimeSeriesScore:
         self.active.update(frame, active)
         # Input has exactly one complete instrument. Rank and divide each complete
         # bar stream into its chronological IR windows only after applying its mask.
-        eligible = frame.loc[paired]
+        eligible = frame.loc[paired].assign(_ordinal=frame.groupby("instrument", sort=False).cumcount()[paired])
         self.paired.update(eligible)
         self.stats.update(eligible)
 
@@ -357,18 +446,24 @@ class TimeSeriesScore:
                               self.max_nan, "time_series", self.stats.result, support_gap)
 
 
-def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=None, inputs=None):
+def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, *, evaluation_mode, inputs=None):
     """A frame without factor output measures the best coverage its native inputs allow."""
-    if evaluation_mode not in (None, "time_series", "cross_sectional"):
+    if evaluation_mode not in MODES:
         raise ValueError("Unknown factor evaluation mode")
+    if evaluation_mode == "time_series":
+        score = TimeSeriesScore(max_nan, inputs)
+        if "factor" in frame:
+            score.update(frame)
+            return score.finish()
+        score.update_inputs(frame)
+        return score.input_failure() or {"coverage": _input_coverage(score.total, score.available)}
     labeled = frame.instrument.notna() & frame.target.notna()
-    # A saved run without a mode counts unlabeled rows in its output denominator.
-    in_scope = labeled if evaluation_mode else pd.Series(True, index=frame.index)
-    observable = in_scope & frame.inputEligible if "inputEligible" in frame else in_scope
-    coverage = _input_coverage(int(in_scope.sum()), int(observable.sum()))
+    observable = labeled & frame.inputEligible if "inputEligible" in frame else labeled
+    coverage = _input_coverage(int(labeled.sum()), int(observable.sum()))
     if "factor" not in frame:
-        gap = _support_gap(frame.loc[observable & labeled], evaluation_mode, min_assets, min_periods)
-        return _input_failure(coverage, gap, evaluation_mode, inputs) or {"coverage": coverage}
+        gap = _support_gap(frame.loc[observable], evaluation_mode, min_assets, min_periods)
+        raw_gap = _support_gap(frame.loc[labeled], evaluation_mode, min_assets, min_periods) if gap else None
+        return _input_failure(coverage, raw_gap or gap, evaluation_mode, None if raw_gap else inputs) or {"coverage": coverage}
     active = observable & ~frame.abstain if "abstain" in frame else observable
     scored = active & frame.factor.notna()
     paired = scored & labeled
@@ -393,6 +488,8 @@ def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, m
         stats = _TimeSeriesStats(columns)
         stats.update(eligible, on_group)
         return stats.result(coverage)
+    if evaluation_mode != "cross_sectional":
+        raise ValueError("Unknown factor evaluation mode")
     horizon = eligible.attrs.get("horizonNs", 1)
     if eligible.duplicated(["ts", "instrument"]).any():
         eligible = eligible.groupby(["ts", "instrument"], sort=False, as_index=False)[[*columns, "target"]].mean()
@@ -400,21 +497,29 @@ def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, m
     independent = []
     next_start = None
     samples = 0
+    ranks = _Ranks()
+    constant = 0
     for ts, group in eligible.groupby("ts", sort=True):
         stats = [_statistics(group, minimum=min_assets, column=column) for column in columns]
+        if len(group) >= min_assets and any(group[column].nunique() == 1 for column in columns):
+            constant += 1
         if all(result is not None for result in stats):
             if on_group is not None:
                 on_group(group)
+            else:
+                ranks.update(group, columns[0])
             samples += len(group)
             periods.append(stats)
             if next_start is None or int(ts) >= next_start:
                 independent.append(stats)
                 next_start = int(ts) + horizon
     mi_periods = sum(period[0][2] is not None for period in periods)
-    coverage.update(periods=len(periods), miPeriods=mi_periods, samples=samples,
+    coverage.update(periods=len(periods), miPeriods=mi_periods, samples=samples, constantDecisions=constant, **ranks.summary(),
                     independentBlocks=len(independent), sufficientSupport=len(independent) >= min_periods)
-    if len(periods) < min_periods or (evaluation_mode is None and mi_periods < min_periods):
-        return {"failure": "INSUFFICIENT_CROSS_SECTIONS", "coverage": coverage}
+    if len(periods) < min_periods:
+        detail = (f"The signal is constant at {constant} decisions. " if constant else "") + (
+            f"{len(periods)} decisions have {min_assets} instruments and varying returns and signals. Need {min_periods}.")
+        return {"failure": "INSUFFICIENT_CROSS_SECTIONS", "detail": detail, "coverage": coverage}
     scores = {}
     for i, column in enumerate(columns):
         ic, rank_ic, mi = zip(*(period[i] for period in periods))
@@ -422,4 +527,5 @@ def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, m
                           "icir": _ir(ic), "rank_icir": _ir(rank_ic),
                           "mi": float(np.mean([v for v in mi if v is not None])) if mi_periods >= min_periods else None}
     supported = {k: _majority(_direction(period[i]) for period in independent) for i, k in enumerate(columns)}
-    return {"scores": scores, "coverage": coverage, "supportedDirections": supported}
+    selection = {"selectionScores": scores} if coverage["sufficientSupport"] else {}
+    return {"scores": scores, **selection, "coverage": coverage, "supportedDirections": supported}

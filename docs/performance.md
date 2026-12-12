@@ -1,17 +1,20 @@
 # Performance and trade review
 
 Open the dashboard's performance view, choose paper or live and select a
-snapshot by strategy, account and time. The AI review assesses whether to
-change the strategy, adjust its role in the portfolio or retest a parameter.
+snapshot by strategy, account and time. You can inspect the recorded fees,
+ask a question or request a full review. A snapshot’s history contains only
+reviews that cite that snapshot.
 
 ## Daily review
 
 In **Settings → Performance review settings**, choose whether to run daily
-reviews and when to start them. The default is 08:00 Shanghai time. At the
+reviews and when to start them. Scheduling is off by default. The suggested
+time is 08:00 in Shanghai. At the
 selected time Pi Durable reviews the previous Shanghai calendar day, from local
 midnight up to the next midnight. Paper and live trading each get their
-own review. Each active environment uses the default model for diagnosis
-and for the three adjustment judgments. A day without observable activity
+own review. Each active environment sends a summary and selected fills,
+positions and parameters to the default model for two requests. The provider
+may charge for both. A day without observable activity
 only updates the schedule status. Closing the dashboard leaves the schedule
 running.
 
@@ -36,8 +39,12 @@ publisher for a remote instance. Retain the task handle and call
 `publisher.cancel()` when the host stops. The publisher captures once on
 attachment and then at 00:05 Beijing time. Its snapshots cover the native
 cache from the previous local midnight to capture time. It uploads via the
-CLI on a worker thread and retries transient failures with the same snapshot
-while the process is running. To supply actual strategy settings with each
+CLI on a worker thread. It retries the same in-memory snapshot for up to
+seven days while the node process stays up. A delay never prevents the next
+scheduled capture. A timeout triggers a lookup by snapshot ID, and throttling
+respects the server’s retry delay. Rejected snapshots and token problems are
+logged with the snapshot ID. Check the source or credentials before sending
+a new capture. To supply actual strategy settings with each
 capture, pass `parameters=lambda: {"entry_threshold": strategy.config.entry_threshold}`
 when the strategy defines that parameter.
 
@@ -49,31 +56,39 @@ or later close P&L cannot establish its marked value at that midnight.
 
 The dashboard shows the review date, outcome and next scheduled time.
 Missing data and missing model credentials have separate statuses. Pi checks
-again every 30 minutes for the current due date and retains the inputs of a
+on report imports, model changes and at most 30 minutes after a missing
+input. It retains the inputs of a
 review once submitted. After a service restart, the persisted scheduler
 processes missed dates for which reports and model settings are available.
 Use `alphazonai performance review-list` to look up reviews and schedule status.
 
 ## On-demand review
 
-Select a default in **Settings → Model settings**. Review requests inherit the
-language and objective in **Performance review settings** unless overridden.
-Choose the main report and optionally add other strategies, a paper execution
-of the same strategy, or an earlier snapshot. Add the decision you are considering. For an allocation
-question, include current weights and constraints when available. For a
-parameter question, include the current setting or select it at export.
+Choose up to eight snapshots, then select the type of review.
 
-1. **Diagnosis.** The model inspects per-currency results, sample sizes,
-   execution costs and selected native records. The first stage saves its
-   observations, references and limits in Pi Durable.
-2. **Decisions.** A second model call reviews those observations and the
-   underlying inputs. It returns a separate keep, adjust or insufficient-data
-   judgment for strategy, portfolio and parameters. Each judgment identifies
-   its basis, uncertainty and next step.
-3. **Inspect.** Read the original snapshots and trace positions to their
-   individual fills. An adjustment is a proposal for a separate experiment.
-   Use the model's stated criterion to judge whether to adopt it.
+| Choice | Requests to the model | What you get |
+| --- | ---: | --- |
+| Show fees | 0 | Exact decimal totals by mode, account, strategy and currency. Optionally select a Shanghai calendar day. |
+| Ask a question | 1 | A direct answer with references to the records. |
+| Full review | 2 | Findings followed by recommendations where supported. Pi saves the first response before asking for the second. |
 
+The CLI accepts `--kind fees`, `--kind question` (the default) or
+`--kind full` with `alphazonai performance review`. For fees you may add
+`--date YYYY-MM-DD`. Omit the date to include all recorded fills.
+A manual comparison includes both endpoints of the common window. A daily
+report runs from Shanghai midnight up to, and excluding, the following midnight.
+An open position alone cannot establish a snapshot’s coverage. Without a
+coverage start, only recorded executions and closes establish an observed range.
+When ranges do not overlap, read each report separately.
+
+The combined fee rows in `context.feeTotals` count matching instrument,
+order ID, trade ID and execution timestamp once within each account, mode and
+strategy. Missing, invalid and conflicting amounts stay out of the totals and
+have separate counts. Rebates retain their sign. Original reports remain
+available through the source IDs.
+
+Questions and full reviews use the default model. They inherit the language
+and objective in **Performance review settings** unless overridden.
 The review uses the provider, model, reasoning level and speed recorded at
 submission. The provider receives a compact selection of the reports plus
 the optional question. Pi persists progress so reopening the page can recover

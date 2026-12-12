@@ -137,7 +137,7 @@ class PairedDiagnosticTest(unittest.TestCase):
             seal("round-trip", "zero")
             (catalog / "extra.parquet").write_bytes(b"not in the pinned catalog")
             self.assertEqual(call().stdout, "")
-            legacy = call("strategy_receiver.py", input=json.dumps(
-                {"schema": 2, "kind": "paired_diagnostic", "id": manifest["id"]}))
-            self.assertEqual(legacy.stdout, "")
-            self.assertNotEqual(legacy.returncode, 0)
+            unsupported = call("strategy_receiver.py", input=json.dumps(
+                {"schema": 3, "kind": "paired_diagnostic", "id": manifest["id"]}))
+            self.assertEqual(unsupported.stdout, "")
+            self.assertNotEqual(unsupported.returncode, 0)

@@ -1,9 +1,12 @@
+import type {ConversationId} from '@earendil-works/pi-durable';
+import type {JsonValue} from '@earendil-works/chord/json';
 import {arr,compile,int,num,obj,opt,str,type Static} from '@earendil-works/pi-schema';
 import type {ResearchEvaluationPlan} from './design-feasibility.ts';
 
 export const metrics = ['ic','rank_ic','icir','rank_icir','mi'] as const;
 export const paper = {initial:80, parents:32, children:96, generations:24, subcycle:8, injectEvery:2, inject:8, repairs:2, plateauWindow:0, plateauDelta:0.001, nanLimit:0.3, qualified:0.65, elite:0.8, floors:[0.005,0.005,0.05,0.05,0.02], eliteFloors:[0.01,0.01,0.1,0.1,0.02]};
 export const minute = {...paper, initial:24, parents:12, children:36, generations:8, inject:4, floors:[0.002,0.002,0.025,0.025,0.005], eliteFloors:[0.004,0.004,0.05,0.05,0.01]};
+export type Rules=typeof paper & {parallel?:number; maxCandidates:number; maxModelCalls:number};
 export const roles = [
   [['MarketCycle','Compare returns over short and long windows to find recurring phases and turning points.'],['VolatilityRegime','Compare current volatility with this instrument’s own history.']],
   [['TailRisk','Measure the size of large losses and how often they cluster.'],['CrashPredictor','Look for changes that tend to precede a sudden price drop.']],
@@ -14,11 +17,11 @@ export const roles = [
   [['BarShape','Compare the candle body with its upper and lower wicks.'],['Creative','Propose an explanation the other hypotheses do not cover. Say which observation would contradict it.'],['Composite','Combine signals that measure different effects and identify what each adds.'],['Herding','Use observations from the same point in time to detect instruments moving together.']]
 ].flatMap((tier,i)=>tier.map(([name,guide])=>({name,guide,tier:i+1})));
 export const modes = [
-  'Light rewrite. Change the wording and keep the prediction.',
-  'Moderate rewrite. Frame the same question from another angle.',
-  'Creative rewrite. Give another explanation for the same effect and say why it fits.',
-  'Divergent rewrite. Ask a different question about a related effect.',
-  'Concrete rewrite. Express the prediction as calculations on the available fields.'
+  'Test the immediate response to the observed change.',
+  'Test whether the effect reverses at a longer observation lag.',
+  'Test a competing explanation with a distinct measurable prediction.',
+  'Find a condition under which the relationship should disappear.',
+  'Test whether the effect survives scaling by the recent level of activity.'
 ];
 export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.imul(1664525,state)+1013904223)>>>0;return state/4294967296;};}
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
@@ -33,64 +36,141 @@ export type FactorInputs=Static<typeof inputsSchema>;
 export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflightWait'|'preflight'|'review'|'repair'|'reviewRepair'|'factorScoring',number>>;
 export type FactorOperator = 'factor-seed'|'factor-inject'|'factor-mutate'|'factor-crossover'|'factor-repair'|'factor-improve';
 export type Revision = {
-  stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode?:EvaluationMode; inputs?:FactorInputs;
+  stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode:EvaluationMode; inputs:FactorInputs;
+  sourceIds?:string[]; sources?:{id:string;title:string;url?:string}[];
   revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[]; libraryId?:string; parentLibraryIds?:string[];
   change?:string; rationale?:string; evaluationPlan?:ResearchEvaluationPlan;
 };
 export type Candidate = {
-  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'miner'|'research'|'coder'|'reviewer',string>>;
+  id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'research'|'coder'|'reviewer',ConversationId>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
-  promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
+  promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:ConversationId;detail?:string};
   baselineId?:string;fixedControlRequired?:boolean;
+  discoveryBenchmark?:Candidate['benchmark'];
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
-  scores?:Scores; rawScores?:Scores; direction?:SignalDirection;
-  confirmation?:{status:'passed'|'failed'|'unconfirmed';scores?:Scores;rawScores?:Scores;direction?:SignalDirection;coverage?:unknown;detail?:string};
-  failure?:string; detail?:string; coverage?:unknown; timingsMs?:CandidateTimings;
+  scores?:Scores; rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores; direction?:SignalDirection;
+  confirmation?:{status:'passed'|'failed'|'unconfirmed';scores?:Scores;rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores;direction?:SignalDirection;coverage?:Record<string,JsonValue>;detail?:string};
+  failure?:string; detail?:string; coverage?:Record<string,JsonValue>; timingsMs?:CandidateTimings;
 };
-type ScoreResult = Pick<Candidate,'scores'|'failure'|'coverage'|'direction'>;
-export function orientScores(rawScores:Scores,direction:SignalDirection=rawScores.rank_ic!<0?-1:1){
-  return {direction,rawScores,scores:Object.fromEntries(Object.entries(rawScores).map(([k,v])=>
-    [k,v!=null&&['ic','rank_ic','icir','rank_icir'].includes(k)?direction*v:v]))};
+
+type ScoreResult=Pick<Candidate,'scores'|'selectionScores'|'failure'|'coverage'|'direction'>;
+
+function oriented(values:Scores,direction:SignalDirection):Scores {
+  return Object.fromEntries(Object.entries(values).map(([k,v])=>
+    [k,v!=null&&['ic','rank_ic','icir','rank_icir'].includes(k)?direction*v:v]));
 }
+
+export function orientScores(rawScores:Scores,fixed?:SignalDirection,rawSelectionScores?:Scores) {
+  const direction:SignalDirection=fixed??((rawSelectionScores??rawScores).rank_ic!<0?-1:1);
+  return {direction,rawScores,scores:oriented(rawScores,direction),
+    ...(rawSelectionScores&&{rawSelectionScores,selectionScores:oriented(rawSelectionScores,direction)})};
+}
+
 export function predictiveKeys(keys:readonly string[]){
   return keys.includes('ic')&&keys.includes('rank_ic');
 }
+const ranking=(row:ScoreResult)=>row.selectionScores??row.scores;
 export function hasScores(row:ScoreResult,keys:readonly string[]=metrics){
   const required=predictiveKeys(keys)?['ic','rank_ic']:keys;
-  return !row.failure&&(row.coverage as {sufficientSupport?:boolean}|undefined)?.sufficientSupport!==false&&
-    required.every(k=>Number.isFinite(row.scores?.[k]));
+  return !row.failure&&row.coverage?.sufficientSupport!==false&&required.every(k=>Number.isFinite(ranking(row)?.[k]));
 }
 export function signedSupport(row:ScoreResult,rankFloor:number){
-  const observed=(row.coverage as {supportedDirection?:number}|undefined)?.supportedDirection;
-  return hasScores(row)&&row.scores!.ic!>0&&row.scores!.rank_ic!>=rankFloor&&
+  const observed=row.coverage?.supportedDirection;
+  const score=ranking(row);
+  return hasScores(row)&&score!.ic!>0&&score!.rank_ic!>=rankFloor&&
     (observed===undefined||observed===(row.direction??1));
 }
 export function scoringOrder(a:ScoreResult&{id:string},b:ScoreResult&{id:string},keys:readonly string[]=metrics){
   const order=predictiveKeys(keys)?['rank_ic','ic']:keys;
-  return order.map(k=>b.scores![k]! - a.scores![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
+  return order.map(k=>ranking(b)![k]! - ranking(a)![k]!).find(n=>n!==0) || a.id.localeCompare(b.id);
 }
-export function select(rows:Candidate[], prior:Candidate[], config=paper, keys:readonly string[]=metrics,
-  allowExploratoryLibraryParents=false) {
-  const scored=(a:Candidate)=>hasScores(a,keys);
-  const measured=rows.filter(scored);
-  // Explicit library searches can breed on discovery scores while the holdout is still sealed.
-  const promotable=(a:Candidate)=>(!a.fixedControlRequired||a.benchmark?.status==='supported')&&
-    (!a.baselineId||a.benchmark?.status==='supported'||allowExploratoryLibraryParents)&&
-    (!a.confirmation||a.confirmation.status==='passed')&&(!a.promotion||a.promotion.status==='confirmed');
-  const eligible=measured.filter(promotable);
-  // Confirmation can veto a measured revision without moving the generation's cutoffs.
-  const bands=(q:number)=>keys.map(k=>quantile(measured.flatMap(a=>Number.isFinite(a.scores![k])?[a.scores![k]!]:[]),q));
-  const qualified=bands(config.qualified), elite=bands(config.elite);
-  const rank=keys.indexOf('rank_ic');
-  const pass=(a:Candidate,b:(number|null)[],floors:number[])=>predictiveKeys(keys)?
-    signedSupport(a,floors[rank])&&(!a.confirmation?.scores||signedSupport(a.confirmation,floors[rank]))&&
-      (measured.length===1||a.scores!.rank_ic!>b[rank]!):
-    keys.every((k,i)=>b[i]!==null && a.scores![k]!>b[i]! && a.scores![k]!>=floors[i]);
-  const compare=(a:Candidate,b:Candidate)=>scoringOrder(a,b,keys);
-  const elites=eligible.filter(a=>pass(a,elite,config.eliteFloors)).sort(compare);
-  const carry=prior.filter(a=>scored(a)&&promotable(a)).sort(compare).slice(0,2);
-  const parents=[...new Map([...carry,...eligible.filter(a=>pass(a,qualified,config.floors)).sort(compare)].map(a=>[a.id,a])).values()].slice(0,config.parents);
-  const unscored=rows.filter(a=>!scored(a)).sort((a,b)=>Number(!a.failure)-Number(!b.failure) || a.id.localeCompare(b.id)).slice(0,2);
-  const negative=eligible.filter(a=>!pass(a,qualified,config.floors)).sort((a,b)=>compare(b,a)).slice(0,2-unscored.length);
-  return {qualified,elite,elites,parents,unscored,negative,eligible};
+
+type Band=(number|null)[];
+type SelectionGroup={
+  mode:EvaluationMode;signalKind:'binary'|'continuous';
+  ordered:string[];parents:string[];elites:string[];
+  qualified:Band;elite:Band;quantileApplied:boolean;
+};
+export type FrozenSelection={groups:SelectionGroup[];reasons:Record<string,string>};
+
+function discoveryPools(rows:Candidate[],config:typeof paper,keys:readonly string[],exploratory:boolean):FrozenSelection {
+  const pools=new Map<string,{mode:EvaluationMode;signalKind:SelectionGroup['signalKind'];rows:Candidate[]}>();
+  const reasons:Record<string,string>={};
+  const rank=keys.indexOf('rank_ic'),predictive=predictiveKeys(keys);
+  const absolute=(a:Candidate,floors:number[])=>predictive?signedSupport(a,floors[rank]):
+    keys.every((k,i)=>ranking(a)![k]!>=floors[i]);
+  for(const row of rows){
+    const compared=row.discoveryBenchmark??row.benchmark;
+    if(!hasScores(row,keys))reasons[row.id]=row.failure??'INSUFFICIENT_SUPPORT';
+    else if(!absolute(row,config.floors))reasons[row.id]='DIRECTION_OR_FLOOR';
+    else if((row.fixedControlRequired||(!exploratory&&(row.baselineId||row.discoveryBenchmark)))&&compared?.status!=='supported')
+      reasons[row.id]='DISCOVERY_COMPARISON';
+    else {
+      const mode=row.revisions.at(-1)?.evaluationMode??'time_series';
+      const signalKind=row.coverage?.signalKind==='binary'?'binary':'continuous';
+      // Within a run, data source, universe, label field and horizon are fixed per mode.
+      const key=mode+'/'+signalKind;
+      if(!pools.has(key))pools.set(key,{mode,signalKind,rows:[]});
+      pools.get(key)!.rows.push(row);
+    }
+  }
+  const groups:SelectionGroup[]=[];
+  const sorted=[...pools.entries()].sort(([a],[b])=>a.localeCompare(b));
+  for(const [i,[,{mode,signalKind,rows:pool}]] of sorted.entries()){
+    const seen=new Set<string>();
+    const unique=pool.sort((a,b)=>scoringOrder(a,b,keys)).filter(row=>{
+      const fingerprint=row.coverage?.rankDigest;
+      if(typeof fingerprint!=='string'||!fingerprint)return true;
+      if(seen.has(fingerprint)){reasons[row.id]='DUPLICATE_RANKS';return false;}
+      seen.add(fingerprint);
+      return true;
+    });
+    const band=(q:number)=>keys.map(k=>quantile(unique.flatMap(a=>{
+      const v=ranking(a)![k];
+      return v!==null&&Number.isFinite(v)?[v]:[];
+    }),q));
+    const qualified=band(config.qualified),elite=band(config.elite);
+    const slots=Math.floor(config.parents/sorted.length)+(i<config.parents%sorted.length?1:0);
+    // At a tied boundary fill only the number of places implied by the percentile.
+    const choose=(q:number,cutoff:Band,floors:number[])=>unique.filter(a=>absolute(a,floors)&&
+      (unique.length===1||(predictive?ranking(a)!.rank_ic!>=cutoff[rank]!:
+        keys.every((k,j)=>cutoff[j]!==null&&ranking(a)![k]!>=cutoff[j]!))))
+      .slice(0,Math.min(slots,Math.max(1,Math.ceil(unique.length*(1-q)-1e-10)))).map(a=>a.id);
+    const parents=choose(config.qualified,qualified,config.floors);
+    const elites=choose(config.elite,elite,config.eliteFloors);
+    for(const row of unique)if(!parents.includes(row.id)&&!elites.includes(row.id))reasons[row.id]='BELOW_GROUP_CUTOFF';
+    groups.push({mode,signalKind,ordered:unique.map(a=>a.id),parents,elites,qualified,elite,quantileApplied:unique.length>1});
+  }
+  return {groups,reasons};
+}
+
+// Once frozen, this list can only lose members. Holdout scores never move a discovery boundary.
+export function select(rows:Candidate[],prior:Candidate[],config=paper,keys:readonly string[]=metrics,
+                       exploratory=false,frozen?:FrozenSelection) {
+  const selection=frozen??discoveryPools(rows,config,keys,exploratory);
+  const reasons={...selection.reasons};
+  const byId=new Map(rows.map(row=>[row.id,row]));
+  function accepted(row:Candidate){
+    if(!hasScores(row,keys))return false;
+    if(row.confirmation&&row.confirmation.status!=='passed')reasons[row.id]=row.confirmation.status==='failed'?'CONFIRMATION_FAILED':'UNCONFIRMED';
+    else if(row.confirmation?.scores&&predictiveKeys(keys)&&!signedSupport(row.confirmation,config.floors[keys.indexOf('rank_ic')]))reasons[row.id]='CONFIRMATION_FAILED';
+    else if(!exploratory&&(row.fixedControlRequired||row.baselineId||row.discoveryBenchmark)&&row.benchmark?.status!=='supported')reasons[row.id]='COMPARISON_UNCONFIRMED';
+    else if(row.promotion&&row.promotion.status!=='confirmed')reasons[row.id]='REVIEW_REJECTED';
+    return !reasons[row.id];
+  }
+  const retained=(ids:string[])=>ids.flatMap(id=>{
+    const row=byId.get(id);
+    return row&&accepted(row)?[row]:[];
+  });
+  const elites=selection.groups.flatMap(group=>retained(group.elites));
+  const fresh=selection.groups.flatMap(group=>retained(group.parents));
+  const carry=prior.filter(accepted).slice(0,Math.min(2,Math.max(0,config.parents-fresh.length)));
+  const parents=[...new Map([...fresh,...carry].map(a=>[a.id,a])).values()];
+  const positive=[...new Map([...elites,...fresh].map(a=>[a.id,a])).values()];
+  const unscored=rows.filter(a=>!hasScores(a,keys)).sort((a,b)=>Number(!a.failure)-Number(!b.failure)||a.id.localeCompare(b.id)).slice(0,2);
+  const negative=rows.filter(a=>hasScores(a,keys)&&['BELOW_GROUP_CUTOFF','DIRECTION_OR_FLOOR'].includes(reasons[a.id]))
+    .sort((a,b)=>scoringOrder(b,a,keys)).slice(0,2);
+  const single=selection.groups.length===1?selection.groups[0]:undefined;
+  return {selection,reasons,qualified:single?.qualified??keys.map(()=>null),elite:single?.elite??keys.map(()=>null),
+    elites,parents,positive,negative,unscored,eligible:positive};
 }

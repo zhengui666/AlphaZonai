@@ -1,8 +1,7 @@
 """Bounded same-run native order/fill and terminal position evidence."""
 import json
-from decimal import Decimal
 
-from nautilus_trader.model.events import OrderFilled, OrderSubmitted
+from strategy_fills import order_fills
 
 ORDER_LIMIT, FILL_LIMIT, EVENT_LIMIT, POSITION_LIMIT = 256, 512, 4096, 256
 BYTE_LIMIT = 512 * 1024
@@ -39,29 +38,19 @@ def capture(cache, iterations):
     require(type(iterations) is int and iterations > 0, "replay processed no input")
     orders, positions = cache.orders(), cache.positions_open()
     require(len(orders) <= ORDER_LIMIT and len(positions) <= POSITION_LIMIT, "order/position limit")
-    rows, inventory, seen_orders, seen_events, seen_trades, seen_positions = [], [], set(), set(), set(), set()
-    fills = events = 0
-    for order in sorted(orders, key=lambda o: str(o.client_order_id)):
+    rows, inventory, seen_orders, seen_positions = [], [], set(), set()
+    require(sum(order.event_count for order in orders) <= EVENT_LIMIT, "event limit")
+    fills = 0
+    for order, submissions, ledger in order_fills(sorted(orders, key=lambda o: str(o.client_order_id))):
         oid = identifier(order.client_order_id)
         require(oid not in seen_orders, "duplicate order identity")
         seen_orders.add(oid)
         iid, account = identifier(order.instrument_id), identifier(order.account_id, optional=True)
-        events += order.event_count
-        require(events <= EVENT_LIMIT, "event limit")
-        executed, native_fills, submitted = Decimal(0), [], None
-        for event in order.events:
-            if isinstance(event, OrderSubmitted):
-                require(submitted is None, "duplicate order submission")
-                submitted = ns(event.ts_event)
-            if not isinstance(event, OrderFilled):
-                continue
-            require((event.client_order_id, event.instrument_id, event.account_id, event.order_side) ==
-                    (order.client_order_id, order.instrument_id, order.account_id, order.side), "foreign fill")
+        require(len(submissions) <= 1, "duplicate order submission")
+        submitted = ns(submissions[0]) if submissions else None
+        native_fills = []
+        for event in ledger:
             eid, tid = identifier(event.id), identifier(event.trade_id)
-            trade = account, iid, tid
-            require(account is not None and eid not in seen_events and trade not in seen_trades, "duplicate fill identity")
-            seen_events.add(eid)
-            seen_trades.add(trade)
             fills += 1
             require(fills <= FILL_LIMIT, "fill limit")
             q = event.last_qty.as_decimal()
@@ -70,9 +59,8 @@ def capture(cache, iterations):
                                  "price": number(event.last_px.as_decimal(), positive=True),
                                  "commission": number(event.commission.as_decimal()),
                                  "commissionCurrency": identifier(event.commission.currency)})
-            executed += q
         qty, limit = order.filled_qty.as_decimal(), order.quantity.as_decimal()
-        require(executed == qty and qty <= limit, "fills do not reconcile to order quantity")
+        require(qty <= limit, "fills do not reconcile to order quantity")
         rows.append({"orderId": oid, "instrumentId": iid, "accountId": account, "side": order.side.name,
                      "status": order.status.name, "terminal": bool(order.is_closed),
                      "createdNs": ns(order.ts_init), "submittedNs": submitted, "lastNs": ns(order.ts_last),

@@ -1,12 +1,12 @@
 # Prompt-cache routing in the research swarm
 
-**Codex research uses a shared cache key across candidates with the same model, role and fixed prompt prefix.** Miners share one key for a compatible prefix, candidate Reviewers share another, and independent promotion Reviewers have their own key. The maintainer enabled this routing and deferred the live ChatGPT OAuth measurement. Its effect on cache hits and latency is unmeasured. The 207 responses from v0.3.2 predate the current workflow. [Issue #20](https://github.com/zhengui666/AlphaZonai/issues/20)
+**Codex research uses a shared cache key across candidates with the same model, role and fixed prompt prefix.** Research, Coder, candidate review and independent promotion review each have a separate key. The maintainer enabled this routing and deferred the live ChatGPT OAuth measurement. Its effect on cache hits and latency is unmeasured. The 207 responses from v0.3.2 predate the current workflow. [Issue #20](https://github.com/zhengui666/AlphaZonai/issues/20)
 
 ## Request contract
 
 Pi Durable 1.6.0 assigns each conversation its own provider session ID. Pi AI 1.6.0 builds the Codex Responses body with that ID in `prompt_cache_key`, then calls the Durable `GenerationTask.beforeProviderRequest` hook. The adapter builds the `session-id` and `x-client-request-id` headers from the original ID. It also uses that identity for WebSocket reuse and continuation. An SSE fallback sends the full body with the same session headers.
 
-The workflow records the prompt family in Pi before submitting a candidate or promotion request. The generation hook reads the family on every attempt, including retries and recovery. An in-flight request saved before this field existed can still use its original session key. Subsequent submissions record their family. The experiment exercises the same hook with three choices.
+The workflow records the prompt family in Pi before submitting a candidate or promotion request. The generation hook reads the family on every attempt, including retries and recovery. The experiment exercises the same hook with three choices.
 
 | Arm | Codex request body |
 | --- | --- |
@@ -20,17 +20,25 @@ The Lead, strategy and performance-review workflows use the adapter's session ke
 
 ## Fixed workload
 
-Each arm runs the current Pi research workflow on a fresh SQLite store, with minute-preset seed 17, the same synthetic Nautilus trade catalog and all 24 initial candidates eligible to start together. The deterministic development responses exercise repair and both reviewer vetoes. One incomplete first promotion verdict per promoted candidate exercises a later turn in that fresh conversation. The isolated evaluator scores the fixed revisions on the same observations. “First” means the first turn of a new Pi conversation. The provider can have a warm prefix from another arm or repetition.
+Each arm runs the current Pi research workflow on a fresh SQLite store, with minute-preset seed 17, the same synthetic Nautilus trade catalog and all 24 initial candidates eligible to start together. The scripted responses exercise preflight rejection, implementation repair and redesign. The same provider adapter renders the role prompts for every run. One incomplete first promotion verdict per promoted candidate exercises a later turn in that fresh conversation. The isolated evaluator scores the fixed revisions on the same observations. “First” means the first turn of a new Pi conversation. The provider can have a warm prefix from another arm or repetition.
 
 | Role | First turns | Later turns |
 | --- | ---: | ---: |
-| Miner | 24 | 6 |
-| Candidate Reviewer | 24 | 6 |
-| Promotion Reviewer | 8 | 8 |
-| Lead | 1 | 1 |
-| **Total** | **57** | **21** |
+| Research | 24 | 2 |
+| Coder | 24 | 4 |
+| Candidate Reviewer | 23 | 1 |
+| Promotion Reviewer | 7 | 7 |
+| Lead | 1 | 0 |
+| **Total** | **79** | **14** |
 
-These are local workload counts. The three offline arms produced the same 78 rendered bodies after removing the cache key and used 171 distinct provider sessions in total. In a live arm the adapter sends the frozen input to the provider and measures the real response. The workflow then receives the scripted answer so the next prompt, history, operator, scoring input and review decision match across arms. This measures cache routing on this transcript at full fan-out. Model quality and the frequency of repair or promotion on new research questions require a different workload.
+The offline session control produced 93 submissions with the local SSE fixture,
+the Codex renderer for `gpt-6.2-astra` at medium reasoning, and the isolated
+evaluator. One branch exhausted its repairs before reaching initial review.
+These counts describe this fixed workload. It sends no model requests to an
+external service and provides no evidence about provider cache hits, latency
+or cost.
+
+In a live arm the adapter sends the frozen input to the provider and measures the real response. The workflow then receives the scripted answer so the next prompt, history, operator, scoring input and review decision match across arms. This measures cache routing on this transcript at full fan-out. Model quality and the frequency of repair or promotion on new research questions require a different workload.
 
 Pi's default transport setting here is unset. The Codex adapter can still choose WebSocket and reuse a per-session connection. In 1.6.0 it enables delta continuations only when the caller explicitly selects `auto` or `websocket-cached`. The contract test exercises continuation separately. On a configuration that uses deltas, a live reply differing from the frozen assistant history can cause the adapter to resend the full history.
 
@@ -52,12 +60,12 @@ Use Node 24, the Python packages pinned in `quant/requirements.txt` and a workin
 node tests/bench-prompt-cache.mjs --plan --model gpt-6.2-astra --thinking medium --pairs 2
 ```
 
-Run the live command on an AlphaZonai research instance where the operator has connected ChatGPT in Model settings. Set `--state-dir` to the directory containing that instance's `settings.json`. Two repetitions in reverse arm order plan 468 logical calls. The example allows 52 extra transport attempts for handshakes, fallbacks and retries and gives the live phase 45 minutes.
+Run the live command on an AlphaZonai research instance where the operator has connected ChatGPT in Model settings. Set `--state-dir` to the directory containing that instance's `settings.json`. At 93 calls per arm, two repetitions with all three arms would require 558 logical calls. Check the local plan before setting a live budget. The example allows 62 extra attempts and gives the live phase 45 minutes.
 
 ```sh
 node tests/bench-prompt-cache.mjs --live --state-dir state \
   --model gpt-6.2-astra --thinking medium --pairs 2 \
-  --max-requests 520 --max-minutes 45 > prompt-cache-results.json
+  --max-requests 620 --max-minutes 45 > prompt-cache-results.json
 ```
 
-The live startup check on the development host returned `ALPHAZONAI_CODEX_OAUTH_REQUIRED` before sending a request. All provider cache, latency and token comparisons await an authenticated run. ChatGPT plan quota savings are unknown.
+All provider cache, latency and token comparisons await an authenticated run. ChatGPT plan quota savings are unknown.

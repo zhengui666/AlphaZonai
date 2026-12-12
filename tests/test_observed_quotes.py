@@ -1,3 +1,5 @@
+import json
+from hashlib import sha256
 import sys
 import unittest
 from collections import Counter
@@ -38,12 +40,40 @@ class ObservedQuotesTest(unittest.TestCase):
         self.assertEqual((str(quote.bid_price), str(quote.ask_price)), ("10.01", "10.03"))
         self.assertEqual((str(quote.bid_size), str(quote.ask_size)), ("2.0000000000000001", "3.0000000000000001"))
 
+    def record(self, catalog):
+        root = Path(catalog.path)
+        record = {"kind": "observed_l2", "snapshotSource": "venue-archive-130",
+                  "observedFromNs": "0", "observedThroughNs": str(3 * NS), "importedAtNs": str(4 * NS),
+                  "files": {p.relative_to(root).as_posix(): sha256(p.read_bytes()).hexdigest()
+                            for p in root.rglob("*.parquet")}}
+        (root / "observed-import.json").write_text(json.dumps(record))
+
+    def test_data_provenance_survives_rename_but_missing_record_does_not(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "estimated"
+            source = ParquetDataCatalog(str(path))
+            output = ParquetDataCatalog(str(Path(root) / "derived"))
+            source.write_data(self.snapshot(NS))
+            self.record(source)
+            asset = str(self.instrument)
+            self.assertEqual(export_quotes(source, output, [asset], NS, 2*NS)[asset]["quotes"], 1)
+            moved = path.rename(Path(root) / "observed")
+            source = ParquetDataCatalog(str(moved))
+            self.assertEqual(export_quotes(source, output, [asset], NS, 2*NS)[asset]["existing_windows"], 1)
+            next(moved.rglob("*.parquet")).write_bytes(b"replaced")
+            with self.assertRaisesRegex(ValueError, "does not match"):
+                export_quotes(source, output, [asset], NS, 2*NS)
+            (moved / "observed-import.json").unlink()
+            with self.assertRaisesRegex(ValueError, "import record"):
+                export_quotes(source, output, [asset], NS, 2*NS)
+
     def test_real_nautilus_catalog_boundaries_and_overlap(self):
         with TemporaryDirectory() as root:
             source = ParquetDataCatalog(str(Path(root) / "source"))
             output = ParquetDataCatalog(str(Path(root) / "output"))
             asset = str(self.instrument)
             source.write_data([d for ts in (NS, 2 * NS, 3 * NS) for d in self.snapshot(ts)])
+            self.record(source)
             metrics = export_quotes(source, output, [asset], NS, 3 * NS, chunk_seconds=1)[asset]
             self.assertEqual(metrics, {"quotes": 2, "written_windows": 2})
             quotes = output.query(QuoteTick, identifiers=[asset])

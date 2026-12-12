@@ -1,4 +1,4 @@
-import {catalogSourceRows} from './locale.js';
+import {benchmarkDetail,catalogSourceRows,utcNanos} from './locale.js';
 
 export function libraryPath(id){
   return '#library'+(id?'/'+encodeURIComponent(id):'');
@@ -14,8 +14,7 @@ export function libraryRef(id,t,link){
   return link([label,id].filter(Boolean).join(' · '),libraryPath(id),'factor-ref');
 }
 export function runLibraryId(runId,row,index){
-  const revision=row.revisions[index];
-  return revision.libraryId??('local:'+runId+':'+(revision.revisionId??row.id+'@'+(index+1)));
+  return row.revisions[index].libraryId;
 }
 export function parentArgument(ids){
   return "--parent-revisions '"+JSON.stringify(ids).replaceAll("'","'\\''")+"'";
@@ -41,15 +40,18 @@ export function researchSourceRows(source,t,link){
   ].filter(([,value])=>value);
 }
 
-export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,table,scoreTable,coverageRows,state,blank,hashFor}){
+export function factorLibraryPage({$,api,t,node,link,number,date,labelTable,lookup,properties,table,scoreTable,coverageRows,state,blank,hashFor}){
   const results=$('libraryResults'),picked=$('librarySelection');
   const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
   const selected=new Map();
   const validationLabels={eligible:'parentEligible',evaluated:'parentEvaluated',draft:'factorDraft',failed:'failed'};
-  const scopeLabels={start:'startDate',end:'endExclusive',barSpec:'sourceBars'};
+  const scopeLabels={start:'startDate',end:'endExclusive',fieldUnits:'libraryFieldUnits',snapshotId:'librarySnapshot',queryDigest:'libraryQueryDigest'};
   let id,offset=0,data,error,controller,debounce;
 
-  function validationMark(value){
+  const knownFormula=entry=>entry.operator==='public-import'&&entry.validation==='draft';
+  function validationMark(entry){
+    if(knownFormula(entry))return state('libraryKnownFormula','draft');
+    const value=entry.validation;
     return state(validationLabels[value]??value,value==='eligible'?'validated':value);
   }
   function selection(){
@@ -89,7 +91,7 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     for(const entry of entries){
       const item=node('li'),ref=link([entry.revisionId,entry.operator].filter(Boolean).join(' · '),libraryPath(entry.id));
       if(entry.id===id)ref.setAttribute('aria-current','page');
-      item.append(ref,validationMark(entry.validation));list.append(item);
+      item.append(ref,validationMark(entry));list.append(item);
     }
     return list;
   }
@@ -108,23 +110,34 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     if(record.failure||record.detail)box.append(node('p',[record.failure&&t(record.failure),record.detail].filter(Boolean).join(' · '),'problem'));
     if(record.scores)box.append(scoreTable(record));
     else box.append(node('p',t('noScores'),'subtle'));
+    if(record.selectionScores&&Object.keys(record.selectionScores).some(k=>record.selectionScores[k]!==record.scores?.[k])){
+      box.append(node('h3',t('librarySelectionScores')),scoreTable({
+        scores:record.selectionScores,rawScores:record.rawSelectionScores,direction:record.direction,
+      }));
+    }
     const coverage=record.coverage&&coverageRows(record.coverage);
     if(coverage?.length)box.append(node('h3',t('coverage')),properties(coverage));
     const scope=Object.entries(record.scope??{}).filter(([,value])=>value!=null).flatMap(([key,value])=>{
-      if(key==='dataSource'||key==='data')return catalogSourceRows(value,t);
+      if(key==='dataSource')return catalogSourceRows(value,t);
+      if(key==='labels'||key==='discoveryWindow')return [];
+      if((key==='start'||key==='end')&&record.scope.discoveryWindow)return [[t(scopeLabels[key]),utcNanos(value)+' UTC']];
+      if(key==='fieldUnits')return [[t(scopeLabels[key]),Object.entries(value).map(([field,unit])=>field+' · '+unit).join(', ')]];
       const display=key==='evaluationMode'?t(value):Array.isArray(value)&&value.every(v=>typeof v==='string')?value.join(', '):
         typeof value==='object'?JSON.stringify(value,null,2):String(value);
       return [[t(scopeLabels[key]??key),display]];
     });
     if(scope.length)box.append(node('h3',t('evaluationScope')),properties(scope));
+    if(record.scope.labels)box.append(node('h3',t('labelQuality')),
+      labelTable({[record.scope.evaluationMode]:record.scope.labels},{t,number,table}));
     return box;
   }
   function detail(entry){
     const definition=node('section',undefined,'panel');
     const heading=node('div',undefined,'section-heading');
-    heading.append(node('h2',entry.name),validationMark(entry.validation));
+    heading.append(node('h2',entry.name),validationMark(entry));
     definition.append(heading);
     const facts=[[t('libraryId'),node('code',entry.id)],[t('factorOrigin'),t(entry.origin==='public'?'publicFactor':'localFactor')]];
+    if(entry.sourceEndNs)facts.push([t('librarySourceEnd'),utcNanos(entry.sourceEndNs)+' UTC']);
     if(entry.runId)facts.push([t('sourceRun'),link(entry.runId,hashFor(entry.runId,entry.revisionId))]);
     if(entry.source)facts.push([t(entry.origin==='public'?'publicSource':'sourceKind_local'),sourceLink(entry.source.url,link,entry.source.name)],[t('sourceVersion'),entry.source.version]);
     const provenance=entry.sourceProvenance;
@@ -139,7 +152,7 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     if(entry.evaluationMode)facts.push([t('evaluationMode'),t(entry.evaluationMode)]);
     if(entry.validationDetail)facts.push([t('reason'),t(entry.validationDetail)]);
     definition.append(properties(facts));
-    if(entry.validation==='eligible'){
+    if(entry.validation==='eligible'||knownFormula(entry)){
       const chosen=selected.has(entry.id),button=node('button',t(chosen?'removeParent':'useAsParent'),chosen?'':'primary');
       button.id='libraryUse';button.type='button';button.disabled=!chosen&&selected.size>=32;
       button.onclick=()=>{
@@ -150,6 +163,22 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
       if(button.disabled)definition.append(node('p',t('parentLimit'),'subtle'));
     }
     if(entry.hypothesis)definition.append(node('h3',t('hypothesis')),node('p',entry.hypothesis));
+    if(entry.sources?.length){
+      const sources=node('ul');
+      for(const source of entry.sources){
+        const item=node('li');
+        item.append(source.url?sourceLink(source.url,link,source.title):link(source.title,libraryPath(source.id)));
+        sources.append(item);
+      }
+      definition.append(node('h3',t('librarySources')),sources);
+    }
+    const plan=entry.evaluationPlan;
+    if(plan){
+      definition.append(node('h3',t('libraryPlan')),properties([
+        [t('libraryClock'),t('library_'+plan.clock)],[t('libraryMethod'),t('library_'+plan.method)],
+        [t('inputFields'),plan.fields.join(', ')],...(plan.baselineId?[[t('benchmarkParent'),plan.baselineId]]:[]),
+      ]));
+    }
     if(entry.formula)definition.append(node('h3',t('formula')),node('pre',entry.formula,'library-formula'));
     if(entry.change)definition.append(node('h3',t('factorChange')),node('p',entry.change));
     if(entry.rationale)definition.append(node('h3',t('changeRationale')),node('p',entry.rationale));
@@ -168,20 +197,34 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     }else lineage.append(node('p',t('noRecordedParents'),'subtle'));
     if(entry.revisions?.length>1)lineage.append(node('h3',t('factorRevisions')),revisionList(entry.revisions));
     const recorded=evaluation(entry.evaluation);
+    if(entry.confirmation){
+      const confirmation=entry.confirmation;
+      recorded.append(node('h3',t('phase_confirmation')),properties([[t('status'),t('library_'+confirmation.status)]]));
+      if(confirmation.detail)recorded.append(node('p',t(confirmation.detail)));
+      if(confirmation.scores)recorded.append(scoreTable(confirmation));
+    }
     const benchmark=entry.benchmark;
     if(benchmark){
       recorded.append(node('h3',t('improvementEvidence')),properties([
-        [t('status'),t('derivative_'+benchmark.status)],[t('reason'),benchmark.detail],
-        [t('benchmarkParent'),benchmark.baselineId],[t('report'),link(benchmark.runId,hashFor(benchmark.runId,entry.revisionId))],
+        [t('status'),t('derivative_'+benchmark.status)],[t('reason'),benchmarkDetail(benchmark.detail,t)],
+        ...(benchmark.baselineId?[[t('benchmarkParent'),benchmark.baselineId]]:[]),[t('report'),link(benchmark.runId,hashFor(benchmark.runId,entry.revisionId))],
       ]));
       const pairs=['discovery','confirmation'].flatMap(phase=>(benchmark.evidence?.[phase]??[]).map(pair=>[
-        t('phase_'+phase),pair.referenceId,t('comparison_'+pair.status),
+        t('phase_'+phase),benchmarkDetail(pair.referenceId,t),t('comparison_'+pair.status),
         number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),number(pair.delta?.rank_ic,12),
       ]));
       if(pairs.length)recorded.append(table([t('evaluationScope'),t('referenceScore'),t('status'),t('scoredRows'),
         lookup('rank_ic')+' · '+t('scoreDifference')],pairs));
     }
     results.replaceChildren(definition,lineage,recorded);
+    if(entry.measurements?.length){
+      const measurements=node('section',undefined,'panel');
+      const rows=entry.measurements.map(({id,status,created,error})=>[
+        link(id,'#evaluations/'+encodeURIComponent(id)),date(created),t(status),error?t(error):'—',
+      ]);
+      measurements.append(node('h2',t('libraryMeasurements')),table([t('report'),t('created'),t('status'),t('reason')],rows));
+      results.append(measurements);
+    }
   }
   function ledger(page){
     if(!page.entries.length){
@@ -196,12 +239,12 @@ export function factorLibraryPage({$,api,t,node,link,number,lookup,properties,ta
     }
     const rows=page.entries.map(entry=>{
       const ref=link('',libraryPath(entry.id),'report-record');ref.title=entry.id;
-      ref.append(node('span',entry.name,'record-title'),node('small',entry.revisionId,'record-id'));
+      ref.append(node('span',entry.name+' · '+t(entry.evaluationMode),'record-title'),node('small',entry.revisionId,'record-id'));
       const provenance=node('div',undefined,'library-origin');
       provenance.append(node('span',t(entry.origin==='public'?'publicFactor':'localFactor')));
       if(entry.runId)provenance.append(link(entry.runId.slice(0,8),hashFor(entry.runId,entry.revisionId)));
       if(entry.source)provenance.append(node('small',[entry.source.name,entry.source.version].filter(Boolean).join(' · ')));
-      return [ref,provenance,validationMark(entry.validation)];
+      return [ref,provenance,validationMark(entry)];
     });
     const grid=table([t('revision'),t('factorOrigin'),t('factorValidation')],rows);
     grid.classList.add('library-table');grid.removeAttribute('tabindex');

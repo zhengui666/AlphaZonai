@@ -118,3 +118,14 @@ test('observes Retry-After and resumes without caching transport failures', asyn
   await assert.rejects(searchArxiv('ti:backoff', AbortSignal.abort()), {name: 'AbortError'});
   assert.equal(calls.length, 2);
 });
+
+test('rejects the fourth distinct query immediately when three queue intervals exceed the budget',async t=>{
+  const pending=Promise.withResolvers<Response>();
+  const {calls}=transport(t,()=>calls.length===1?pending.promise:new Response(feed()));
+  const first=['a','b','c'].map(id=>searchArxiv('ti:pending-'+id,signal));
+  await assert.rejects(searchArxiv('ti:pending-d',signal),/queue wait exceeds/);
+  assert.equal(calls.length,1);
+  pending.resolve(new Response(feed()));
+  await Promise.all(first);
+  assert.equal(calls.length,3);
+});

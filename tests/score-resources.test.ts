@@ -5,7 +5,7 @@ import {access, mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises'
 import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {nautilusDriver} from '../src/extension.ts';
+import {nautilusDriver} from '../src/driver.ts';
 import {batchWorkingSet, ScoreResources, scoreWorkingSet} from '../src/score-resources.ts';
 import {TimeSeriesBatches} from '../src/score-batches.ts';
 
@@ -57,10 +57,32 @@ test('a large score can lend spare memory while waiting and gets its turn under 
   await Promise.all([busy.result, large.result, ...later.map(job => job.result)]);
 });
 
-test('oversize scores still progress, queued cancellation is immediate, and failed work releases memory', async () => {
-  const resources = new ScoreResources(() => ({cpus: 8, memory: 0}));
+test('known zero waits, unknown runs conservatively, hard limits reject before starting', async () => {
+  let memory: number | undefined = 0;
+  const resources = new ScoreResources(() => ({cpus: 8, memory, hardLimit:1000}), {waitTimeoutMs:20,retryMs:2,unknownMemoryBytes:400});
   const started: string[] = [];
-  const first = submit(resources, 'oversize', 999, started);
+  await assert.rejects(submit(resources,'huge',1001,started).result, {message:'EVALUATOR_RESOURCE',required:1001,hardLimit:1000});
+  await assert.rejects(submit(resources,'zero',100,started).result, {message:'EVALUATOR_RESOURCE',required:100,available:0,unknown:false});
+  const controller = new AbortController();
+  const cancelled = submit(resources,'cancel',100,started,controller.signal);
+  controller.abort();
+  await assert.rejects(cancelled.result,{name:'AbortError'});
+  const waiting = submit(resources,'recovered',100,started);
+  assert.deepEqual(started,[]);
+  memory=200;
+  await waiting.entered;
+  waiting.finish();
+  await waiting.result;
+  memory=undefined;
+  const workers=await resources.runBatch({sharedBytes:0,workerBytes:100},()=>8,new AbortController().signal,async n=>n);
+  assert.equal(workers,1);
+  assert.deepEqual(started,['recovered']);
+});
+
+test('queued cancellation is immediate, and failed work releases memory', async () => {
+  const resources = new ScoreResources(() => ({cpus: 8, memory: 1000}));
+  const started: string[] = [];
+  const first = submit(resources, 'full', 900, started);
   await first.entered;
   const controller = new AbortController();
   const cancelled = submit(resources, 'cancelled', 1, started, controller.signal);
@@ -71,7 +93,7 @@ test('oversize scores still progress, queued cancellation is immediate, and fail
   const next = submit(resources, 'next', 50, started);
   first.finish();
   await next.entered;
-  assert.deepEqual(started, ['oversize', 'next']);
+  assert.deepEqual(started, ['full', 'next']);
   next.finish();
   await Promise.all([first.result, error, next.result]);
 });
@@ -244,14 +266,14 @@ process.stdin.on('end', () => {
 `, {mode: 0o755});
     const driver = nautilusDriver({stateDir: dir, nautilusSettings: async () => ({python: executable, targets: []})});
     const signal = new AbortController().signal;
-    const base = {id: 'run', rules: {nanLimit: 0.3}}, discovery = {...base, benchmarkPhase: 'discovery', snapshotId: 'd'};
+    const base = {id: 'run', horizon: 1, rules: {nanLimit: 0.3}}, discovery = {...base, benchmarkPhase: 'discovery', snapshotId: 'd'};
     const scores = await Promise.all([
       driver.score('a', discovery, signal, 'time_series'), driver.score('b', discovery, signal, 'time_series'),
       driver.score('c', {...discovery, snapshotId: 'h', benchmarkPhase: 'confirmation'}, signal, 'time_series'),
-      driver.score('cross', discovery, signal, 'cross_sectional'), driver.score('legacy', discovery, signal),
-      driver.score('old', base, signal, 'time_series'),
+      driver.score('cross', discovery, signal, 'cross_sectional'),
+      driver.score('unnamed', base, signal, 'time_series'),
     ]);
-    assert.deepEqual(scores.map(value => value.phase), ['score-batch', 'score-batch', 'score-batch', 'score', 'score', 'score']);
+    assert.deepEqual(scores.map(value => value.phase), ['score-batch', 'score-batch', 'score-batch', 'score', 'score']);
     assert.deepEqual(scores.slice(0, 3).map(value => value.all), [['a', 'b'], ['a', 'b'], ['c']]);
   } finally {
     await rm(dir, {recursive: true, force: true});
@@ -280,7 +302,7 @@ setTimeout(() => process.exit(1), 5000).unref();
     const driver = nautilusDriver({stateDir: dir, nautilusSettings: async () => ({python: executable, targets: []})});
     const controller = new AbortController();
     let settled = false;
-    const score = driver.score('probe', {id: 'run', rules: {nanLimit: 0.3}}, controller.signal);
+    const score = driver.score('probe', {id: 'run', horizon: 1, rules: {nanLimit: 0.3}}, controller.signal, 'time_series');
     const cancelled = assert.rejects(score.finally(() => { settled = true; }), {name: 'AbortError'});
     [worker] = await connection;
     const [ready] = await once(worker, 'data', {signal:deadline});
@@ -296,4 +318,32 @@ setTimeout(() => process.exit(1), 5000).unref();
     server.close();
     await rm(dir, {recursive: true, force: true});
   }
+});
+
+test('a queued batch reads the current cap when admitted, without splitting the snapshot by its submission limit', async () => {
+  let reads=0;
+  const waiting=Promise.withResolvers<void>();
+  const resources = new ScoreResources(() => {
+    if (++reads===2) waiting.resolve();
+    return {cpus:8,memory:4*1024**3};
+  });
+  const blocker=submit(resources,'busy',Math.floor(4*1024**3*.9),[]);
+  await blocker.entered;
+  const admitted:number[]=[];
+  const batches=new TimeSeriesBatches(resources,async (_exe,_phase,_dir,body)=>{
+    const {workers,candidates}=body as {workers:number;candidates:{id:string}[]};
+    admitted.push(workers);
+    return {results:Object.fromEntries(candidates.map(c=>[c.id,{scores:{ic:.1}}]))};
+  });
+  const score=(parallel:number)=>batches.submit(tmpdir(),'fixture',{id:'run',snapshotId:'one',rules:{parallel}},
+    {code:'sample',evaluationMode:'time_series',nanLimit:.3},new AbortController().signal);
+  const first=Array.from({length:7},()=>score(8));
+  await waiting.promise;
+  batches.setParallel('run',2);
+  first.push(score(2));
+  blocker.finish();
+  await Promise.all([blocker.result,...first]);
+  batches.setParallel('run',undefined);
+  await Promise.all(Array.from({length:8},()=>score(2)));
+  assert.deepEqual(admitted,[2,8]);
 });

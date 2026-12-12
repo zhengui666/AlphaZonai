@@ -104,7 +104,7 @@ class CashAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fill coincides with checkpoint"):
             audit.reconcile(cache)
 
-    def test_worker_opt_in_and_legacy_receipts(self):
+    def test_worker_optional_cash_receipts(self):
         with TemporaryDirectory() as tmp:
             catalog = ParquetDataCatalog(tmp)
             catalog.write_data([INST])
@@ -141,7 +141,7 @@ class CashAuditTest(unittest.TestCase):
                 else:
                     self.assertEqual(metrics["cashAudit"]["status"], "reconciled")
 
-    def test_receiver_required_audit_has_no_legacy_fallback(self):
+    def test_receiver_rejects_missing_required_audit(self):
         source = "class Strategy: pass\nclass Config: pass\n"
         with TemporaryDirectory() as tmp:
             profile = {"catalog": tmp, "run": {}}
@@ -176,7 +176,7 @@ class FixtureConfig(StrategyConfig, frozen=True):
             catalog.write_data([INST])
             catalog.write_data(quotes())
             profile_path = Path(tmp) / "profile.json"
-            request = {"schema": 2, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
+            request = {"schema": 3, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
                        "start": datetime.fromtimestamp(T // S, timezone.utc).isoformat(),
                        "end": datetime.fromtimestamp(T // S + 6, timezone.utc).isoformat(),
                        "research_end": "2020-01-01T00:00:00Z", "require_cash_audit": True,
@@ -199,7 +199,7 @@ class FixtureConfig(StrategyConfig, frozen=True):
             self.assertEqual(json.loads(success.stdout)["metrics"]["cashAudit"]["status"], "reconciled")
             same_clock = backtest(T + S)
             self.assertNotEqual(same_clock.returncode, 0)
-            self.assertIn("fill coincides with checkpoint", same_clock.stderr)
+            self.assertIn("STRATEGY_CASH_CHECKPOINT", same_clock.stderr)
 
 
 if __name__ == "__main__":

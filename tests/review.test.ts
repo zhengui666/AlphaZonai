@@ -22,7 +22,7 @@ test('retrying a review preserves its primary report, question and language',()=
   assert.ok(!sameReviewRequest(request,reviewRequest({...raw,objective:'Compare fills'})));
   assert.ok(!sameReviewRequest(request,reviewRequest({...raw,language:'en'})));
   const saved=reviewRequest(raw,{language:'en',objective:'Trading costs'});
-  assert.deepEqual(saved,{...raw,language:'en',objective:'Trading costs'});
+  assert.deepEqual(saved,{...raw,kind:'question',language:'en',objective:'Trading costs'});
   assert.ok(sameReviewRequest(request,reviewRequest({...raw,language:'zh-CN',objective:''},saved)));
   assert.throws(()=>reviewRequest({...raw,reportIds:[ids[0],ids[0]]}),/BAD_REQUEST/);
 });
@@ -50,7 +50,7 @@ test('review resumes its decision from the persisted diagnosis after restart',{t
       firstDecision.resolve();
       await delay(60000,undefined,{signal:api.signal});
     }
-    return rejectDecision?'{}':JSON.stringify(decisions);
+    return rejectDecision?'{"strategy":42}':JSON.stringify(decisions);
   });
   const open=async()=>{
     const registry=createRegistry();registry.install(extension);
@@ -62,7 +62,7 @@ test('review resumes its decision from the persisted diagnosis after restart',{t
     const task=await root.commit(async tx=>{
       await importPerformance(tx,report);
       (await tx.doc(Reviews)).reviews[id]={id,status:'diagnosing'};
-      return tx.createTask(PerformanceReview,{id,reportIds:refs,objective:'Review trading costs.',language:'en',period},{ownership:{kind:'conversation'}});
+      return tx.createTask(PerformanceReview,{id,reportIds:refs,kind:'full',objective:'Review trading costs.',language:'en',period},{ownership:{kind:'conversation'}});
     },ctx);
     h.resume();
     await firstDecision.promise;
@@ -86,7 +86,7 @@ test('review resumes its decision from the persisted diagnosis after restart',{t
     const retry=randomUUID();
     const failedTask=await (await h.root(ctx)).commit(async tx=>{
       (await tx.doc(Reviews)).reviews[retry]={id:retry,status:'diagnosing'};
-      return tx.createTask(PerformanceReview,{id:retry,reportIds:refs,objective:'',language:'en'},{ownership:{kind:'conversation'}});
+      return tx.createTask(PerformanceReview,{id:retry,reportIds:refs,kind:'full',objective:'',language:'en'},{ownership:{kind:'conversation'}});
     },ctx);
     assert.equal((await h.waitForTask(failedTask,ctx)).state.outcome.status,'failed');
     const failed=(await h.snapshot(Reviews,ctx))!.reviews[retry];
@@ -94,4 +94,41 @@ test('review resumes its decision from the persisted diagnosis after restart',{t
     assert.deepEqual(failed.diagnosis,diagnosis);
     assert.equal(failed.decisions,undefined);
   }finally{await h.close(ctx);await rm(dir,{recursive:true,force:true});}
+});
+
+test('fees have no provider dependency, a free question needs one grounded response',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-fees-'));
+  const id=randomUUID(),report=performanceReport({id,sessionId:randomUUID(),mode:'live',accountId:'A',strategyId:'B',
+    coverageStart:'2026-11-25T16:00:00Z',asOf:'2026-11-26T16:00:00Z',balances:[],currencies:[],positions:[],
+    fills:['2026-11-25T16:00:00Z','2026-11-26T15:59:59.999999999Z','2026-11-26T16:00:00Z'].map((time,index)=>({
+      time,tradeId:String(index),orderId:'order',positionId:null,instrument:'instrument',side:'BUY',quantity:'1',price:'1',
+      currency:'USD',commission:'0.1 USD',liquidity:'TAKER',
+    })),
+  });
+  const calls:string[]=[];
+  const {PerformanceReview,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},
+    undefined,async(_api,_ctx,key)=>{calls.push(key);return JSON.stringify({answer:'0.3 USD',refs:[id+'/fee-total']});});
+  const registry=createRegistry();registry.install(extension);
+  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'review.sqlite')),{models:createModels(),registry},ctx);
+  t.after(async()=>{await h.close(ctx);await rm(dir,{recursive:true,force:true});});
+  const root=await h.root(ctx);
+  await root.commit(tx=>importPerformance(tx,report),ctx);
+  const submit=async(options:object)=>{
+    const input=reviewRequest({id:randomUUID(),reportIds:[id],...options});
+    const task=await root.commit(async tx=>{
+      const task=await tx.createTask(PerformanceReview,input,{ownership:{kind:'conversation'}});
+      (await tx.doc(Reviews)).reviews[input.id]={...input,status:'preparing',created:new Date().toISOString(),mode:'live',task};
+      return task;
+    },ctx);
+    h.resume();
+    assert.equal((await h.waitForTask(task,ctx)).state.outcome.status,'completed');
+    return input.id;
+  };
+  const fees=await submit({kind:'fees',date:'2026-11-26'});
+  assert.equal((await h.snapshot(ReviewInputs,fees,ctx))!.feeTotals[0].currencies[0].total,'0.2');
+  assert.deepEqual(calls,[]);
+  const question=await submit({objective:'What did I pay?'});
+  assert.deepEqual(calls,['review:question']);
+  assert.equal((await h.snapshot(Reviews,ctx))!.reviews[question].answer!.answer,'0.3 USD');
+  assert.throws(()=>reviewRequest({id:randomUUID(),reportIds:[id],kind:'fees',date:'2026-02-30'}),/BAD_REQUEST/);
 });

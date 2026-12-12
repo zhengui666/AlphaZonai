@@ -1,5 +1,5 @@
-#portfolios { container-type: inline-size }
-#portfolios > .mast { margin-bottom: 1.25rem }
+#backtests { container-type: inline-size }
+#backtests > .mast { margin-bottom: 1.25rem }
 #portfolioProblem { margin-bottom: 1rem }
 #portfolioRefresh .icon, .portfolio-source .icon { width: 15px; height: 15px }
 

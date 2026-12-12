@@ -1,38 +1,34 @@
 import type {EvaluationMode} from './method.ts';
+import type {Coverage} from './driver.ts';
 
 export type ResearchEvaluationPlan={
   mode:EvaluationMode;
   clock:'observations'|'decisions';
   method:'predictive_association'|'aligned_baseline';
   fields:string[];
+  baselineId?:string;
 };
+type Snapshot=Pick<Coverage,'fieldCatalog'|'preflightFacts'|'labelRows'|'decisionLabelRows'>&{
+  evaluationMode?:EvaluationMode;featureColumns?:string[];
+};
+const modes:EvaluationMode[]=['time_series','cross_sectional'];
 
-export const researchPlanRules=[
-  'Include evaluationPlan: {mode, clock, method, fields}. List only the exact native or documented decision fields the hypothesis needs.',
-  'Use clock "observations" for time_series and "decisions" for cross_sectional. A fixed-duration prerequisite may use observed timestamp guards; do not promise duration-based rolling on irregular observations.',
-  'Method "predictive_association" is association with forward returns (IC/rank IC), not a matched-control effect. Use "aligned_baseline" only for an assigned baseline comparison on common observations. Neither runs matched-cohort, subgroup, residualization, or causality tests.',
-  'If a desired test needs a missing field, unavailable operator, or unavailable evaluation method, either specify a narrower executable hypothesis and what its results can establish or return {"status":"unsupported","reason":"<exact missing capability>"}.',
-].join('\n');
+// A preparation shortcut that didn't prove eligibility is not proof of failure.
+export function availableModes(config:Snapshot,inherited?:EvaluationMode){
+  return modes.filter(mode=>(!config.evaluationMode||config.evaluationMode===mode)&&(!inherited||inherited===mode)&&
+    (!config.fieldCatalog||config.fieldCatalog[mode])&&config.preflightFacts?.modes[mode]?.status!=='insufficient'&&
+    (mode==='cross_sectional'?config.decisionLabelRows:config.labelRows)!==0);
+}
 
-const panelFields=new Set(['quote_bid','quote_ask','quote_mid','quote_ts','event_signal']);
-export function designFeasibility(plan:unknown,config:{featureColumns?:string[];decisionLabelRows?:number;labelRows?:number;
-  preflightFacts?:{supportedModes:(EvaluationMode|null)[]}},requested:EvaluationMode|undefined,baseline:boolean):
+export function designFeasibility(config:Snapshot,mode:EvaluationMode,fields:string[],baselineId?:string):
   {plan:ResearchEvaluationPlan}|{reason:string}{
-  const p=plan as Partial<ResearchEvaluationPlan>|null;
-  if(!p||typeof p!=='object'||!Array.isArray(p.fields)||p.fields.some(field=>typeof field!=='string'||!field.trim()))
-    return {reason:'Declare an evaluationPlan with an explicit mode, clock, method, and exact input fields.'};
-  if((p.mode!=='time_series'&&p.mode!=='cross_sectional')||(requested&&p.mode!==requested))
-    return {reason:'The proposed evaluation mode is not available for this branch.'};
-  if((p.mode==='cross_sectional'&&p.clock!=='decisions')||(p.mode==='time_series'&&p.clock!=='observations'))
-    return {reason:'The declared clock does not match the selected evaluator. Event counts cannot stand in for fixed-duration windows.'};
-  if(p.method!=='predictive_association'&&!(p.method==='aligned_baseline'&&baseline))
-    return {reason:'This branch cannot execute the proposed method. Ordinary IC does not measure a matched-control claim.'};
-  if(config.preflightFacts&&!config.preflightFacts.supportedModes.includes(p.mode)||
-     p.mode==='cross_sectional'&&config.decisionLabelRows===0||p.mode==='time_series'&&config.labelRows===0)
-    return {reason:'The prepared snapshot has no eligible evaluation support for this mode.'};
-  if(config.featureColumns){
-    const unavailable=p.fields.filter(field=>!config.featureColumns!.includes(field)&&!(p.mode==='cross_sectional'&&panelFields.has(field)));
-    if(unavailable.length)return {reason:'Unavailable input fields: '+unavailable.join(', ')};
+  if(!availableModes(config).includes(mode))return {reason:config.preflightFacts?.modes[mode]?.detail??'No eligible observations for '+mode+'.'};
+  const columns=config.fieldCatalog?.[mode];
+  const available=columns?[...columns.native,...columns.index,...columns.derived]:config.featureColumns;
+  if(available){
+    const missing=fields.filter(field=>!available.includes(field));
+    if(missing.length)return {reason:'Unavailable fields for '+mode+' — '+missing.join(', ')};
   }
-  return {plan:{mode:p.mode,clock:p.clock,method:p.method,fields:[...new Set(p.fields)]}};
+  return {plan:{mode,clock:mode==='time_series'?'observations':'decisions',
+    method:baselineId?'aligned_baseline':'predictive_association',...(baselineId&&{baselineId}),fields:[...new Set(fields)]}};
 }

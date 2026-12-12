@@ -34,15 +34,20 @@ export function modelView(model:Parameters<typeof getSupportedThinkingLevels>[0]
 }
 export function choice(raw:any, available:ReturnType<typeof modelView>[]):ModelChoice{
   if(typeof raw?.model!=='string'||!raw.model)throw Error('MODEL_REQUIRED');
-  const provider=raw.provider??'openai';
-  if(!providerId(provider))throw Error('MODEL_UNKNOWN');
-  const m=available.find(m=>m.id===raw.model&&m.provider===provider);
-  if(!m)throw Error('MODEL_UNKNOWN');
-  const thinking=m.thinking.find(level=>level===(raw.thinking??'off'));
-  if(!thinking)throw Error('THINKING_UNSUPPORTED');
+  const matches=available.filter(m=>m.id===raw.model&&(raw.provider===undefined||m.provider===raw.provider));
+  if(matches.length>1)throw Object.assign(Error('MODEL_PROVIDER_REQUIRED'),{field:'provider'});
+  const m=matches[0];
+  if(!m||!providerId(m.provider))throw Error('MODEL_UNKNOWN');
+  const thinking=m.thinking.find(level=>level===(raw.thinking??m.thinking[0]));
+  if(!thinking)throw Object.assign(Error('THINKING_UNSUPPORTED'),{field:'thinking',params:{available:m.thinking}});
   const speed=raw.speed??null;
-  if(speed!==null&&!m.speed.includes(speed))throw Error('SPEED_UNSUPPORTED');
-  return {provider,model:m.id,thinking,speed};
+  if(speed!==null&&!m.speed.includes(speed))throw Object.assign(Error('SPEED_UNSUPPORTED'),{field:'speed',params:{available:m.speed}});
+  return {provider:m.provider,model:m.id,thinking,speed};
+}
+export function runModel(raw:Record<string,unknown>,base:ModelChoice|null|undefined,available:ReturnType<typeof modelView>[]){
+  if(raw.model!==undefined)return choice(raw,available);
+  return choice({...base,...(raw.thinking!==undefined&&{thinking:raw.thinking}),
+    ...(raw.speed!==undefined&&{speed:raw.speed})},available);
 }
 export function resolveResearchProfiles(defaults:ModelChoice,overrides:Partial<ResearchProfiles>|undefined,
   available:ReturnType<typeof modelView>[]):ResearchProfiles {
@@ -55,15 +60,19 @@ export function resolveResearchProfiles(defaults:ModelChoice,overrides:Partial<R
 }
 export function recordedStrategyModel(run:{provider?:string;model:string;thinking?:string;speed?:string|null},
   available:ReturnType<typeof modelView>[]):ModelChoice {
-  return choice({provider:run.provider??'openai',model:run.model,thinking:run.thinking,speed:run.speed??null},available);
+  return choice(run,available);
 }
 export function providerSpeed(payload:Record<string,unknown>, model:SpeedModel, speed:unknown){
   return speedTiers(model).some(tier=>tier===speed)
     ? {...payload,service_tier:speed} : payload;
 }
+// Pi delegates client creation to the OpenAI SDK, which reads these independently
+// of Pi's authContext. Isolate them once at process startup, before any request.
+export function isolateModelEnvironment(){
+  for(const key of ['API_KEY','ADMIN_KEY','ORG_ID','PROJECT_ID','BASE_URL','CUSTOM_HEADERS','LOG'])
+    delete process.env['OPENAI_'+key];
+}
 export function createSettingsModels(credentials:CredentialStore){
-  // The OpenAI SDK also reads its own environment when constructing an authenticated request.
-  for(const key of Object.keys(process.env))if(key.startsWith('OPENAI_'))delete process.env[key];
   const models=createModels({credentials,authContext:{env:async()=>undefined,fileExists:async()=>false}});
   models.setProvider(observeResearchProvider(openaiProvider()));
   models.setProvider(observeResearchProvider(openaiCodexProvider()));
@@ -103,7 +112,8 @@ export async function checkOpenAIKey(value:unknown){
       redirect:'error',signal:AbortSignal.timeout(10_000)});
   }catch{throw Error('MODEL_CONNECTION_FAILED');}
   await r.body?.cancel();
-  if(r.status===401||r.status===403)throw Error('MODEL_KEY_INVALID');
+  if(r.status===401)throw Error('MODEL_KEY_INVALID');
+  if(r.status===403)throw Error('MODEL_LIST_FORBIDDEN');
   if(!r.ok)throw Error('MODEL_CONNECTION_FAILED');
   return value;
 }

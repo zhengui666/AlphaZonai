@@ -1,42 +1,78 @@
-const totalPnl='PnL (total)',totalReturn='PnL% (total)',winRate='Win Rate';
-const sharpe='Sharpe Ratio (252 days)',drawdown='Max Drawdown';
-
-export function nativeStatValue(key,value,number){
-  if(!Number.isFinite(value))return number(value);
-  const fraction=key===winRate||key===drawdown;
-  const percent=fraction||key===totalReturn;
-  const result=fraction?value*100:value;
-  const digits=percent?2:8;
-  const tiny=result!==0&&Math.abs(result)<10**-digits;
-  const formatted=tiny?Number(result.toPrecision(3)).toString():number(result,digits);
-  return percent?formatted+'%':formatted;
-}
+import {utcNanos} from './locale.js';
 
 export function backtestActivity(metrics,{t,number,duration,lang}){
   const rows=[];
   for(const [key,label] of [['filledOrders','strategyFills'],['orders','orders'],['positions','positions'],
-    ['iterations','simulatedEvents'],['instruments','assetCount'],['bars','sourceBars']]){
+    ['iterations','simulatedEvents']]){
     if(metrics[key]!=null)rows.push([t(label),number(metrics[key],0)]);
   }
   if(Number.isFinite(metrics.replayMs))rows.push([t('replayTime'),duration(metrics.replayMs,lang)]);
   return rows;
 }
 
-export function nativeStatisticPanels(metrics,{t,number,detailPanel,table}){
+export function nativeStatisticPanels(metrics,{t,number,detailPanel,table,lang}){
+  const statistic=metrics.statistics;
+  const label=(zh,en)=>lang==='zh-CN'?zh:en;
   const panels=[];
-  for(const section of ['pnl','returns']){
-    const rows=[];
-    for(const [key,value] of Object.entries(metrics[section]??{})){
-      if(value&&typeof value==='object'){
-        for(const [name,stat] of Object.entries(value))rows.push([key+' · '+name,nativeStatValue(name,stat,number)]);
-      }else rows.push([key,nativeStatValue(key,value,number)]);
-    }
-    if(rows.length)panels.push(detailPanel(t(section),table([t('statistic'),t('value')],rows)));
+  const add=(title,rows)=>{
+    const panel=detailPanel(title,table([t('statistic'),t('value')],rows));
+    panel.open=true;
+    panels.push(panel);
+  };
+  const {cashAudit:cash,sessionAudit:session}=metrics;
+  if(cash)add(label('现金核对通过','Cash reconciled')+' · '+cash.currency,[
+    [label('核对时点数','Checkpoints'),number(cash.checkpoints,0)],
+    [label('首个时点现金','Cash at first checkpoint'),cash.openingCash],
+    [label('末个时点现金','Cash at last checkpoint'),cash.closingCash],
+    [label('已扣手续费','Fees charged'),cash.chargedCommission],
+    [label('成交笔数','Fill events'),number(cash.fills,0)],
+  ]);
+  if(session)add(label('交易时段核对通过','Sessions reconciled')+' · '+session.calendar,[
+    [label('核对时段数','Sessions checked'),number(session.sessions,0)],
+    [label('成交笔数','Fill events'),number(session.fills,0)],
+  ]);
+  const missing=label('缺少可核实的数据','Unavailable');
+  if(statistic?.status!=='computed'){
+    add(t('portfolioOutcomes'),[[t('status'),statistic?.status==='not_computed'?
+      label('本次回测没有启用统计分析','Analysis disabled for this run'):missing]]);
+    return panels;
   }
+  for(const account of statistic.accounts){
+    const scope=[statistic.engine,account.venues.join(', ')||label('场所未知','Unknown venue'),account.account].join(' · ');
+    for(const c of account.currencies){
+      const rows=[
+        [label('期初余额','Opening balance'),c.openingBalance??missing],
+        [label('期末余额','Closing balance'),c.closingBalance??missing],
+        [label('余额变化','Balance change'),c.balanceChange??missing],
+        [label('已实现损益','Realized P&L'),c.realizedPnl??missing],
+        [label('未平仓数','Open positions'),number(c.openPositions,0)],
+      ];
+      for(const position of c.inventory){
+        const name=position.instrument+' × '+(position.quantity??'—');
+        const reason=position.reason==='unsupported_valuation'?label('不支持该合约的估值','Unsupported valuation'):
+          position.reason==='missing_quantity'?label('没有持仓数量','Missing quantity'):label('缺少报价','Missing quote');
+        if(position.value==null){rows.push([name,reason]);continue;}
+        const side=position.side==='bid'?label('买一','Bid'):label('卖一','Ask');
+        const time=utcNanos(position.atNs)+' UTC';
+        rows.push([name,position.value+' · '+side+' '+position.price+' · '+time]);
+      }
+      const {mean,samples}=c.returns;
+      if(samples>0&&Number.isFinite(mean)){
+        rows.push([label('逐仓平均回报（未年化）','Mean return per closed position, unannualized'),number(mean*100,5)+'%'],
+          [label('样本数（每笔平仓一次）','Samples, one per closed position'),number(samples,0)]);
+      }
+      add(scope+' · '+c.currency,rows);
+    }
+  }
+  const scope=[[label('权益收益率','Equity return'),label('缺少完整的估值和出入金记录','Valuations and funding flows are incomplete')]];
+  if(statistic.accounts.length>1||statistic.accounts.some(a=>a.venues.length>1||a.currencies.length>1)){
+    scope.push([label('合计','Total'),label('按账户和币种分列，未合计','Separate account and currency results only')]);
+  }
+  add(label('统计范围','Measurement scope'),scope);
   return panels;
 }
 
-const groupPath=runId=>'#portfolios/'+encodeURIComponent(runId);
+const groupPath=runId=>'#backtests/'+encodeURIComponent(runId);
 const nameOfGroup=(group,t)=>group.runDirection||t(group.runPreset||'research')+' · '+group.runId.slice(0,8);
 const nameFor=(item,t)=>item.title||item.strategyClass||t('tradingStrategy')+' · '+item.id.slice(0,8);
 
@@ -74,29 +110,6 @@ function strategyDirectory(groups,selectedGroup,selected,ui){
 function backtestResults(metrics,ui){
   const {t,node,number,properties}=ui;
   const body=node('div',undefined,'portfolio-results');
-  const outcomes=node('section',undefined,'portfolio-outcomes');
-  outcomes.append(node('h3',t('portfolioOutcomes')));
-  for(const [currency,stats] of Object.entries(metrics.pnl??{})){
-    if(!stats||typeof stats!=='object')continue;
-    const value=stats[totalPnl],amount=node('span',undefined,'pnl-amount');
-    const formatted=nativeStatValue(totalPnl,value,number);
-    const digits=node('strong',value>0?'+'+formatted:formatted);
-    if(value>0)digits.className='gain';
-    if(value<0)digits.className='loss';
-    amount.append(digits,node('span',currency));
-    const values=properties([[t('portfolioPnl'),amount],
-      [t('portfolioReturn'),nativeStatValue(totalReturn,stats[totalReturn],number)],
-      [t('winRate'),nativeStatValue(winRate,stats[winRate],number)]]);
-    values.classList.add('portfolio-currency');outcomes.append(values);
-  }
-  if(outcomes.childElementCount===1)outcomes.append(node('p',t('portfolioNoCurrency'),'subtle'));
-  body.append(outcomes);
-  const risk=[];
-  for(const [name,label] of [[sharpe,'portfolioSharpe'],[drawdown,'portfolioDrawdown']]){
-    if(Number.isFinite(metrics.returns?.[name]))risk.push([t(label),nativeStatValue(name,metrics.returns[name],number)]);
-  }
-  if(risk.length)body.append(properties(risk));
-
   const counts=backtestActivity(metrics,ui);
   if(counts.length){
     const activity=node('section',undefined,'portfolio-activity');
@@ -135,14 +148,14 @@ function strategyResult(group,item,ui){
   return sheet;
 }
 
-export function renderPortfolios(groups,runId,strategyId,ui){
+export function renderBacktests(groups,runId,strategyId,ui){
   const {t,node,link,blank,icon}=ui;
   const group=runId?groups.find(group=>group.runId===runId):groups.find(group=>group.strategies.some(item=>item.metrics))??groups[0];
   const choices=group?.strategies??[];
   const selected=strategyId?choices.find(item=>item.id===strategyId):choices.find(item=>item.metrics)??choices[0];
   if(!selected){
     if(runId){
-      const missing=blank(t('portfolioMissing'));missing.append(link(t('portfolioAll'),'#portfolios'));return missing;
+      const missing=blank(t('portfolioMissing'));missing.append(link(t('portfolioAll'),'#backtests'));return missing;
     }
     const empty=node('section',undefined,'panel portfolio-empty snapshot-guidance');
     const report=link(t('portfolioBrowseResearch'),'#overview');
@@ -156,18 +169,18 @@ export function renderPortfolios(groups,runId,strategyId,ui){
   return layout;
 }
 
-const diagnosticPath='/api/portfolios?view=paired-diagnostics';
+const diagnosticPath='/api/backtests?view=paired-diagnostics';
 const diagnosticId=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const diagnosticStatus={
-  not_started:'pairedNotStarted',pending_or_interrupted:'pairedPending',failed:'pairedFailed',
+  not_started:'pairedNotStarted',running:'pairedRunning',unknown:'pairedUnknown',timeout:'pairedTimeout',failed:'pairedFailed',
   completed_terminal_diagnostics:'pairedCompleted',unresolved:'pairedUnresolved',
 };
 const diagnosticOutcome={
   completed_no_fills:'pairedNoFills',completed_with_fills:'pairedWithFills',unresolved_terminal:'pairedUnresolved',
 };
 const diagnosticCounts=[
-  ['orders','orders',256],['filledOrders','strategyFills',256],['fillEvents','pairedFillEvents',512],
-  ['openPositions','pairedOpenPositions',256],
+  ['orders','orders'],['filledOrders','strategyFills'],['fillEvents','pairedFillEvents'],
+  ['openPositions','pairedOpenPositions'],
 ];
 const own=(o,k)=>typeof k==='string'&&Object.hasOwn(o,k);
 
@@ -186,7 +199,8 @@ export function mountPairedDiagnostics(root,{t,node,number},page=location,reques
     start.disabled=!!current||!token||record?.status!=='not_started';
     cancel.hidden=!current;
     forget.disabled=!token&&!field.value&&!record&&!current;
-    status.textContent=t(message);
+    const arm=record?.stage==='candidate'?'pairedCandidate':record?.stage==='control'?'pairedControl':null;
+    status.textContent=(arm?t(arm)+' · ':'')+t(message);
     result.setAttribute('aria-busy',String(!!current));
     result.replaceChildren();
     if(!record?.arms)return;
@@ -232,12 +246,12 @@ export function mountPairedDiagnostics(root,{t,node,number},page=location,reques
       if(summary){
         for(const arm of ['candidate','control']){
           const a=data.arms?.[arm];
-          if(!own(diagnosticOutcome,a?.outcome)||!diagnosticCounts.every(([key,,max])=>
-            Number.isSafeInteger(a[key])&&a[key]>=0&&a[key]<=max))throw Error('Unexpected diagnostic summary');
+          if(!own(diagnosticOutcome,a?.outcome)||!diagnosticCounts.every(([key])=>
+            Number.isSafeInteger(a[key])&&a[key]>=0))throw Error('Unexpected diagnostic summary');
           arms[arm]={outcome:a.outcome,...Object.fromEntries(diagnosticCounts.map(([key])=>[key,a[key]]))};
         }
       }
-      record={id:data.id,status:data.status,...(summary?{arms}:{})};
+      record={id:data.id,status:data.status,stage:data.stage,...(summary?{arms}:{})};
       message=diagnosticStatus[data.status];
     }catch{
       if(current===controller)clear('pairedUnavailable');

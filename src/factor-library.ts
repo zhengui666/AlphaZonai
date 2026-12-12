@@ -1,27 +1,27 @@
 import {defineDoc,defineDocFamily,type Tx} from '@earendil-works/pi-durable';
 import type {JsonValue} from '@earendil-works/chord/json';
 import {equal} from '@earendil-works/pi-schema';
-import {operatorFor,recordedScores,revisionId,revisionReferences} from './evolution.ts';
-import {hasScores,metrics,type Candidate,type Revision} from './method.ts';
-import {barColumns,researchDataSource} from './research-context.ts';
+import type {Candidate,Revision,FactorInputs,EvaluationMode} from './method.ts';
+import {researchDataSource} from './research-context.ts';
 import type {FactorSource} from './factor-discovery.ts';
 
 type Source = {name:string;url:string;version:string};
-export type FactorDefinition = Pick<Revision,'stage'|'name'|'hypothesis'|'formula'|'code'|'inputs'|'evaluationMode'|'change'|'rationale'> & {
+export type FactorDefinition = Pick<Revision,'stage'|'name'|'hypothesis'|'formula'|'code'|'change'|'rationale'|'evaluationPlan'|'sourceIds'|'sources'> & {
+  evaluationMode:EvaluationMode;inputs:FactorInputs;sourceEndNs?:string;
   id:string;origin:'local'|'public';runId?:string;candidateId?:string;source?:Source;
   revisionId:string;operator:string;parentRevisionIds:string[];baselineId?:string;benchmarkId?:string;sourceProvenance?:FactorSource;adaptation?:string;
 };
 export type FactorValidation = 'draft'|'evaluated'|'eligible'|'failed';
-export type FactorEvaluation = Pick<Candidate,'scores'|'rawScores'|'direction'> & {
+export type FactorEvaluation = Pick<Candidate,'scores'|'rawScores'|'direction'|'selectionScores'|'rawSelectionScores'> & {
   runId:string;scope:Record<string,JsonValue>;
   failure?:string;detail?:string;coverage?:JsonValue;
 };
 export type FactorEntry = FactorDefinition & {
   validation:FactorValidation;validationDetail?:string;evaluation?:FactorEvaluation;
-  qualification?:'absolute_scores';
-  benchmark?:NonNullable<Candidate['benchmark']>&{runId:string;baselineId:string;evidence?:JsonValue};
+  confirmation?:Candidate['confirmation'];
+  benchmark?:NonNullable<Candidate['benchmark']>&{runId:string;baselineId?:string;evidence?:JsonValue};
 };
-export type FactorSummary = Omit<FactorEntry,'code'|'hypothesis'|'stage'|'evaluation'|'validationDetail'|'benchmark'|'sourceProvenance'>;
+export type FactorSummary = Omit<FactorEntry,'code'|'hypothesis'|'stage'|'evaluation'|'confirmation'|'validationDetail'|'benchmark'|'sourceProvenance'|'evaluationPlan'|'sourceIds'|'sources'|'rationale'|'change'>;
 
 export function searchFactorLibrary(entries:FactorSummary[],params:URLSearchParams){
   const origin=params.get('origin'),validation=params.get('validation');
@@ -66,61 +66,73 @@ export const FactorRecord=defineDocFamily<FactorEntry,FactorEntry|null>({
     return entry;
   },checkpointWhen:()=>true,
 });
-const Backfill=defineDoc<{generations:Record<string,number>}>({
-  kind:'alpha.factors.backfill',version:1,scope:'session',initial:()=>({generations:{}}),checkpointWhen:()=>true,
-});
 
-/** legacyParents holds the last exact revision of each parent of a pre-lineage candidate. */
-export function localDefinition(runId:string,row:Candidate,index:number,legacyParents:string[]=[]):FactorDefinition{
+export function localDefinition(runId:string,row:Candidate,index:number,sourceEndNs?:string):FactorDefinition{
   const revision=row.revisions[index];
-  const {libraryId,revisionId,parentLibraryIds}=revisionReferences(runId,row,index,legacyParents);
-  const stage=revision.stage||'historical';
-  let operator:string=revision.operator??'unrecorded';
-  if(!revision.operator){
-    try{operator=operatorFor(stage,row.operation);}catch{ /* Older archives can lack the operation. */ }
-  }
+  const {libraryId,revisionId,parentLibraryIds,operator,inputs,evaluationMode}=revision;
+  if(!libraryId||!revisionId||!parentLibraryIds||!operator||!inputs||!evaluationMode)throw Error('FACTOR_DEFINITION_INCOMPLETE');
   return {
-    id:libraryId,origin:'local',runId,candidateId:row.id,revisionId,
-    parentRevisionIds:parentLibraryIds,operator,
-    stage,name:revision.name,hypothesis:revision.hypothesis,formula:revision.formula,code:revision.code,
-    ...(revision.inputs&&{inputs:revision.inputs}),...(revision.evaluationMode&&{evaluationMode:revision.evaluationMode}),
+    id:libraryId,origin:'local',runId,candidateId:row.id,revisionId,parentRevisionIds:parentLibraryIds,
+    operator,stage:revision.stage,name:revision.name,hypothesis:revision.hypothesis,formula:revision.formula,code:revision.code,
+    inputs,evaluationMode,...(sourceEndNs&&{sourceEndNs}),...(revision.evaluationPlan&&{evaluationPlan:revision.evaluationPlan}),
+    ...(revision.sourceIds?.length&&revision.sources&&{sourceIds:revision.sourceIds,sources:revision.sources}),
     ...(revision.change&&{change:revision.change}),...(revision.rationale&&{rationale:revision.rationale}),...(row.baselineId&&{baselineId:row.baselineId}),
   };
 }
 
 export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revision,'evaluationMode'>):FactorEvaluation['scope']{
   const scope:FactorEvaluation['scope']={};
-  for(const key of ['start','end','horizon','barSpec','discoveryWindow','instrumentField','targetField',
-    'evaluationMode','decisionIntervalSeconds','maxQuoteAgeSeconds','featureColumns']){
+  for(const key of ['start','end','horizon','discoveryWindow','instrumentField','targetField',
+    'evaluationMode','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','fieldUnits','snapshotId','featureColumns']){
     if(input[key]!==undefined)scope[key]=input[key] as JsonValue;
   }
   // The evaluation's runId locates its full catalog query, including long file lists.
   const source=input.dataSource??(input.data&&researchDataSource(input.data as Parameters<typeof researchDataSource>[0]));
   if(source)scope.dataSource=source as JsonValue;
-  if(input.barSpec&&!scope.featureColumns)scope.featureColumns=barColumns;
-  if(revision?.evaluationMode)scope.evaluationMode=revision.evaluationMode;
+  const digest=(input.provenance as {queryDigest?:string}|undefined)?.queryDigest;
+  if(digest)scope.queryDigest=digest;
+  const mode=revision?.evaluationMode;
+  if(mode){
+    scope.evaluationMode=mode;
+    const labels=(input.labelStats as Partial<Record<EvaluationMode,JsonValue>>|undefined)?.[mode];
+    if(labels)scope.labels=labels;
+    if(mode==='cross_sectional'){
+      scope.targetField='quote_mid';
+      delete scope.maxLabelAgeSeconds;
+    }else{
+      delete scope.maxQuoteAgeSeconds;
+      delete scope.decisionIntervalSeconds;
+    }
+  }
   return scope;
 }
 
 /** Create the immutable definition and its searchable summary in the caller's transaction. */
-export async function saveLibraryRevision(tx:Tx,definition:FactorDefinition,validation:FactorValidation='draft'){
+export async function saveLibraryRevision(tx:Tx,definition:FactorDefinition){
+  const validation='draft' as const;
   const index=await tx.doc(FactorIndex);
   const record=await tx.doc(FactorRecord,definition.id,{...definition,validation});
   if(Object.hasOwn(index.entries,definition.id)){
-    const {validation:status,validationDetail,evaluation,benchmark,qualification,...stored}=record;
+    const {validation:status,validationDetail,evaluation,benchmark,confirmation,...stored}=record;
     if(!equal(stored,definition))throw Error('FACTOR_REVISION_CONFLICT');
     return;
   }
-  const {code,hypothesis,stage,sourceProvenance,...summary}=definition;
+  const {code,hypothesis,stage,sourceProvenance,sources,sourceIds,rationale,change,evaluationPlan,...summary}=definition;
   index.entries[definition.id]={...summary,validation};
 }
 
-/** Confirmation is additional evidence from the source run, collected after the original score. */
-export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baselineId:string,
+export async function saveLibraryConfirmation(tx:Tx,id:string,runId:string,confirmation:NonNullable<Candidate['confirmation']>){
+  const entry=await tx.doc(FactorRecord,id,null);
+  if(entry.runId!==runId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
+  if(entry.confirmation&&!equal(entry.confirmation,confirmation))throw Error('FACTOR_EVALUATION_CONFLICT');
+  entry.confirmation=confirmation;
+}
+
+export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baselineId:string|undefined,
   verdict:NonNullable<Candidate['benchmark']>,evidence?:JsonValue){
   const record=await tx.doc(FactorRecord,id,null);
   if(record.runId!==runId||record.baselineId!==baselineId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
-  const result={runId,baselineId,...verdict};
+  const result={runId,...(baselineId&&{baselineId}),...verdict};
   if(record.benchmark){
     const {evidence:prior,...stored}=record.benchmark;
     if(!equal(stored,result)||prior!==undefined&&evidence!==undefined&&!equal(prior,evidence))throw Error('FACTOR_EVALUATION_CONFLICT');
@@ -130,13 +142,13 @@ export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baseline
 }
 
 /** Only the source run can attach its result. Updating qualification must preserve that observation. */
-export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorValidation,evaluation?:FactorEvaluation,validationDetail?:string,
-  qualification?:'absolute_scores'){
+export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorValidation,evaluation?:FactorEvaluation,validationDetail?:string){
   const index=await tx.doc(FactorIndex);
   if(!Object.hasOwn(index.entries,id))throw Error('FACTOR_REVISION_MISSING');
   const entry=await tx.doc(FactorRecord,id,null);
-  if(validation==='eligible'&&entry.baselineId&&entry.benchmark?.status!=='supported'&&qualification!=='absolute_scores')throw Error('FACTOR_CONFIRMATION_REQUIRED');
-  if(validation==='eligible'&&entry.baselineId&&!Object.values(evaluation?.scores??entry.evaluation?.scores??{}).some(Number.isFinite))
+  if(validation==='eligible'&&entry.confirmation&&entry.confirmation.status!=='passed')throw Error('FACTOR_CONFIRMATION_REQUIRED');
+  if(validation==='eligible'&&(entry.baselineId||entry.benchmark)&&entry.benchmark?.status!=='supported')throw Error('FACTOR_CONFIRMATION_REQUIRED');
+  if(validation==='eligible'&&!Object.values(evaluation?.scores??entry.evaluation?.scores??{}).some(Number.isFinite))
     throw Error('FACTOR_EVALUATION_REQUIRED');
   if(evaluation){
     if(evaluation.runId!==entry.runId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
@@ -144,75 +156,6 @@ export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorVali
     if(!entry.evaluation)entry.evaluation=evaluation;
   }
   entry.validation=validation;
-  if(qualification){
-    entry.qualification=qualification;
-    index.entries[id].qualification=qualification;
-  }
   if(validationDetail)entry.validationDetail=validationDetail;
   index.entries[id].validation=validation;
-}
-
-type SavedGeneration = {rows:Candidate[];keys?:string[];elites?:string[];parents?:string[];exploratory?:boolean};
-type SavedRun = {
-  input?:Record<string,unknown>;generations?:SavedGeneration[];
-  coverage?:{columns?:string[];targetField?:string|null;instrumentField?:string|null;
-    walkForward?:{discoveryEndNs:string;folds:{trainStartNs:string}[]}}|null;
-  benchmarkWindows?:{discovery?:{startNs:string;endExclusiveNs:string}};
-  discoveryCoverage?:SavedRun['coverage'];
-};
-
-/** Upgrade existing run histories once. Newer checkpoints may already have richer per-step evidence. */
-export async function backfillFactorLibrary(tx:Tx,runs:Record<string,SavedRun>){
-  const cursor=await tx.doc(Backfill);
-  const index=await tx.doc(FactorIndex);
-  for(const [runId,run] of Object.entries(runs)){
-    const generations=run.generations??[];
-    const from=cursor.generations[runId]??0;
-    if(from>=generations.length)continue;
-    const coverage=run.discoveryCoverage??run.coverage,folds=coverage?.walkForward;
-    const window=run.discoveryCoverage&&run.benchmarkWindows?.discovery;
-    const input={...run.input,...(coverage?.columns&&{featureColumns:coverage.columns}),
-      ...(coverage?.targetField!==undefined&&{targetField:coverage.targetField}),
-      ...(coverage?.instrumentField!==undefined&&{instrumentField:coverage.instrumentField}),
-      ...(folds?.folds.length&&{discoveryWindow:{startNs:folds.folds[0].trainStartNs,endExclusiveNs:folds.discoveryEndNs}}),
-      ...(window&&{start:window.startNs,end:window.endExclusiveNs,discoveryWindow:window})};
-    const latest=new Map<string,string>();
-    for(const [g,generation] of generations.entries()){
-      const selected=new Set([...(generation.parents??[]),...(generation.elites??[])]);
-      for(const row of generation.rows){
-        const count=row.revisions?.length;
-        if(!count)continue;
-        if(!row.id||row.revisions.some(revision=>!revision.code))continue;
-        const parents=(row.parents??[]).map(candidate=>latest.get(candidate)).filter(id=>id!==undefined);
-        latest.set(row.id,revisionId(row));
-        if(g<from)continue;
-        for(let i=0;i<count;i++){
-          const definition=localDefinition(runId,row,i,parents);
-          if(Object.hasOwn(index.entries,definition.id))continue;
-          await saveLibraryRevision(tx,definition);
-          const final=i===count-1;
-          const rejected=row.reviews?.find(review=>!review.pass&&review.revisionId===definition.revisionId);
-          if(!final){
-            if(rejected)await setLibraryEvaluation(tx,definition.id,'failed',undefined,rejected.reason);
-            continue;
-          }
-          const measured=hasScores(row,generation.keys??metrics);
-          const promotion=row.promotion?.status;
-          const denied=Boolean(row.failure||rejected||promotion==='rejected'||promotion==='unconfirmed');
-          if(row.baselineId&&row.benchmark)await saveLibraryBenchmark(tx,definition.id,runId,row.baselineId,row.benchmark);
-          const manual=run.input?.parentRevisionIds;
-          const exploratory=Boolean(row.baselineId&&g+1<generations.length&&promotion==='confirmed'&&Array.isArray(manual)&&(row.parents??[]).some(id=>manual.includes(id)));
-          const confirmed=row.confirmation?row.confirmation.status==='passed':row.direction===undefined;
-          const qualified=!generation.exploratory&&confirmed&&measured&&selected.has(row.id)&&(!row.baselineId||row.benchmark?.status==='supported'||exploratory);
-          const status=denied?'failed':qualified?'eligible':row.scores?'evaluated':'draft';
-          const scope=evaluationScope(input,definition);
-          const evaluation:FactorEvaluation|undefined=row.scores||row.failure?{runId,scope,...recordedScores(row),
-            ...(row.coverage!=null&&{coverage:row.coverage as JsonValue}),...(row.failure&&{failure:row.failure}),...(row.detail&&{detail:row.detail})}:undefined;
-          await setLibraryEvaluation(tx,definition.id,status,evaluation,row.promotion?.detail??rejected?.reason,
-            exploratory&&status==='eligible'?'absolute_scores':undefined);
-        }
-      }
-    }
-    cursor.generations[runId]=generations.length;
-  }
 }

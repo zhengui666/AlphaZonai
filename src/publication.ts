@@ -5,7 +5,7 @@ export type Publication={
   arxivId?:string;doi?:string;journal?:boolean;
 };
 
-export function isPublication(raw:any):raw is Publication {
+export function isPublication(raw:Partial<Publication>|undefined):raw is Publication {
   if(!raw||typeof raw.title!=='string'||!raw.title.trim()||!Array.isArray(raw.authors)||
     !raw.authors.every((name:unknown)=>typeof name==='string'))return false;
   if(raw.published!==undefined&&typeof raw.published!=='string'||raw.doi!==undefined&&typeof raw.doi!=='string')return false;
@@ -58,8 +58,7 @@ function matchPublications(papers:Map<string,PaperSource>){
   return matches;
 }
 
-// Older checkpoints already store the canonical DOI URL. A fresh observation can supply
-// its missing bibliographic identity without changing the frozen definition or citation.
+// An arXiv submission can gain a journal DOI after its first appearance.
 export function refreshPublicationMetadata(previous:FactorLibrary,findings:readonly {url:string;publication?:Publication}[]):FactorLibrary {
   const observed=new Map<string,Publication>();
   for(const f of findings)if(isPublication(f.publication))observed.set(f.url,f.publication);
@@ -67,7 +66,7 @@ export function refreshPublicationMetadata(previous:FactorLibrary,findings:reado
   function refresh<T extends DiscoverySkip|DiscoveredFactor>(row:T):T {
     const provenance=row.provenance.map(source=>{
       const publication=source.kind==='public'?observed.get(source.location):undefined;
-      return publication&&(!source.publication||!source.publication.doi&&publication.doi)?{...source,publication}:source;
+      return publication&&source.publication&&!source.publication.doi&&publication.doi?{...source,publication}:source;
     });
     return {...row,provenance};
   }
@@ -75,7 +74,7 @@ export function refreshPublicationMetadata(previous:FactorLibrary,findings:reado
 }
 
 // Group citations across both the frozen kickoff and subsequent evidence-gap searches.
-// A transcription remains attached to the exact source from which it was derived.
+// A published implementation remains attached to its exact source.
 export function reconcilePublications(library:FactorLibrary):FactorLibrary {
   const papers=new Map<string,PaperSource>();
   for(const row of [...library.skipped,...library.selected]){
@@ -125,7 +124,7 @@ export function reconcilePublications(library:FactorLibrary):FactorLibrary {
       const group=groups.get(groupId)!,primary=papers.get(groupId)!;
       const provenance=[primary,...group.filter(s=>s!==primary)];
       const hypothesis=provenance.find(s=>s.mechanism)?.mechanism;
-      skipped.push({status:row.status,reason:row.reason,name:primary.publication.title,...(hypothesis&&{hypothesis}),provenance});
+      skipped.push({status:row.status,...(row.code&&{code:row.code}),reason:row.reason,name:primary.publication.title,...(hypothesis&&{hypothesis}),provenance});
     }
   }
   return {selected:library.selected.map(withCitations),skipped};

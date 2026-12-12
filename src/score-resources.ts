@@ -1,5 +1,5 @@
 import {stat} from 'node:fs/promises';
-import {availableParallelism} from 'node:os';
+import {availableParallelism,totalmem} from 'node:os';
 import {join} from 'node:path';
 
 // The trusted bridge and the isolated worker each load pandas and Arrow.
@@ -29,7 +29,7 @@ type BatchMemory = {sharedBytes: number; workerBytes: number};
 export async function batchWorkingSet(directory: string, snapshot: SnapshotShape): Promise<BatchMemory> {
   const full = await scoreWorkingSet(directory, snapshot, false) - pythonRuntimeBytes;
   const rows = snapshot.rows ?? snapshot.labelRows ?? 0;
-  // Old snapshots have no largest-instrument count. Reserve for the whole population in that case.
+  // Without a tighter bound the whole population may belong to one instrument.
   const largest = snapshot.maxInstrumentRows ?? rows;
   const portion = (n: number) => rows ? Math.ceil(full * Math.min(n, rows) / rows) : full;
   return {
@@ -42,18 +42,47 @@ export async function batchWorkingSet(directory: string, snapshot: SnapshotShape
 }
 
 type Reservation = {bytes: number; workers: number};
-type WaitingScore = BatchMemory & {limit: () => number; passed: boolean; start: (reservation: Reservation) => void};
+type WaitingScore = BatchMemory & {
+  limit: () => number; passed: boolean; deadline: number;
+  start: (reservation: Reservation) => void; fail: (error: unknown) => void;
+};
+type Host = {cpus:number; memory?:number; hardLimit?:number};
+type Options = {waitTimeoutMs?:number; retryMs?:number; unknownMemoryBytes?:number};
+const host = ():Host => ({
+  cpus: availableParallelism(), memory: process.availableMemory(), hardLimit: process.constrainedMemory() || totalmem(),
+});
+
+export class ScoreResourceError extends Error {
+  readonly required:number;
+  readonly available:number;
+  readonly hardLimit:number;
+  readonly unknown:boolean;
+  constructor(required:number,available:number,hardLimit:number,unknown:boolean) {
+    super('EVALUATOR_RESOURCE');
+    this.required=required;
+    this.available=available;
+    this.hardLimit=hardLimit;
+    this.unknown=unknown;
+  }
+  get coverage(){
+    return {requiredBytes:this.required,availableBytes:this.available,memoryUnknown:this.unknown,
+      ...(Number.isFinite(this.hardLimit)&&{hardLimitBytes:this.hardLimit})};
+  }
+}
 
 export class ScoreResources {
   #active = 0;
   #reserved = 0;
   #budget = 0;
   #waiting = new Set<WaitingScore>();
-  #resources: () => {cpus: number; memory: number};
+  #resources: () => Host;
+  #options: Required<Options>;
+  #timer?: ReturnType<typeof setTimeout>;
+  #warned = false;
 
-  // Node 24's libuv accounts for process affinity and container CPU/memory limits.
-  constructor(resources = () => ({cpus: availableParallelism(), memory: process.availableMemory()})) {
+  constructor(resources = host, options:Options = {}) {
     this.#resources = resources;
+    this.#options = {waitTimeoutMs:60_000,retryMs:500,unknownMemoryBytes:1024 ** 3,...options};
   }
 
   run<T>(bytes: number, signal: AbortSignal, score: () => Promise<T>): Promise<T> {
@@ -63,14 +92,18 @@ export class ScoreResources {
   async runBatch<T>(memory: BatchMemory, limit: () => number, signal: AbortSignal, score: (workers: number) => Promise<T>): Promise<T> {
     signal.throwIfAborted();
     const reservation = await new Promise<Reservation>((resolve, reject) => {
-      const request: WaitingScore = {...memory, limit, passed: false, start: reservation => {
+      const remove = () => {
         signal.removeEventListener('abort', cancel);
-        resolve(reservation);
-      }};
-      const cancel = () => {
         this.#waiting.delete(request);
-        reject(signal.reason);
+      };
+      const cancel = () => {
+        request.fail(signal.reason);
         this.#dispatch();
+      };
+      const request: WaitingScore = {
+        ...memory, limit, passed: false, deadline: Date.now() + this.#options.waitTimeoutMs,
+        start: reservation => { remove(); resolve(reservation); },
+        fail: error => { remove(); reject(error); },
       };
       signal.addEventListener('abort', cancel, {once: true});
       this.#waiting.add(request);
@@ -87,32 +120,41 @@ export class ScoreResources {
   }
 
   #dispatch() {
+    clearTimeout(this.#timer);
     if (!this.#waiting.size) return;
-    const {cpus, memory} = this.#resources();
-    const free = memory * 0.9;
-    // Reserve from the memory available before worker startup, then recheck
-    // current headroom in case other applications have consumed memory.
-    this.#budget = this.#active ? Math.max(this.#budget, free) : free;
-    let available = Math.min(free, this.#budget - this.#reserved);
+    const {cpus, memory, hardLimit = Infinity} = this.#resources();
+    const unknown = memory === undefined || !Number.isFinite(memory);
+    if (unknown && !this.#warned) {
+      process.emitWarning('Memory availability unknown. Limiting evaluation to one worker and ' + this.#options.unknownMemoryBytes + ' bytes.');
+      this.#warned = true;
+    }
+    const capacity = unknown ? Math.min(cpus,1) : cpus;
+    const free = Math.min(hardLimit, unknown ? this.#options.unknownMemoryBytes : Math.floor(memory * 0.9));
+    // A worker may have reserved its bytes before the OS reflects them.
+    this.#budget = this.#active ? Math.min(hardLimit, Math.max(this.#budget, free)) : free;
+    let available = Math.max(0, Math.min(free, this.#budget - this.#reserved));
     let blocked: WaitingScore | undefined;
     for (const request of this.#waiting) {
-      if (this.#active >= cpus) break;
-      // The oldest waiting score may lend idle capacity for one dispatch.
-      // Further arrivals must let its memory accumulate, even on a busy host.
-      if (this.#active && request.sharedBytes + request.workerBytes > available) {
-        if (request.passed) break;
+      const required = request.sharedBytes + request.workerBytes;
+      if (required > hardLimit || (required > available && request.deadline <= Date.now())) {
+        request.fail(new ScoreResourceError(required,available,hardLimit,unknown));
+        continue;
+      }
+      if (this.#active >= capacity || blocked?.passed) continue;
+      if (required > available) {
         blocked ??= request;
         continue;
       }
-      if (blocked) blocked.passed = true;
-      this.#waiting.delete(request);
       const byMemory = request.workerBytes ? Math.floor((available - request.sharedBytes) / request.workerBytes) : Infinity;
-      const workers = Math.max(1, Math.min(cpus - this.#active, byMemory, request.limit()));
+      const workers = Math.min(capacity - this.#active, byMemory, request.limit());
+      if (workers < 1) continue;
+      if (blocked) blocked.passed = true;
       const bytes = request.sharedBytes + request.workerBytes * workers;
       this.#active += workers;
       this.#reserved += bytes;
       available -= bytes;
       request.start({bytes, workers});
     }
+    if (this.#waiting.size) this.#timer = setTimeout(() => this.#dispatch(), this.#options.retryMs);
   }
 }

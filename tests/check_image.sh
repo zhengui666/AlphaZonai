@@ -34,7 +34,7 @@ case "$check" in
         # CLI POST reaches admission rather than being blocked as a UI action.
         if result=$(docker exec "$container" alphazonai runs start \
              --id 2c4afd86-ff5d-43fb-8ad9-7face4add156 --start 2026-01-01 --end 2026-01-02 \
-             --horizon 5 --direction 'Check correct admission' 2>&1); then
+             --max-candidates 1 --max-model-calls 4 --horizon 5 --direction 'Check correct admission' 2>&1); then
           printf '%s\n' 'Research unexpectedly admitted without a model' >&2
           exit 1
         fi
@@ -51,9 +51,12 @@ case "$check" in
     ;;
   isolated)
     root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
+    smoke=$(mktemp)
+    trap 'rm -f "$smoke"' EXIT
+    install -m 0644 "$root/tests/smoke_isolated.py" "$smoke"
     docker run --rm --network none \
       --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-      --mount "type=bind,source=$root/tests/smoke_isolated.py,target=/app/tests/smoke_isolated.py,readonly" \
+      --mount "type=bind,source=$smoke,target=/app/tests/smoke_isolated.py,readonly" \
       --entrypoint python "$image" /app/tests/smoke_isolated.py
     ;;
   *) printf 'Unknown image check: %s\n' "$check" >&2; exit 2 ;;

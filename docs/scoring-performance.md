@@ -1,4 +1,12 @@
-# Factor scoring on the 90-day research window
+# Historical scoring measurements and the current synthetic fixture
+
+The results below describe earlier releases. They have not been repeated on
+the current runtime. The [current measurement rules](design.md) add endpoint
+timestamps, independent-support scores, rank fingerprints, explicit control
+warm-up and checks for memory availability. Preparation now hashes logical
+snapshot contents. These changes affect both work performed and the
+interpretation of results. The recorded latencies, memory peaks and ratios
+apply only to the stated releases and machines.
 
 The four-event reversal factor completed discovery scoring on 13,545,593 native
 observations in 46.5 seconds. The v0.3.8 evaluator reached its 120-second
@@ -76,7 +84,7 @@ matched across versions. Their common samples contained 8,916 or 8,922 rows.
 
 Shortlisting changed the work performed. One candidate reproduced its parent.
 The other lacked consistent direction across the common discovery time blocks.
-The new run recorded an empty shortlist and skipped the confirmation read.
+The v0.4.0 run recorded an empty shortlist and skipped the confirmation read.
 The wall-time comparison includes both this change and reuse of earlier work.
 
 Timings use an isolated release container with the same pinned Python
@@ -134,19 +142,41 @@ An independent four-CPU Cloud run with a shared 16 GiB cgroup measured
 both to two workers gave a batch time of 131.13 seconds. The table above
 uses the dedicated cgroups for per-trial peak memory.
 
-This command generates the deterministic scale fixture in a new directory.
+## Checking the current evaluator
+
+The harness uses the current checkout for both paths. It exercises synthetic
+factor scoring only. It reads no catalog, creates no research run, calls no
+model and places no orders. Each invocation starts with a private empty cache.
+Use a new directory for each fixture. A small correctness check fits in
+4,096 rows and eight instruments.
+
+```sh
+python tests/bench-score-batch.py make-fixture /tmp/check-discovery --rows 4096 --instruments 8
+python tests/bench-score-batch.py run /tmp/check-discovery --method standalone --ready 4 --workers 2 --expect-rows 4096
+python tests/bench-score-batch.py run /tmp/check-discovery --method batch --ready 4 --workers 2 --expect-rows 4096
+python tests/bench-score-batch.py run /tmp/check-discovery --method isolation --ready 4 --workers 2 --expect-rows 4096
+```
+
+Compare `scores`, `selectionScores` and `coverage` by factor ID. The first
+two runs should agree on these values. Isolation deliberately interrupts
+one candidate and rejects another. It should preserve the remaining scores.
+Check `workers` and memory diagnostics alongside the requested worker limit.
+The actual number admitted can fall under pressure. Small fixtures are
+useful for correctness checks only.
+
+For a separate scale study, this command generates the historical number of
+rows and instruments with the current label format.
 
 ```sh
 python tests/bench-score-batch.py make-fixture /tmp/scale-discovery --rows 13545593 --instruments 99
 ```
 
-To repeat a comparison, supply a prepared discovery directory containing
+Use the same fixture for both methods. A prepared directory must contain
 `features.parquet` and `labels.parquet` with `close`, `high`, `low` and
-`volume` among the native fields. Point `--standalone-bridge` to the
-previous release's complete `quant` checkout.
+`volume` among the native fields and 20-minute close labels.
 
 ```sh
-python tests/bench-score-batch.py run /tmp/scale-discovery --method standalone --ready 24 --workers 2 --expect-rows 13545593 --standalone-bridge /tmp/v0.4.2/quant/bridge.py
+python tests/bench-score-batch.py run /tmp/scale-discovery --method standalone --ready 24 --workers 2 --expect-rows 13545593
 python tests/bench-score-batch.py run /tmp/scale-discovery --method batch --ready 24 --workers 4 --expect-rows 13545593
 python tests/bench-score-batch.py run /tmp/scale-discovery --method isolation --ready 4 --workers 4 --expect-rows 13545593
 ```

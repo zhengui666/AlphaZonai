@@ -16,7 +16,7 @@ import pyarrow.parquet as pq
 from bridge import compile_isolated, evaluator_deadline, factor_failure
 from batch_workers import Workers
 from factor import evaluate_entry, fields
-from preflight import FACTOR_RUNTIME_VERSION
+from factor_plan import FACTOR_RUNTIME_VERSION
 from score import TimeSeriesScore
 from score_cache import cache_path, locked_entry, read_entry, save_aligned_entry
 from snapshot_blocks import block_eligibility, eligibility_columns, instrument_blocks
@@ -211,7 +211,7 @@ def evaluate_misses(data, candidates, scratch, locks, cfg, diagnostics, check_ca
     rows = pq.read_metadata(data / "features.parquet").num_rows
     deadline = evaluator_deadline(data / "features.parquet")
     declarations = {}
-    links = {c: cache_path(data, "inputs", "time_series", c.cfg.get("inputs"), c.cfg["nanLimit"])
+    links = {c: cache_path(data, "inputs", "time_series", c.cfg.get("inputs"))
              for c in candidates}
     # Standalone scores also hold a factor lock before acquiring their input lock.
     for path in sorted(set(links.values())):

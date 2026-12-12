@@ -37,7 +37,7 @@ test('compares each account in the same observed interval and preserves the fee 
   assert.equal(reviewContext([first,report('B',[8],['1 USD'])],'').commonWindow,null);
 });
 
-test('requires grounded observations and a complete, actionable decision in each of the three areas',()=>{
+test('requires grounded observations and accepts only the decisions supported by the records',()=>{
   const source=report('A',[3],['-2 USD']);
   const context=reviewContext([source],'','en');
   const refs=[context.reports[0].parameters[0].ref];
@@ -50,7 +50,8 @@ test('requires grounded observations and a complete, actionable decision in each
   assert.throws(()=>validateDiagnosis({findings:[{...finding,refs:[source.id+'/fill/missing']}]},context),/MODEL_FORMAT/);
   assert.throws(()=>validateDecisions({...decisions,parameters:{...change,refs:[refs[0],refs[0]]}},context),/MODEL_FORMAT/);
   assert.throws(()=>validateDecisions({...decisions,parameters:{...change,action:'deploy'}},context),/MODEL_FORMAT/);
-  assert.throws(()=>validateDecisions({...decisions,portfolio:undefined},context),/MODEL_FORMAT/);
+  assert.deepEqual(validateDecisions({parameters:change},context),{parameters:change});
+  assert.deepEqual(validateDecisions({},context),{});
 });
 
 test('keeps overlapping captures and modes separate, samples native fills, and exposes empty coverage',()=>{
@@ -132,4 +133,40 @@ test('daily review deduplicates overlapping snapshots at Shanghai midnight and k
   const partial=reviewContext([earlier],'','zh-CN',period).reports[0];
   assert.equal(partial.openPositionCount,null);
   assert.equal(partial.instruments[0].openLong,null);
+});
+
+test('combined fees deduplicate before sampling, separate currencies and modes, and expose conflict and missing counts',()=>{
+  const a=report('A',[2],['0 USD']);
+  const fees=['-0.2 USD','0.3 USD','0 EUR','1 YEN','2 ETH','3 BTC','4 CHF','bad',null,'80 USD'];
+  a.fills=fees.map((commission,i)=>({...a.fills[0],tradeId:'id-'+i,commission}));
+  const b=structuredClone(a);b.id+='-repeat';b.fills.at(-1)!.commission='90 USD';
+  b.fills.push({...b.fills[0],time:time(1),commission:'1 USD'});
+  const real={...a,id:'live',mode:'live' as const};
+  const result=reviewContext([a,b,real],'What were the CHF commissions?');
+  assert.equal(result.feeTotals.length,2);
+  const [paper,live]=result.feeTotals;
+  assert.deepEqual([paper.fillCount,paper.known,paper.duplicateCount,paper.missing,paper.invalid,paper.conflicts],[11,8,10,1,1,1]);
+  assert.equal(paper.currencies.find(r=>r.currency==='USD')!.total,'1.1');
+  assert.equal(live.currencies.find(r=>r.currency==='USD')!.total,'80.1');
+  assert.equal(paper.currencies.find(r=>r.currency==='EUR')!.total,'0');
+  assert.equal(result.reports[0].fees.find(r=>r.currency==='CHF')!.total,'4');
+  assert.equal(result.reports[0].fees.find(r=>r.currency==='USD')!.window!.total,'80.1');
+  assert.equal(result.reports[0].invalidCommissionCount,1);
+  assert.equal(result.reports[0].missingCommissionCount,1);
+});
+
+test('an earlier opening does not enlarge coverage, manual endpoints are inclusive to a nanosecond',()=>{
+  const a=report('A',[10,11],['1 USD','2 USD']);a.coverageStart=time(10);
+  a.positions[0].opened=time(1);
+  const b=report('B',[2,3],['1 USD','2 USD']);b.coverageStart=time(2);
+  assert.equal(reviewContext([a,b],'').commonWindow,null);
+  b.asOf='2026-11-09T23:59:59.999999999Z';
+  assert.equal(reviewContext([a,b],'').commonWindow,null);
+  b.asOf=time(10);
+  const context=reviewContext([a,b],'');
+  assert.equal(context.commonWindow!.start,context.commonWindow!.end);
+  assert.equal(context.reports[0].fees[0].window!.count,1);
+  assert.equal(context.reports[1].fees[0].window!.count,0);
+  const noHistory={...a,coverageStart:undefined,fills:[],positions:[{...a.positions[0],closed:null}]};
+  assert.equal(reviewContext([noHistory],'').commonWindow,null);
 });

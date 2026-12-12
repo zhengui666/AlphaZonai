@@ -16,8 +16,8 @@ A column expression returns a value aligned to each observation.
   `where(condition, x, other)` or `x.where(condition[, other])`,
   `x.mask(condition[, other])`, `x.fillna(value)`, and
   `x.clip(lower, upper)`. Set unknown output to NaN (`np.nan` also works);
-  filling a value does not turn a missing input into an observed one. For
-  compatibility, `x.astype(float)` and the `float64`, `bool`, `boolean`, and
+  filling a value does not turn a missing input into an observed one.
+  `x.astype(float)` and the `float64`, `bool`, `boolean`, and
   `object` casts are recognized. A cast does not supply data.
 - **History:** `lag(x, n)`, `diff(x, n)`, `pct_change(x, n)`, `cumsum(x)`,
   and `rolling_mean`, `rolling_sum`, `rolling_std`, `rolling_min`,
@@ -57,10 +57,8 @@ A column expression returns a value aligned to each observation.
   group operations, joins, resampling, EWM, and rolling quantiles.
   Supported pandas spellings such as `x.shift(1)` and
   `x.rolling(20, min_periods=5).mean()` map to the same causal operators;
-  use the canonical functions above in new code. The legacy
-  `x.groupby(level="instrument").transform(lambda s: s.rolling(20).mean())`
-  explicitly groups by instrument, not by bar type. The legacy
-  `x.groupby(level="ts").rank()` is the same decision-only rank.
+  prefer the short forms above. History operators already reset at each
+  stream boundary. Use `cs_rank` for same-decision ranking.
 
 Examples (use `price` only when supplied):
 

@@ -19,10 +19,22 @@ export function modelUsageSummary(models,locale){
 export function settingsPatch(previous,values,token,clearToken){
   const patch={};
   for(const [key,value] of Object.entries(values)){
-    if(JSON.stringify(value)!==JSON.stringify(previous[key]))patch[key]=value;
+    if(key==='factorSources'){
+      const sources=settingsPatch(previous[key]??{},value);
+      if(Object.keys(sources).length)patch[key]=sources;
+    }else if(JSON.stringify(value)!==JSON.stringify(previous[key])){
+      patch[key]=value;
+      if(key==='targets')patch.targetsRevision=previous.targetsRevision;
+    }
   }
   if(token&&(clearToken||token.value.trim()))patch[token.name]=clearToken?'':token.value;
   return patch;
+}
+
+export function changedTargets(before,after){
+  const byId=list=>new Map(list.map(item=>[item.id,JSON.stringify(item)]));
+  const a=byId(before),b=byId(after);
+  return [...new Set([...a.keys(),...b.keys()])].filter(id=>a.get(id)!==b.get(id));
 }
 
 export function initTargetAudit(fields,saved,key){
@@ -95,7 +107,8 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   $('addTarget').onclick=()=>addTarget().elements.id.focus();
   function values(name){
     const f=forms[name].elements;
-    if(name==='nautilus')return {python:f.python.value,targets:Array.from($('targetList').children,targetValues)};
+    if(name==='nautilus')return {python:f.python.value,targets:Array.from($('targetList').children,targetValues),
+      targetsRevision:settings.nautilus.targetsRevision};
     if(name==='review')return {enabled:f.enabled.checked,time:f.time.value,language:f.language.value,objective:f.objective.value};
     const sourceLines=field=>field.value.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
     return {catalog:f.catalog.value,stateDir:f.stateDir.value,host:f.host.value,port:f.port.valueAsNumber,
@@ -235,7 +248,25 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
       const choiceSaved=body.action==='defaults'||body.action==='profile';
       if(name==='model')showModel(choiceSaved);else fillForm(name);
       if(section===name)message('settingsFeedback',name!=='model'||choiceSaved?'settingsSaved':null);
-    }catch(e){if(current===visit&&section===name)message('settingsFeedback',e.message,true);}
+    }catch(e){
+      if(current!==visit||section!==name)return;
+      message('settingsFeedback',e.message,true);
+      if(e.message==='TARGETS_CHANGED'){
+        const latest=await api('/settings').catch(()=>null);
+        if(current!==visit||section!==name||!latest?.writable)return;
+        const changed=changedTargets(settings.nautilus.targets,latest.nautilus.targets);
+        const reload=document.createElement('button');
+        reload.type='button';reload.textContent=t('reloadTargets');
+        reload.onclick=()=>{
+          settings.nautilus=latest.nautilus;
+          fillForm('nautilus');
+          message('settingsFeedback');
+        };
+        $('settingsFeedback').append(' '+changed.join(', ')+' ',reload);
+      }else if(Array.isArray(e.params?.available)){
+        $('settingsFeedback').append(' '+e.params.available.map(value=>t((e.field==='speed'?'speed_':'effort_')+value)).join(', '));
+      }
+    }
     finally{pane.inert=false;}
   }
   keyForm.onsubmit=e=>{
@@ -250,7 +281,7 @@ export function settingsPage({t,makeOption,table,api,updateTargets}){
   $('refreshUsage').onclick=refreshUsage;
   modelFields.profile.onchange=()=>showModel(true);
   modelFields.inherit.onchange=()=>showProfile(true);
-  modelFields.model.onchange=()=>modelOptions();
+  modelFields.model.onchange=()=>modelOptions({});
   modelForm.onsubmit=e=>{
     e.preventDefault();
     const f=modelFields,profile=f.profile.value;

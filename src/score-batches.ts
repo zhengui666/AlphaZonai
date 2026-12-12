@@ -2,18 +2,19 @@ import {mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
+import type {FactorResult} from './driver.ts';
 import type {FactorInputs} from './method.ts';
 import {batchWorkingSet, ScoreResources, type SnapshotShape} from './score-resources.ts';
 
 type Candidate = {code: string; inputs?: FactorInputs; evaluationMode: 'time_series'; nanLimit: number; horizon?: number};
 type Ready = {
   candidate: Candidate; signal: AbortSignal; cancel: () => void;
-  resolve: (result: any) => void; reject: (error: unknown) => void;
+  resolve: (result: FactorResult) => void; reject: (error: unknown) => void;
 };
 type Group = {
   directory: string; executable: string; ready: Set<Ready>; admission?: AbortController;
 };
-type Invoke = (executable: string, phase: 'score-batch', directory: string, body: unknown, signal: AbortSignal) => Promise<any>;
+type Invoke = (executable: string, phase: 'score-batch', directory: string, body: unknown, signal: AbortSignal) => Promise<{results: Record<string, FactorResult>}>;
 
 // Limit open artifacts per bridge independently of the memory/CPU limit on concurrent kernels.
 const maxBatch = 24;
@@ -22,19 +23,24 @@ export class TimeSeriesBatches {
   #groups = new Map<string, Group>();
   #resources: ScoreResources;
   #invoke: Invoke;
+  #limits = new Map<string,number>();
+
+  setParallel(id:string, parallel?:number) { this.#limits.set(id,parallel ?? maxBatch); }
+  forget(id:string) { this.#limits.delete(id); }
+
 
   constructor(resources: ScoreResources, invoke: Invoke) {
     this.#resources = resources;
     this.#invoke = invoke;
   }
 
-  submit(directory: string, executable: string, snapshot: SnapshotShape & {snapshotId: string; rules: {parallel?: number}}, candidate: Candidate, signal: AbortSignal) {
+  submit(directory: string, executable: string, snapshot: SnapshotShape & {id?:string; snapshotId: string; rules: {parallel?: number}}, candidate: Candidate, signal: AbortSignal) {
     signal.throwIfAborted();
-    const limit = Math.min(maxBatch, snapshot.rules.parallel ?? maxBatch);
-    const key = JSON.stringify([directory, snapshot.snapshotId, executable, candidate.nanLimit, candidate.horizon, limit]);
+    const limit = () => Math.min(maxBatch,(snapshot.id && this.#limits.get(snapshot.id)) || snapshot.rules.parallel || maxBatch);
+    const key = JSON.stringify([directory, snapshot.snapshotId, executable, candidate.nanLimit, candidate.horizon, snapshot.id]);
     const existing = this.#groups.get(key);
     const group: Group = existing ?? {directory, executable, ready: new Set<Ready>()};
-    const {promise, resolve, reject} = Promise.withResolvers<any>();
+    const {promise, resolve, reject} = Promise.withResolvers<FactorResult>();
     const item: Ready = {candidate, signal, resolve, reject, cancel: () => {
       group.ready.delete(item);
       if (!group.ready.size) group.admission?.abort();
@@ -50,7 +56,7 @@ export class TimeSeriesBatches {
     return promise.finally(() => signal.removeEventListener('abort', cancel));
   }
 
-  async #drain(key: string, group: Group, snapshot: SnapshotShape, limit: number) {
+  async #drain(key: string, group: Group, snapshot: SnapshotShape, limit: () => number) {
     try {
       // Coalesce near-simultaneous Pi task completions, then dispatch without a generation barrier.
       const [memory] = await Promise.all([batchWorkingSet(group.directory, snapshot), delay(25)]);
@@ -58,7 +64,7 @@ export class TimeSeriesBatches {
         const controller = new AbortController();
         group.admission = controller;
         try {
-          await this.#resources.runBatch(memory, () => Math.min(limit, group.ready.size), controller.signal, async workers => {
+          await this.#resources.runBatch(memory, () => Math.min(limit(), group.ready.size), controller.signal, async workers => {
             // Include candidates that became ready while this snapshot waited for resources.
             group.admission = undefined;
             const members = Array.from(group.ready).slice(0, maxBatch);
@@ -97,7 +103,7 @@ export class TimeSeriesBatches {
         } else item.reject(item.signal.reason);
       };
     }
-    let results: Record<string, any> | undefined;
+    let results: Record<string, FactorResult> | undefined;
     let failure: unknown;
     try {
       cancelDir = await mkdtemp(join(tmpdir(), 'alphazonai-score-'));

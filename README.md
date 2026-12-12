@@ -1,26 +1,24 @@
 # AlphaZonai
 
-CogAlpha search and evolution on Pi Durable, with NautilusTrader market data.
+Use NautilusTrader catalog data to count events, retest an existing formula, or search for new factors. Pi Durable records the requests, measurements and task state. The dashboard shows the evidence in English or Simplified Chinese.
 
-- Use the CLI to start, pause, stop and resume research runs.
-- Read charts and reports in the Web dashboard, configure the service in Settings and request AI performance reviews.
-- Follow the Lead’s research briefs, parallel Miner and Reviewer sessions, and each factor revision back to its parents and operator Skill.
-- Search the Factor Library for saved revisions and pinned public definitions, inspect their code and select parents for a later run.
-- Inspect each generation’s factor scores, coverage and selected elites.
-- Export research factors or generate a free-form native Nautilus strategy.
-- Backtest on one configured instance and stage an inactive package on another.
-- Schedule separate daily AI reviews of paper and live trading. Each reviews the previous day's strategy, portfolio and parameters down to native fills. See [performance and trade review](docs/performance.md).
-- English and Simplified Chinese.
+| Question | Command | Model access | Observations used |
+| --- | --- | --- | --- |
+| How often does the price rise five minutes after a drop? | `events stats` | None | All eligible events in the requested interval |
+| How did this exact revision perform? | `factors evaluate` | None | One measurement over the requested interval |
+| Which new formulas should we investigate? | `runs start` | Required | First 75% for discovery, final 25% for a frozen shortlist |
+
+Research ends with a report or export. Strategy delivery and performance review have separate commands and permissions.
 
 ## Run
 
 Replace `TAG` with a published image tag. Mount the existing NautilusTrader
-catalog read-only and keep a persistent state volume.
+catalog read-only and start this release with a new persistent state volume.
 
 ```sh
 docker run --rm --name alphazonai -p 127.0.0.1:8787:8787 \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-  -v alphazonai-state:/state \
+  -v alphazonai-state-v2:/state \
   --mount type=bind,source="$PWD/catalog",destination=/catalog,readonly \
   ghcr.io/zhengui666/alphazonai:TAG
 ```
@@ -41,7 +39,7 @@ reads and updates the same settings. [Open local settings](http://127.0.0.1:8787
 | --- | --- |
 | Model settings | Connect OpenAI or ChatGPT and choose a default model, reasoning effort and speed. Override all three for Lead, Research, Coder or Reviewer. View cumulative token usage by provider and model. |
 | NautilusTrader settings | Select the Python interpreter, configure local and SSH strategy targets, and set the strategy token for delivery and performance uploads. |
-| Performance review settings | Enable daily reviews, set the Shanghai time (default 08:00) and choose the review language and objective. |
+| Performance review settings | Enable daily reviews (off by default), set the Shanghai time (default 08:00) and choose the review language and objective. |
 | Data settings | Set the Nautilus catalog, local and public factor manifests, Pi state directory, server address and port, research agent token and Cloudflare Access application. |
 
 ```sh
@@ -50,13 +48,9 @@ printf '%s\n' '{"time":"09:30","language":"en"}' | alphazonai settings set --sec
 ```
 
 Settings are stored in `state/settings.json` relative to the native service's
-working directory, or in `/state/settings.json` inside the container. When
-upgrading from environment variables or a `.env` file, enter those values in
-Settings and reconnect your model provider.
-Changes to the address, port and Pi state directory apply after restart.
-Selecting a different state directory opens the history in that directory.
-To keep the current history there, move the database and research files while
-the service is stopped. The settings file stays in its fixed location.
+working directory, or in `/state/settings.json` inside the container. The address, port and state directory take effect on restart. Model credentials come from the saved settings.
+
+**Changing releases.** This version uses CLI contract 2, state protocol 2 and factor export schema 4. Keep the old state directory separate. Stop the previous scheduler and resolve any pending external deliveries before switching. Start the matching service, CLI, dashboard and receivers, then configure the catalog, models and permissions again. A database with no matching protocol marker is rejected before Pi opens it. To roll back, stop writes first and use the previous release with its own directory. A rollback cannot undo external deliveries.
 
 Each research role inherits the run's default model settings until you save an override.
 New runs record the resolved choices and reuse them on resume. **Provider default**
@@ -75,17 +69,28 @@ as `alphazonai` in the service image. To list runs in the container above, use
 docker exec alphazonai alphazonai runs list
 ```
 
-To select research inputs, pass a native NautilusTrader catalog query with
-`alphazonai runs start --data-file FILE`. The file selects a data class and
-optional identifiers, such as full bar type IDs. Omitting it queries bars
-across the configured catalog for the requested interval. Runs search arXiv,
-Crossref and GitHub alongside prior runs and configured factor libraries.
-The Lead can request a follow-up search for a specific gap. Add a local or
-public manifest in **Data settings** to include a particular library.
-Open **Factor benchmarks** for search queries, cited research leads and
-comparisons on common observations. A matched preprint and journal article
-share one entry with links to both sources.
-[Example bar factor manifest](examples/bar-factors.json) · [Research workflow examples](cli/WORKFLOWS.md#from-research-to-staging)
+For each command below, use a fresh UUID from `alphazonai id` (the `data.id` field). The examples assume a bar catalog. Use `--data-file FILE` to select native data classes and specific streams. Times include the start and exclude the end.
+
+```sh
+alphazonai events stats --id "$EVENT_ID" --start 2026-10-01 --end 2026-10-08 \
+  --target-field close --drop-threshold 0.02 --horizon 5
+alphazonai evaluations wait --id "$EVENT_ID"
+
+alphazonai factors list
+alphazonai factors evaluate --id "$MEASUREMENT_ID" --revision "$REVISION_ID" \
+  --start 2026-10-08 --end 2026-10-15 --horizon 5
+alphazonai evaluations wait --id "$MEASUREMENT_ID"
+
+alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
+  --direction "Test whether a high-volume reversal persists" --generations 1 \
+  --max-candidates 6 --max-model-calls 32 --parallel 2 --dry-run
+```
+
+The last command previews a request locally. Remove `--dry-run` to submit it. One generation includes the initial candidates. The model limit counts logical submissions, including reviews and repairs. Transport retries and token usage appear separately. Public lookup and local factor search require `--web-research` and `--local-factor-search` respectively. The configured model provider still receives prompts during exploration.
+
+Inspect the original and executed event conditions, missing labels, and independent support in the report. A repeated interval is a repeat measurement. A favorable score alone does not establish an independent result or a trading return.
+
+[Example factor manifest](examples/bar-factors.json) · [Research examples](cli/WORKFLOWS.md#choose-a-measurement)
 
 Use `--url` to select another instance. For settings behind Cloudflare Access,
 pass the application's user JWT with `--token-file FILE`. Research and strategy
@@ -94,7 +99,7 @@ writes use the corresponding token set in the dashboard.
 
 ## Strategy delivery
 
-Open **Portfolios** in the dashboard to browse strategies by research run.
+Open **Backtests** in the dashboard to browse strategies by research run.
 Select a strategy to see its NautilusTrader backtest, including P&L by currency,
 return statistics and order activity.
 
@@ -102,10 +107,26 @@ Configure separate local or SSH targets and complete a native backtest before pu
 an inactive package. See [strategy delivery](docs/strategy-delivery.md) for the
 operator configuration, protocol and runtime requirements.
 
+## Development
+
+Use Node.js 24, Python 3.12, Bubblewrap and a Linux host that permits user namespaces. In a Python virtual environment run
+
+```sh
+npm ci --ignore-scripts
+python3 -m pip install -r quant/requirements.txt
+npm run typecheck
+npm test
+npm start
+```
+
+The full CI suite enables `ALPHA_TEST_SSH=1` and requires OpenSSH for the temporary receiver fixtures. The same built image passes HTTP and isolated scoring checks before it can be published. [Performance reports and daily reviews](docs/performance.md)
+
+[重构范围与测试记录（中文）](docs/refactor-validation.zh-CN.md)
+
 ## Skills and source
 
 [External Agent skill](SKILL.md) · [Method mapping](docs/method-mapping.md) ·
-[Development and API](docs/design.md) ·
+[Research measurement rules](docs/design.md) ·
 [Previous independent Nautilus skill](https://github.com/zhengui666/nautilus-quant-research)
 
 Based on [Cognitive Alpha Mining via LLM-Driven Code-Based Evolution](https://aclanthology.org/2026.acl-long.538/).

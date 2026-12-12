@@ -39,7 +39,7 @@ class CompleteInstrumentScores(unittest.TestCase):
         inputs = {"fields": ["price"]}
         cases = [
             (base.assign(inputEligible=base.ts < 4), "INSUFFICIENT_INPUT_COVERAGE"),
-            (base.assign(target=0.0), "INSUFFICIENT_INPUT_COVERAGE"),
+            (base.assign(target=0.0), "INSUFFICIENT_TIME_SERIES"),
             (base.assign(abstain=base.ts >= 3, factor=base.factor.where(base.ts < 3)), "INSUFFICIENT_SIGNAL_COVERAGE"),
             (base.assign(factor=base.factor.where(base.ts < 4)), "MISSING_VALUES"),
             (base.assign(factor=1.0), "INSUFFICIENT_TIME_SERIES"),

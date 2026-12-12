@@ -3,24 +3,42 @@ import {readFile, writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 
-const contract=1;
+const contract=2;
 const defaults={url:'http://127.0.0.1:8787',timeout:10000};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const arg=(type,description,required=false)=>({type,description,required});
+const arg=(type,description,required=false,rules={})=>({type,description,required,...rules});
+const pick=(description,values,required=false)=>arg('string',description,required,{enum:values});
+const integer=(description,min=1,max=Number.MAX_SAFE_INTEGER,required=false)=>arg('integer',description,required,{min,max});
 const id=arg('uuid','Existing research run UUID.',true);
 const strategy=arg('uuid','Strategy build UUID.',true);
 const reportId=arg('uuid','Performance report UUID.',true);
-const review=arg('uuid','AI review UUID.',true);
+const review=arg('uuid','Review UUID.',true);
 const target=arg('string','Target ID from strategies targets.',true);
 const start=arg('date','UTC start date, inclusive (YYYY-MM-DD).',true);
 const end=arg('date','UTC end date, exclusive (YYYY-MM-DD).',true);
 const file=arg('file','Read UTF-8 from a file or use - for stdin.');
 const output=arg('file','New file for the raw JSON export.');
-const waiting={ 'wait-ms':arg('integer','Maximum wait in milliseconds (default 30000).'), 'interval-ms':arg('integer','Polling interval in milliseconds (default 1000).') };
+const waiting={'wait-ms':integer('Maximum wait in milliseconds (default 30000).',1,2147483647),
+  'interval-ms':integer('Polling interval in milliseconds (default 1000).',1,2147483647)};
+const mode=pick('Scoring mode.',['time_series','cross_sectional']);
+const evaluationId=arg('uuid','Measurement UUID.',true);
+const market={
+  start:arg('string','Inclusive Nautilus timestamp.',true),end:arg('string','Exclusive Nautilus timestamp.',true),
+  horizon:integer('Forward-return horizon in minutes (default 5).'),
+  'data-file':arg('file','Native Nautilus catalog query as JSON. Use - for stdin.'),
+  'instrument-field':arg('string','Source column identifying each instrument.'),
+  'target-field':arg('string','Numeric price field for time-series returns.'),
+  'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
+};
+const panelClock={
+  'decision-interval-seconds':integer('Cross-sectional decision interval (default 60 seconds).'),
+  'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
+};
+const units=arg('string','JSON object of verified units by field name, scoped to this catalog selection.');
 const researchProfiles=['lead','research','coder','reviewer'];
 const settingsFields={
   model:['action','key','profile','provider','model','thinking','speed'],
-  nautilus:['python','targets','strategyToken'],
+  nautilus:['python','targets','targetsRevision','strategyToken'],
   review:['enabled','time','language','objective'],
   data:['catalog','factorSources','stateDir','host','port','agentToken','accessTeam','accessAud'],
 };
@@ -28,60 +46,68 @@ const commands={
   id:{description:'Generate a request UUID locally.',options:{}},
   doctor:{description:'Inspect the advertised models, strategy targets and strategy-write availability.',options:{}},
   'settings get':{description:'Read settings locally or through Cloudflare Access.',method:'GET',path:'/api/settings',auth:'cloudflare-access',
-    options:{profile:arg('string','Show the effective model, thinking and speed for one research profile: '+researchProfiles.join(', ')+'.')}},
+    options:{profile:pick('Show effective settings for one research role.',researchProfiles)}},
   'settings set':{description:'Update one settings section locally or through Cloudflare Access.',method:'POST',path:'/api/settings/:section',auth:'cloudflare-access',
     fields:settingsFields,modelActions:['connect','disconnect','chatgpt-start','chatgpt-cancel','chatgpt-disconnect','defaults','profile'],researchProfiles,
-    options:{section:arg('string','model, nautilus, review or data.',true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
+    options:{section:pick('Settings section.',Object.keys(settingsFields),true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
   'models list':{description:'List model IDs, providers, thinking levels and speeds.',method:'GET',path:'/api/models',options:{}},
   'factors list':{description:'Search saved factor revisions and pinned public definitions.',method:'GET',path:'/api/factor-library',options:{
-    q:arg('string','Search names, formulas, sources or revision IDs.'),origin:arg('string','local or public.'),
-    validation:arg('string','draft, failed, evaluated or eligible.'),limit:arg('integer','Page size, up to 200 (default 50).'),
-    offset:arg('integer','Number of matching revisions to skip.'),
+    q:arg('string','Search names, formulas, sources or revision IDs.'),origin:pick('Source of a revision.',['local','public']),
+    validation:pick('Validation status.',['draft','failed','evaluated','eligible']),limit:integer('Page size (default 50).',1,200),
+    offset:integer('Number of matching revisions to skip.',0),
   }},
   'factors show':{description:'Read an exact factor definition, its parents, recorded evaluation and available improvement evidence.',method:'GET',path:'/api/factor-library/:revision',options:{
     revision:arg('string','Canonical revision ID from factors list.',true),
   }},
+  'factors evaluate':{description:'Measure a saved revision once over the entire period, without a model.',method:'POST',path:'/api/evaluations',auth:'agent',options:{
+    id:evaluationId,revision:arg('string','Exact revision ID from factors show.',true),
+    'reference-revisions':arg('string','JSON array of up to 32 reference revision IDs in the same scoring mode.'),
+    'direction-from':arg('uuid','Earlier measurement that fixed the direction.'),...market,...panelClock,'field-units':units,
+  }},
+  'events stats':{description:'Count price drops and measure returns at the requested horizon, without a model.',method:'POST',path:'/api/evaluations',auth:'agent',options:{
+    id:evaluationId,...market,'drop-threshold':arg('number','Strict drop threshold as a fraction (0.02 for 2%).',true,{exclusiveMin:0,exclusiveMax:1}),
+    cooldown:arg('boolean','Ignore new events until the previous event reaches the horizon.'),
+  }},
+  'evaluations list':{description:'List measurements and event studies.',method:'GET',path:'/api/evaluations',options:{}},
+  'evaluations show':{description:'Read the scope and result of a measurement.',method:'GET',path:'/api/evaluations/:id',options:{id:evaluationId}},
+  'evaluations wait':{description:'Wait for a measurement.',method:'GET',path:'/api/evaluations/:id',options:{id:evaluationId,...waiting}},
   'runs list':{description:'List research runs.',method:'GET',path:'/api/runs',options:{}},
-  'runs start':{description:'Discover and score factors over the research interval. Reuse the UUID and inputs on retry.',method:'POST',path:'/api/runs',auth:'agent',options:{
-    id:arg('uuid','New run UUID from alphazonai id.',true),
-    start:arg('string','Inclusive research start as a Nautilus timestamp, e.g. a UTC date or ISO timestamp.',true),
-    end:arg('string','Exclusive research end as a Nautilus timestamp.',true),
-    horizon:arg('integer','Forward-return horizon in minutes (default 5).'),
-    'evaluation-mode':arg('string','time_series or cross_sectional. Omit to let each candidate declare its mode.'),
-    'benchmark-comparisons':arg('string','Set to all to compare against every compatible baseline. The default compares each derivative with its parents and the simple controls.'),
-    'fixed-return-control-lag':arg('integer','Opt in to a fixed trailing-return control over 2–256 prior observations, not elapsed time. Discovery and confirmation use separate prepared scope.'),
-    'parent-revisions':arg('string','JSON array of up to 32 exact revision IDs from the Factor Library.'),
-    'decision-interval-seconds':arg('integer','Cross-sectional decision interval in seconds (default 60).'),
-    'max-quote-age-seconds':arg('integer','Maximum quote age at the decision and its horizon, in seconds (default one decision interval).'),
-    'data-file':arg('file','Native Nautilus catalog query as a JSON object. Use - for stdin.'),
-    'field-units':arg('string','JSON object of verified units by field name, scoped to this catalog selection.'),
-    'instrument-field':arg('string','Source field identifying the instrument for each observation.'),
-    'target-field':arg('string','Numeric source field for time-series forward returns.'),
-    seed:arg('integer','Research random seed (default 42).'),direction:arg('string','Research direction, up to 4000 characters. Omit for automatic search.'),
-    'direction-file':file,provider:arg('string','Provider for --model, from models list.'),model:arg('string','Model ID. Omit to use saved defaults.'),
-    thinking:arg('string','Thinking level from models list.'),speed:arg('string','Speed from models list. Supported tiers may include default (Standard), priority (Fast) and ultrafast.'),
-    'seed-only':arg('boolean','Run independent generation zero only, without inherited factor definitions.'),
-    parallel:arg('integer','Optional candidate concurrency limit. Omit to start the whole generation together.'),generations:arg('integer','Maximum generations after the seed generation.'),'plateau-window':arg('integer','Plateau window in generations. Use 0 to disable.'),
+  'runs start':{description:'Explore factors within explicit candidate and model submission limits.',method:'POST',path:'/api/runs',auth:'agent',options:{
+    id:arg('uuid','New run UUID from alphazonai id.',true),...market,...panelClock,
+    'max-candidates':integer('Candidate limit across all generations.',1,Number.MAX_SAFE_INTEGER,true),
+    'max-model-calls':integer('Limit on logical model submissions including reviews and repairs.',1,Number.MAX_SAFE_INTEGER,true),
+    'web-research':arg('boolean','Allow public web searches (off by default).'),
+    'local-factor-search':arg('boolean','Search local research for relevant factors (off by default).'),
+    'evaluation-mode':mode,'field-units':units,
+    'benchmark-comparisons':pick('Include every compatible baseline.',['all']),
+    'fixed-return-control-lag':integer('Compare to trailing returns over this many prior observations.',2,256),
+    'parent-revisions':arg('string','JSON array of up to 32 exact factor revision IDs.'),
+    seed:integer('Random seed (default 42).',Number.MIN_SAFE_INTEGER),direction:arg('string','Research question, up to 4000 characters.'),
+    'direction-file':file,provider:pick('Provider for --model.',['openai','openai-codex']),model:arg('string','Model ID. Omit to use saved defaults.'),
+    thinking:arg('string','Thinking level from models list.'),speed:pick('Select a tier or use the provider default.',['provider','default','priority','ultrafast']),
+    parallel:integer('Optional concurrent candidate limit.'),generations:integer('Maximum generations including the first (default 1).'),
+    'plateau-window':integer('Stop after this many generations without progress. Zero disables.',0),
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
   'runs wait':{description:'Wait until the run completes, fails, stops or pauses.',method:'GET',path:'/api/runs/:id',options:{id,...waiting}},
   'runs pause':{description:'Pause before the next generation.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
-  'runs parallel':{description:'Restore default research scheduling, or set an explicit cap. Slots refill at the next candidate completion.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,parallel:arg('integer','Omit for default scheduling, or set a positive candidate cap.')}},
+  'runs resume':{description:'Continue a paused research run.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,'pause-seq':integer('Only resume this pause, using the pauseSeq from runs get.',0)}},
+  'runs parallel':{description:'Restore default research scheduling, or set an explicit cap. Slots refill at the next candidate completion.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,parallel:integer('Omit for default scheduling, or set a positive candidate cap.')}},
   'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs export':{description:'Export elite factors, revision lineage, source definitions and matched benchmark evidence, including held-out results.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
-  'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
-  'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false}}},
-  'strategies wait':{description:'Wait for validation or failure. Add --target to wait for staging.',method:'GET',path:'/api/runs/:id',options:{id,strategy,target:{...target,required:false},...waiting}},
+  'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,'evaluation-mode':mode,'signal-kind':pick('Source signal group.',['continuous','binary']),brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
+  'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id?view=strategy&strategy=:strategy',options:{id,strategy,target:{...target,required:false}}},
+  'strategies wait':{description:'Wait for validation or failure. Add --target to wait for staging.',method:'GET',path:'/api/runs/:id?view=strategy&strategy=:strategy',options:{id,strategy,target:{...target,required:false},...waiting}},
   'strategies export':{description:'Export a validated strategy package.',method:'GET',path:'/api/runs/:id/strategies?download=:strategy',options:{id,strategy,output}},
   'strategies push':{description:'Stage the validated package on --target. The package stays inactive.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target}},
   'performance import':{description:'Import a Nautilus paper or live performance report.',method:'POST',path:'/api/performance',auth:'strategy',options:{'report-file':{...file,required:true}}},
   'performance list':{description:'List imported performance reports.',method:'GET',path:'/api/performance',options:{}},
   'performance show':{description:'Read a performance report and its trades.',method:'GET',path:'/api/performance/:id',options:{id:reportId}},
-  'performance review':{description:'Request an AI review of up to eight distinct paper or live reports.',method:'POST',path:'/api/performance/reviews',auth:'strategy',options:{
-    id:reportId,with:arg('string','Up to seven other distinct report UUIDs, separated by commas.'),review,
-    objective:arg('string','Review focus. Defaults to the objective in review settings.'),language:arg('string','zh-CN or en. Defaults to the language in review settings.'),
+  'performance review':{description:'Review up to eight distinct paper or live reports, or total their fees without a model.',method:'POST',path:'/api/performance/reviews',auth:'strategy',options:{
+    id:reportId,kind:pick('Question (default), full review or fee totals without a model.',['question','full','fees']),
+    date:arg('date','Shanghai trading day, only for fee totals.'),with:arg('string','Up to seven other distinct report UUIDs, separated by commas.'),review,
+    objective:arg('string','Review focus. Defaults to the objective in review settings.'),language:pick('Defaults to the language in review settings.',['zh-CN','en']),
   }},
   'performance review-list':{description:'List AI performance review IDs and the daily schedule status.',method:'GET',path:'/api/performance/reviews',options:{}},
   'performance review-show':{description:'Read the status and findings of an AI performance review.',method:'GET',path:'/api/performance/reviews/:review',options:{review}},
@@ -89,7 +115,7 @@ const commands={
 const globalOptions={
   url:arg('url','Service origin (default '+defaults.url+').'),
   'token-file':arg('file','Cloudflare Access JWT for remote settings, agent token for research writes, strategy token for strategy and performance writes. Use - for stdin.'),
-  'timeout-ms':arg('integer','Per-request HTTP timeout in milliseconds (default 10000).'),
+  'timeout-ms':integer('Per-request timeout in milliseconds (default 10000).',1,2147483647),
   'dry-run':arg('boolean','Preview a POST without making a request or sending credentials.'),
   pretty:arg('boolean','Indent the JSON response.'),
 };
@@ -98,7 +124,7 @@ class CliError extends Error {
     super(message); this.code=code; this.exit=exit; this.extra=extra;
   }
 }
-const usage=(message)=>new CliError('USAGE',message);
+const usage=(message,field,reason)=>new CliError('USAGE',message,2,{field,reason});
 const report=(json,pretty)=>JSON.stringify(json,null,pretty?2:0)+'\n';
 function discovery(name){
   if(name&&!Object.hasOwn(commands,name))throw usage('Unknown command; run alphazonai schema.');
@@ -116,12 +142,12 @@ function parse(argv){
     const k=split<0?a.slice(2):a.slice(2,split);
     if(Object.hasOwn(raw,k))throw usage('Duplicate option --'+k+'.');
     // Null-prototype map prevents option names overwriting object behavior.
-    const flag=['dry-run','pretty','help','version','seed-only'].includes(k);
+    const flag=['help','version'].includes(k)||globalOptions[k]?.type==='boolean'||Object.values(commands).some(c=>c.options[k]?.type==='boolean');
     if(flag){if(split!==-1)throw usage('--'+k+' does not take a value.');raw[k]=true;}
     else{
       const v=split===-1?argv[++i]:a.slice(split+1);
       if(v===undefined||(split===-1&&v.startsWith('--')))throw usage('Missing value for --'+k+'.');
-      Object.defineProperty(raw,k,{value:v,enumerable:true,writable:true});
+      raw[k]=v;
     }
   }
   const selected=params.join(' ');
@@ -141,19 +167,20 @@ function parse(argv){
     if(!Object.hasOwn(opt,k))throw usage('Unknown option --'+k+' for '+selected+'.');
     const type=opt[k].type;
     if(type==='uuid'&&!uuid.test(v))throw usage('--'+k+' must be a lower-case UUID.');
-    if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid UTC date.');
-    if(type==='integer'){
-      const n=Number(v);
-      const minimum=k==='seed'?Number.MIN_SAFE_INTEGER:(['plateau-window','offset'].includes(k)||k==='generations'&&raw['seed-only'])?0:1;
-      if(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<minimum)throw usage('--'+k+' must be a valid integer.');
-      Object.defineProperty(raw,k,{value:n});
+    if(type==='date'&&(!/^\d{4}-\d{2}-\d{2}$/.test(v)||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v))throw usage('--'+k+' must be a valid date (YYYY-MM-DD).',k,'INVALID_DATE');
+    if(type==='integer'||type==='number'){
+      const n=Number(v),rule=opt[k];
+      if(type==='integer'&&(!/^-?\d+$/.test(v)||!Number.isSafeInteger(n)||n<rule.min||n>rule.max))
+        throw usage('--'+k+' must be an integer from '+rule.min+' through '+rule.max+'.',k,'INVALID_INTEGER');
+      if(type==='number'&&(!/^(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i.test(v)||!(n>rule.exclusiveMin&&n<rule.exclusiveMax)))
+        throw usage('--'+k+' must be between '+rule.exclusiveMin+' and '+rule.exclusiveMax+' (exclusive).',k,'OUT_OF_RANGE');
+      raw[k]=n;
     }
+    if(opt[k].enum&&!opt[k].enum.includes(v))throw usage('--'+k+' must be one of '+opt[k].enum.join(', ')+'.',k,'UNKNOWN_OPTION');
     if((type==='string'||type==='file'||type==='url')&&!v.trim())throw usage('--'+k+' cannot be empty.');
     if(k.endsWith('-file')&&Object.hasOwn(raw,k.slice(0,-5)))throw usage('Choose one of --'+k+' and --'+k.slice(0,-5)+'.');
   }
-  for(const [k,v] of Object.entries(spec.options))if(v.required&&!Object.hasOwn(raw,k))throw usage('Missing --'+k+'.');
-  if(raw.section&&!Object.hasOwn(settingsFields,raw.section))throw usage('--section must be model, nautilus, review or data.');
-  if(raw.profile&&!researchProfiles.includes(raw.profile))throw usage('--profile must be one of '+researchProfiles.join(', ')+'.');
+  for(const [k,v] of Object.entries(spec.options))if(v.required&&!Object.hasOwn(raw,k))throw usage('Missing --'+k+'.',k,'REQUIRED');
   if(Object.keys(raw).filter(k=>opt[k].type==='file'&&k!=='output'&&raw[k]==='-').length>1)throw usage('Only one input file can use stdin.');
   if(selected==='strategies build'&&raw.start>=raw.end)throw usage('--end must be after --start.');
   if(raw['dry-run']&&spec.method!=='POST')throw usage('--dry-run applies only to write commands.');
@@ -177,6 +204,14 @@ async function readText(raw,k){
     return s;
   }catch{throw usage('Unable to read --'+k+'.');}
 }
+const camelCase=key=>key.replace(/-([a-z])/g,(_,letter)=>letter.toUpperCase());
+function revisions(raw,key){
+  let ids;
+  try{ids=JSON.parse(raw[key]);}catch{}
+  if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
+    throw usage('--'+key+' must be a JSON array of up to 32 revision IDs.',key,'INVALID_REVISION_IDS');
+  return [...new Set(ids)];
+}
 async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
   let path=spec.path.replace(/:(id|strategy|review|revision|section)/g,(_,key)=>encodeURIComponent(raw[key]));
@@ -185,35 +220,8 @@ async function requestPlan(name,spec,raw){
     const params=new URLSearchParams();
     for(const key of Object.keys(spec.options))if(raw[key]!==undefined)params.set(key,raw[key]);
     if(params.size)path+='?'+params;
-  }else if(name==='runs start'){
-    if(raw.provider&&!raw.model)throw usage('--provider requires --model.');
-    const direction=raw.direction??await readText(raw,'direction-file');
-    body={id:raw.id,preset:'minute',start:raw.start,end:raw.end,horizon:raw.horizon??5,seed:raw.seed??42};
-    if(raw['parent-revisions']!==undefined){
-      let ids;
-      try{ids=JSON.parse(raw['parent-revisions']);}catch{}
-      if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
-        throw usage('--parent-revisions must be a JSON array of up to 32 revision IDs.');
-      body.parentRevisionIds=ids;
-    }
-    if(raw['seed-only']){
-      if(body.parentRevisionIds?.length||(raw.generations!==undefined&&raw.generations!==0))
-        throw usage('--seed-only does not support parents or additional generations.');
-      body.seedOnly=true;
-    }
-    if(raw['evaluation-mode']!==undefined){
-      if(!['time_series','cross_sectional'].includes(raw['evaluation-mode']))throw usage('--evaluation-mode must be time_series or cross_sectional.');
-      body.evaluationMode=raw['evaluation-mode'];
-    }
-    if(raw['benchmark-comparisons']!==undefined){
-      if(raw['benchmark-comparisons']!=='all')throw usage('--benchmark-comparisons must be all.');
-      body.benchmarkComparisons='all';
-    }
-    if(raw['fixed-return-control-lag']!==undefined){
-      const lag=raw['fixed-return-control-lag'];
-      if(lag<2||lag>256)throw usage('--fixed-return-control-lag must be an integer from 2 through 256.');
-      body.fixedReturnControlLag=lag;
-    }
+  }else if(['runs start','events stats','factors evaluate'].includes(name)){
+    body={id:raw.id,start:raw.start,end:raw.end,horizon:raw.horizon??5};
     if(raw['data-file']!==undefined){
       const contents=await readText(raw,'data-file');
       // Keep the original numeric literals when serializing native query arguments,
@@ -229,20 +237,36 @@ async function requestPlan(name,spec,raw){
         throw usage('--field-units must be a JSON object with a nonempty unit per field.');
       body.fieldUnits=units;
     }
-    if(raw['instrument-field']!==undefined)body.instrumentField=raw['instrument-field'];
-    if(raw['target-field']!==undefined)body.targetField=raw['target-field'];
-    if(raw['decision-interval-seconds']!==undefined)body.decisionIntervalSeconds=raw['decision-interval-seconds'];
-    if(raw['max-quote-age-seconds']!==undefined)body.maxQuoteAgeSeconds=raw['max-quote-age-seconds'];
-    if(direction!==undefined){
-      if(direction.length>4000)throw usage('Research direction cannot exceed 4000 characters.');
-      body.direction=direction;
+    for(const key of ['instrument-field','target-field','decision-interval-seconds','max-quote-age-seconds','max-label-age-seconds'])
+      if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
+    if(name==='events stats'){
+      Object.assign(body,{kind:'event',dropThreshold:raw['drop-threshold'],cooldown:!!raw.cooldown});
+    }else if(name==='factors evaluate'){
+      Object.assign(body,{kind:'factor',revisionId:raw.revision,directionFrom:raw['direction-from']});
+      if(raw['reference-revisions']!==undefined){
+        body.referenceIds=revisions(raw,'reference-revisions');
+        if(body.referenceIds.includes(raw.revision))throw usage('Remove the tested revision from the references.','reference-revisions','SELF_REFERENCE');
+      }
+    }else{
+      if(raw.provider&&!raw.model)throw usage('--provider requires --model.','provider','MODEL_REQUIRED');
+      if(raw['evaluation-mode']==='time_series'&&(body.decisionIntervalSeconds||body.maxQuoteAgeSeconds))
+        throw usage('Decision interval and quote age apply only to cross-sectional scoring.',body.maxQuoteAgeSeconds?'max-quote-age-seconds':'decision-interval-seconds','CROSS_SECTIONAL_ONLY');
+      if(raw['evaluation-mode']==='cross_sectional'&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
+        throw usage('Cross-sectional returns use quote midpoints and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
+      const direction=raw.direction??await readText(raw,'direction-file');
+      if(direction!==undefined&&direction.length>4000)throw usage('Research direction cannot exceed 4000 characters.','direction','INVALID_TEXT');
+      Object.assign(body,{preset:'minute',seed:raw.seed??42,generations:raw.generations??1,direction:direction?.trim(),
+        maxCandidates:raw['max-candidates'],maxModelCalls:raw['max-model-calls'],
+        webResearch:!!raw['web-research'],localFactorSearch:!!raw['local-factor-search']});
+      if(raw['parent-revisions']!==undefined)body.parentRevisionIds=revisions(raw,'parent-revisions');
+      for(const key of ['provider','model','thinking','parallel','plateau-window','evaluation-mode','benchmark-comparisons','fixed-return-control-lag'])
+        if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
+      if(raw.speed!==undefined)body.speed=raw.speed==='provider'?null:raw.speed;
     }
-    for(const k of ['provider','model','thinking','speed','parallel','generations'])if(raw[k]!==undefined)body[k]=raw[k];
-    if(raw['plateau-window']!==undefined)body.plateauWindow=raw['plateau-window'];
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
     if(brief!==undefined&&brief.length>2000)throw usage('Strategy brief cannot exceed 2000 characters.');
-    body={action:'build',id:raw.strategy,target:raw.target,start:raw.start,end:raw.end,...(brief!==undefined?{brief}:{})};
+    body={action:'build',id:raw.strategy,target:raw.target,start:raw.start,end:raw.end,evaluationMode:raw['evaluation-mode'],signalKind:raw['signal-kind'],...(brief!==undefined?{brief}:{})};
   }else if(name==='strategies push'){
     body={action:'push',id:raw.strategy,target:raw.target};
   }else if(name==='performance import'||name==='settings set'){
@@ -251,28 +275,63 @@ async function requestPlan(name,spec,raw){
     try{body=JSON.parse(contents);}catch{throw usage('--'+flag+' must contain valid JSON.');}
     if(name==='settings set'&&(!body||typeof body!=='object'||Array.isArray(body)||
       Object.keys(body).some(k=>!settingsFields[raw.section].includes(k))))throw usage('Expected a settings object with fields from alphazonai schema settings set.');
+    if(name==='settings set'&&raw.section==='nautilus'&&(body.targets!==undefined||body.targetsRevision!==undefined)&&
+      (!Array.isArray(body.targets)||!Number.isSafeInteger(body.targetsRevision)||body.targetsRevision<0))
+      throw usage('Send targets with the targetsRevision returned by settings get.','targetsRevision','REVISION_REQUIRED_WITH_TARGETS');
   }else if(name==='performance review'){
     const others=raw.with?raw.with.split(',').map(value=>value.trim()):[];
     if(others.some(value=>!uuid.test(value)))throw usage('--with must contain comma-separated report UUIDs.');
-    if(raw.language&&!['zh-CN','en'].includes(raw.language))throw usage('--language must be zh-CN or en.');
-    body={id:raw.review,reportIds:[raw.id,...others]};
+    if(others.length>7)throw usage('Use at most seven additional reports.','with','TOO_MANY_REPORTS');
+    if(others.includes(raw.id))throw usage('The main report is already selected. Remove its ID from --with.','with','DUPLICATE_REPORT');
+    if(new Set(others).size!==others.length)throw usage('List each report ID once in --with.','with','DUPLICATE_REPORT');
+    if(raw.objective?.length>2000)throw usage('The review question can have up to 2000 characters.','objective','INVALID_TEXT');
+    if(raw.date&&raw.kind!=='fees')throw usage('--date requires --kind fees.','date','FEES_ONLY');
+    body={id:raw.review,reportIds:[raw.id,...others],kind:raw.kind??'question',date:raw.date};
     for(const key of ['objective','language'])if(raw[key]!==undefined)body[key]=raw[key];
   }else if(name==='runs parallel'){
-    if(raw.parallel!==undefined&&(!Number.isSafeInteger(raw.parallel)||raw.parallel<1))throw usage('--parallel must be a positive integer.');
     body={action:'parallel',...(raw.parallel!==undefined&&{parallel:raw.parallel})};
   }else if(spec.method==='POST'){
-    body={action:name.split(' ')[1]};
+    body={action:name.split(' ')[1],pauseSeq:raw['pause-seq']};
   }
   return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??defaults.timeout};
 }
-function recovery(name,raw,body){
+function recovery(name,raw,body,lastStatus){
+  const resource=lookupCommand(name,raw,body);
+  if(resource)return {origin:baseUrl(raw),...resource,lastStatus};
+}
+function lookupCommand(name,raw,body){
+  if(['events stats','factors evaluate','evaluations wait'].includes(name))return {command:'evaluations show',id:raw.id};
   if(name==='settings set')return {command:'settings get'};
   if(name.startsWith('runs ')&&name!=='runs list')return {command:'runs get',id:raw.id};
   if(name.startsWith('strategies ')&&raw.strategy)return {command:'strategies get',id:raw.id,strategy:raw.strategy,...(raw.target&&name!=='strategies build'?{target:raw.target}:{})};
   if(name==='performance import'&&uuid.test(body?.id))return {command:'performance show',id:body.id};
   if(name==='performance review')return {command:'performance review-show',review:raw.review};
 }
-async function request(req,name,raw){
+const validCode=value=>typeof value==='string'&&/^[A-Z][A-Z_0-9]{0,79}$/.test(value);
+function apiFailure(data,status){
+  const code=validCode(data?.code)?data.code:'HTTP_ERROR';
+  const field=typeof data?.field==='string'&&/^[A-Za-z][A-Za-z0-9.\[\]_-]{0,79}$/.test(data.field)?data.field:undefined;
+  const reason=validCode(data?.reason)?data.reason:undefined;
+  const available=data?.params?.available;
+  const params=Array.isArray(available)&&available.length<=16&&available.every(v=>typeof v==='string'&&/^[\w-]{1,32}$/.test(v))?{available}:undefined;
+  const messages={
+    MODEL_PROVIDER_REQUIRED:'This model is available from multiple providers. Specify --provider.',
+    MODEL_LIST_FORBIDDEN:'The credential cannot list models. Check its permissions.',
+    MODEL_REQUIRED:'Choose a model or save a default in Settings.',
+    MODEL_KEY_INVALID:'The service rejected the API key.',
+    MODEL_CONNECTION_FAILED:'Could not reach the model provider.',
+    TARGETS_CHANGED:'The target list changed. Read settings again and merge your edits before saving.',
+    STRATEGY_GROUP_REQUIRED:'Select one source group with --evaluation-mode and --signal-kind.',
+    DUPLICATE_REPORT:'Choose each report only once.',
+    INVALID_INTEGER:'Use an integer within the allowed range.',
+    UNKNOWN_FIELD:'Remove the unrecognized field.',
+    SPEED_UNSUPPORTED:'The selected model does not support that speed.',
+    THINKING_UNSUPPORTED:'The selected model does not support that reasoning level.',
+  };
+  const message=(field?field+' — ':'')+(messages[reason]??messages[code]??(reason??(code==='HTTP_ERROR'?'HTTP '+status:code)).toLowerCase().replaceAll('_',' '));
+  return {code,message:message+(params?' Available choices: '+params.available.join(', ')+'.':''),field,reason,params};
+}
+async function request(req,name,raw,waitSignal){
   const headers={Accept:'application/json'};
   if(req.body!==undefined)headers['Content-Type']='application/json';
   if(req.auth&&raw['token-file']){
@@ -285,35 +344,82 @@ async function request(req,name,raw){
   }
   const write=req.method==='POST';
   const state=write?{outcome:'unknown',reconcile:recovery(name,raw,req.body)}:{};
-  let response;
+  const timeout=AbortSignal.timeout(req.timeout);
+  const signal=waitSignal?AbortSignal.any([waitSignal,timeout]):timeout;
+  let response,data;
   try{
     response=await fetch(req.url,{method:req.method,headers,body:req.body===undefined?undefined:JSON.stringify(req.body),
-      redirect:'error',signal:AbortSignal.timeout(Math.min(req.timeout,2**31-1))});
-  }catch{
-    throw new CliError('TRANSPORT','The request could not be confirmed.',4,state);
+      redirect:'error',signal});
+    data=await response.json();
+  }catch(error){
+    if(signal.aborted)throw new CliError('REQUEST_TIMEOUT','The request timed out.',4,state);
+    if(error instanceof SyntaxError)throw new CliError('INVALID_RESPONSE','Expected JSON from the service.',4,{httpStatus:response?.status,...state});
+    throw new CliError('TRANSPORT',write?'No reply received. Check the request ID before submitting again.':'Unable to read the service response.',4,state);
   }
-  let data;
-  try{data=await response.json();}
-  catch{throw new CliError('INVALID_RESPONSE','The service did not return JSON.',4,{httpStatus:response.status,...state});}
   if(!response.ok){
-    const e=typeof data?.error==='string'&&/^[A-Z][A-Z_0-9]{0,79}$/.test(data.error)?data.error:'HTTP_ERROR';
-    const extra={httpStatus:response.status,...(response.status>=500?state:{})};
+    const {code,message,...detail}=apiFailure(data,response.status);
+    const extra={httpStatus:response.status,...detail,...(response.status>=500?state:{})};
+    const retry=response.headers.get('Retry-After');
+    if(Number.isSafeInteger(data?.retryAfterMs)&&data.retryAfterMs>=0)extra.retryAfterMs=data.retryAfterMs;
+    else if(retry&&/^\d+$/.test(retry))extra.retryAfterMs=Number(retry)*1000;
+    else if(retry&&Number.isFinite(Date.parse(retry)))extra.retryAfterMs=Math.max(0,Date.parse(retry)-Date.now());
     if(response.status===401&&req.auth)extra.hint='Supply the configured '+req.auth+' token with --token-file.';
-    if(['MODEL_UNKNOWN','THINKING_UNSUPPORTED','SPEED_UNSUPPORTED'].includes(e))extra.hint='Run alphazonai models list for each model’s available thinking levels and speeds.';
-    throw new CliError(e,'AlphaZonai rejected the request.',3,extra);
+    if(['MODEL_UNKNOWN','THINKING_UNSUPPORTED','SPEED_UNSUPPORTED'].includes(code))extra.hint='Run alphazonai models list to see available options.';
+    throw new CliError(code,message,3,extra);
   }
   return {data,status:response.status};
 }
-function strategySelection(run,raw){
-  const entry=run?.strategies&&Object.hasOwn(run.strategies,raw.strategy)?run.strategies[raw.strategy]:undefined;
+function strategySelection(entry,raw){
   if(!entry)throw new CliError('STRATEGY_NOT_FOUND','No strategy with this UUID was recorded for the run.',3);
   if(!raw.target)return entry;
   const delivery=entry.deployments&&Object.hasOwn(entry.deployments,raw.target)?entry.deployments[raw.target]:undefined;
   if(!delivery)throw new CliError('DEPLOYMENT_NOT_FOUND','No staging attempt was recorded for this target.',3);
   return delivery;
 }
-const terminal=(name,raw,status)=>name==='runs wait'?['completed','failed','stopped','paused'].includes(status):
-  raw.target?['staged','failed'].includes(status):['validated','failed'].includes(status);
+async function waitForRecord(req,name,raw){
+  const duration=raw['wait-ms']??30000;
+  const deadline=performance.now()+duration;
+  const signal=AbortSignal.timeout(duration);
+  const strategy=name==='strategies wait';
+  const url=new URL(req.url);
+  if(name!=='evaluations wait')url.searchParams.set('view','status');
+  if(strategy&&raw.target)url.searchParams.set('target',raw.target);
+  let lastStatus;
+  function done(record){
+    if(typeof record?.status!=='string')throw new CliError('INVALID_RESPONSE','The status response has no status.',4);
+    lastStatus=record.status;
+    if(lastStatus==='unknown')throw new CliError('STRATEGY_STAGE_UNKNOWN','No staging receipt. Check the receiver before retrying.',3);
+    if(lastStatus==='failed'){
+      const code=validCode(record.error)?record.error:'OPERATION_FAILED';
+      throw new CliError(code,'The operation failed. Read the saved record for details.',3);
+    }
+    if(strategy)return lastStatus===(raw.target?'staged':'validated');
+    return lastStatus==='completed'||(name==='runs wait'&&['stopped','paused'].includes(lastStatus));
+  }
+  const expired=()=>signal.aborted||performance.now()>=deadline;
+  try{
+    while(!expired()){
+      const response=await request({...req,url:url.href},name,raw,signal);
+      if(expired())break;
+      const record=strategy?strategySelection(response.data?.strategies?.[raw.strategy],raw):response.data;
+      if(done(record)){
+        if(name==='evaluations wait')return response;
+        const result=await request(req,name,raw,signal);
+        if(expired())break;
+        // A different client may have resumed a paused run during the final read.
+        if(done(strategy?strategySelection(result.data,raw):result.data))return result;
+      }
+      const remaining=deadline-performance.now();
+      if(remaining>0)await sleep(Math.min(remaining,raw['interval-ms']??1000),undefined,{signal});
+    }
+  }catch(error){
+    if(!expired()){
+      if(error instanceof CliError)Object.assign(error.extra,{lastStatus,reconcile:recovery(name,raw,null,lastStatus)});
+      throw error;
+    }
+  }
+  throw new CliError('WAIT_TIMEOUT','Still waiting. Check the saved ID to continue.',5,{lastStatus,reconcile:recovery(name,raw,null,lastStatus)});
+}
 async function execute({name,raw,spec,selected}){
   if(name==='schema')return {data:discovery(selected),meta:{}};
   if(name==='version')return {data:{contract},meta:{}};
@@ -329,33 +435,21 @@ async function execute({name,raw,spec,selected}){
     const preview=name==='settings set'?{fields:Object.keys(req.body)}:{body:req.body};
     return {data:{method:req.method,url:req.url,...preview,auth:req.auth},meta:{dryRun:true}};
   }
-  const wait=name.endsWith(' wait');
-  const deadline=Date.now()+(raw['wait-ms']??30000);
-  const interval=raw['interval-ms']??1000;
-  while(true){
-    const step=wait?{...req,timeout:Math.min(req.timeout,Math.max(1,deadline-Date.now()))}:req;
-    const {data,status}=await request(step,name,raw);
-    let result=['strategies get','strategies wait'].includes(name)?strategySelection(data,raw):data;
-    if(name==='settings get'&&raw.profile&&data.writable){
-      const override=data.model.profiles?.[raw.profile];
-      result={profile:raw.profile,inherited:!override,choice:override??data.model.defaults};
-    }
-    if(!wait||terminal(name,raw,result?.status)){
-      if(raw.output){
-        try{await writeFile(raw.output,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});}
-        catch(e){
-          if(e?.code==='EEXIST')throw new CliError('OUTPUT_EXISTS','The artifact output file already exists.',2);
-          throw new CliError('OUTPUT_WRITE_FAILED','Could not write the artifact to the requested output file.',2);
-        }
-        return {data:{path:raw.output},meta:{httpStatus:status}};
-      }
-      return {data:result,meta:{httpStatus:status,...(status===202?{accepted:true,reconcile:recovery(name,raw)}:{})}};
-    }
-    const left=deadline-Date.now();
-    if(left<=0)throw new CliError('WAIT_TIMEOUT','The operation has not reached a terminal state.',5,{lastStatus:result?.status,reconcile:recovery(name,raw)});
-    await sleep(Math.min(left,interval));
-    if(Date.now()>=deadline)throw new CliError('WAIT_TIMEOUT','The operation has not reached a terminal state.',5,{lastStatus:result?.status,reconcile:recovery(name,raw)});
+  const {data,status}=name.endsWith(' wait')?await waitForRecord(req,name,raw):await request(req,name,raw);
+  let result=['strategies get','strategies wait'].includes(name)?strategySelection(data,raw):data;
+  if(name==='settings get'&&raw.profile&&data.writable){
+    const override=data.model.profiles?.[raw.profile];
+    result={profile:raw.profile,inherited:!override,choice:override??data.model.defaults};
   }
+  if(raw.output){
+    try{await writeFile(raw.output,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});}
+    catch(e){
+      if(e?.code==='EEXIST')throw new CliError('OUTPUT_EXISTS','The artifact output file already exists.',2);
+      throw new CliError('OUTPUT_WRITE_FAILED','Could not write the artifact to the requested output file.',2);
+    }
+    return {data:{path:raw.output},meta:{httpStatus:status}};
+  }
+  return {data:result,meta:{httpStatus:status,...(status===202?{accepted:true,reconcile:recovery(name,raw,req.body,result?.status)}:{})}};
 }
 let pretty=process.argv.includes('--pretty');
 try{

@@ -1,3 +1,6 @@
+import {piAsk} from '../src/agent.ts';
+import {RunRecord} from '../src/run-state.ts';
+import {config,startRun} from './workflow-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -10,10 +13,10 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {AgentDoc, createRegistry, defineExtension, GenerationTask, Harness, hook, ProviderDoc} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createCogAlpha, type Driver, Runs} from '../src/extension.ts';
+import {createCogAlpha, type Driver} from '../src/extension.ts';
 import {minute} from '../src/method.ts';
 import {type CacheArm, routePromptCache} from '../src/prompt-cache.ts';
-import {observations, reply} from './fixtures/candidate-generation.mjs';
+import {observations, script} from './fixtures/candidate-generation.mjs';
 
 const modelId = 'gpt-6.2-astra';
 const model = {id:modelId, provider:'openai-codex', api:'openai-codex-responses'};
@@ -25,7 +28,7 @@ test('only the intended provider, research family and public invariant prefix pa
   ], tools:[], stream:true, reasoning:{effort:'high'}};
   const original = structuredClone(payload);
   const route = (input = payload.input, id = modelId) =>
-    routePromptCache('family', 'miner', {model:{...model, id}, payload:{...payload, input}})?.payload as typeof payload | undefined;
+    routePromptCache('family', 'coder', {model:{...model, id}, payload:{...payload, input}})?.payload as typeof payload | undefined;
   const shared = route()!;
   assert.match(shared.prompt_cache_key, /^[0-9a-f]{64}$/);
   assert.deepEqual({...shared, prompt_cache_key:payload.prompt_cache_key}, payload);
@@ -36,32 +39,30 @@ test('only the intended provider, research family and public invariant prefix pa
   for (const arm of ['family','omit'] as const) {
     for (const family of ['lead',undefined] as const) assert.equal(routePromptCache(arm, family, {model,payload}), undefined);
     for (const unused of [{provider:'openai'}, {api:'openai-responses'}]) {
-      assert.equal(routePromptCache(arm, 'miner', {model:{...model, ...unused}, payload}), undefined);
+      assert.equal(routePromptCache(arm, 'coder', {model:{...model, ...unused}, payload}), undefined);
     }
   }
-  assert.equal(routePromptCache('session', 'miner', {model,payload}), undefined);
+  assert.equal(routePromptCache('session', 'coder', {model,payload}), undefined);
   const {prompt_cache_key, ...withoutKey} = payload;
-  assert.deepEqual(routePromptCache('omit', 'miner', {model,payload})?.payload, withoutKey);
-  for (const arm of ['family','omit'] as const) assert.equal(routePromptCache(arm, 'miner', {model,payload:withoutKey}), undefined);
+  assert.deepEqual(routePromptCache('omit', 'coder', {model,payload})?.payload, withoutKey);
+  for (const arm of ['family','omit'] as const) assert.equal(routePromptCache(arm, 'coder', {model,payload:withoutKey}), undefined);
   assert.deepEqual(payload, original);
 });
 
-type Family = 'miner' | 'reviewer' | 'promotion' | 'lead';
-type FullRequest = {family:Family; label:string; session:string; conversation:string; prompt:string; turn:number; body:any};
+type Family = 'research' | 'coder' | 'reviewer' | 'promotion' | 'lead';
+type FullRequest = {family:Family; label:string; session:string; conversation:number; prompt:string; turn:number; body:any};
 const userText = (item:any): string => typeof item.content === 'string' ? item.content : item.content.map((part:any) => part.text).join('');
-const branchId = (prompt:string) => /\nBranch (\d+\.\d+) · /.exec(prompt)?.[1];
-
 async function exercise(arm:CacheArm) {
   const dir = await mkdtemp(join(tmpdir(), 'az-cache-contract-'));
   const nativeSocket = globalThis.WebSocket;
   const active = new Map<string,FullRequest>();
   const frames = new Map<string,any[]>();
   const familyKeys = new Map<Family,string>();
-  const firstPromptPrefixes = new Map<Family,string>();
+
   const continuations = new Set<string>();
   const reports:string[] = [];
   const answers = new Map<string,object>();
-  const repairs = new Map<string,number>();
+  const {submit,reply}=script(piAsk);
   const heldRetry = Promise.withResolvers<void>();
   let fetches = 0;
 
@@ -113,7 +114,7 @@ async function exercise(arm:CacheArm) {
   function events(full:FullRequest, socket?:object) {
     const id = `resp-${full.label}-${full.turn}`;
     if (socket) answers.set(id, socket);
-    const [, answer] = reply(full.prompt, repairs);
+    const {value:answer}=reply(full.prompt);
     const item = {type:'message', id:`msg-${full.label}-${full.turn}`, role:'assistant', content:[{type:'output_text', text:JSON.stringify(answer)}]};
     return [{type:'response.created',response:{id}}, {type:'response.output_item.done',output_index:0,item},
       {type:'response.completed',response:{id,status:'completed',output:[item]}}];
@@ -160,7 +161,7 @@ async function exercise(arm:CacheArm) {
   const workers = {stateDir:dir, nautilusSettings:async()=>({python:'python3',targets:[]}),
     ...(arm === 'family' ? {} : {promptCacheArm:arm})};
   const driver:Driver = {
-    keys:['quality'], contract:'Use a native price or size.', prepare:async()=>({rows:120,labelRows:119,columns:['size','price']}),
+    describe:async()=>({queryWindow:{startNs:'100',endExclusiveNs:'200'}}),keys:['quality'], contract:'Use a native price or size.', prepare:async()=>({rows:120,labelRows:119,columns:['size','price']}),
     score:async code => ({scores:{quality:code.includes('+') ? 3 : code.includes('price') ? 2 : 1}}),
   };
   // A read-only observer captures the actual Codex payload before the application hook.
@@ -171,26 +172,12 @@ async function exercise(arm:CacheArm) {
       const prompt = users.at(-1)!;
       const instructions = (await api.snapshot(AgentDoc, api.conversationId, context))!.instructions!;
       const role = instructions.split('\n')[0].toLowerCase();
-      const family = prompt.includes('Independently confirm this revision for promotion.') ? 'promotion' : role as Family;
-      const branch = branchId(prompt);
-      if (family !== 'lead') {
+      const {family,candidate:branch}=reply(prompt);
+      if(family!=='lead'){
         assert.ok(branch);
-        const branchStart = prompt.indexOf(`\nBranch ${branch} · `);
-        const fixed = prompt.slice(0, branchStart), material = prompt.slice(branchStart);
-        assert.ok(fixed.includes('Use a native price or size.'), 'Shared factor contract must precede branch data');
-        assert.ok(!fixed.includes('Lead brief:') && material.includes('Lead brief:'));
-        if (family !== 'miner') {
-          assert.ok(fixed.includes('Assess both criteria independently') && fixed.includes('Return JSON {"codeQuality"'));
-          assert.ok(!fixed.includes('Candidate:') && material.includes('Candidate:'));
-        }
-        if (users.length === 1) {
-          const previous = firstPromptPrefixes.get(family);
-          assert.equal(fixed, previous ?? fixed, 'First calls in this workload share the same prompt text before branch data');
-          firstPromptPrefixes.set(family, fixed);
-        } else if (family === 'miner' && /\n\{"candidate":/.test(material)) {
-          assert.ok(material.includes('"reason":'));
-        }
-        for (const previous of users) assert.equal(branchId(previous), branch, 'Candidate histories must stay private');
+        assert.equal(prompt.includes('Use a native price or size.'), family==='coder');
+        if(family!=='research')assert.ok(!prompt.includes('Test whether observed size and price predict the next minute.'));
+        for(const previous of users)assert.equal(reply(previous).candidate,branch);
       }
       if (family === 'promotion') {
         assert.equal(role, 'reviewer');
@@ -207,7 +194,7 @@ async function exercise(arm:CacheArm) {
     },
   })]});
   const open = async () => {
-    const {extension, Run} = createCogAlpha(workers, driver);
+    const {extension, Run} = createCogAlpha(workers, driver,submit);
     const registry = createRegistry();
     registry.install(observe);
     registry.install(extension);
@@ -221,19 +208,17 @@ async function exercise(arm:CacheArm) {
     const first = await open();
     harness = first.harness;
     const root = await harness.root(ctx, {agent:{model:{provider:model.provider, modelId}, thinkingLevel:'medium'}});
-    const task = await root.commit(async tx => {
-      (await tx.doc(Runs,root.id)).runs.contract = {id:'contract',status:'queued',generations:[]};
-      return tx.createTask(first.Run, {...observations,id:'contract',seed:17,leadPlanning:true,
-        rules:{...minute,initial:3,generations:0,parents:2,qualified:0.25,elite:0.75,floors:[-1],eliteFloors:[-1]}},
-      {ownership:{kind:'conversation'}});
-    }, ctx);
+    const selected = {provider:model.provider,model:modelId,thinking:'medium',speed:null};
+    const options = config('contract',{...observations,...selected,seed:17,profiles:{lead:selected,research:selected,coder:selected,reviewer:selected},
+      rules:{...minute,initial:3,generations:1,parents:2,maxCandidates:3,maxModelCalls:40,qualified:0.25,elite:0.75,floors:[-1],eliteFloors:[-1]}});
+    const task = await root.commit(tx=>startRun(tx,first.Run,options),ctx);
     const timeout = withAbortSignal(AbortSignal.timeout(10_000), ctx);
     await Promise.race([heldRetry.promise, harness.waitForTask(task, timeout).then(() =>
       assert.fail(reports[0] || 'Missing SSE fallback and retry'))]);
     await harness.close(ctx);
     harness = (await open()).harness;
     await harness.waitForTask(task, timeout);
-    const run = (await harness.snapshot(Runs,root.id,ctx))!.runs.contract;
+    const run = (await harness.snapshot(RunRecord,'contract',ctx))!;
     assert.equal(run.status, 'completed', run.error);
     const [generation] = run.generations;
     assert.deepEqual(generation.elites, ['0.2']);
@@ -241,22 +226,23 @@ async function exercise(arm:CacheArm) {
     assert.deepEqual(generation.rows.map((row:any) => row.revisions.length), [1,1,2]);
     const expected = new Map([[generation.lead.sessionId, 'lead']]);
     for (const row of generation.rows) {
-      for (const family of ['miner','reviewer']) expected.set(row.sessions[family], `${row.id}-${family}`);
+      for (const family of ['research','coder','reviewer']) expected.set(row.sessions[family], `${row.id}-${family}`);
       if (row.promotion) expected.set(row.promotion.sessionId, `${row.id}-promotion`);
     }
-    assert.equal(expected.size, 9, 'The Lead, six candidate conversations and two fresh promotion reviewers must be distinct');
+    assert.equal(expected.size, 12, 'The Lead, nine candidate conversations and two fresh promotion reviewers must be distinct');
     assert.equal(active.size, expected.size, 'Pi must keep each provider session across retry and reopen');
     for (const full of active.values()) assert.equal(expected.get(full.conversation), full.label);
+    assert.equal(run.modelSubmissions,Object.keys(generation.modelCalls!).length);
     assert.equal(fetches, 3);
     assert.deepEqual(reports, []);
-    assert.ok(continuations.has('0.2-miner') && continuations.has('0.2-reviewer'));
+    assert.ok(continuations.has('0.2-coder') && continuations.has('0.2-reviewer'));
     const fallback = frames.get('0.2-reviewer')!;
     assert.ok(fallback.find(frame => frame.transport === 'ws' && frame.body.previous_response_id));
     const http = fallback.filter(frame => frame.transport === 'sse');
     assert.deepEqual(http, [http[0],http[0],http[0]], 'The fallback request, HTTP retry and reopened generation preserve identity and full input');
     if (arm === 'family') {
-      assert.deepEqual([...familyKeys.keys()].sort(), ['miner','promotion','reviewer']);
-      assert.equal(new Set(familyKeys.values()).size, 3);
+      assert.deepEqual([...familyKeys.keys()].sort(), ['coder','promotion','research','reviewer']);
+      assert.equal(new Set(familyKeys.values()).size, 4);
     }
     return frames;
   } finally {

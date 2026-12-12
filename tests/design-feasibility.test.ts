@@ -1,19 +1,36 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {designFeasibility} from '../src/design-feasibility.ts';
+import {availableModes,designFeasibility} from '../src/design-feasibility.ts';
+import {readDesign,readImplementation,readReview} from '../src/candidate-prompts.ts';
+import {WorkflowError} from '../src/agent.ts';
 
-const own={mode:'time_series',clock:'observations',method:'predictive_association',fields:['close']};
-const cross={mode:'cross_sectional',clock:'decisions',method:'predictive_association',fields:['quote_mid']};
-const catalog={featureColumns:['close'],labelRows:12,decisionLabelRows:0};
-test('design checks detect unavailable inputs, clocks and scoring methods before implementation',()=>{
-  assert.deepEqual(designFeasibility(own,catalog,undefined,false),{plan:own});
-  assert.match((designFeasibility({...own,fields:['btc_return']},catalog,undefined,false) as {reason:string}).reason,/btc_return/);
-  assert.match((designFeasibility({...own,clock:'seconds'},catalog,undefined,false) as {reason:string}).reason,/clock/);
-  assert.match((designFeasibility({...own,method:'matched_cohorts'},catalog,undefined,false) as {reason:string}).reason,/matched-control/);
-  assert.match((designFeasibility(cross,catalog,undefined,false) as {reason:string}).reason,/no eligible/);
-  assert.match((designFeasibility(own,catalog,'cross_sectional',false) as {reason:string}).reason,/not available/);
-  assert.match((designFeasibility({...own,method:'aligned_baseline'},catalog,undefined,false) as {reason:string}).reason,/method/);
-  assert.deepEqual(designFeasibility({...own,method:'aligned_baseline'},catalog,undefined,true),
-    {plan:{...own,method:'aligned_baseline'}});
-  assert.deepEqual(designFeasibility(cross,{...catalog,decisionLabelRows:40},undefined,false),{plan:cross});
+const native={native:['close'],index:['ts','instrument'],derived:[],aliases:{}};
+const cross={...native,native:['close','native.quote_bid'],derived:['quote_bid','quote_ts','event_signal'],aliases:{'native.quote_bid':'quote_bid'}};
+const catalog={fieldCatalog:{time_series:native,cross_sectional:cross},labelRows:10,decisionLabelRows:100};
+test('clock, baseline and allowed columns come from the prepared branch, including index and renamed native fields',()=>{
+  const fields=['ts','quote_ts','native.quote_bid','instrument'];
+  assert.deepEqual(designFeasibility(catalog,'cross_sectional',fields,'baseline'),{plan:{
+    mode:'cross_sectional',clock:'decisions',method:'aligned_baseline',baselineId:'baseline',fields,
+  }});
+  assert.deepEqual(designFeasibility(catalog,'time_series',['close','close']),{plan:{
+    mode:'time_series',clock:'observations',method:'predictive_association',fields:['close'],
+  }});
+  const result=designFeasibility(catalog,'time_series',['quote_ts']);
+  assert.ok('reason' in result&&result.reason.includes('quote_ts'));
+  assert.deepEqual(availableModes({...catalog,decisionLabelRows:0}),['time_series']);
+});
+test('an unknown preflight fact can still be tested, an explicit insufficiency cannot',()=>{
+  const facts={supportedModes:[],completeFields:[],modes:{time_series:{status:'unknown'},cross_sectional:{status:'insufficient'}}} as const;
+  assert.deepEqual(availableModes({...catalog,preflightFacts:facts}),['time_series']);
+});
+test('request a mode only for a choice and reject conflicts or invalid review corrections with their field paths',()=>{
+  const design={name:'Price',formula:'close',hypothesis:'Persistent pressure',rationale:'slow execution',fields:['close']};
+  const error=(key:string)=>(e:unknown)=>e instanceof WorkflowError&&e.message==='MODEL_FORMAT'&&e.detail!.includes(key);
+  assert.equal(readDesign(design,['time_series'],false).mode,'time_series');
+  assert.throws(()=>readDesign(design,['time_series','cross_sectional'],false),error('mode'));
+  assert.throws(()=>readDesign(design,['time_series'],true),error('change'));
+  const evaluationPlan={mode:'time_series',clock:'observations',method:'predictive_association',fields:['close']} as const;
+  assert.throws(()=>readImplementation({code:'a',inputs:{},evaluationMode:'cross_sectional'},{...design,evaluationPlan}),error('evaluationMode'));
+  assert.throws(()=>readReview({codeQuality:{pass:false},logic:{pass:true}}),error('codeQuality.reason'));
+  assert.throws(()=>readReview({codeQuality:{pass:false,reason:'x',inputCorrection:{minHistory:-1}},logic:{pass:true}}),error('inputCorrection/minHistory'));
 });

@@ -13,41 +13,17 @@ import subprocess
 import sys
 import tempfile
 import time
-from uuid import uuid4
+from hashlib import sha256
 
 import numpy as np
 import pandas as pd
-from preflight import FACTOR_RUNTIME_VERSION, scoring_inputs, snapshot_facts, source_problem
-from score import decision_frames, evaluate
+from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_isolated, field_catalog
+from preflight import scoring_inputs, snapshot_facts
+from score import ambiguous_streams, decision_frames, evaluate
 from benchmark import compare_snapshot
 from score_cache import cache_entry, label_file, read_entry, save_entry
 
 HERE = Path(__file__).resolve().parent
-def make_labels(frame, horizon):
-    """Reproduce the contiguous minute labels of previously saved barSpec runs."""
-    by_asset = frame.groupby("instrument", sort=False)
-    future_close = by_asset.close.shift(-horizon)
-    future_ts = by_asset.ts.shift(-horizon, fill_value=0)
-    target = future_close.div(frame.close).sub(1)
-    available = (future_ts - frame.ts == horizon * 60_000_000_000) & (frame.close > 0)
-    labels = pd.DataFrame({"ts": frame.ts, "instrument": frame.instrument,
-                           "target": target.where(available & np.isfinite(target))})
-    labels.attrs["horizonNs"] = horizon * 60_000_000_000
-    return labels
-
-def compile_isolated(script, timeout):
-    # The source compiler's namespace contains no observations, labels or snapshot files.
-    interpreter = Path(sys.executable).resolve()
-    cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
-           "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
-           "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/work",
-           "--ro-bind", str(HERE / "causal.py"), "/work/causal.py",
-           "--ro-bind", str(script), "/work/source.py", "--setenv", "LD_LIBRARY_PATH", "/usr/local/lib"]
-    base = Path(sys.base_prefix).resolve()
-    if not base.is_relative_to("/usr"):
-        cmd += ["--ro-bind", str(base), str(base)]
-    cmd += ["--chdir", "/work", str(interpreter), "-IS", "/work/causal.py", "/work/source.py"]
-    return subprocess.run(cmd, capture_output=True, timeout=timeout, env={"PATH": os.defpath})
 
 
 def _run_factor(script, features, timeout, decisions=None, eligible=None):
@@ -168,8 +144,7 @@ def native_field(name):
     if name is None:
         return None
     base = re.sub(r"^(?:native\.)+", "", name)
-    decision_fields = {"quote_bid", "quote_ask", "quote_mid", "quote_ts", "event_signal"}
-    if base in ("ts", "instrument") or (name != base and base in decision_fields):
+    if base in ("ts", "instrument") or (name != base and base in PANEL_FIELDS):
         return "native." + name
     return name
 
@@ -243,16 +218,11 @@ def _concat_frames(parts):
     return pd.concat(parts, ignore_index=True)
 
 
-def research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec):
-    from nautilus_trader.model.enums import AggregationSource
-
+def research_features(batches, instrument_field, first_ns, last_ns):
     parts = []
     for batch in batches:
         # Explicit files can include observations outside the receipt window.
         records = (record for record in batch if first_ns <= record.ts_init <= last_ns)
-        if legacy_bar_spec:
-            records = (bar for bar in records if str(bar.bar_type.spec) == legacy_bar_spec
-                       and bar.bar_type.aggregation_source == AggregationSource.EXTERNAL)
         part = _feature_batch(records, instrument_field)
         del batch
         if not part.empty:
@@ -297,16 +267,18 @@ def write_features(frame, path):
     pq.write_table(table.replace_schema_metadata(metadata), path)
 
 
-def return_labels(frame, horizon, target_field, bar_streams):
+def return_labels(frame, horizon, target_field, bar_streams, max_label_age_seconds=None):
     # Separate bar streams may publish different prices for the same instrument.
     keys = ["instrument", "bar_type"] if bar_streams and "bar_type" in frame else ["instrument"]
     labels = frame[["ts", *keys]].copy()
     labels["target"] = np.nan
+    labels["targetTs"] = np.int64(pd.NaT.value)
     labels.attrs["horizonNs"] = horizon * 60_000_000_000
+    labels.attrs["targetField"] = target_field
     if target_field is None or frame.empty:
         return labels
     prices = pd.to_numeric(frame[target_field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-    timestamps = frame.ts.to_numpy()
+    timestamps = frame.ts.to_numpy(dtype=np.int64)
     horizon_ns = horizon * 60_000_000_000
     for indices in frame.groupby(keys, sort=False).indices.values():
         times = timestamps[indices]
@@ -318,13 +290,50 @@ def return_labels(frame, horizon, target_field, bar_streams):
         # follow-through to that horizon. Never synthesize a minute grid.
         positions = times.searchsorted(origins + horizon_ns, side="right") - 1
         future = indices[positions]
+        subsequent = times[positions] > origins
+        labels.loc[current[subsequent], "targetTs"] = times[positions[subsequent]]
         base = prices[current]
         later = prices[future]
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             returns = later / base - 1
-        eligible = (times[positions] > origins) & np.isfinite(base) & (base != 0) & np.isfinite(returns)
+        eligible = subsequent & np.isfinite(base) & (base != 0) & np.isfinite(returns)
+        if max_label_age_seconds is not None:
+            eligible &= origins + horizon_ns - times[positions] <= max_label_age_seconds * 1_000_000_000
         labels.loc[current[eligible], "target"] = returns[eligible]
     return labels
+
+
+def label_stats(labels, mode, field, horizon, max_age):
+    panel = mode == "cross_sectional"
+    valid = int(labels.target.count())
+    known = labels.targetTs != pd.NaT.value
+    gaps = (labels.ts[known].astype("int64") + horizon * 60_000_000_000 - labels.targetTs[known]) / 1e9
+    return {"targetField": "quote_mid" if panel else field, "clock": "decisions" if panel else "observations",
+            "horizonMinutes": horizon, "maxAgeSeconds": max_age, "validRows": valid,
+            "coverage": valid / len(labels) if len(labels) else None,
+            "maxGapSeconds": float(gaps.max()) if len(gaps) else None,
+            "p50GapSeconds": float(gaps.median()) if len(gaps) else None,
+            "p95GapSeconds": float(gaps.quantile(.95)) if len(gaps) else None}
+
+
+def snapshot_digest(snapshots):
+    """Hash logical values in receipt order independently of Parquet pages or batch boundaries."""
+    import pyarrow as pa
+    digest = sha256()
+    for name, frame in snapshots:
+        digest.update(json.dumps([name, len(frame), sorted(frame.columns)]).encode())
+        for column in sorted(frame.columns):
+            values = frame[column]
+            for start in range(0, len(values), 65_536):
+                array = pa.array(values.iloc[start:start + 65_536], from_pandas=True)
+                if isinstance(array, pa.ChunkedArray):
+                    array = array.combine_chunks()
+                if pa.types.is_dictionary(array.type):
+                    array = array.dictionary_decode()
+                record = pa.record_batch([array], names=[column])
+                digest.update(record.schema.serialize())
+                digest.update(record.serialize())
+    return digest.hexdigest()
 
 
 def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
@@ -373,14 +382,21 @@ def window_description(start, end, lo, hi):
 
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
-            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None):
+            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
+            max_label_age_seconds=None, field_units=None):
+    import nautilus_trader
     from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
     from nautilus_trader.persistence.funcs import parse_filters_expr
 
+    if data is not None and not isinstance(data, dict):
+        raise ValueError("Use a native data query including identifiers for bar streams")
+    if evaluation_mode is not None and evaluation_mode not in MODES:
+        raise ValueError("Unknown evaluation mode")
+    if max_label_age_seconds is not None and (type(max_label_age_seconds) is not int or max_label_age_seconds < 0):
+        raise ValueError("maxLabelAgeSeconds must be a non-negative integer")
     catalog = ParquetDataCatalog.from_uri(str(catalog_path))
-    legacy_bar_spec = data if isinstance(data, str) else None
-    query = {} if legacy_bar_spec else dict(data or {})
+    query = dict(data or {})
     data_cls = catalog_class(query.pop("data_cls", "Bar"))
     if benchmark_window:
         start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
@@ -395,9 +411,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         query["where"] = f"({query['where']})"
     batches = catalog_batches(catalog, data_cls, **query) if lo <= hi else ()
     first_ns, last_ns = lo.value, hi.value
-    frame = research_features(batches, instrument_field, first_ns, last_ns, legacy_bar_spec)
-    if legacy_bar_spec:
-        frame = frame.reindex(columns=["ts","instrument","open","high","low","close","volume"])
+    frame = research_features(batches, instrument_field, first_ns, last_ns)
     if issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame:
         frame["mid"] = (frame.bid_price + frame.ask_price) / 2
     target_field = native_field(target_field)
@@ -411,16 +425,15 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         values = pd.to_numeric(frame[target_field], errors="coerce")
         if values.notna().equals(frame[target_field].notna()):
             frame[target_field] = values
-    if legacy_bar_spec:
-        labels = make_labels(frame, horizon)
-    else:
-        labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar))
+    labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar), max_label_age_seconds)
     snapshots = [("features",frame), ("labels",labels)]
-    native_mode = "time_series" if decision_interval_seconds is not None else None
-    mode_labels = [] if evaluation_mode == "cross_sectional" else [(native_mode, labels)]
+    mode_labels = [] if evaluation_mode == "cross_sectional" else [("time_series", labels)]
     decision_coverage = {}
-    if decision_interval_seconds is not None and evaluation_mode != "time_series":
-        age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
+    age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
+    conflict = ambiguous_streams(frame) if evaluation_mode != "time_series" else None
+    if conflict and evaluation_mode == "cross_sectional":
+        raise ValueError(conflict)
+    if evaluation_mode != "time_series" and not conflict:
         quotes = decision_quotes(catalog, frame, data_cls, max(0, first_ns - age * 1_000_000_000), last_ns)
         decisions, decision_labels = decision_frames(
             frame, quotes, first_ns, last_ns + 1, horizon, decision_interval_seconds, age,
@@ -448,16 +461,27 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
                            "ts_event": "Stored Nautilus event timestamp; its upstream clock provenance is dataset-specific.",
                        }.items()
                        if field in frame and pd.api.types.is_integer_dtype(frame[field].dtype)}
+    clock_units.update(field_units or {})
+    facts = snapshot_facts(frame, mode_labels)
+    if conflict:
+        facts["modes"]["cross_sectional"] = {"status": "insufficient", "detail": conflict}
+    fields = {mode: field_catalog(frame.columns, mode) for mode, _ in mode_labels}
+    stats = {mode: label_stats(table, mode, target_field, horizon, age if mode == "cross_sectional" else max_label_age_seconds)
+             for mode, table in mode_labels}
+    provenance = {"runtime": FACTOR_RUNTIME_VERSION, "nautilus": nautilus_trader.__version__,
+                  "dataClass": data_cls.__module__ + ":" + data_cls.__name__,
+                  "timezone": "UTC", "order": "ts_init,instrument,source-order",
+                  "queryDigest": sha256(json.dumps(data or {}, default=str, sort_keys=True).encode()).hexdigest()}
     # A narrower catalog selection still reserves the whole research interval for discovery.
     instruments = frame.instrument.dropna().unique()
     sizes = frame.groupby("instrument", sort=False, dropna=False).size()
     return {"rows":len(frame), "maxInstrumentRows":int(sizes.max()) if len(sizes) else 0,
-            "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":snapshot_facts(frame, mode_labels),
+            "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":facts,
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field, "fieldUnits":clock_units,
             "labelRows":int(labels.target.count()), **decision_coverage, **window_description(requested_start, end_exclusive, lo, hi),
-            "snapshotId":str(uuid4())}
+            "snapshotId":snapshot_digest(snapshots), "provenance":provenance, "fieldCatalog":fields, "labelStats":stats}
 
 def factor_failure(process, source):
     # Only decode recognized check/exception identifiers from the sandbox.
@@ -499,17 +523,11 @@ def factor_failure(process, source):
     raise RuntimeError("QUANT_WORKER_FAILED")
 
 
-def _score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None):
+def _score_frame(data, source, max_nan, evaluation_mode, inputs=None, horizon=None):
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
-    labels = None
-    decision_coverage = {}
-    if evaluation_mode or inputs:
-        labels, decision_coverage, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs)
-        if infeasible:
-            return infeasible, None
-    problem = source_problem(source)
-    if problem:
-        return problem, None
+    labels, decision_coverage, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs)
+    if infeasible:
+        return infeasible, None
     with tempfile.TemporaryDirectory(dir=data / "score-cache") as td:
         script=Path(td) / "source.py"
         script.write_text(source,encoding="utf8")
@@ -519,14 +537,12 @@ def _score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, horiz
         except (OSError, ValueError) as exc:
             raise RuntimeError("QUANT_WORKER_FAILED") from exc
         try:
-            eligible = labels.inputEligible.to_numpy() if labels is not None and "inputEligible" in labels else None
+            eligible = labels.inputEligible.to_numpy() if "inputEligible" in labels else None
             p = _run_factor(script, features, timeout=deadline, decisions=decisions, eligible=eligible)
         except subprocess.TimeoutExpired:
             return {"failure": "EVALUATOR_TIMEOUT", "detail": f"The causal evaluator exceeded the {deadline}-second workload deadline."}, None
         if p.returncode:
             return factor_failure(p, source), None
-        if labels is None:
-            labels = pd.read_parquet(data / "labels.parquet")
         frame = labels.reset_index(drop=True)
         values = np.load(script.parent / "values.npy", mmap_mode="r")
         if len(values) != len(frame):
@@ -544,7 +560,7 @@ def _score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, horiz
     return result, frame
 
 
-def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, *, rows="joined", horizon=None):
+def score_frame(data, source, max_nan, evaluation_mode, inputs=None, *, rows="joined", horizon=None):
     """One execution per snapshot and declaration. Physical row positions identify observations."""
     with cache_entry(data, "factor", evaluation_mode, inputs, source, max_nan, horizon) as path:
         if path.exists():
@@ -568,13 +584,64 @@ def score_frame(data, source, max_nan, evaluation_mode=None, inputs=None, *, row
         return result, frame if rows == "joined" else None
 
 
-def score(data, source, max_nan, evaluation_mode=None, inputs=None, horizon=None):
+def score(data, source, max_nan, evaluation_mode, inputs=None, horizon=None):
     return score_frame(data, source, max_nan, evaluation_mode, inputs, rows="none", horizon=horizon)[0]
+
+
+def event_statistics(data, config):
+    """Evaluate a strict adjacent-price drop before joining any future observations."""
+    field, horizon = config.get("targetField"), config["horizon"]
+    drop, cooldown = config["dropThreshold"], config["cooldown"]
+    if not field or type(drop) not in (int, float) or not 0 < drop < 1 or type(cooldown) is not bool:
+        return {"error": "Choose a price field, a fractional price drop and a cooldown policy."}
+    labels = pd.read_parquet(data / "labels.parquet")
+    window = horizon * 60_000_000_000
+    if labels.attrs.get("targetField") != field or labels.attrs.get("horizonNs") != window:
+        return {"error": "The selected price field or event horizon differs from the prepared labels."}
+    # Compare ratios directly: subtracting one rounds 98 / 100 - 1 below -0.02.
+    source = (f"def factor(df):\n    price = df[{field!r}]\n"
+              "    previous = lag(price, 1)\n"
+              "    eligible = np.isfinite(price) & np.isfinite(previous) & (previous > 0)\n"
+              f"    hit = price / previous.where(eligible) < {1.0 - drop!r}\n"
+              "    return hit.astype(float).where(eligible)\n")
+    features = data / "features.parquet"
+    with tempfile.TemporaryDirectory() as td:
+        script = Path(td) / "event.py"
+        script.write_text(source, encoding="utf8")
+        try:
+            process = _run_factor(script, features, evaluator_deadline(features))
+        except subprocess.TimeoutExpired:
+            return {"error": "Event evaluation timed out."}
+        if process.returncode:
+            failure = factor_failure(process, source)
+            return {"error": failure.get("detail", failure["failure"])}
+        signal = np.load(script.parent / "values.npy", allow_pickle=False)
+    triggers = labels.loc[signal == 1]
+    streams = ["instrument"] + (["bar_type"] if "bar_type" in labels else [])
+    accepted = []
+    overlapping = 0
+    for _, stream in triggers.groupby(streams, sort=False):
+        until = None
+        for row, start in stream.ts.items():
+            if until is not None and start < until:
+                if cooldown:
+                    continue
+                overlapping += 1
+            accepted.append(row)
+            until = int(start) + window
+    returns = labels.target.loc[accepted].dropna()
+    hits, matured, up = len(accepted), len(returns), int((returns > 0).sum())
+    condition = {"targetField": field, "horizon": horizon, "dropThreshold": drop, "cooldown": cooldown}
+    return {"condition": condition, "eligibleRows": int(np.isfinite(signal).sum()), "hits": hits,
+            "matured": matured, "missing": hits - matured, "up": up, "flat": int((returns == 0).sum()),
+            "upRate": up / matured if matured else None, "meanReturn": float(returns.mean()) if matured else None,
+            "overlapping": overlapping, "suppressed": len(triggers) - hits}
+
 
 def _fixed_snapshot_spec(cfg):
     return {name: cfg.get(name) for name in (
         "benchmarkPhase", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
-        "maxQuoteAgeSeconds", "fixedReturnControlLag",
+        "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "fixedReturnControlLag",
     )}
 
 
@@ -594,11 +661,11 @@ def _fixed_snapshot_hash(path, spec, modes):
     return h.hexdigest()
 
 
-def _fixed_prepare_receipt(cfg, path):
+def _fixed_prepare_receipt(cfg, path, modes=None):
     spec = _fixed_snapshot_spec(cfg)
-    modes = ["time_series"] if cfg.get("evaluationMode") == "time_series" else ["cross_sectional"]
-    if cfg.get("evaluationMode") is None:
-        modes.append("time_series")
+    if modes is None:
+        modes = [cfg["evaluationMode"]] if cfg.get("evaluationMode") else MODES
+    modes = sorted(modes)
     return {"schema": 1, "spec": spec, "modes": modes,
             "digest": _fixed_snapshot_hash(path, spec, modes)}
 
@@ -607,7 +674,7 @@ def _fixed_verify_receipt(cfg, path):
     receipt = cfg.get("preparedBenchmarkReceipt")
     spec = _fixed_snapshot_spec(cfg)
     if (not isinstance(receipt, dict) or receipt.get("schema") != 1 or receipt.get("spec") != spec
-            or spec["benchmarkPhase"] not in ("discovery", "confirmation")
+            or spec["benchmarkPhase"] not in ("discovery", "confirmation", "evaluation")
             or not isinstance(spec["benchmarkWindow"], dict)):
         raise RuntimeError("BENCHMARK_SNAPSHOT_MISMATCH")
     modes = receipt.get("modes")
@@ -620,7 +687,7 @@ def _fixed_verify_receipt(cfg, path):
 
 if __name__=="__main__":
     p=argparse.ArgumentParser()
-    p.add_argument("operation",choices=["describe","prepare","score","compare","score-batch"])
+    p.add_argument("operation",choices=["describe","prepare","score","compare","score-batch","event"])
     p.add_argument("path",type=lambda x:Path(x).resolve())
     args=p.parse_args()
     cfg=json.load(sys.stdin)
@@ -631,16 +698,16 @@ if __name__=="__main__":
     if args.operation in ("describe", "prepare"):
         try:
             with redirect_stdout(sys.stderr):
-                data = cfg.get("data", cfg.get("barSpec"))
+                data = cfg.get("data")
                 if args.operation == "describe":
                     result = window_description(*catalog_interval(cfg["start"], cfg["end"], data if isinstance(data, dict) else {}))
                 else:
                     result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
-                                   cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
-                                   cfg.get("benchmarkWindow"))
-                    if cfg.get("fixedReturnControlLag") and cfg.get("benchmarkWindow"):
-                        result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path)
+                                   cfg.get("decisionIntervalSeconds",60),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
+                                   cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"))
+                    if cfg.get("benchmarkWindow"):
+                        result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path, result["fieldCatalog"])
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.
@@ -654,19 +721,25 @@ if __name__=="__main__":
         usable_labels = result.get("decisionLabelRows") or (cfg.get("evaluationMode") != "cross_sectional" and result.get("labelRows"))
         if usable_labels and not sandbox_available():
             raise RuntimeError("SANDBOX_UNAVAILABLE")
+    elif args.operation=="event":
+        result=event_statistics(args.path, cfg)
+        if "error" in result:
+            print(json.dumps(result))
+            sys.exit(1)
     elif args.operation=="compare":
-        if cfg.get("fixedReturnControlLag"):
+        sealed = None
+        if cfg.get("benchmarkWindow") or cfg.get("fixedReturnControlLag") or cfg.get("preparedBenchmarkReceipt"):
             sealed = _fixed_verify_receipt(cfg, args.path)
         score_batch = None
         if cfg.get("evaluationMode") == "time_series":
             from batch_score import score_batch
         result=compare_snapshot(args.path,cfg,score_frame,score_batch)
-        if cfg.get("fixedReturnControlLag"):
+        if sealed:
             _fixed_verify_receipt(cfg, args.path)
             result["scope"]["verifiedBenchmarkReceipt"] = sealed
     elif args.operation=="score-batch":
         from batch_score import score_batch
         result=score_batch(args.path, cfg)
     else:
-        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg.get("evaluationMode"),cfg.get("inputs"),cfg.get("horizon"))
+        result=score(args.path,cfg["code"],cfg["nanLimit"],cfg["evaluationMode"],cfg.get("inputs"),cfg.get("horizon"))
     print(json.dumps(result, allow_nan=False))

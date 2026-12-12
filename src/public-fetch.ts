@@ -12,5 +12,5 @@ export async function readPublicBody(response: Response): Promise<string> {
     if (length > limit) throw Error('Public source exceeds 1 MiB.');
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks, length).toString('utf8');
+  return new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,length));
 }

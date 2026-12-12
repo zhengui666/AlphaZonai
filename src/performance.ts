@@ -1,6 +1,7 @@
 import {defineDoc,defineDocFamily,type Tx} from '@earendil-works/pi-durable';
 import {arr,bool,compile,equal,int,map,nullable,num,obj,oneOf,opt,str,union,type Static} from '@earendil-works/pi-schema';
 import {formats} from '@earendil-works/pi-schema/formats';
+import {utc} from './review-money.ts';
 import {strategyId} from './strategy.ts';
 
 const uuid=str({pattern:strategyId.source});
@@ -39,7 +40,7 @@ export const PerformanceReport=defineDocFamily<Report,Report>({
 });
 
 export function performanceReport(raw:unknown){
-  if(!reportValidator.check(raw)||(raw.coverageStart&&Date.parse(raw.coverageStart)>Date.parse(raw.asOf)))throw Error('INVALID_PERFORMANCE_REPORT');
+  if(!reportValidator.check(raw)||(raw.coverageStart&&utc(raw.coverageStart)>utc(raw.asOf)))throw Error('INVALID_PERFORMANCE_REPORT');
   return raw;
 }
 

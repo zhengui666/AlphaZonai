@@ -53,7 +53,16 @@ export function aiReview(mode,report,reports,ui,signal){
   const label=node('label',undefined,'review-question'),question=node('textarea');
   question.rows=2;question.maxLength=2000;question.placeholder=t('reviewPromptHint');label.append(node('span',t('reviewObjective')),question);
   const start=node('button',t('startReview'),'primary');start.type='submit';
-  form.append(label,start);
+  const kind=node('select');
+  kind.setAttribute('aria-label',t('reviewChoice'));
+  for(const value of ['question','full','fees'])kind.append(makeOption(value,t('reviewKind_'+value)));
+  const day=node('label'),date=node('input');date.type='date';
+  day.append(node('span',t('reviewFeeDate')),date);
+  kind.onchange=()=>{
+    label.hidden=kind.value==='fees';day.hidden=!label.hidden;
+    start.textContent=t('reviewKind_'+kind.value);
+  };
+  form.append(kind,day,label,start);kind.onchange();
   const historyKey=report?.id??mode;
   let jobs=[],daily,selected,readVersion=0,listVersion=0,timer,scheduleTimer,lastRequest,lastDrawn;
   signal.addEventListener('abort',()=>{clearTimeout(timer);clearTimeout(scheduleTimer);},{once:true});
@@ -65,7 +74,10 @@ export function aiReview(mode,report,reports,ui,signal){
   }
   function populate(){
     history.hidden=!jobs.length;
-    history.replaceChildren(...jobs.map(j=>makeOption(j.id,reviewLabel(j,t,utc))));
+    history.replaceChildren(...jobs.map(j=>{
+      const names=[...new Set(reports.filter(r=>j.reportIds.includes(r.id)).map(r=>r.accountId+' / '+r.strategyId))];
+      return makeOption(j.id,[reviewLabel(j,t,utc),...names].join(' · '));
+    }));
     history.value=selected||'';
   }
   function drawSchedule(){
@@ -79,7 +91,7 @@ export function aiReview(mode,report,reports,ui,signal){
     if(daily.nextAt)rows.push([t('nextDaily'),local.format(new Date(daily.nextAt))]);
     if(daily.nextCheckAt&&daily.nextCheckAt!==daily.nextAt)rows.push([t('nextCheck'),local.format(new Date(daily.nextCheckAt))]);
     const last=daily.modes?.[mode];
-    if(daily.lastDate&&last){
+    if(daily.lastDate&&last&&(!report||jobs.some(j=>j.id===last.reviewId))){
       const job=jobs.find(j=>j.id===last.reviewId);
       rows.push([t('lastDaily'),daily.lastDate+' · '+t(job?'review_'+job.status:'daily_'+last.status)]);
     }
@@ -89,7 +101,7 @@ export function aiReview(mode,report,reports,ui,signal){
   function timeWindow(context){
     const p=context.commonWindow;
     return context.period?[[t('dailyStart'),utc(p.start)],[t('dailyEnd'),utc(p.end)]]:
-      [[t('windowStart'),utc(p.start)],[t('windowEnd'),utc(p.end)]];
+      [[t('reviewWindowStart'),utc(p.start)],[t('reviewWindowEnd'),utc(p.end)]];
   }
   function sources(refs,context){
     const group=node('div',undefined,'review-sources');
@@ -133,6 +145,24 @@ export function aiReview(mode,report,reports,ui,signal){
     if(job.modelSettings?.model)line.append(node('span',job.modelSettings.model));
     output.append(line);
     if(job.period)output.append(properties([[t('reviewDay'),job.period.date]]));
+    if(job.answer){
+      const {answer,refs,limitations,actions}=job.answer;
+      output.append(node('p',answer),sources(refs,job.context));
+      if(limitations)output.append(node('p',limitations,'subtle'));
+      if(actions)output.append(node('p',actions));
+    }
+    for(const scope of job.context?.feeTotals??[]){
+      const details=node('div',undefined,'review-source-data');
+      const title=[t(scope.mode==='live'?'liveTrading':'paperTrading'),scope.accountId,scope.strategyId,job.period?.date].filter(Boolean).join(' · ');
+      const rows=[[t('fillCount'),scope.fillCount],[t('knownFeeCount'),scope.known]];
+      for(const {total,currency,count} of scope.currencies)rows.push([t('knownFees')+' · '+count,total+' '+currency]);
+      for(const key of ['duplicateCount','missing','invalid','conflicts'])if(scope[key])rows.push([t('reviewFee_'+key),scope[key]]);
+      details.append(node('h4',title),properties(rows));
+      if(!scope.completeCoverage)details.append(node('p',t('reviewPartialFees'),'subtle'));
+      details.append(sources(scope.sourceReportIds,job.context));
+      if(job.kind==='fees'||scope.missing||scope.invalid||scope.conflicts)output.append(details);
+      else output.append(detailPanel(title+' · '+t('knownFees'),details));
+    }
     const steps=node('ol',undefined,'review-steps');
     const current=job.decisions?3:job.diagnosis?2:job.context?1:0;
     for(const [i,key] of ['reviewInputs','reviewDiagnosis','reviewDecisions'].entries()){
@@ -141,7 +171,7 @@ export function aiReview(mode,report,reports,ui,signal){
       else if(i===current)step.setAttribute('aria-current','step');
       steps.append(step);
     }
-    output.append(steps);
+    if(job.kind==='full')output.append(steps);
     if(job.objective)output.append(properties([[t('reviewObjective'),job.objective]]));
     let snapshots,findings;
     if(job.reportIds?.length){
@@ -168,18 +198,18 @@ export function aiReview(mode,report,reports,ui,signal){
         findings.append(block);
       }
     }
-    if(job.decisions){
+    if(findings)output.append(findings);
+    if(job.decisions&&Object.keys(job.decisions).length){
       const cards=node('div',undefined,'review-decisions');
       for(const key of ['strategy','portfolio','parameters']){
         const d=job.decisions[key];if(!d)continue;
         const article=node('article'),header=node('div',undefined,'section-heading');
         header.append(node('h4',t('decision_'+key)),node('span',t('decision_'+d.action),'state decision-'+d.action));
-        article.append(header,node('p',d.reason),sources(d.refs,job.context),properties([[t('reviewUncertainty'),d.uncertainty],[t('reviewNextStep'),d.nextStep]]));
+        article.append(header,node('p',d.reason),sources(d.refs,job.context),properties([[t('reviewUncertainty'),d.uncertainty],[t('reviewNextStep'),d.nextStep]].filter(([,value])=>value)));
         cards.append(article);
       }
       output.append(node('h3',t('reviewDecisions')),cards);
     }
-    if(findings)output.append(findings);
     if(snapshots)output.append(snapshots);
     if(job.error)notice(job.error,true);
   }
@@ -196,7 +226,7 @@ export function aiReview(mode,report,reports,ui,signal){
         populate();drawSchedule();notice();show(job);lastDrawn=job;
         for(const detail of output.querySelectorAll('details'))if(expanded.has(detail.firstChild.textContent))detail.open=true;
       }else if(!job.error)notice();
-      if(job.status==='diagnosing'||job.status==='deciding')timer=setTimeout(()=>read(id),2500);
+      if(['preparing','answering','diagnosing','deciding'].includes(job.status))timer=setTimeout(()=>read(id),2500);
     }catch(e){
       if(signal.aborted||version!==readVersion)return;
       notice(e.message,true);
@@ -205,7 +235,7 @@ export function aiReview(mode,report,reports,ui,signal){
   }
   async function list(preferred){
     const version=++listVersion;
-    const query=new URLSearchParams({mode});if(report)query.set('reportId',report.id);
+    const query=new URLSearchParams(report?{reportId:report.id}:{mode});
     const result=await api(base+'?'+query,undefined,signal);
     if(signal.aborted||version!==listVersion)return;
     jobs=result.reviews;manual.hidden=!report||!result.writable;
@@ -228,10 +258,11 @@ export function aiReview(mode,report,reports,ui,signal){
   form.onsubmit=async event=>{
     event.preventDefault();if(start.disabled)return;start.disabled=true;notice('loading');
     const reportIds=[report.id,...inputs.filter(box=>box.checked).map(box=>box.value)],objective=question.value.trim();
-    const key=JSON.stringify([reportIds,objective]);
+    const data={reportIds,kind:kind.value,...(kind.value==='fees'?{date:date.value||undefined}:{objective:objective||undefined})};
+    const key=JSON.stringify(data);
     if(lastRequest?.key!==key)lastRequest={key,id:crypto.randomUUID()};
     try{
-      const {id}=await api(base,{id:lastRequest.id,reportIds,objective:objective||undefined},signal);
+      const {id}=await api(base,{id:lastRequest.id,...data},signal);
       lastReview.set(historyKey,id);await list(id);manual.open=false;lastRequest=undefined;
     }catch(e){if(!signal.aborted)notice(e.message,true);}
     finally{start.disabled=false;}

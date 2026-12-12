@@ -35,7 +35,7 @@ ROLLING = {
 }
 INSTRUMENT = {
     "id": "instrument", "kind": "baseline",
-    "code": "def factor(df): return df.close.groupby(level='instrument', sort=False).shift(1)",
+    "code": "def factor(df): return lag(df.close, 1)",
 }
 run_kernel = batch_score._evaluate_block
 
@@ -162,7 +162,7 @@ class SharedTimeSeriesScoring(unittest.TestCase):
                     rolling = native.groupby(["instrument", "bar_type"], sort=False).close.transform(
                         lambda s: s.rolling(4).mean()).where(native.size_flag > 0)
                     np.testing.assert_equal(rolling_rows.factor.to_numpy(), rolling.to_numpy())
-                    previous = native.groupby("instrument", sort=False).close.shift(1)
+                    previous = native.groupby(["instrument", "bar_type"], sort=False).close.shift(1)
                     np.testing.assert_equal(expected["instrument"][1].factor.to_numpy(), previous.to_numpy())
                     for _, group in labels.groupby(["instrument", "bar_type"]):
                         self.assertTrue(group.target.loc[group.ts > group.ts.max() - CONFIG["horizon"] * MINUTE].isna().all())

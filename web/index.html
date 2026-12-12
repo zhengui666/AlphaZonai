@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="/assets/method-stage.css">
   <link rel="stylesheet" href="/assets/report.css">
   <link rel="stylesheet" href="/assets/factor-library.css">
-  <link rel="stylesheet" href="/assets/portfolios.css">
+  <link rel="stylesheet" href="/assets/backtests.css">
   <link rel="stylesheet" href="/assets/performance.css">
   <link rel="stylesheet" href="/assets/settings.css">
   <script type="module" src="/assets/app.js"></script>
@@ -22,7 +22,8 @@
     <nav id="navigation" aria-labelledby="brand">
       <a href="#overview" id="overviewLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#layout-dashboard"></use></svg><span data-i="overview"></span></a>
       <a href="#library" id="libraryLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#layers"></use></svg><span data-i="library"></span></a>
-      <a href="#portfolios" id="portfoliosLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#layers"></use></svg><span data-i="portfolios"></span></a>
+      <a href="#evaluations" id="evaluationsLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#activity"></use></svg><span data-i="evaluations"></span></a>
+      <a href="#backtests" id="backtestsLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#layers"></use></svg><span data-i="backtests"></span></a>
       <a href="#performance/paper" id="performanceLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#chart-no-axes-combined"></use></svg><span data-i="performance"></span></a>
       <a href="#settings" id="settingsLink"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#settings-2"></use></svg><span data-i="settings"></span></a>
     </nav>
@@ -68,6 +69,7 @@
         <div id="overviewContent" aria-busy="true"></div>
       </section>
     </section>
+    <section id="evaluations" hidden></section>
     <section id="detail" hidden></section>
     <section id="library" aria-labelledby="libraryTitle" hidden>
       <header class="mast overview-heading">
@@ -92,13 +94,13 @@
         <div id="libraryResults" aria-busy="true"></div>
       </div>
     </section>
-    <section id="portfolios" aria-labelledby="portfoliosTitle" hidden>
+    <section id="backtests" aria-labelledby="backtestsTitle" hidden>
       <header class="mast overview-heading">
-        <h1 id="portfoliosTitle" data-i="portfoliosTitle"></h1>
+        <h1 id="backtestsTitle" data-i="backtestsTitle"></h1>
         <button id="portfolioRefresh" type="button"><svg class="icon" aria-hidden="true"><use href="/assets/icons.svg#refresh-cw"></use></svg><span data-i="refreshReports"></span></button>
       </header>
       <p class="subtle" data-i="portfolioScope"></p>
-      <p id="portfolioProblem" class="problem" role="alert" data-i="portfoliosUnavailable" hidden></p>
+      <p id="portfolioProblem" class="problem" role="alert" data-i="backtestsUnavailable" hidden></p>
       <details id="pairedDiagnostics" class="panel paired-diagnostics" hidden>
         <summary data-i="pairedTitle"></summary>
         <p class="subtle" data-i="pairedIntro"></p>

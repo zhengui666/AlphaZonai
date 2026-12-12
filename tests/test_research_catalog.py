@@ -158,7 +158,7 @@ class ResearchCatalog(unittest.TestCase):
     @unittest.skipUnless(sandbox_available(), "the local Bubblewrap factor worker is unavailable")
     def test_native_batches_keep_rolling_factor_outputs_scores_and_coverage_on_each_split(self):
         source = ("def factor(df):\n"
-                  "    return df.close.groupby(level='instrument').transform(lambda s: s.rolling(5).mean())")
+                  "    return rolling_mean(df.close, 5)")
         inputs = {"fields": ["close"], "minHistory": 5}
         for lo, _, eager, streamed in self.split_bar_snapshots():
             with self.subTest(start=lo):
@@ -215,17 +215,18 @@ class ResearchCatalog(unittest.TestCase):
         self.assertTrue(result[result.ts == START.value + 5 * MINUTE].target.isna().all())
         self.assertEqual(pd.read_parquet(self.output / "labels.parquet").bar_type.tolist(), result.bar_type.tolist())
 
-    def test_legacy_bar_spec_resumes_its_original_selection_schema_and_labels(self):
+    def test_panel_requires_an_explicit_single_bar_stream(self):
         external = f"{ASSET}-1-MINUTE-LAST-EXTERNAL"
         internal = f"{ASSET}-1-MINUTE-LAST-INTERNAL"
         self.catalog.write_data([bar(external, minute, 100 + minute) for minute in (0, 1, 2, 4, 5)]
                                 + [bar(internal, 3, 1000), bar(MID, 0, 2000)])
-        coverage = self.prepare("1-MINUTE-LAST", 2, 6, decision_interval_seconds=None)
-        result = self.snapshot()
-        self.assertEqual(list(result), ["ts", "instrument", "open", "high", "low", "close", "volume", "target"])
-        self.assertEqual(result.close.tolist(), [100, 101, 102, 104, 105])
-        self.assertAlmostEqual(result.target.iloc[0], 0.02)
-        self.assertTrue(result.target.iloc[1:].isna().all())
+        with self.assertRaisesRegex(ValueError, "identifiers"):
+            self.prepare("1-MINUTE-LAST", 2, 6)
+        with self.assertRaisesRegex(ValueError, "identifiers"):
+            self.prepare({}, 2, 6, evaluation_mode="cross_sectional")
+        coverage = self.prepare({}, 2, 6)
+        self.assertIn(external, coverage["preflightFacts"]["modes"]["cross_sectional"]["detail"])
+        self.assertIn("time_series", coverage["fieldCatalog"])
         self.assertNotIn("decisionLabelRows", coverage)
         self.assertFalse((self.output / "decisions.parquet").exists())
 

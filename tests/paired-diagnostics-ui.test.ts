@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mountPairedDiagnostics} from '../web/portfolios.js';
+import {mountPairedDiagnostics} from '../web/backtests.js';
 
 function node(name:string,text?:string,cls?:string):any{
   return {name,textContent:text??'',className:cls,value:'',children:[],append(...items:any[]){this.children.push(...items);},
@@ -13,7 +13,7 @@ function fixture(){
 }
 const ui={node,t:(s:string)=>s,number:String};
 const secret='synthetic-ui-token-'.repeat(2),id='00000000-0000-4000-8000-000000000003';
-const route='/api/portfolios?view=paired-diagnostics';
+const route='/api/backtests?view=paired-diagnostics';
 
 test('UI uses only the server-returned ID, memory-only bearer and explicit local controls',async()=>{
   const {elements:e,root}=fixture(),calls:any[]=[];
@@ -24,7 +24,7 @@ test('UI uses only the server-returned ID, memory-only bearer and explicit local
     res.setHeader('Content-Type','application/json');
     const arms={candidate:{outcome:'completed_no_fills',orders:0,filledOrders:0,fillEvents:0,openPositions:0},
       control:{outcome:'unresolved_terminal',orders:1,filledOrders:1,fillEvents:1,openPositions:1,debug:'do-not-render'}};
-    const status=calls.length===1?'not_started':req.method==='POST'?'pending_or_interrupted':'unresolved';
+    const status=calls.length===1?'not_started':req.method==='POST'?'running':'unresolved';
     res.end(JSON.stringify({id,status,...(status==='unresolved'&&{arms}),internal:'do-not-render'}));
   });
   await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));

@@ -1,15 +1,17 @@
+import {createHash} from 'node:crypto';
+import type {JsonValue} from '@earendil-works/chord/json';
 import {isDeepStrictEqual} from 'node:util';
 import type {Candidate,EvaluationMode,FactorInputs,Scores,SignalDirection} from './method.ts';
 import {independentSources,isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary} from './factor-discovery.ts';
-import type {Driver} from './extension.ts';
+import type {Driver,DriverConfig} from './driver.ts';
 
 export type Window={startNs:string;endExclusiveNs:string};
 export type BenchmarkFactor={id:string;kind:'baseline'|'candidate';code:string;inputs?:FactorInputs;parentId?:string;parentIds?:string[];direction?:SignalDirection;
-  unavailable?:string;failure?:string;coverage?:unknown};
-export type BenchmarkReceipt={schema:1;spec:Record<string,unknown>;modes:EvaluationMode[];digest:string};
-type Comparison={candidateId:string;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores};reference?:{scores?:Scores};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean}};
-export type BenchmarkResult={scope:Record<string,unknown>;standalone:{id:string;kind:string;version?:string;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:unknown;failure?:string}[];comparisons:Comparison[];failure?:string};
-export type ModeBenchmark={evaluationMode:EvaluationMode;discovery:BenchmarkResult;confirmation?:BenchmarkResult;prepared?:Partial<Record<'discovery'|'confirmation',BenchmarkReceipt>>};
+  unavailable?:string;failure?:string;coverage?:JsonValue};
+export type BenchmarkReceipt={schema:1;spec:Record<string,JsonValue>;modes:EvaluationMode[];digest:string};
+type Comparison={candidateId:string;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores;direction?:SignalDirection};reference?:{scores?:Scores;direction?:SignalDirection};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean}};
+export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string}[];comparisons:Comparison[];failure?:string};
+export type ModeBenchmark={required?:Record<string,string[]>;evaluationMode:EvaluationMode;discovery:BenchmarkResult;confirmation?:BenchmarkResult;prepared?:Partial<Record<'discovery'|'confirmation',BenchmarkReceipt>>};
 type Windows={discovery?:Window;confirmation?:Window;confirmationFailure?:string};
 
 export function splitBenchmarkWindow(window:Window) {
@@ -21,16 +23,17 @@ export function splitBenchmarkWindow(window:Window) {
 }
 
 type Parent=Pick<Candidate,'id'|'revisions'>;
-export function benchmarkParents(row:Candidate,baselines:DiscoveredFactor[],parents:Parent[]){
+export function benchmarkParents(row:Candidate,baselines:DiscoveredFactor[]){
   const mode=row.revisions.at(-1)?.evaluationMode;
-  const ids=row.parents.flatMap(id=>{
+  const ids=row.parents.map(id=>{
     const baseline=baselines.find(b=>b.evaluationMode===mode&&(b.id===id||b.requestedParentIds?.includes(id)));
-    return baseline?[baseline.id]:parents.some(p=>p.id===id)?[id]:[];
+    // A missing parent must leave a missing comparison, never a standalone success.
+    return baseline?.id??id;
   });
   return [...new Set([...(row.baselineId?[row.baselineId]:[]),...ids])];
 }
 
-export async function benchmarkGeneration(driver:Driver,config:any,rows:Candidate[],baselines:DiscoveredFactor[],parents:Parent[],
+export async function benchmarkGeneration(driver:Driver,config:DriverConfig,rows:Candidate[],baselines:DiscoveredFactor[],parents:Parent[],
   phase:'discovery'|'confirmation',windows:Windows,signal:AbortSignal,discovered:ModeBenchmark[]=[]) {
   const results:ModeBenchmark[]=[];
   const all=config.benchmarkComparisons==='all';
@@ -38,7 +41,7 @@ export async function benchmarkGeneration(driver:Driver,config:any,rows:Candidat
     if(!mode)continue;
     const candidates:BenchmarkFactor[]=rows.filter(row=>row.revisions.at(-1)?.evaluationMode===mode).flatMap(row=>{
       const revision=row.revisions.at(-1)!;
-      const parentIds=benchmarkParents(row,baselines,parents);
+      const parentIds=benchmarkParents(row,baselines);
       if(!all&&(row.failure||!parentIds.length&&!config.fixedReturnControlLag))return [];
       return [{kind:'candidate',id:row.id,code:revision.code,inputs:revision.inputs,...(row.direction&&{direction:row.direction}),
         ...(parentIds.length&&{parentId:parentIds[0],parentIds}),
@@ -51,24 +54,24 @@ export async function benchmarkGeneration(driver:Driver,config:any,rows:Candidat
     for(const p of parents){
       if(!all&&!needed.has(p.id)||definitions.some(b=>b.id===p.id))continue;
       const revision=p.revisions.at(-1);
-      if(revision&&(!revision.evaluationMode||revision.evaluationMode===mode))
+      if(revision?.evaluationMode===mode)
         definitions.push({kind:'baseline',id:p.id,code:revision.code,inputs:revision.inputs});
     }
     const previous=discovered.find(group=>group.evaluationMode===mode);
-    const directions=Object.fromEntries((previous?.discovery.standalone??[]).filter(f=>f.direction).map(f=>[f.id,f.direction]));
-    const window=windows[phase],scope={benchmarkWindow:window,evaluationMode:mode,horizon:config.horizon,
-      targetField:mode==='cross_sectional'?'quote_mid':config.targetField,decisionIntervalSeconds:config.decisionIntervalSeconds,maxQuoteAgeSeconds:config.maxQuoteAgeSeconds};
+    const directions=Object.fromEntries((previous?.discovery.standalone??[]).filter(f=>f.direction).map(f=>[f.id,f.direction!]));
+    const window=windows[phase];
+    const required=Object.fromEntries(candidates.map(c=>[c.id,requiredReferences(c.parentIds??[],config.fixedReturnControlLag)]));
     let result:BenchmarkResult;
     try{
       if(!driver.compare)throw Error('COMPARISON_UNAVAILABLE');
-      const measured=await driver.compare([...definitions,...candidates],{...config,benchmarkWindow:window,directions},signal,mode);
-      result={...measured,scope:{...scope,...measured.scope}};
+      result=await driver.compare([...definitions,...candidates],{...config,benchmarkWindow:window,directions},signal,mode);
+
     }catch(error){
       signal.throwIfAborted();
-      result={scope,failure:error instanceof Error?error.message:'COMPARISON_FAILED',standalone:[],comparisons:[]};
+      result={scope:{evaluationMode:mode},failure:error instanceof Error?error.message:'COMPARISON_FAILED',standalone:[],comparisons:[]};
     }
-    if(phase==='discovery')results.push({evaluationMode:mode,discovery:result,...(config.fixedReturnControlLag&&{prepared:{discovery:config.preparedBenchmarkReceipt}})});
-    else if(previous)results.push({...previous,confirmation:result,...(config.fixedReturnControlLag&&{prepared:{...previous.prepared,confirmation:config.preparedBenchmarkReceipt}})});
+    if(phase==='discovery')results.push({evaluationMode:mode,required,discovery:result,...(config.preparedBenchmarkReceipt&&{prepared:{discovery:config.preparedBenchmarkReceipt}})});
+    else if(previous)results.push({...previous,confirmation:result,...(config.preparedBenchmarkReceipt&&{prepared:{...previous.prepared,confirmation:config.preparedBenchmarkReceipt}})});
   }
   return phase==='discovery'?results:discovered.map(group=>results.find(r=>r.evaluationMode===group.evaluationMode)??group);
 }
@@ -79,7 +82,7 @@ export function incrementalEvidence(row:Candidate,group:ModeBenchmark,parents:st
   return {discovery:references(group.discovery),confirmation:group.confirmation?references(group.confirmation):[]};
 }
 
-export function researchExamples(library:FactorLibrary|undefined,window:Window|undefined,config:any,preferredUrls:string[]=[]) {
+export function researchExamples(library:FactorLibrary|undefined,window:Window|undefined,config:{evaluationMode?:EvaluationMode;featureColumns?:string[]},preferredUrls:string[]=[]) {
   if(!library)return [];
   const compatible=library.skipped.filter(f=>f.status==='inspiration'&&(!f.evaluationMode||!config.evaluationMode||f.evaluationMode===config.evaluationMode)&&
     (f.inputs?.fields??[]).every(field=>config.featureColumns?.includes(field)));
@@ -100,59 +103,100 @@ export function researchExamples(library:FactorLibrary|undefined,window:Window|u
   });
 }
 
-export function improvementVerdict(row:Candidate,baseline:DiscoveredFactor|undefined,group:ModeBenchmark|undefined,windows:Windows,
-  parents=baseline?[baseline.id]:[],discoveryOnly=false,fixedLag?:number):NonNullable<Candidate['benchmark']> {
-  const unavailable=(detail:string)=>({status:'unconfirmed' as const,detail});
-  if(row.failure)return unavailable(row.detail??row.failure);
-  if(!group)return unavailable('No comparison was available for the parent’s evaluation mode.');
-  if(!windows.confirmation||windows.confirmationFailure)
-    return unavailable(windows.confirmationFailure??'No independent confirmation window was available.');
-  if(baseline&&!independentSources(baseline.provenance,windows.confirmation.startNs))
-    return unavailable('The recorded source research overlaps the confirmation window or has no known end.');
-  const fixedId=fixedLag!==undefined?'control:trailing-return:'+fixedLag:undefined;
-  const phases=discoveryOnly?['discovery'] as const:['discovery','confirmation'] as const;
-  for(const phase of phases){
-    const result=group[phase];
-    if(!result)return unavailable('This revision was measured on discovery only.');
-    if(result.failure)return unavailable(phase+' · '+result.failure);
-    if(fixedId){
-      const definitions=result.standalone.filter(item=>item.id===fixedId);
-      const pairs=result.comparisons.filter(item=>item.candidateId===row.id&&item.referenceId===fixedId);
-      const [def]=definitions,[pair]=pairs;
-      const discovery=group.discovery.standalone.find(item=>item.kind==='control'&&item.id===fixedId);
-      const prepared=group.prepared?.[phase];
-      const scope=result.scope;
-      const discoverySpec=group.prepared?.discovery?.spec;
-      const delta=pair?.delta?.rank_ic,a=pair?.candidate?.scores?.rank_ic,b=pair?.reference?.scores?.rank_ic;
-      const coverage=pair?.coverage;
-      if(!prepared||prepared.schema!==1||!(/^[a-f0-9]{64}$/).test(prepared.digest)||
-         !scope||!isDeepStrictEqual(scope.verifiedBenchmarkReceipt,prepared)||
-         !Array.isArray(prepared.modes)||!prepared.modes.includes(group.evaluationMode)||scope.evaluationMode!==group.evaluationMode||
-         prepared.spec.benchmarkPhase!==phase||prepared.spec.fixedReturnControlLag!==fixedLag||
-         !isDeepStrictEqual(prepared.spec.benchmarkWindow,windows[phase])||
-         !isDeepStrictEqual(scope.benchmarkWindow,windows[phase])||
-         (['horizon','decisionIntervalSeconds','maxQuoteAgeSeconds'] as const).some(k=>
-           !Number.isSafeInteger(prepared.spec[k])||Number(prepared.spec[k])<=0||prepared.spec[k]!==scope[k]||
-           (phase==='confirmation'&&prepared.spec[k]!==discoverySpec?.[k]))||
-         (phase==='confirmation'&&group.prepared?.discovery?.digest===prepared.digest)||
-         definitions.length!==1||def.kind!=='control'||def.version!=='1'||typeof def.code!=='string'||!def.code||
-         ![1,-1].includes(def.direction??0)||def.code!==discovery?.code||def.direction!==discovery.direction||
-         pairs.length!==1||pair.referenceKind!=='control'||!Array.isArray(coverage?.factorIds)||
-         !coverage.factorIds.includes(row.id)||!coverage.factorIds.includes(fixedId)||
-         !Number.isSafeInteger(coverage.scoredRows)||coverage.scoredRows!<=0||
-         !Number.isSafeInteger(coverage.pairedRows)||coverage.pairedRows!<coverage.scoredRows!||
-         coverage.sufficientSupport!==true||
-         (pair.status==='better'&&(!Number.isFinite(a)||Math.abs(a!)>1||!Number.isFinite(b)||Math.abs(b!)>1||
-           !Number.isFinite(delta)||Math.abs(delta!-(a!-b!))>1e-12||delta!<=1e-6)))
-        return unavailable(phase+' · Auditable common support for the fixed control was unavailable.');
-    }
-    const controls=result.standalone.filter(item=>item.kind==='control').map(item=>item.id);
-    if(controls.length<2)return unavailable(phase+' · The two simple controls were unavailable.');
-    for(const id of [...parents,...controls]){
-      const comparison=result.comparisons.find(pair=>pair.candidateId===row.id&&pair.referenceId===id);
-      if(!comparison||comparison.status==='unavailable')return unavailable(phase+' · '+id+' · '+(comparison?.reason??'Common-support evidence unavailable.'));
-      if(comparison.status!=='better')return {status:'unsupported',detail:phase+' · '+id+' · '+(comparison.reason??comparison.status)};
-    }
+function requiredReferences(parents:string[],lag?:number){
+  return [...new Set(['control:price-level','control:one-step-return',...(lag?['control:trailing-return:'+lag]:[]),...parents])];
+}
+
+type Phase='discovery'|'confirmation';
+type Verdict=NonNullable<Candidate['benchmark']>;
+const unavailable=(detail:string):Verdict=>({status:'unconfirmed',detail});
+
+function indexUnique<T>(items:T[],key:(item:T)=>string){
+  const index=new Map<string,T|null>();
+  for(const item of items){
+    const id=key(item);
+    index.set(id,index.has(id)?null:item);
   }
-  return {status:'supported',detail:'The derivative improved common-support oriented Rank IC over its parents and both controls in '+phases.join(' and ')+'.'};
+  return index;
+}
+
+// A comparison is immutable once it leaves the evaluator. Index its definitions and pairs once.
+function comparisonIndex(result:BenchmarkResult){
+  const definitions=indexUnique(result.standalone,x=>x.id);
+  const pairs=indexUnique(result.comparisons,x=>JSON.stringify([x.candidateId,x.referenceId]));
+  const invalidControls=new Set(result.standalone.filter(item=>item.kind==='control'&&
+    (item.version!=='2'||!item.code||createHash('sha256').update(item.code).digest('hex')!==item.definitionDigest)).map(item=>item.id));
+  return {definitions,pairs,invalidControls};
+}
+const indexes=new WeakMap<BenchmarkResult,ReturnType<typeof comparisonIndex>>();
+function indexed(result:BenchmarkResult){
+  let value=indexes.get(result);
+  if(!value){value=comparisonIndex(result);indexes.set(result,value);}
+  return value;
+}
+function validWindow(group:ModeBenchmark,result:BenchmarkResult,phase:Phase,window:Window,lag?:number){
+  const receipt=group.prepared?.[phase],scope=result.scope;
+  if(!receipt||receipt.schema!==1||!receipt.modes.includes(group.evaluationMode)||
+    !/^[a-f0-9]{64}$/.test(receipt.digest)||!isDeepStrictEqual(scope.verifiedBenchmarkReceipt,receipt))return false;
+  const spec=receipt.spec;
+  if(typeof spec.horizon!=='number'||!Number.isSafeInteger(spec.horizon)||spec.horizon<1||
+    scope.evaluationMode!==group.evaluationMode||spec.benchmarkPhase!==phase||
+    (spec.fixedReturnControlLag??undefined)!==lag||!isDeepStrictEqual(spec.benchmarkWindow,window)||
+    !isDeepStrictEqual(scope.benchmarkWindow,window))return false;
+  const first=group.prepared?.discovery;
+  if(phase==='confirmation'&&(receipt.digest===first?.digest||scope.targetField!==group.discovery.scope.targetField))return false;
+  return ['horizon','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds'].every(k=>
+    (spec[k]??null)===(scope[k]??null)&&(phase==='discovery'||spec[k]===first?.spec[k]));
+}
+
+function compareWindow(row:Candidate,group:ModeBenchmark,phase:Phase,window:Window,required:string[],lag?:number):Verdict{
+  const result=group[phase];
+  if(!result||result.failure)return unavailable(phase+' · '+(result?.failure??'NOT_MEASURED'));
+  if(!validWindow(group,result,phase,window,lag))return unavailable(phase+' · SNAPSHOT_MISMATCH');
+  const {definitions,pairs,invalidControls}=indexed(result);
+  const original=indexed(group.discovery).definitions;
+  const candidate=definitions.get(row.id);
+  if(!candidate||candidate.kind!=='candidate'||!row.direction||candidate.direction!==row.direction)
+    return unavailable(phase+' · CANDIDATE_DIRECTION');
+  if(!candidate.definitionDigest||candidate.definitionDigest!==original.get(row.id)?.definitionDigest)
+    return unavailable(phase+' · CANDIDATE_DEFINITION_CHANGED');
+  let rejected:string|undefined;
+  for(const id of required){
+    const prefix=phase+' · '+id+' · ';
+    const def=definitions.get(id),discovery=original.get(id);
+    const kind=id.startsWith('control:')?'control':'baseline';
+    if(!def||def.kind!==kind||invalidControls.has(id)||!def.definitionDigest||def.definitionDigest!==discovery?.definitionDigest)
+      return unavailable(prefix+'DEFINITION_MISSING_OR_CHANGED');
+    if(!def.direction||def.direction!==discovery?.direction)return unavailable(prefix+'DIRECTION_MISMATCH');
+    const pair=pairs.get(JSON.stringify([row.id,id]));
+    if(!pair||pair.referenceKind!==kind)return unavailable(prefix+'PAIR_MISSING_OR_DUPLICATE');
+    if(pair.status==='unavailable')return unavailable(prefix+(pair.reason??'UNAVAILABLE'));
+    const c=pair.coverage;
+    if(!c?.sufficientSupport||!c.factorIds?.includes(id)||!c.factorIds.includes(row.id)||
+       !Number.isSafeInteger(c.scoredRows)||c.scoredRows!<=0||!Number.isSafeInteger(c.pairedRows)||c.pairedRows!<c.scoredRows!)
+      return unavailable(prefix+'INSUFFICIENT_SUPPORT');
+    if(pair.candidate?.direction!==row.direction||pair.reference?.direction!==def.direction)
+      return unavailable(prefix+'DIRECTION_MISMATCH');
+    const a=pair.candidate.scores?.rank_ic,b=pair.reference.scores?.rank_ic,delta=pair.delta?.rank_ic;
+    if(a==null||b==null||delta==null||![a,b,delta].every(Number.isFinite)||Math.abs(a)>1||Math.abs(b)>1||
+       Math.abs(a-b-delta)>1e-12||(pair.status!=='recycled'&&(pair.status==='better')!==(delta>1e-6)))
+      return unavailable(prefix+'INCONSISTENT_GAIN');
+    if(pair.status!=='better')rejected??=prefix+pair.status.toUpperCase();
+  }
+  return rejected?{status:'unsupported',detail:rejected}:{status:'supported',detail:phase+' · '+required.join(', ')};
+}
+
+export function improvementVerdict(row:Candidate,baseline:DiscoveredFactor|undefined,group:ModeBenchmark|undefined,windows:Windows,
+  parents=baseline?[baseline.id]:[],discoveryOnly=false,fixedLag?:number):Verdict {
+  if(row.failure)return unavailable(row.detail??row.failure);
+  if(!group||!windows.discovery)return unavailable('discovery · NOT_MEASURED');
+  const required=[...new Set([...requiredReferences(parents,fixedLag),...(group.required?.[row.id]??[])])];
+  const discovery=compareWindow(row,group,'discovery',windows.discovery,required,fixedLag);
+  if(discoveryOnly||discovery.status!=='supported')return discovery;
+  if(!windows.confirmation||windows.confirmationFailure)return unavailable('confirmation · '+(windows.confirmationFailure??'NOT_MEASURED'));
+  if(BigInt(windows.discovery.endExclusiveNs)>BigInt(windows.confirmation.startNs)||
+    baseline&&!independentSources(baseline.provenance,windows.confirmation.startNs))
+    return unavailable('confirmation · OVERLAPPING_OR_UNKNOWN_SOURCE');
+  const confirmation=compareWindow(row,group,'confirmation',windows.confirmation,required,fixedLag);
+  return confirmation.status==='supported'?{status:'supported',detail:'discovery + confirmation · '+required.join(', ')}:confirmation;
 }

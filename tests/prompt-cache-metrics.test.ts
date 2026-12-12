@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {summarizePromptCache} from './prompt-cache-metrics.mjs';
 
 const plan = {pairs:[1, 2], arms:['session', 'shared']};
-const base = {pair:1, arm:'session', family:'miner', turn:'first', status:'succeeded', retry:false};
+const base = {pair:1, arm:'session', family:'coder', turn:'first', status:'succeeded', retry:false};
 
 test('cache token weighting, hits and retry-aware time distributions use their own denominators', () => {
   const {byPair, pooled} = summarizePromptCache([
@@ -16,7 +16,7 @@ test('cache token weighting, hits and retry-aware time distributions use their o
     {...base, arm:'shared', turn:'later', usage:{inputTokens:10000, cachedInputTokens:10000}},
     {...base, family:'promotion', firstTokenMs:5},
   ], plan);
-  const row = byPair.find(r => r.pair === 1 && r.arm === 'session' && r.family === 'miner' && r.turn === 'first')!;
+  const row = byPair.find(r => r.pair === 1 && r.arm === 'session' && r.family === 'coder' && r.turn === 'first')!;
   assert.deepEqual(row.cache, {weightedRequests:2, inputTokens:1000, cachedInputTokens:100, uncachedInputTokens:900,
     weightedFraction:0.1, observedRequests:2, hits:1, requestHitRate:0.5});
   assert.deepEqual([row.requests, row.attempts, row.succeeded, row.failed, row.interrupted, row.retries], [2, 3, 2, 1, 0, 1]);
@@ -26,7 +26,7 @@ test('cache token weighting, hits and retry-aware time distributions use their o
   assert.deepEqual(row.requestDurationMs, {observed:2, p50:145, p90:221});
   assert.deepEqual([row.outputTokens, row.reasoningTokens, row.nonReasoningOutputTokens],
     [{observed:2, total:100}, {observed:2, total:20}, {observed:2, total:80}]);
-  const both = pooled.find(r => r.arm === 'session' && r.family === 'miner' && r.turn === 'first')!;
+  const both = pooled.find(r => r.arm === 'session' && r.family === 'coder' && r.turn === 'first')!;
   assert.equal(both.cache.weightedFraction, 0.45);
   assert.equal(both.cache.requestHitRate, 2 / 3);
 });
@@ -40,7 +40,7 @@ test('unobserved or partial usage, interrupted responses and empty strata remain
       usage:{inputTokens:999, cachedInputTokens:999, outputTokens:6, reasoningTokens:2}},
     {...base, family:'lead', usage:null},
   ], plan);
-  const row = pooled.find(r => r.arm === 'session' && r.family === 'miner' && r.turn === 'first')!;
+  const row = pooled.find(r => r.arm === 'session' && r.family === 'coder' && r.turn === 'first')!;
   assert.deepEqual(row.cache, {weightedRequests:1, inputTokens:0, cachedInputTokens:0, uncachedInputTokens:0,
     weightedFraction:null, observedRequests:2, hits:1, requestHitRate:0.5});
   assert.deepEqual(row.firstTokenMs, {observed:0, p50:null, p90:null});

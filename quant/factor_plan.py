@@ -1,0 +1,111 @@
+"""Shared field mapping and isolated compiler for candidate and reference factors."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+FACTOR_RUNTIME_VERSION = "causal-v2"
+MODES = ("time_series", "cross_sectional")
+PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "event_signal")
+
+
+def field_catalog(columns, mode):
+    """Map exposed names to native snapshot fields, reserving panel names even before compilation."""
+    if mode not in MODES:
+        raise ValueError("Specify time_series or cross_sectional")
+    index = ["ts", "instrument"]
+    derived = list(PANEL_FIELDS) if mode == "cross_sectional" else []
+    aliases = {}
+    for column in columns:
+        if column in index:
+            continue
+        name = column
+        if name in derived:
+            while name in columns:
+                name = "native." + name
+        aliases[name] = column
+    return {"native": list(aliases), "index": index, "derived": derived, "aliases": aliases}
+
+
+def compile_isolated(script, timeout):
+    interpreter = Path(sys.executable).resolve()
+    cmd = ["bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--clearenv",
+           "--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64",
+           "--dev", "/dev", "--tmpfs", "/tmp", "--dir", "/work",
+           "--ro-bind", str(Path(__file__).with_name("causal.py")), "/work/causal.py",
+           "--ro-bind", str(script), "/work/source.py", "--setenv", "LD_LIBRARY_PATH", "/usr/local/lib"]
+    base = Path(sys.base_prefix).resolve()
+    if not base.is_relative_to("/usr"):
+        cmd += ["--ro-bind", str(base), str(base)]
+    cmd += ["--chdir", "/work", str(interpreter), "-IS", "/work/causal.py", "/work/source.py"]
+    return subprocess.run(cmd, capture_output=True, timeout=timeout, env={"PATH": os.defpath})
+
+
+def inspect_source(source, mode, catalog):
+    """Only the isolated compiler supplies a plan. Never accept a caller-supplied plan."""
+    try:
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "source.py"
+            path.write_text(source, encoding="utf8")
+            result = compile_isolated(path, 15)
+    except UnicodeEncodeError:
+        return {"failure": "FACTOR_INPUT", "detail": "The factor source must be UTF-8."}
+    except FileNotFoundError:
+        return {"failure": "SANDBOX_UNAVAILABLE"}
+    except subprocess.TimeoutExpired:
+        return {"failure": "EVALUATOR_TIMEOUT"}
+    if result.returncode:
+        if result.returncode == 2 and result.stderr.startswith(b'{"failure":'):
+            return json.loads(result.stderr)
+        if result.stderr.startswith(b"bwrap:"):
+            return {"failure": "SANDBOX_UNAVAILABLE"}
+        return {"failure": "EVALUATOR_RESOURCE" if result.returncode < 0 else "QUANT_WORKER_FAILED"}
+
+    plan = json.loads(result.stdout)
+    native, events, used, operators = set(), set(), set(), set()
+    if "event_signal" in plan and mode != "cross_sectional":
+        return {"failure": "UNSUPPORTED_FACTOR", "detail": "event_signal requires cross-sectional evaluation."}
+
+    def expressions(node):
+        if isinstance(node, list) and node and isinstance(node[0], str):
+            yield node
+            for item in node[1:]:
+                yield from expressions(item)
+
+    for entry, steps in plan.items():
+        panel = mode == "cross_sectional" and entry == "factor"
+        for line, expression in steps:
+            for node in expressions(expression):
+                op = node[0]
+                if op == "cs_rank" and not panel:
+                    return {"failure": "UNSUPPORTED_FACTOR",
+                            "detail": f"{entry} line {line}: cs_rank requires a cross-sectional decision."}
+                if op != "field":
+                    if op not in ("literal", "ref", "output"):
+                        operators.add(node[1] if op == "history" else op)
+                    continue
+                field = node[1]
+                if entry == "factor":
+                    used.add(field)
+                if field in ("ts", "instrument"):
+                    continue
+                if panel and field in PANEL_FIELDS:
+                    if field == "event_signal" and "event_signal" not in plan:
+                        return {"failure": "FACTOR_INPUT", "detail": f"factor line {line}: define event_signal(events)."}
+                    continue
+                actual = field
+                if catalog:
+                    if entry == "event_signal":
+                        actual = field if field in catalog["aliases"].values() else None
+                    else:
+                        actual = catalog["aliases"].get(field)
+                    if actual is None:
+                        return {"failure": "FACTOR_INPUT", "detail": f"{entry} line {line}: unavailable field {field!r}."}
+                if entry == "event_signal":
+                    events.add(actual)
+                native.add(actual)
+    return {"plan": {"fields": sorted(used), "nativeFields": sorted(native),
+                     "eventFields": sorted(events), "operators": sorted(operators)}}

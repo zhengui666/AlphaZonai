@@ -23,7 +23,7 @@ def candidates():
     factors = []
     for window in (4, 8, 16, 24, 32, 48):
         formulas = {
-            "reversal": f"-df['close'].groupby(level='instrument', sort=False).pct_change(periods={window}, fill_method=None)",
+            "reversal": f"-pct_change(df['close'], {window})",
             "range": f"rolling_mean((df.high - df.low) / df.close, {window})",
             "volume": f"df.volume - rolling_mean(df.volume, {window})",
             "volatility": f"rolling_std(pct_change(df.close, 1), {window})",
@@ -55,8 +55,8 @@ def make_fixture(directory, rows, instruments):
     return_labels(frame, 20, "close", True).to_parquet(directory / "labels.parquet", index=False)
 
 
-def invoke(operation, snapshot, body, bridge=BRIDGE):
-    process = subprocess.run([sys.executable, str(bridge), operation, str(snapshot)],
+def invoke(operation, snapshot, body):
+    process = subprocess.run([sys.executable, str(BRIDGE), operation, str(snapshot)],
                              input=json.dumps(body), text=True, capture_output=True,
                              env={**os.environ, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
     if process.returncode:
@@ -112,10 +112,10 @@ def sample_memory(stopped, peaks):
             return
 
 
-def run(snapshot, method, factors, workers, standalone_bridge):
+def run(snapshot, method, factors, workers):
     if method == "standalone":
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            outcomes = pool.map(lambda f: invoke("score", snapshot, f, standalone_bridge), factors)
+            outcomes = pool.map(lambda f: invoke("score", snapshot, f), factors)
             results = dict(zip((f["id"] for f in factors), outcomes, strict=True))
         # Each distinct successful cold standalone plan must execute one
         # read_columns(features, ...) in its independent numerical process.
@@ -125,7 +125,7 @@ def run(snapshot, method, factors, workers, standalone_bridge):
         response = invoke("score-batch", snapshot, payload)
     else:
         response = run_isolation(snapshot, payload)
-    return response["results"], {key: response[key] for key in ("decodedFeaturePasses", "decodedLabelPasses", "workers")}
+    return response["results"], {key: value for key, value in response.items() if key != "results"}
 
 
 def run_isolation(snapshot, payload):
@@ -170,8 +170,6 @@ def main():
     trial.add_argument("--method", required=True, choices=("standalone", "batch", "isolation"))
     trial.add_argument("--ready", required=True, type=int, choices=(1, 4, 8, 24))
     trial.add_argument("--workers", type=int, default=1, help="Maximum simultaneous independent calculations")
-    trial.add_argument("--standalone-bridge", type=Path, default=BRIDGE,
-                       help="Use the previous release's quant/bridge.py for standalone trials")
     trial.add_argument("--expect-rows", type=int, help="Check both row counts before starting")
     trial.add_argument("--scratch", type=Path, help="Temporary-output parent on a filesystem with sufficient space")
     args = parser.parse_args()
@@ -194,6 +192,10 @@ def main():
             (snapshot / name).symlink_to(file)
         if counts[0] != counts[1] or args.expect_rows is not None and counts[0] != args.expect_rows:
             parser.error(f"unexpected feature/label row counts: {counts}")
+        metadata = pq.read_schema(snapshot / "labels.parquet").metadata or {}
+        labels = json.loads(metadata.get(b"PANDAS_ATTRS", b"{}"))
+        if labels.get("horizonNs") != 20 * 60_000_000_000 or labels.get("targetField") != "close":
+            parser.error("this workload requires native close labels at a 20-minute horizon")
         peak_before = memory_peak()
         swap_source, swap_in, swap_out = swap_stats()
         stopped, sampled = Event(), {}
@@ -201,7 +203,7 @@ def main():
         monitor.start()
         try:
             started = time.monotonic()
-            results, diagnostics = run(snapshot, args.method, factors, args.workers, args.standalone_bridge)
+            results, diagnostics = run(snapshot, args.method, factors, args.workers)
             elapsed = time.monotonic() - started
         finally:
             stopped.set()
@@ -214,7 +216,9 @@ def main():
               "cgroupPeakBeforeBytes": peak_before, "cgroupPeakAfterBytes": peak_after, **sampled,
               "swapCounter": swap_source, "swapInPages": swap_in_after - swap_in if swap_source else None,
               "swapOutPages": swap_out_after - swap_out if swap_source else None, "failures": failures,
-              "scores": {key: value["scores"] for key, value in results.items() if "scores" in value}}
+              "scores": {key: value["scores"] for key, value in results.items() if "scores" in value},
+              "selectionScores": {key: value["selectionScores"] for key, value in results.items() if "selectionScores" in value},
+              "coverage": {key: value["coverage"] for key, value in results.items() if "coverage" in value}}
     print(json.dumps(report, allow_nan=False, sort_keys=True))
     expected = {f["id"] for f in factors}
     if args.method == "isolation":

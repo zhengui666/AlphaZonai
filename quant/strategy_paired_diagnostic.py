@@ -7,9 +7,10 @@ import os
 from pathlib import Path
 import re
 import stat
+import time
 from tempfile import TemporaryDirectory
 
-from strategy_receiver import NAUTILUS, SCHEMA, UUID, normalize_time, package_definition, run_backtest
+from strategy_receiver import ReceiverError, NAUTILUS, SCHEMA, UUID, normalize_time, package_definition, run_backtest
 
 SOURCE_SIZE = 640_000
 INPUT_BYTES = 64 * 1024 * 1024
@@ -41,7 +42,7 @@ def canonical_digest(value):
 def runtime_digest():
     root = Path(__file__).resolve().parent
     components = ("strategy_paired_diagnostic.py", "strategy_receiver.py", "strategy_backtest.py",
-                  "strategy_terminal_receipt.py", "strategy_cash_audit.py",
+                  "strategy_terminal_receipt.py", "strategy_cash_audit.py", "strategy_fills.py", "strategy_statistics.py",
                   "session_policy.py", "strategy_session_audit.py")
     return canonical_digest([version("nautilus_trader"),
                              *[[name, sha256((root / name).read_bytes()).hexdigest()] for name in components]])
@@ -107,7 +108,7 @@ def summarize(receipt, request):
             (request["id"], "backtest", request["plan"]["source"]))
     require(receipt["strategy"] == package_definition(request["id"], request["plan"])[1])
     m = receipt["metrics"]
-    require("pnl" not in m and "returns" not in m and m["iterations"] > 0)
+    require("statistics" not in m and "pnl" not in m and "returns" not in m and m["iterations"] > 0)
     t = m["terminalReceipt"]
     require(t["version"] == 1 and t["flat"] == (not t["openPositions"]) and
             t["allOrdersTerminal"] == all(o["terminal"] for o in t["orders"]))
@@ -123,7 +124,30 @@ def summarize(receipt, request):
             "openPositions": len(t["openPositions"]), "flat": t["flat"], "allOrdersTerminal": t["allOrdersTerminal"]}
 
 
-def paired_diagnostic(profile_path, expected_id=None, expected_manifest_sha256=None):
+class ArmFailure(Exception):
+    def __init__(self, arm, timeout):
+        self.stage = arm
+        self.status = "timeout" if timeout else "failed"
+
+
+def replay_arms(scoped, requests, runtime, deadline):
+    summaries = {}
+    for arm in ("candidate", "control"):
+        try:
+            require(runtime_digest() == runtime)
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            receipt = run_backtest(scoped, requests[arm], deadline=deadline)
+            summaries[arm] = summarize(receipt, requests[arm])
+        except Exception as error:
+            timeout = isinstance(error, TimeoutError) or (
+                isinstance(error, ReceiverError) and error.code == "STRATEGY_RECEIVER_TIMEOUT")
+            raise ArmFailure(arm, timeout) from None
+    return summaries
+
+
+def paired_diagnostic(profile_path, expected_id=None, expected_manifest_sha256=None, seconds=180):
+    deadline = time.monotonic() + seconds
     _, profile = owned_json(profile_path, 128_000)
     opt = profile.pop("paired_diagnostic", None)
     exact_keys(opt, "manifest manifest_sha256")
@@ -154,10 +178,7 @@ def paired_diagnostic(profile_path, expected_id=None, expected_manifest_sha256=N
         target.mkdir()
         require(snapshot_catalog(profile["catalog"], target) == manifest["inputSha256"])
         scoped = {**profile, "catalog": str(target)}
-        summaries = {}
-        for arm in ("candidate", "control"):
-            require(runtime_digest() == manifest["runtimeSha256"])
-            summaries[arm] = summarize(run_backtest(scoped, requests[arm]), requests[arm])
+        summaries = replay_arms(scoped, requests, manifest["runtimeSha256"], deadline)
         require(runtime_digest() == manifest["runtimeSha256"])
     return {"version": 1, "kind": "paired_diagnostic", "id": manifest["id"], "nautilus": NAUTILUS,
             "invariants": {"profileSha256": manifest["profileSha256"], "inputSha256": manifest["inputSha256"],
@@ -172,12 +193,16 @@ def main():
     parser.add_argument("--profile", type=Path, required=True)
     parser.add_argument("--expected-id")
     parser.add_argument("--expected-manifest-sha256")
+    parser.add_argument("--seconds", type=int, default=180)
     args = parser.parse_args()
     try:
-        result = paired_diagnostic(args.profile, args.expected_id, args.expected_manifest_sha256)
+        require(0 < args.seconds <= 180)
+        result = paired_diagnostic(args.profile, args.expected_id, args.expected_manifest_sha256, args.seconds)
+    except ArmFailure as error:
+        parser.exit(1, json.dumps({"status": error.status, "stage": error.stage}) + "\n")
     except Exception:
         # No arm is published and no untrusted strategy error/body is projected.
-        parser.exit(1, "Paired native diagnostic failed; no pair result was published.\n")
+        parser.exit(1, json.dumps({"status": "failed", "stage": "prepare"}) + "\n")
     print(json.dumps(result, allow_nan=False, separators=(",", ":")))
 
 

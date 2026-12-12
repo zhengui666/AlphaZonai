@@ -4,19 +4,10 @@ import json
 from pathlib import Path
 import sys
 
-FACTOR_RUNTIME_VERSION = "causal-v1"
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-
-def source_problem(source):
-    # The compiler has only standard-library dependencies, including during early review.
-    if __name__ == "__main__" and sys.flags.isolated:
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from causal import FactorSyntax, compile_factor
-    try:
-        compile_factor(source)
-    except FactorSyntax as exc:
-        return exc.problem
-    return None
+from factor_plan import field_catalog, inspect_source
 
 
 def eligibility_columns(inputs):
@@ -119,7 +110,7 @@ def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
     from score_cache import cache_entry, label_file, read_entry, save_entry
 
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
-    with cache_entry(data, "inputs", evaluation_mode, inputs, max_nan) as path:
+    with cache_entry(data, "inputs", evaluation_mode, inputs) as path:
         if path.exists():
             (coverage, failure), cached = read_entry(path)
             labels = pd.read_parquet(data / label_file(evaluation_mode)) if with_labels else None
@@ -143,40 +134,42 @@ def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
 
 
 def snapshot_facts(native, mode_labels):
-    """Record cases where every row meets a simple declaration, once per snapshot."""
+    """A measured empty mode list is different from missing or unmeasured facts."""
     import numpy as np
     import pandas as pd
-    from score import evaluate
+    from score import snapshot_support
 
-    if native.empty or native.instrument.hasnans:
-        return None
-    supported = [mode for mode, labels in mode_labels if "failure" not in evaluate(labels, evaluation_mode=mode)]
-    if not supported:
-        return None
+    modes = {mode: snapshot_support(labels, mode) for mode, labels in mode_labels}
     # Numeric Arrow columns round-trip without object decoding. More complex
     # types and partial columns use the ordinary per-row eligibility checks.
-    complete = [name for name, values in native.items() if pd.api.types.is_numeric_dtype(values.dtype)
+    complete = [name for name, values in native.items() if not native.empty and pd.api.types.is_numeric_dtype(values.dtype)
                 and np.isfinite(values.to_numpy(dtype=float, na_value=np.nan)).all()]
-    return {"supportedModes": supported, "completeFields": complete}
+    return {"supportedModes": [k for k, v in modes.items() if v["status"] == "supported"],
+            "completeFields": complete, "modes": modes}
 
 
-def preflight(data, source, max_nan, evaluation_mode=None, inputs=None, facts=None):
-    problem = source_problem(source)
+def preflight(data, source, max_nan, evaluation_mode, inputs=None, facts=None, catalog=None):
     requirements = inputs or {}
     known_eligible = (facts and evaluation_mode in facts["supportedModes"]
                       and requirements.keys() <= {"fields", "minHistory"} and requirements.get("minHistory", 1) == 1
                       and set(requirements.get("fields", [])) <= set(facts["completeFields"]))
-    # If eligibility is unknown, preserve the evaluator's terminal diagnosis
-    # before spending a model call on review or repair. Old snapshots have no facts.
-    if not known_eligible and (inputs or (problem and evaluation_mode)):
+    support = (facts or {}).get("modes", {}).get(evaluation_mode, {})
+    if support.get("status") == "insufficient":
+        code = "INSUFFICIENT_TIME_SERIES" if evaluation_mode == "time_series" else "INSUFFICIENT_CROSS_SECTIONS"
+        return {"failure": code, "detail": support["detail"]}
+    if not known_eligible and (inputs or (data / "labels.parquet").exists()):
         _, _, infeasible = scoring_inputs(data, max_nan, evaluation_mode, inputs, with_labels=False)
         if infeasible:
             return infeasible
-    return problem or {}
+    if catalog is None and (data / "features.parquet").exists():
+        import pyarrow.parquet as pq
+        catalog = field_catalog(pq.read_schema(data / "features.parquet").names, evaluation_mode)
+    return inspect_source(source, evaluation_mode, catalog)
 
 
 if __name__ == "__main__":
     cfg = json.load(sys.stdin)
-    result = preflight(Path(sys.argv[1]), cfg["code"], cfg["nanLimit"], cfg.get("evaluationMode"),
-                       cfg.get("inputs"), cfg.get("preflightFacts"))
+    mode = cfg["evaluationMode"]
+    result = preflight(Path(sys.argv[1]), cfg["code"], cfg["nanLimit"], mode,
+                       cfg.get("inputs"), cfg.get("preflightFacts"), cfg.get("fieldCatalog", {}).get(mode))
     print(json.dumps(result, allow_nan=False))

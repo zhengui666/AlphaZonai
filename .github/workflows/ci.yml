@@ -1,10 +1,13 @@
-name: CI
+name: Verify and release
 on: [push, pull_request]
 permissions:
   contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    outputs:
+      image_id: ${{ steps.image.outputs.id }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,17 +18,54 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci --ignore-scripts
+      - run: npm run typecheck
       - run: pip install -r quant/requirements.txt
-      - name: Ensure the isolated OpenSSH test runner is available
-        run: (test -x /usr/sbin/sshd && command -v bwrap) || (sudo apt-get update && sudo apt-get install -y openssh-server bubblewrap)
+      - name: Require native evaluator and delivery fixtures
+        run: |
+          (test -x /usr/sbin/sshd && command -v bwrap) || (sudo apt-get update && sudo apt-get install -y openssh-server bubblewrap)
+          test -x /usr/sbin/sshd
+          command -v bwrap
+          python3 -c 'import nautilus_trader, pyarrow'
       - run: npm test
         env:
           ALPHA_TEST_SSH: '1'
-      - name: Build image
-        id: build
-        run: docker build -t alphazonai:test .
-      - name: Start image and read health
-        run: bash tests/check_image.sh alphazonai:test http
-      - name: Execute isolated factor inside the built image
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: bash tests/check_image.sh alphazonai:test isolated
+      - name: Build once and verify the image
+        id: image
+        run: |
+          docker build -t alphazonai:test .
+          bash tests/check_image.sh alphazonai:test http
+          bash tests/check_image.sh alphazonai:test isolated
+          echo "id=$(docker image inspect --format '{{.Id}}' alphazonai:test)" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: docker save alphazonai:test -o tested.tar
+      - if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tested-image
+          path: tested.tar
+          retention-days: 1
+
+  publish:
+    needs: test
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-image
+      - name: Publish the image that passed verification
+        env:
+          TESTED_ID: ${{ needs.test.outputs.image_id }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load -i tested.tar
+          test -n "$TESTED_ID"
+          test "$(docker image inspect --format '{{.Id}}' alphazonai:test)" = "$TESTED_ID"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF_NAME}"
+          docker tag "$TESTED_ID" "$image"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+          docker image inspect --format '{{json .RepoDigests}}' "$image"

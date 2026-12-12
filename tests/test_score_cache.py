@@ -51,7 +51,7 @@ class SnapshotReuse(unittest.TestCase):
             native[["ts", "instrument"]].assign(target=np.arange(len(native))).to_parquet(data / "decision_labels.parquet", index=False)
             mode = "cross_sectional"
             fields = {"fields": ["price"]}
-            self.assertEqual(preflight.preflight(data, "def factor(df): return df.price", .3, mode, fields), {})
+            self.assertIn("plan", preflight.preflight(data, "def factor(df): return df.price", .3, mode, fields))
 
             def mask(inputs):
                 labels, _, failure = preflight.scoring_inputs(data, .3, mode, inputs)
@@ -99,7 +99,11 @@ class SnapshotReuse(unittest.TestCase):
                     with patch("snapshot_blocks.BATCH_ROWS", 5), patch("pandas.read_parquet", side_effect=AssertionError("Preflight loaded a full frame")):
                         self.assertEqual(preflight.scoring_inputs(data, .3, "time_series", inputs, with_labels=False), (None, {}, failure))
                         if inputs:
-                            self.assertEqual(preflight.preflight(data, source, .3, "time_series", inputs), failure or {})
+                            result = preflight.preflight(data, source, .3, "time_series", inputs)
+                            if failure:
+                                self.assertEqual(result, failure)
+                            else:
+                                self.assertIn("plan", result)
                     cached, coverage, warm_failure = preflight.scoring_inputs(data, .3, "time_series", inputs)
                     self.assertEqual((coverage, warm_failure), ({}, failure))
                     pd.testing.assert_frame_equal(cached, expected)

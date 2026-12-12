@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from subprocess import CompletedProcess, TimeoutExpired
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -99,6 +100,20 @@ class FormationTest(TestCase):
         (base/"quotes.json").write_bytes(data)
         (base/"manifest.json").write_bytes(plan)
         return f.compare(base/"manifest.json", sha256(plan).hexdigest(), base/"quotes.json")
+
+    def test_unavailable_arms_keep_distinct_reasons(self):
+        m = manifest([(T, ["Z"])])
+        failed = CompletedProcess([], 1, stderr=b"CROSS_SECTION_ONLY")
+        with TemporaryDirectory() as tmp, patch.object(f, "_run_factor", side_effect=[failed, TimeoutExpired("worker", 30)]):
+            cell = self.run_files(Path(tmp), m, [row(T, "Z")])["cells"][0]
+        self.assertEqual(cell["status"], "unknown")
+        self.assertEqual(cell["candidate"], {"reason": "unsupported_formula"})
+        self.assertEqual(cell["baseline"], {"reason": "timeout"})
+        with TemporaryDirectory() as tmp, patch.object(f, "_run_factor") as runner:
+            cell = self.run_files(Path(tmp), m, [])["cells"][0]
+            runner.assert_not_called()
+        self.assertEqual(cell["candidate"], {"reason": "no_input"})
+        self.assertEqual(cell["baseline"], {"reason": "no_input"})
 
     def test_only_private_quote_fields_reach_the_worker(self):
         m = manifest([(T, ["Z", "A"])])

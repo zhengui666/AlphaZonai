@@ -11,10 +11,12 @@ import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/c
 import {createModels} from '@earendil-works/pi-ai/models';
 import {createRegistry,Harness} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createCogAlpha,nautilusDriver,Runs} from '../src/extension.ts';
+import {createCogAlpha,nautilusDriver} from '../src/extension.ts';
+import {RunRecord,createRun} from '../src/run-state.ts';
+import {config as fixtureConfig,startRun} from './workflow-fixture.ts';
 import {factorExport} from '../src/evolution.ts';
-import {backfillFactorLibrary,FactorRecord} from '../src/factor-library.ts';
-import {minute,roles} from '../src/method.ts';
+import {saveLibraryRevision,setLibraryEvaluation,FactorRecord} from '../src/factor-library.ts';
+import {minute} from '../src/method.ts';
 import {settingsStore} from '../src/settings.ts';
 
 // Opening displacement and current volume independently contribute to the next
@@ -91,24 +93,25 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
   });
 
   const stateDir=join(dir,'state');
-  await settingsStore(stateDir).edit(s=>{s.data.port=0;s.review.enabled=false;});
+  await settingsStore(stateDir).edit(s=>{s.data.port=0;s.data.catalog=pathToFileURL(catalog).href;s.review.enabled=false;});
+  await writeFile(join(stateDir,'protocol.json'),JSON.stringify({version:2}));
   const workers={stateDir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const reviewed:string[]=[];
   const plans:string[]=[];
   const {Run,extension}=createCogAlpha(workers,nautilusDriver(workers),async (_api,_ctx,id,prompt)=>{
     if(id.startsWith('lead:')){
       plans.push(prompt);
-      return JSON.stringify({briefs:Object.fromEntries(roles.map(role=>[role.name,'Test the current bar data.']))});
+      const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
+      return JSON.stringify({briefs:Object.fromEntries(lenses.map(role=>[role.name,'Test the current bar data.']))});
     }
     if(id.includes(':review:')||id.includes(':eligibility_review:')||id.endsWith(':promotion')){
       if(id.endsWith(':promotion'))reviewed.push(prompt);
       return JSON.stringify({codeQuality:{pass:true,reason:'Aligned to source rows.'},logic:{pass:true,reason:'Only current bar data.'}});
     }
-    if(id.startsWith('feedback:'))return '{"summary":"Measured candidate outcomes."}';
-    if(id.includes('guidance'))return '{"guidance":"Test the observed bar features."}';
-    if(id.includes(':mutation'))return JSON.stringify(prompt.includes(publicParent.name)?recycled:derivative);
-    if(id.startsWith('0.1:'))return JSON.stringify({...ordinary,name:'Absent field',inputs:{fields:['auction_price']}});
-    return JSON.stringify(ordinary);
+    const parent=id.startsWith('0.2:')?derivative:id.startsWith('0.3:')?recycled:ordinary;
+    const {name,formula,hypothesis,inputs,code,change,rationale}=parent;
+    if(id.includes(':research'))return JSON.stringify({name,formula,hypothesis,fields:inputs.fields,change,rationale:rationale??hypothesis});
+    return JSON.stringify({code,inputs:id.startsWith('0.1:')?{...inputs,minHistory:9999}:inputs});
   });
   const registry=createRegistry();
   registry.install(extension);
@@ -119,29 +122,35 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
   let run;
   try{
     const root=await harness.root(ctx);
-    const config={catalog:pathToFileURL(catalog).href,data:{data_cls:'Bar'},direction:'Opening displacement and volume',
-      start:'2026-01-01T00:00:00Z',end:'2026-01-01T08:32:00Z',horizon:1,decisionIntervalSeconds:60,
-      evaluationMode:'time_series',seed:26,leadPlanning:true,factorSources:{local:[manifest],public:[publicUrl,missingUrl]}};
+    const config=fixtureConfig(id,{catalog:pathToFileURL(catalog).href,data:{data_cls:'Bar'},direction:'Opening displacement and volume',
+      start:'2026-01-01T00:00:00Z',end:'2026-01-01T08:32:00Z',horizon:1,
+      seed:26,localFactorSearch:true,webResearch:true,factorSources:{local:[manifest],public:[publicUrl,missingUrl]},
+      rules:{...minute,initial:2,parents:2,generations:1,parallel:2,maxCandidates:4,maxModelCalls:50}});
     const task=await root.commit(async tx=>{
-      const {runs}=await tx.doc(Runs,root.id);
-      runs[prior]={id:prior,status:'completed',input:{start:'2025-01-01',end:'2025-01-02',data:{data_cls:'Bar'}},
-        generations:[{keys:['ic'],elites:['0.1'],parents:['0.1'],rows:[{id:'0.1',role:'VolumeStructure',operation:'seed',
-          parents:[],reviews:[],scores:{ic:.2},revisions:[{...baseline,stage:'generation',revisionId:'0.1@1'}]}]}]};
-      await backfillFactorLibrary(tx,{[prior]:runs[prior]});
-      runs[id]={id,input:config,generations:[],status:'queued'};
-      return tx.createTask(Run,{id,...config,rules:{...minute,initial:2,parents:1,generations:0,parallel:2}},
-        {ownership:{kind:'conversation'}});
+      const task=await startRun(tx,Run,config);
+      const {preset,profiles,provider,model,thinking,speed,catalog,factorSources,id,...input}=config;
+      await createRun(tx,{id:prior,task,status:'completed',preset,profiles,provider,model,thinking,speed,
+        input:{...input,start:'2025-01-01',end:'2025-01-02'},admission:{},current:1,created:'2025-01-03',generations:[],
+        limit:1,modelSubmissions:0,candidateSubmissions:0});
+      for(const [i,factor] of [baseline,publicParent].entries()){
+        const candidateId='0.'+(i+1),revisionId=candidateId+'@1',id='local:'+prior+':'+revisionId;
+        await saveLibraryRevision(tx,{id,origin:'local',runId:prior,stage:'generation',revisionId,candidateId,operator:'factor-seed',
+          sourceEndNs:String(BigInt(Date.parse('2025-01-02'))*1_000_000n),parentRevisionIds:[],evaluationMode:'time_series',
+          name:factor.name,hypothesis:factor.hypothesis,formula:factor.formula,inputs:factor.inputs,code:factor.code});
+        await setLibraryEvaluation(tx,id,'eligible',{runId:prior,scope:{horizon:1},direction:1,scores:{ic:.2,rank_ic:.2}});
+      }
+      return task;
     },ctx);
     const original=await harness.snapshot(FactorRecord,priorLibraryId,ctx);
     assert.equal(original?.validation,'eligible');
     harness.resume();
     const settled=await harness.waitForTask(task,withAbortSignal(AbortSignal.timeout(120_000),ctx));
-    run=(await harness.snapshot(Runs,root.id,ctx))!.runs[id];
+    run=await harness.snapshot(RunRecord,id,ctx);
     const fault=settled.state.status==='terminal'&&settled.state.outcome.status==='faulted'&&settled.state.outcome.error.message;
     assert.equal(run.status,'completed',run.error||fault||undefined);
     const selected=run.factorLibrary.selected.find(f=>f.code===baseline.code);
     const imported=run.factorLibrary.selected.find(f=>f.code===publicParent.code);
-    assert.ok(selected&&imported);
+    assert.ok(selected&&imported, JSON.stringify(run.factorLibrary));
     assert.equal(selected.code,baseline.code);
     assert.deepEqual(new Set(selected.provenance.map(source=>source.kind)),new Set(['run','local','public']));
     assert.ok(run.factorLibrary.skipped.some(item=>item.status==='inspiration'));
@@ -152,20 +161,18 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     assert.deepEqual(await harness.snapshot(FactorRecord,priorLibraryId,ctx),original);
     const publicRecord=await harness.snapshot(FactorRecord,imported.libraryId,ctx);
     assert.equal(publicRecord?.code,publicParent.code);
-    assert.equal(publicRecord?.source?.version,'public-v3');
-    assert.equal(publicRecord?.sourceProvenance?.location,publicUrl);
-    assert.equal(publicRecord?.sourceProvenance?.reference,publicParent.source);
+    assert.ok(imported.provenance.some(source=>source.location===publicUrl&&source.revision==='public-v3'));
     assert.ok(imported.provenance.some(source=>source.reference===publicParent.source));
     assert.ok(plans.some(prompt=>prompt.includes(baseline.formula)&&prompt.includes('inspiration only')));
     assert.equal(run.benchmarkWindows.discovery.endExclusiveNs,run.benchmarkWindows.confirmation.startNs);
     assert.equal(run.coverage.endExclusiveNs,String(BigInt(Date.parse(config.end))*1_000_000n));
     const [generation]=run.generations;
     const adapted=generation.rows.find(row=>row.baselineId===selected.id);
-    assert.ok(adapted);
+    assert.ok(adapted,JSON.stringify(generation.rows));
     const revision=adapted.revisions.at(-1);
     assert.deepEqual(revision.parentLibraryIds,[selected.libraryId]);
     const adaptedRecord=await harness.snapshot(FactorRecord,revision.libraryId,ctx);
-    assert.equal(adaptedRecord?.validation,'eligible');
+    assert.equal(adaptedRecord?.validation,'eligible',JSON.stringify({row:adapted,reason:generation.reasons[adapted.id]}));
     assert.deepEqual(adaptedRecord?.parentRevisionIds,revision.parentLibraryIds);
     assert.equal(adaptedRecord?.change,derivative.change);
     assert.equal(adaptedRecord?.rationale,derivative.rationale);
@@ -180,14 +187,14 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     assert.equal(adapted.promotion?.status,'confirmed');
     assert.ok(generation.elites.includes(adapted.id));
     const copy=generation.rows.find(row=>row.baselineId===imported.id);
-    assert.equal(copy.benchmark.status,'unsupported');
+    assert.equal(copy.benchmark.status,'unsupported',JSON.stringify([copy.benchmark,copy.discoveryBenchmark]));
     assert.ok(!generation.elites.includes(copy.id));
     assert.deepEqual(copy.revisions[0].parentLibraryIds,[imported.libraryId]);
     const copyRecord=await harness.snapshot(FactorRecord,copy.revisions[0].libraryId,ctx);
     assert.notEqual(copyRecord?.validation,'eligible');
     assert.equal(copyRecord?.benchmark?.status,copy.benchmark.status);
     const failed=generation.rows.find(row=>row.id==='0.1');
-    assert.equal(failed.failure,'INSUFFICIENT_INPUT_COVERAGE');
+    assert.equal(failed.failure,'INSUFFICIENT_INPUT_COVERAGE',JSON.stringify(failed));
     const failedEntry=await harness.snapshot(FactorRecord,failed.revisions.at(-1).libraryId,ctx);
     assert.equal(failedEntry?.validation,'failed');
     assert.equal(failedEntry?.evaluation?.failure,failed.failure);
@@ -228,10 +235,51 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
   const server=cluster.fork(),exited=once(server,'exit');
   try{
     const [address]=await once(server,'listening',{signal:AbortSignal.timeout(20_000)});
-    const response=await get('http://127.0.0.1:'+address.port+'/api/runs/'+id+'/export');
+    const api='http://127.0.0.1:'+address.port+'/api';
+    const response=await get(api+'/runs/'+id+'/export');
     assert.equal(response.status,200);
     const exported=await response.json();
-    assert.equal(exported.schemaVersion,3);
+    assert.equal(exported.schemaVersion,4);
+    const status=await (await get(api+'/runs/'+id+'?view=status')).json();
+    assert.equal(status.status,'completed');
+    assert.equal(status.generations,undefined);
+    const stream=await get(api+'/runs/'+id+'/events');
+    const reader=stream.body.getReader();
+    const initial=JSON.parse(new TextDecoder().decode((await reader.read()).value).split('data: ')[1]);
+    assert.deepEqual(initial,{...status,version:1});
+    await reader.cancel();
+    const inputs={start:'2026-01-01T00:00:00Z',end:'2026-01-01T08:32:00Z',horizon:1,data:{data_cls:'Bar'}};
+    const post=(raw:object)=>get(api+'/evaluations',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(raw)});
+    const measure=async(raw:object)=>{
+      const r=await post(raw);
+      assert.equal(r.status,202,JSON.stringify(await r.json()));
+      let record;
+      await t.waitFor(async()=>{
+        record=await (await get(api+'/evaluations/'+raw.id)).json();
+        assert.ok(['completed','failed'].includes(record.status));
+      },{timeout:60_000,interval:200});
+      assert.equal(record.status,'completed',record.error);
+      assert.equal(record.snapshot.rows,512);
+      return record;
+    };
+    const revisionId=exported.factors[0].libraryId;
+    const failedRevision=run.generations[0].rows.find(r=>r.failure)?.revisions.at(-1)?.libraryId;
+    assert.ok(failedRevision);
+    const retest={...inputs,referenceIds:[failedRevision],id:'0a28b75b-0fc7-43d9-81a1-96c9df11f643',kind:'factor',revisionId};
+    const measured=await measure(retest);
+    assert.ok(measured.result.comparison.comparisons.some(pair=>pair.referenceId===failedRevision&&pair.status==='unavailable'));
+    assert.equal(measured.result.direction,exported.factors[0].direction);
+    assert.equal(measured.result.overlap,'overlap');
+    assert.ok(measured.result.scores.rank_ic>0);
+    assert.equal((await post(retest)).status,202);
+    assert.equal((await post({...retest,horizon:2})).status,409);
+    const definition=await (await get(api+'/factor-library/'+encodeURIComponent(revisionId))).json();
+    assert.deepEqual(definition.measurements.map(m=>m.id),[retest.id]);
+    const event=await measure({...inputs,id:'1b28b75b-0fc7-43d9-81a1-96c9df11f643',kind:'event',dropThreshold:.0005});
+    assert.ok(event.result.hits>0);
+    assert.equal(event.result.matured+event.result.missing,event.result.hits);
+    assert.equal(event.result.condition.targetField,'close');
+    assert.equal((await (await get(api+'/evaluations')).json()).length,2);
     assert.deepEqual(exported.factorLibrary,run.factorLibrary);
     assert.deepEqual(exported.sourceCatalogQueries[prior],{data_cls:'Bar'});
     const {rows,benchmarks}=run.generations[0];

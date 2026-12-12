@@ -1,6 +1,39 @@
-import {defineTool} from '@earendil-works/pi-durable';
-import {obj,str} from '@earendil-works/pi-schema';
-import {FactorIndex,FactorRecord,type FactorSummary} from './factor-library.ts';
+import type {Context} from '@earendil-works/chord/context';
+import {defineDocFamily,type ToolExecutionApi,type Tx} from '@earendil-works/pi-durable';
+import {FactorIndex,FactorRecord,type FactorEntry,type FactorSummary,type FactorValidation} from './factor-library.ts';
+import {canDerive,visibleBefore} from './factor-parents.ts';
+
+type Reader=Pick<ToolExecutionApi,'snapshot'>;
+type Frozen={ids:Record<string,FactorValidation>};
+const VisibleFactors=defineDocFamily<Frozen,Frozen>({
+  kind:'alpha.visible-factors',version:1,scope:'session',family:true,initial:state=>state,checkpointWhen:()=>true,
+});
+
+export async function freezeLocalFactors(tx:Tx,runId:string,confirmationStartNs?:string){
+  const {entries}=await tx.doc(FactorIndex);
+  const ids:Frozen['ids']={};
+  for(const entry of Object.values(entries)){
+    if(entry.origin==='local'&&entry.runId!==runId&&visibleBefore(entry,confirmationStartNs))ids[entry.id]=entry.validation;
+  }
+  await tx.doc(VisibleFactors,runId,{ids});
+}
+
+async function frozenIndex(api:Reader,ctx:Context,runId:string):Promise<FactorSummary[]>{
+  const frozen=await api.snapshot(VisibleFactors,runId,ctx);
+  if(!frozen)return [];
+  const index=await api.snapshot(FactorIndex,ctx);
+  return Object.entries(frozen.ids).map(([id,validation])=>({...index!.entries[id],validation}));
+}
+
+export async function visibleFactors(api:Reader,ctx:Context,runId:string):Promise<FactorEntry[]>{
+  const entries:FactorEntry[]=[];
+  for(const summary of await frozenIndex(api,ctx,runId)){
+    if(!canDerive(summary,false))continue;
+    const entry=await api.snapshot(FactorRecord,summary.id,ctx);
+    if(entry)entries.push({...entry,validation:summary.validation});
+  }
+  return entries;
+}
 
 export function findLocalFactors(entries:FactorSummary[],query:string){
   const normalized=query.trim().toLowerCase();
@@ -18,23 +51,16 @@ export function findLocalFactors(entries:FactorSummary[],query:string){
 const reference=({id,name,formula,validation,evaluationMode,inputs,operator}:FactorSummary)=>
   ({id,name,formula,validation,evaluationMode,inputs,operator});
 
-export const LocalFactorSearch=defineTool({
-  name:'search_local_factors',
-  description:'Search the existing local AlphaZonai factor library by name, formula, input or mechanism keywords. Use * for recent entries or an exact result ID for the saved hypothesis and lineage. Drafts and failed factors are not validated. This tool does not search the internet, change the library, or qualify a factor for reuse.',
-  parameters:obj({query:str({minLength:1})}),
-  replay:'safe',executionMode:'sequential',
-  execute:async({query},api,ctx)=>{
-    const normalized=query.trim();
-    const respond=(value:object)=>({output:[{type:'text' as const,text:JSON.stringify(value)}]});
-    if(!normalized)return respond({source:'local',status:'no_match',total:0,results:[]});
-    const index=(await api.snapshot(FactorIndex,ctx))?.entries??{};
-    const exact=Object.hasOwn(index,normalized)?index[normalized]:undefined;
-    if(exact?.origin==='local'){
-      const entry=await api.snapshot(FactorRecord,exact.id,ctx);
-      return respond({source:'local',status:'matched',total:1,results:[{...reference(exact),
-        ...(entry&&{hypothesis:entry.hypothesis,parentRevisionIds:entry.parentRevisionIds})}]});
-    }
-    const {total,entries}=findLocalFactors(Object.values(index),normalized);
-    return respond({source:'local',status:total?'matched':'no_match',total,results:entries.map(reference)});
-  },
-});
+export async function searchLocalFactors(api:Reader,ctx:Context,runId:string,query:string){
+  const normalized=query.trim();
+  if(!normalized)return {total:0,results:[]};
+  const visible=await frozenIndex(api,ctx,runId);
+  const exact=visible.find(entry=>entry.id===normalized);
+  if(exact){
+    const entry=await api.snapshot(FactorRecord,exact.id,ctx);
+    return {total:1,results:[{...reference(exact),hypothesis:entry!.hypothesis,parentRevisionIds:entry!.parentRevisionIds}]};
+  }
+  if(normalized.startsWith('local:'))return {total:0,results:[]};
+  const {total,entries}=findLocalFactors(visible,normalized);
+  return {total,results:entries.map(reference)};
+}

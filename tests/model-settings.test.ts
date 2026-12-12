@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {openaiProvider} from '@earendil-works/pi-ai/providers/openai';
-import {choice,createSettingsModels,modelStore,modelView,providerSpeed,recordedStrategyModel,resolveResearchProfiles} from '../src/model-settings.ts';
+import {checkOpenAIKey,isolateModelEnvironment,runModel,choice,createSettingsModels,modelStore,modelView,providerSpeed,recordedStrategyModel,resolveResearchProfiles} from '../src/model-settings.ts';
 import {settingsStore} from '../src/settings.ts';
 
 test('model settings survive a restart and secret storage remains private',async()=>{
@@ -55,8 +55,10 @@ test('only saved credentials reach model requests and disconnecting OpenAI keeps
   const dir=await mkdtemp(join(tmpdir(),'az-model-auth-'));
   const hostEnv=process.env;
   process.env={...hostEnv,OPENAI_API_KEY:'ambient-key',OPENAI_CUSTOM_HEADERS:'Authorization: Bearer ambient-header',
-    OPENAI_ORG_ID:'ambient-org',OPENAI_PROJECT_ID:'ambient-project'};
+    OPENAI_OTHER:'unrelated',OPENAI_ORG_ID:'ambient-org',OPENAI_PROJECT_ID:'ambient-project'};
   try{
+    isolateModelEnvironment();
+    assert.equal(process.env.OPENAI_OTHER,'unrelated');
     const {credentials}=modelStore(settingsStore(dir));
     const models=createSettingsModels(credentials);
     await credentials.modify('openai',async()=>({type:'api_key',key:'sk-saved-key'}));
@@ -117,7 +119,7 @@ test('ChatGPT and API speed choices match the service tier sent for each model',
     }
     assert.throws(()=>choice({provider:fast.provider,model:fast.id,speed:'ultrafast'},options),/SPEED_UNSUPPORTED/);
   }
-  assert.equal(choice({model:'gpt-5.6-luna'},options).provider,'openai');
+  assert.throws(()=>choice({model:'gpt-5.6-luna'},options),/MODEL_PROVIDER_REQUIRED/);
 });
 
 test('strategy builds preserve the research provider, reasoning and explicit service tier',()=>{
@@ -128,8 +130,26 @@ test('strategy builds preserve the research provider, reasoning and explicit ser
   const run={provider:'openai-codex',model:codex.id,thinking,speed:'default'};
   assert.deepEqual(recordedStrategyModel(run,options),run);
   assert.throws(()=>recordedStrategyModel(run,options.slice(1)),/MODEL_UNKNOWN/);
-  assert.deepEqual(recordedStrategyModel({model:traditional.id},options),{provider:'openai',model:traditional.id,thinking:'off',speed:null});
+  assert.deepEqual(recordedStrategyModel({provider:'openai',model:traditional.id},options),{provider:'openai',model:traditional.id,thinking:options[1].thinking[0],speed:null});
 });
 function getNonOff(values:readonly string[]){
   return values.find(x=>x!=='off')??'off';
 }
+
+test('an explicit model uses its own defaults instead of the previous tier and reasoning',()=>{
+  const models=openaiProvider().getModels().map(modelView);
+  const base=choice({model:'gpt-6.2-sol',speed:'ultrafast',thinking:'high'},models);
+  const next=models.find(m=>m.thinking.length===1)!;
+  assert.deepEqual(runModel({model:next.id},base,models),{model:next.id,provider:'openai',thinking:next.thinking[0],speed:null});
+  assert.deepEqual(runModel({speed:null},base,models),{...base,speed:null});
+  assert.deepEqual(runModel({},base,models),base);
+});
+
+test('model discovery distinguishes authentication, unavailable scope and service errors',async t=>{
+  let status=401;
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status}));
+  for(const [code,error] of [[401,'MODEL_KEY_INVALID'],[403,'MODEL_LIST_FORBIDDEN'],[500,'MODEL_CONNECTION_FAILED']] as const){
+    status=code;
+    await assert.rejects(checkOpenAIKey('unit-test-key-no-network'),{message:error});
+  }
+});

@@ -42,9 +42,9 @@ async function renderReference(input:Context, sessionId:string) {
 async function fixture(maxRequests = 3, arm = 'family' as 'family'|'omit') {
   const sessionId = randomUUID(), stop = new AbortController();
   const {referenceBody, message} = await renderReference(context, sessionId);
-  return {model, models, arm, pair:1, entry:{family:'miner',conversation:'branch one',turn:1,context,options:{}},
+  return {model, models, arm, pair:1, entry:{family:'coder',conversation:'branch one',turn:1,context,options:{}},
     referenceBody, message, sessionId, stop, samples:[] as any[], budget:requestBudget(maxRequests, stop),
-    beforeProviderRequest:(payload:any) => routePromptCache(arm, 'miner', {model, payload})?.payload};
+    beforeProviderRequest:(payload:any) => routePromptCache(arm, 'coder', {model, payload})?.payload};
 }
 
 test('failed socket dial, HTTP retry and delivered tokens all count toward a measured call', async () => {
@@ -144,7 +144,7 @@ test('an actual server rejection of an omitted key is identifiable separately fr
 });
 
 test('a fully dispatched pair needs raw cache and token measurements in each required role and turn', () => {
-  const entries = ['miner','reviewer','promotion'].flatMap(family => [1,2].map(turn => ({family, turn})));
+  const entries = ['research','coder','reviewer','promotion'].flatMap(family => [1,2].map(turn => ({family, turn})));
   const samples = entries.map(e => ({pair:1, arm:'family', family:e.family, turn:e.turn === 1 ? 'first' : 'later',
     status:'succeeded', requestFirstTokenMs:30, requestDurationMs:70,
     usage:{inputTokens:900, cachedInputTokens:0, outputTokens:10, reasoningTokens:0}}));

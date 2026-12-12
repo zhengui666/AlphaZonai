@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import json
+from hashlib import file_digest, sha256
 from pathlib import Path
 import shutil
 import sys
@@ -81,11 +82,61 @@ def source_windows(catalog, identifier, start_ns, stop_ns, chunk_ns):
         yield start, stop, [row[2] for row in active]
 
 
+class ProvenanceUnknown(ValueError):
+    """An observed book cannot be established from directory names or snapshot flags."""
+
+
+def verified_import(catalog, record_path=None):
+    root = Path(catalog.path).resolve()
+    try:
+        raw = (record_path or root / "observed-import.json").read_bytes()
+        record = json.loads(raw)
+        clocks = [record[k] for k in ("observedFromNs", "observedThroughNs", "importedAtNs")]
+        if not all(isinstance(v, str) and v.isascii() and v.isdecimal() for v in clocks):
+            raise ValueError
+        first, last, imported = map(int, clocks)
+        if (record["kind"] != "observed_l2" or not isinstance(record["snapshotSource"], str)
+                or not record["snapshotSource"].strip() or not 0 <= first <= last <= imported
+                or not isinstance(record["files"], dict) or not record["files"]):
+            raise ValueError
+    except (OSError, TypeError, ValueError, KeyError) as exc:
+        raise ProvenanceUnknown("Missing or invalid observed snapshot import record") from exc
+    verified = set()
+
+    def verify(paths):
+        for file in set(paths) - verified:
+            try:
+                path = Path(file).resolve()
+                key = path.relative_to(root).as_posix()
+                with path.open("rb") as source:
+                    checksum = file_digest(source, "sha256").hexdigest()
+            except (ValueError, OSError) as exc:
+                raise ProvenanceUnknown("Could not verify the snapshot file") from exc
+            if checksum != record["files"].get(key):
+                raise ProvenanceUnknown("Snapshot file does not match the import record")
+            verified.add(file)
+
+    def observed(rows):
+        for row in rows:
+            if not first <= row.ts_event <= last or row.ts_init > imported:
+                raise ProvenanceUnknown("Snapshot clocks fall outside the import record")
+            yield row
+
+    return sha256(raw).hexdigest(), verify, observed
+
+
 def export_quotes(source, output, instruments, start_ns, stop_ns, chunk_seconds=3600,
-                  *, before_write=None, on_instrument=None):
+                  *, before_write=None, on_instrument=None, record_path=None):
     """Read one instrument/window at a time; output is not written for empty windows."""
     if start_ns < 0 or stop_ns <= start_ns or chunk_seconds < 1:
         raise ValueError("Expected a positive chunk size and a nonempty UTC date range")
+    record_hash, verify, observed = verified_import(source, record_path)
+    provenance = Path(output.path) / "quote-import.sha256"
+    if provenance.exists():
+        if provenance.read_text().strip() != record_hash:
+            raise ProvenanceUnknown("Output quotes refer to a different source import")
+    elif any(Path(output._make_path(QuoteTick)).rglob("*.parquet")):
+        raise ProvenanceUnknown("Existing quotes have no source import record")
     chunk_ns = chunk_seconds * NS
     totals = {}
     for identifier in instruments:
@@ -94,6 +145,7 @@ def export_quotes(source, output, instruments, start_ns, stop_ns, chunk_seconds=
                    if pair[0] < stop_ns and pair[1] >= start_ns]
         stats = Counter()
         for start, stop, files in source_windows(source, identifier, start_ns, stop_ns, chunk_ns):
+            verify(files)
             overlaps = [(a, b) for a, b in initial if a < stop and b >= start]
             if overlaps:
                 if any(a <= start and b >= stop - 1 for a, b in overlaps):
@@ -106,10 +158,13 @@ def export_quotes(source, output, instruments, start_ns, stop_ns, chunk_seconds=
             session = source.backend_session(OrderBookDelta, start=start, end=stop - 1, files=files)
             batches = backend_batches(session)
             rows = (row for batch in batches for row in batch if start <= row.ts_init < stop)
-            quotes = list(quotes_from_snapshots(rows, instrument, summary=stats))
+            quotes = list(quotes_from_snapshots(observed(rows), instrument, summary=stats))
             if quotes:
                 if before_write:
                     before_write()
+                if not provenance.exists():
+                    provenance.parent.mkdir(parents=True, exist_ok=True)
+                    provenance.write_text(record_hash + "\n")
                 output.write_data(quotes, start=start, end=stop - 1)
                 stats["written_windows"] += 1
             else:
@@ -129,6 +184,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--observed-catalog", type=Path, required=True,
                         help="A local Nautilus catalog containing only observed snapshots; never point at estimated layers.")
+    parser.add_argument("--import-record", type=Path, help="Trusted observed-import.json from the catalog importer.")
     parser.add_argument("--output-catalog", type=Path, required=True,
                         help="A separate local Nautilus catalog for the derived QuoteTick files.")
     parser.add_argument("--instrument", action="append", required=True)
@@ -143,8 +199,6 @@ def main():
         parser.error("The input must be a local Nautilus OrderBookDelta catalog.")
     if source == target:
         parser.error("The source and output catalogs must be separate.")
-    if "estimated" in source.parts:
-        parser.error("Estimated order-book layers are not historical snapshots.")
     if args.min_free_gib < 0:
         parser.error("The free-space floor must be non-negative.")
     target.mkdir(parents=True, exist_ok=True)
@@ -157,9 +211,13 @@ def main():
         print(json.dumps({"instrument": instrument, **counts}), file=sys.stderr, flush=True)
 
     check_space()
-    result = export_quotes(ParquetDataCatalog.from_uri(str(source)), ParquetDataCatalog.from_uri(str(target)),
-                           list(dict.fromkeys(args.instrument)), args.start, args.end_exclusive, args.chunk_seconds,
-                           before_write=check_space, on_instrument=progress if args.progress else None)
+    try:
+        result = export_quotes(ParquetDataCatalog.from_uri(str(source)), ParquetDataCatalog.from_uri(str(target)),
+                               list(dict.fromkeys(args.instrument)), args.start, args.end_exclusive, args.chunk_seconds,
+                               before_write=check_space, on_instrument=progress if args.progress else None,
+                               record_path=args.import_record)
+    except ProvenanceUnknown as exc:
+        parser.exit(2, json.dumps({"provenance": "unknown", "reason": str(exc)}) + "\n")
     print(json.dumps(result, sort_keys=True))
 
 

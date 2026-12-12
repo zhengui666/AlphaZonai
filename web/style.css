@@ -245,7 +245,7 @@ main > .problem { margin-bottom: 16px }
   .preferences { grid-row: 1; grid-column: 2; display: flex; flex-wrap: wrap; justify-content: end; column-gap: 12px; margin: 0; border: 0; padding: 0 }
   .preferences label { gap: 4px }
   .preferences .icon { width: 16px; height: 16px }
-  #navigation { grid-column: 1/-1; grid-row: 2; display: flex; gap: 4px; margin: 0 }
+  #navigation { overflow-x: auto; grid-column: 1/-1; grid-row: 2; display: flex; gap: 4px; margin: 0 }
   #navigation a { padding: 7px clamp(8px,2.7vw,16px); gap: 6px; min-height: 35px; font-size: .86rem }
   #navigation .icon { width: 16px; height: 16px }
   .rail-reports,.topbar { display: none }
@@ -274,3 +274,6 @@ main > .problem { margin-bottom: 16px }
 @media (prefers-reduced-motion: reduce) {
   *,*::before,*::after { scroll-behavior: auto !important; transition-duration: 0s !important; animation-duration: 0s !important }
 }
+
+.measurement { display: grid; gap: 1rem; min-width: 0; grid-template-columns: minmax(0,1fr) }
+.measurement .properties dd { overflow-wrap: anywhere }

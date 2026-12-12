@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"quant"))
-from bridge import make_labels, sandbox_available, score
+from bridge import return_labels, sandbox_available, score
 from causal import compile_factor, FactorSyntax
 from factor import execute_plan, FactorOutput
 from preflight import preflight, snapshot_facts
@@ -26,7 +26,7 @@ class Metrics(unittest.TestCase):
             for i in range(40):
                 out.append((t,i,float(i),float(i)+rnd.normal(0,1+t)))
         sample=pd.DataFrame(out,columns=["ts","instrument","factor","target"])
-        r=evaluate(sample)
+        r=evaluate(sample, evaluation_mode="cross_sectional")
         self.assertGreater(r["scores"]["ic"],0.8)
         self.assertGreater(r["scores"]["rank_ic"],0.8)
         self.assertGreater(r["scores"]["mi"],0)
@@ -36,7 +36,7 @@ class Metrics(unittest.TestCase):
         self.assertTrue(np.isfinite(small["scores"]["rank_ic"]))
         self.assertIsNone(small["scores"]["mi"])
         sample.loc[sample.index[:200],"factor"]=None
-        missing = evaluate(sample)
+        missing = evaluate(sample, evaluation_mode="cross_sectional")
         self.assertEqual(missing["failure"],"MISSING_VALUES")
         self.assertIn("200 missing values in 480 rows", missing["detail"])
         self.assertIn("30.00%", missing["detail"])
@@ -51,15 +51,15 @@ class Metrics(unittest.TestCase):
     def test_future_label_cannot_bridge_a_gap_or_cross_instrument(self):
         m=60_000_000_000
         frame=pd.DataFrame([(0,"A",100),(0,"B",100),(m,"B",101),(2*m,"A",102),(2*m,"B",103)],columns=["ts","instrument","close"])
-        got=make_labels(frame,2).target
+        got=return_labels(frame, 1, "close", True).target
         self.assertTrue(np.isnan(got[0]))
-        self.assertAlmostEqual(got[1],0.03)
+        self.assertAlmostEqual(got[1],0.01)
 
-    def test_legacy_output_denominator_includes_rows_without_a_label(self):
+    def test_output_denominator_excludes_rows_without_a_label(self):
         frame = pd.DataFrame({"ts":[1,2,3,4], "instrument":["A","A",None,"A"],
                               "target":[1.,None,3.,4.], "factor":[1.,2.,3.,None]})
-        coverage = evaluate(frame)["coverage"]
-        self.assertEqual((coverage["scoringRows"], coverage["missing"], coverage["scoredRows"]), (4, 0.25, 1))
+        coverage = evaluate(frame, evaluation_mode="cross_sectional")["coverage"]
+        self.assertEqual((coverage["scoringRows"], coverage["missing"], coverage["scoredRows"]), (2, 0.5, 1))
 
     def test_sparse_factor_scores_all_active_labels_and_counts_missing_outputs_separately(self):
         i = np.arange(400)
@@ -139,12 +139,12 @@ class Metrics(unittest.TestCase):
 
     def test_degenerate_sections_are_not_scores(self):
         frame=pd.DataFrame({"ts":[0]*5,"instrument":list("ABCDE"),"factor":[1]*5,"target":[1,2,3,4,5]})
-        self.assertEqual(evaluate(frame)["failure"],"INSUFFICIENT_CROSS_SECTIONS")
+        self.assertEqual(evaluate(frame, evaluation_mode="cross_sectional")["failure"],"INSUFFICIENT_CROSS_SECTIONS")
 
     def test_simultaneous_observations_do_not_inflate_cross_section_support(self):
         frame=pd.DataFrame([(ts,"BTC",float(i),float(i)) for ts in range(8) for i in range(24)],
                            columns=["ts","instrument","factor","target"])
-        result=evaluate(frame)
+        result=evaluate(frame, evaluation_mode="cross_sectional")
         self.assertEqual(result["failure"],"INSUFFICIENT_CROSS_SECTIONS")
         self.assertEqual(result["coverage"]["periods"],0)
         self.assertEqual(result["coverage"]["miPeriods"],0)
@@ -156,7 +156,7 @@ class Metrics(unittest.TestCase):
         repeated=pd.concat([frame,extra],ignore_index=True)
         expected=frame.copy()
         expected.loc[frame.instrument==3,["factor","target"]]=[21.5,-0.35]
-        repeated, expected = evaluate(repeated), evaluate(expected)
+        repeated, expected = (evaluate(f, evaluation_mode="cross_sectional") for f in (repeated, expected))
         self.assertEqual(repeated["scores"], expected["scores"])
         self.assertEqual(repeated["coverage"]["samples"], expected["coverage"]["samples"])
         self.assertEqual(repeated["coverage"]["scoringRows"], 126)
@@ -276,10 +276,9 @@ class CandidateRunner(unittest.TestCase):
                     result = score(path, source, 0.3, "cross_sectional", inputs)
                     self.assertEqual(preflight(path, source, 0.3, "cross_sectional", inputs), result)
                     self.assertEqual(preflight(path, "def factor(", 0.3, "cross_sectional", inputs), result)
-                    self.assertEqual(result["failure"], "INSUFFICIENT_INPUT_COVERAGE")
-                    self.assertIn(f"{feasible} of 8", result["detail"])
-                    self.assertIn(str(inputs), result["detail"])
+                    self.assertEqual(result["failure"], "INSUFFICIENT_CROSS_SECTIONS")
                     self.assertEqual(result["coverage"], {"decisionRows":8, "decisionLabelRows":8, "scoringRows":8,
+                        "periods":0, "miPeriods":0, "samples":0,
                         "eligibleRows":feasible, "inputUnavailable":8-feasible, "abstained":None,
                         "outputMissing":None, "scoredRows":0, "missing":None})
 
@@ -299,10 +298,10 @@ class CandidateRunner(unittest.TestCase):
             native.to_parquet(path / "features.parquet", index=False)
             labels.to_parquet(path / "labels.parquet", index=False)
             inputs = {"fields":["required"], "minHistory":2}
-            self.assertEqual(preflight(path, source, 0.24, "time_series", inputs), {})
+            self.assertIn("plan", preflight(path, source, 0.24, "time_series", inputs))
             facts = snapshot_facts(native, [("time_series", labels)])
             self.assertNotIn("required", facts["completeFields"])
-            self.assertEqual(preflight(path, source, 0.03, "time_series", {"fields":["required"]}, facts), {})
+            self.assertIn("plan", preflight(path, source, 0.03, "time_series", {"fields":["required"]}, facts))
             requirements = {"fields":["value"], "minHistory":20}
             expected = score(path, source, 0.03, "time_series", requirements)
             self.assertEqual(expected["failure"], "INSUFFICIENT_INPUT_COVERAGE")
@@ -311,7 +310,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v1")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v2")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}
@@ -328,8 +327,7 @@ class CandidateRunner(unittest.TestCase):
                 ("def factor(df):\n    return df.close.shift(-1)", "LOOKAHEAD", "negative lag"),
             ]:
                 with self.subTest(code=code):
-                    failure = score(Path(tmp), source, 0.3)
-                    self.assertEqual(preflight(Path(tmp), source, 0.3), failure)
+                    failure = preflight(Path(tmp), source, 0.3, "time_series")
                     self.assertEqual(failure["failure"], code)
                     self.assertIn(cause, failure["detail"])
 
@@ -342,14 +340,16 @@ class CandidateRunner(unittest.TestCase):
                 result = subprocess.run([sys.executable, "-IS", worker, tmp], text=True, capture_output=True,
                                         input=json.dumps({"code":code, "evaluationMode":"time_series", "nanLimit":0.3, **declaration}))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(result.stdout), {})
+                self.assertEqual(json.loads(result.stdout)["plan"]["nativeFields"], ["price"])
 
     def test_workload_timeout_is_an_evaluator_failure(self):
         timeout = subprocess.TimeoutExpired("trusted factor", 31)
         with tempfile.TemporaryDirectory() as tmp, patch("bridge._run_factor", side_effect=timeout):
             data = Path(tmp)
-            pd.DataFrame({"price": [2.]}).to_parquet(data / "features.parquet")
-            result = score(data, "def factor(df): return df.price", 0.3)
+            frame = pd.DataFrame({"ts":range(5), "instrument":"A", "price":range(5)})
+            frame.to_parquet(data / "features.parquet")
+            frame.rename(columns={"price":"target"}).to_parquet(data / "labels.parquet")
+            result = score(data, "def factor(df): return df.price", 0.3, "time_series")
             self.assertEqual(result["failure"], "EVALUATOR_TIMEOUT")
             self.assertIn("31-second", result["detail"])
 
@@ -357,9 +357,10 @@ class CandidateRunner(unittest.TestCase):
     def test_isolated_runtime_reports_source_errors_without_raw_feature_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
-            frame = pd.DataFrame({"ts":[1, 2, 3], "instrument":["A"] * 3, "close":[2., 3., 4.],
-                                  "field":["private feature value"] * 3})
+            frame = pd.DataFrame({"ts":range(5), "instrument":"A", "close":np.arange(5.),
+                                  "field":"private feature value"})
             frame.to_parquet(path / "features.parquet", index=False)
+            frame[["ts","instrument"]].assign(target=frame.close).to_parquet(path / "labels.parquet", index=False)
             for body, code, cause in [
                 ("return df.absent", "FACTOR_RUNTIME", "KeyError at factor line 2"),
                 ("return df.close.reset_index(drop=True)", "OUTPUT_ALIGNMENT", "MultiIndex"),
@@ -368,13 +369,13 @@ class CandidateRunner(unittest.TestCase):
                 ("import os\n    return df.close", "UNSUPPORTED_FACTOR", "Arbitrary Python"),
             ]:
                 with self.subTest(body=body):
-                    result = score(path, "def factor(df):\n    " + body, 0.3)
+                    result = score(path, "def factor(df):\n    " + body, 0.3, "time_series")
                     self.assertEqual(result["failure"], code)
                     self.assertIn(cause, result["detail"])
                     self.assertNotIn("private feature value", result["detail"])
             (path / "features.parquet").write_bytes(b"damaged snapshot")
             with self.assertRaisesRegex(RuntimeError, "QUANT_WORKER_FAILED"):
-                score(path, "def factor(df): return df.close", 0.3)
+                score(path, "def factor(df): return df.close", 0.3, "time_series")
 
     def test_future_data_is_unavailable_to_source_and_cannot_change_prior_events(self):
         for expression in ["df.close.shift(-1)", "df.close.rolling(5, center=True).mean()", "df.close.mean()",
@@ -429,7 +430,7 @@ class CandidateRunner(unittest.TestCase):
                 compile_factor("def factor(df): return " + expr)
 
     def test_prompt_sparse_factor_example_distinguishes_unknown_from_observed_exclusion(self):
-        prompt = (Path(__file__).resolve().parents[1] / "src" / "extension.ts").read_text()
+        prompt = (Path(__file__).resolve().parents[1] / "src" / "driver.ts").read_text()
         example = prompt.split("const sparseFactorExample=`", 1)[1].split("`;", 1)[0]
         plan = compile_factor(example)
         # Missing first close on A, infinity on a later row, a known exclusion
@@ -451,6 +452,10 @@ class CandidateRunner(unittest.TestCase):
                                         True, False, False, False, False])
 
 
+    def test_factor_cannot_merge_native_frequencies_into_one_history(self):
+        with self.assertRaisesRegex(FactorSyntax, "instrument and bar type"):
+            compile_factor("def factor(df): return df.close.groupby(level='instrument').shift(1)")
+
     def test_cross_rank_uses_all_native_events_and_checks_both_stages(self):
         s = 1_000_000_000
         frame = pd.DataFrame([((10 * period + offset) * s, asset, amount) for period in range(4)
@@ -458,8 +463,8 @@ class CandidateRunner(unittest.TestCase):
                              columns=["ts", "instrument", "amount"])
         quotes = frame.assign(ts_event=frame.ts, bid_price=99.0, ask_price=101.0)
         panel, _ = decision_frames(frame, quotes, 0, 41*s, 1, 10, 10)
-        cumulate = "df.groupby(level='instrument').amount.cumsum()"
-        rank = "df.groupby(level='ts').event_signal.rank()"
+        cumulate = "cumsum(df.amount)"
+        rank = "cs_rank(df.event_signal)"
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             frame.to_parquet(path / "events.parquet", index=False)
@@ -473,6 +478,6 @@ class CandidateRunner(unittest.TestCase):
             np.testing.assert_equal(values[eligible], np.ones(4))
             self.assertTrue(np.isnan(values[~eligible]).all())
             for expression in ("def event_signal(df): return df.amount.shift(-1)\ndef factor(df): return df.event_signal",
-                               "def factor(df): return df.groupby(level='instrument').amount.shift(-1)"):
+                               "def factor(df): return lag(df.amount, -1)"):
                 with self.assertRaisesRegex(FactorSyntax, "negative lag"):
                     compile_factor(expression)

@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import {parseArgs, isDeepStrictEqual} from 'node:util';
 import {getOpenAICodexWebSocketDebugStats} from '@earendil-works/pi-ai/api/openai-codex-responses';
 import {cleanupSessionResources} from '@earendil-works/pi-ai/session-resources';
-import {modelStore, createSettingsModels, modelView} from '../src/model-settings.ts';
+import {modelStore, createSettingsModels, modelView, isolateModelEnvironment} from '../src/model-settings.ts';
 import {settingsStore} from '../src/settings.ts';
 import {summarizePromptCache} from './prompt-cache-metrics.mjs';
 import {routePromptCache} from '../src/prompt-cache.ts';
@@ -173,7 +173,7 @@ function expectedRequests(corpus) {
 export function missingEvidence(entries, samples, pairs, requiredArms) {
   const missing = [];
   for (const pair of pairs) for (const arm of requiredArms) {
-    for (const family of ['miner','reviewer','promotion']) for (const turn of ['first','later']) {
+    for (const family of ['research','coder','reviewer','promotion']) for (const turn of ['first','later']) {
       const expected = entries.filter(e => e.family === family && (e.turn === 1 ? 'first' : 'later') === turn).length;
       const successes = samples.filter(s => s.pair === pair && s.arm === arm && s.family === family && s.turn === turn && s.status === 'succeeded');
       const measured = {
@@ -215,6 +215,7 @@ async function main() {
   const modelId = values.model ?? (defaults?.provider === providerId ? defaults.model : 'gpt-6.2-astra');
   const thinkingLevel = values.thinking ?? (defaults?.provider === providerId ? defaults.thinking : 'medium');
   const speed = defaults?.provider === providerId ? defaults.speed ?? null : null;
+  isolateModelEnvironment();
   const models = createSettingsModels(store.credentials);
   const model = models.getModel(providerId, modelId);
   if (!model || model.api !== 'openai-codex-responses' || !modelView(model).thinking.includes(thinkingLevel) ||

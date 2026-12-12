@@ -1,3 +1,6 @@
+import {piAsk} from '../src/agent.ts';
+import {RunRecord} from '../src/run-state.ts';
+import {config,startRun} from './workflow-fixture.ts';
 import assert from 'node:assert/strict';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -8,10 +11,10 @@ import {createModels} from '@earendil-works/pi-ai/models';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {createRegistry, Harness} from '@earendil-works/pi-durable';
 import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createCogAlpha, Runs, setModelSpeed} from '../src/extension.ts';
+import {createCogAlpha, setModelSpeed} from '../src/extension.ts';
 import {minute} from '../src/method.ts';
 import {choice, modelView} from '../src/model-settings.ts';
-import {makeCatalog, observations, reply} from './fixtures/candidate-generation.mjs';
+import {makeCatalog, observations, script} from './fixtures/candidate-generation.mjs';
 
 // The local Codex renderer needs an account-shaped claim. The fetch below always
 // returns fixture SSE in memory. An optional caller runs the measured request.
@@ -45,7 +48,7 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
   const active = AbortSignal.any([abort.signal, signal]);
   const provider = openaiCodexProvider();
   const models = createModels();
-  const sessions = new Set(), transcripts = new Map(), repairs = new Map();
+  const sessions = new Set(), transcripts = new Map(), {submit,reply} = script(piAsk);
   const entries = [];
   const fanOut = minute.initial;
   let harness;
@@ -55,11 +58,7 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
       auth:{apiKey:{name:'Fixed corpus', resolve:async () => ({auth:{apiKey:localKey}, source:'fixture'})}},
       streamSimple(model, context, options) {
         const prompt = lastPrompt(context);
-        const [stage, scripted] = reply(prompt, repairs);
-        const family = stage === 'confirmation' ? 'promotion' : stage === 'review' ? 'reviewer'
-          : stage === 'lead' || stage === 'feedback' ? 'lead' : 'miner';
-        const candidate = prompt.match(/\nBranch (\d+\.\d+) · /)?.[1];
-        if (family !== 'lead') assert.ok(candidate, 'Missing branch on ' + stage);
+        const {family,candidate,value:scripted}=reply(prompt);
         const conversation = family === 'lead' ? 'lead' : family + ':' + candidate;
         const sessionId = options.sessionId;
         assert.ok(sessionId);
@@ -97,7 +96,7 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
       }
     });
 
-    const {extension, Run} = createCogAlpha({stateDir:directory, nautilusSettings:async () => ({python, targets:[]}), promptCacheArm});
+    const {extension, Run} = createCogAlpha({stateDir:directory, nautilusSettings:async () => ({python, targets:[]}), promptCacheArm},undefined,submit);
     const registry = createRegistry();
     registry.install(extension);
     const catalog = join(directory, 'catalog');
@@ -107,9 +106,9 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
     const id = 'fixed-minute-generation';
     const task = await root.commit(async tx => {
       await setModelSpeed(tx, root.id, speed);
-      (await tx.doc(Runs, root.id)).runs[id] = {id, status:'queued', generations:[]};
-      return tx.createTask(Run, {id, seed:17, leadPlanning:true, catalog, ...observations, rules:{...minute, generations:0}},
-        {ownership:{kind:'conversation'}});
+      const selected={provider:'openai-codex',model:modelId,thinking:thinkingLevel,speed};
+      return startRun(tx,Run,config(id,{...selected,catalog,...observations,seed:17,profiles:{lead:selected,research:selected,coder:selected,reviewer:selected},
+        rules:{...minute,generations:1,maxCandidates:fanOut,maxModelCalls:fanOut*15}}));
     }, ctx);
     harness.resume();
     try {
@@ -118,14 +117,16 @@ export async function buildPromptCacheCorpus({modelId, thinkingLevel, speed = nu
       active.throwIfAborted();
       throw error;
     }
-    const run = (await harness.snapshot(Runs, root.id, ctx)).runs[id];
+    const run = await harness.snapshot(RunRecord,id,ctx);
     assert.equal(run.status, 'completed', run.error);
     const [generation] = run.generations;
     assert.equal(generation.rows.length, fanOut);
-    for (const family of ['miner', 'reviewer']) {
+    for (const family of ['research','coder']) {
       assert.equal(entries.filter(entry => entry.family === family && entry.turn === 1).length, fanOut);
     }
-    assert.equal(transcripts.get('lead').turns, 2);
+    const reviewed=generation.rows.filter(row=>row.sessions.reviewer).length;
+    assert.equal(entries.filter(entry=>entry.family==='reviewer'&&entry.turn===1).length,reviewed);
+    assert.equal(transcripts.get('lead').turns, 1);
     assert.ok(generation.rows.some(row => row.promotion?.status === 'confirmed'));
     assert.equal(entries.length, Object.keys(generation.modelCalls).length);
     return {modelId, thinkingLevel, speed, fanOut, entries};

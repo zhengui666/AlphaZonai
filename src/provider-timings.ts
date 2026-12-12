@@ -1,10 +1,10 @@
-import {LiveDoc,ProviderDoc,type ConversationId,type HookApi} from '@earendil-works/pi-durable';
+import {LiveDoc,ProviderDoc,type TaskRuntime,type LiveState,type ConversationId,type HookApi} from '@earendil-works/pi-durable';
 import type {Context} from '@earendil-works/chord/context';
 import type {Api,AssistantMessage} from '@earendil-works/pi-ai';
 import type {Provider} from '@earendil-works/pi-ai/models';
 import {retryDelayMs} from '@earendil-works/pi-ai/utils/retry';
 
-export type ResearchCallTarget={docId:ConversationId;runId:string;generation:number;candidateId?:string};
+export type ResearchCallTarget={runId:string;generation:number;candidateId?:string};
 type Reason='overload'|'stream_interrupted'|'provider_error';
 type Attempt={
   number:number;durableAttempt?:number;startedAt:number;status:'running'|'succeeded'|'failed'|'interrupted';
@@ -41,7 +41,7 @@ export function interruptResearchCalls(calls:Record<string,ResearchCall>|undefin
 
 // A child conversation can finish on reopen before its parent reattaches. Pi's immutable answer is evidence
 // for that result. It cannot supply missing HTTP attempts, provider events or a duration it didn't measure.
-export function settleResearchCall(call:ResearchCall,answer:AssistantMessage|undefined,settlement:string){
+export function settleResearchCall(call:ResearchCall,answer:AssistantMessage|undefined,settlement?:string){
   const last=call.attempts.at(-1);
   if(answer){
     if(last?.status==='succeeded')return;
@@ -54,11 +54,11 @@ export function settleResearchCall(call:ResearchCall,answer:AssistantMessage|und
   }
 }
 
-export async function recordResearchCall(api:any,ctx:Context,cid:ConversationId,session:string,write:Edit){
+export async function recordResearchCall(api:Pick<TaskRuntime<unknown,unknown,unknown,object>,"signal"|"watchDoc"|"report"|"settings"|"now">,ctx:Context,cid:ConversationId,session:string,write:Edit){
   const edit:Edit=async change=>{
     try{await write(change);}catch(error){if(!api.signal.aborted)api.report(error);}
   };
-  const now=()=>api.now() as number;
+  const now=()=>api.now();
   const elapsed=(start:number,end:number)=>Math.max(0,end-start);
   function start(call:ResearchCall,durableAttempt:number|undefined,startedAt:number){
     call.attempts.push({number:call.attempts.length+1,...(durableAttempt!==undefined&&{durableAttempt}),startedAt,status:'running'});
@@ -117,16 +117,16 @@ export async function recordResearchCall(api:any,ctx:Context,cid:ConversationId,
       });
     }
   };
-  recording.set(session,recorder);
   const watch=await api.watchDoc(LiveDoc,cid,ctx);
+  recording.set(session,recorder);
   let lastDeadline:number|undefined;
-  const observeRetry=async(live:any)=>{
+  const observeRetry=async(live:LiveState)=>{
     const generation=live?.generation, deadline=generation?.retry?.at;
     if(typeof deadline!=='number'||lastDeadline===deadline)return;
     lastDeadline=deadline;
     await edit(call=>{
       const attempt=call.attempts.at(-1);
-      if(attempt?.durableAttempt!==generation.attempt)return;
+      if(!attempt||!generation||attempt.durableAttempt!==generation.attempt)return;
       interrupted(attempt);
       // This deadline is Pi's actual retry checkpoint. A late scheduler wake or restart is not extra backoff.
       attempt.backoffMs=retryDelayMs(api.settings.retry,generation.attempt);
@@ -134,7 +134,7 @@ export async function recordResearchCall(api:any,ctx:Context,cid:ConversationId,
   };
   if(watch){
     await observeRetry(watch.value);
-    watch.start(async(change:any)=>{if(change.kind==='value')await observeRetry(change.value);});
+    watch.start(async change=>{if(change.kind==='value')await observeRetry(change.value);});
   }
   return async()=>{
     if(recording.get(session)===recorder)recording.delete(session);
@@ -148,14 +148,14 @@ async function currentRecorder(api:HookApi,ctx:Context){
   return provider&&recording.get(provider.sessionId);
 }
 export const researchAttemptHooks={
-  beforeRequest:async(_request:unknown,api:HookApi,ctx:Context)=>{
+  beforeRequest:async(_request:unknown,api:HookApi,ctx:Context):Promise<undefined>=>{
     const recorder=await currentRecorder(api,ctx);
     if(recorder){
       const live=await api.snapshot(LiveDoc,api.conversationId,ctx);
       if(live?.generation)await recorder.start(live.generation.attempt);
     }
   },
-  afterResponse:async(message:AssistantMessage,api:HookApi,ctx:Context)=>{
+  afterResponse:async(message:AssistantMessage,api:HookApi,ctx:Context):Promise<undefined>=>{
     const recorder=await currentRecorder(api,ctx);
     if(recorder){
       const live=await api.snapshot(LiveDoc,api.conversationId,ctx);

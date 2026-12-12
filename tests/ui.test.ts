@@ -1,16 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,foldReason,packs,providerAttempts,utcNanos} from '../web/locale.js';
-import {feedbackParagraphs} from '../web/feedback.js';
+import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,providerAttempts,utcNanos} from '../web/locale.js';
+import {evaluationsPage,eventSummary,labelRows} from '../web/evaluations.js';
+import {benchmarkRows} from '../web/factor-benchmarks.js';
+import {selectionLabel,distributionData,feedbackExamples,reportChanged} from '../web/feedback.js';
 import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId} from '../web/factor-library.js';
-import {nativeStatValue} from '../web/portfolios.js';
+import {nativeStatisticPanels} from '../web/backtests.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
-import {initTargetAudit,initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
+import {changedTargets,initTargetAudit,initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
 
 test('English and Simplified Chinese cover every static and runtime UI label',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
-  const scripts=await Promise.all(['app','factor-benchmarks','factor-library','method-stage','portfolios','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
+  const scripts=await Promise.all(['app','factor-benchmarks','factor-library','method-stage','evaluations','backtests','reviews','settings'].map(name=>readFile(new URL('../web/'+name+'.js',import.meta.url),'utf8')));
   assert.deepEqual(Object.keys(packs.en).sort(),Object.keys(packs['zh-CN']).sort());
   for(const match of template.matchAll(/data-(?:i|placeholder)="([^"]+)"/g)){
     for(const pack of Object.values(packs))assert.ok(pack[match[1]], match[1]);
@@ -22,8 +24,8 @@ test('English and Simplified Chinese cover every static and runtime UI label',as
 
 test('portfolio scope is visible below the header independently of results',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
-  const section=template.split('<section id="portfolios"')[1]?.split('</section>')[0]??'';
-  assert.match(section,/<h1 id="portfoliosTitle"[\s\S]*?<\/header>\s*<p class="subtle" data-i="portfolioScope"><\/p>[\s\S]*?<div id="portfolioContent"/);
+  const section=template.split('<section id="backtests"')[1]?.split('</section>')[0]??'';
+  assert.match(section,/<h1 id="backtestsTitle"[\s\S]*?<\/header>\s*<p class="subtle" data-i="portfolioScope"><\/p>[\s\S]*?<div id="portfolioContent"/);
 });
 
 test('receiver target cash audit checkbox round-trips and is hidden for deploy only',async()=>{
@@ -75,7 +77,7 @@ test('catalog data source displays localized rows without dropping custom select
 
 test('library links and CLI parent selection preserve the exact local and public revisions',()=>{
   const run='00000000-0000-4000-8000-000000000042',local='local:'+run+':0.1@2',publicId='public:series/v1?#%';
-  assert.equal(runLibraryId(run,{id:'0.1',revisions:[{},{}]},1),local);
+  assert.equal(runLibraryId(run,{id:'0.1',revisions:[{},{libraryId:local}]},1),local);
   assert.deepEqual(libraryRoute('library'),{});
   assert.equal(libraryRoute('settings'),undefined);
   for(const id of [local,publicId]){
@@ -118,15 +120,18 @@ test('a preprint and its journal publication show their own citation links and d
   }
 });
 
-test('Nautilus P&L percentages, fractional statistics and missing values retain their units',()=>{
-  const number=(value:number|null,digits:number)=>value==null?'—':new Intl.NumberFormat('en',{maximumFractionDigits:digits}).format(value);
-  assert.equal(nativeStatValue('PnL% (total)',2.5,number),'2.5%');
-  assert.equal(nativeStatValue('Win Rate',.55,number),'55%');
-  assert.equal(nativeStatValue('Max Drawdown',-.15,number),'-15%');
-  assert.equal(nativeStatValue('PnL (total)',-.00000001,number),'-0.00000001');
-  assert.equal(nativeStatValue('PnL% (total)',.0003,number),'0.0003%');
-  assert.equal(nativeStatValue('Win Rate',0,number),'0%');
-  assert.equal(nativeStatValue('Win Rate',null,number),'—');
+test('backtests keep account balances separate and display fractional returns once',()=>{
+  const currency={currency:'USD',openingBalance:'10.00',closingBalance:'15.00',balanceChange:'5.00',
+    openPositions:0,inventory:[],returns:{mean:.1,samples:2}};
+  const accounts=['A','B'].map(account=>({account,venues:['X'],currencies:[currency]}));
+  const panels=nativeStatisticPanels({statistics:{status:'computed',engine:'engine',accounts}},{
+    lang:'en',t:String,number:String,detailPanel:(name:string,rows:unknown)=>({name,rows}),table:(_:unknown,rows:unknown)=>rows,
+  });
+  assert.equal(panels[0].name,'engine · X · A · USD');
+  assert.equal(panels[1].name,'engine · X · B · USD');
+  assert.equal(Object.fromEntries(panels[0].rows)['Mean return per closed position, unannualized'],'10%');
+  assert.equal(Object.fromEntries(panels[0].rows)['Realized P&L'],'Unavailable');
+  assert.equal(Object.fromEntries(panels[2].rows).Total,'Separate account and currency results only');
 });
 
 test('elapsed time preserves subsecond stages and hours across day boundaries',()=>{
@@ -159,21 +164,10 @@ test('attempt report preserves observed events and totals only measured failed w
   assert.deepEqual(providerAttempts(),{callCount:0,attempts:[],failedMs:undefined,backoffMs:undefined});
 });
 
-test('UTC fold boundaries retain differences of one nanosecond',()=>{
+test('UTC window boundaries retain differences of one nanosecond',()=>{
   assert.equal(utcNanos('1767225599999999999'),'2025-12-31 23:59:59.999999999');
   assert.equal(utcNanos('1767225600000000000'),'2026-01-01 00:00:00');
   assert.equal(utcNanos('1767225600000000001'),'2026-01-01 00:00:00.000000001');
-});
-
-test('recorded walk-forward results distinguish empty discovery and sparse train or test data',()=>{
-  for(const [locale,t] of Object.entries(packs)){
-    assert.equal(foldReason({train:[],test:null},locale),t.noDiscoveryElites);
-    const failure='INSUFFICIENT_CROSS_SECTIONS';
-    assert.equal(foldReason({train:[{failure},{failure}],test:null},locale),[t.noTrainingScores,t[failure]].join(' '));
-    assert.equal(foldReason({test:{failure,detail:'3 / 5'}},locale),t[failure]+' · 3 / 5');
-    assert.equal(foldReason({test:{scores:{ic:0}}},locale),'');
-    assert.equal(foldReason({test:{scores:{ic:0,mi:null}}},locale),t.partialTestScores);
-  }
 });
 
 test('candidate coverage shows the original and eligible denominators and only measured outputs',()=>{
@@ -199,20 +193,80 @@ test('candidate coverage shows the original and eligible denominators and only m
   }
 });
 
-test('generation feedback displays the summary and preserves paragraph and line breaks in saved reports',()=>{
-  const first='候选 0.2 通过评估。\n保留「价格」因子。';
-  const second='Check the "size" field before retrying.';
-  const summary=first+'\r\n\r\n'+second;
-  const reply=JSON.stringify({summary});
-  for(const notes of [reply,'```json\n'+reply+'\n```',{summary},summary]){
-    assert.deepEqual(feedbackParagraphs(notes),[first,second]);
-  }
+test('selection plots use the recorded group, supported scores and actual floors',()=>{
+  const row={id:'a',scores:{rank_ic:.1,mi:.2},selectionScores:{rank_ic:.03,mi:.4}};
+  const group={ordered:['a'],quantileApplied:false,qualified:[.03,.4],elite:[.03,.4]};
+  const g={keys:['rank_ic','mi'],rows:[row,{id:'b',scores:{rank_ic:.4}}],reasons:{a:'CONFIRMATION_FAILED'},parents:[],elites:[]};
+  const rules={floors:[.002,.005],eliteFloors:[.004,.01]};
+  assert.deepEqual(distributionData(g,group,'rank_ic',rules),{values:[.03],thresholds:[.002,.004]});
+  assert.deepEqual(distributionData(g,group,'mi',rules),{values:[.4],thresholds:[]});
+  assert.equal(selectionLabel(g,row),'CONFIRMATION_FAILED');
+  assert.equal(selectionLabel({...g,reasons:{a:'REVIEW_REJECTED'}},{...row,promotion:{status:'unconfirmed'}}),'promotion_unconfirmed');
+  const feedback={sample:{positive:[],negative:[row],unscored:[{id:'x'}]}};
+  assert.deepEqual(feedbackExamples(feedback).map(x=>x.group),['negative','unscored']);
 });
 
-test('empty and unusable feedback never render a JSON fragment or an empty paragraph',()=>{
-  for(const notes of [undefined,null,'  ','{}','{"summary":"  "}','{"summary":{}','{"summary":["unexpected"]}']){
-    assert.deepEqual(feedbackParagraphs(notes),[]);
-  }
+test('run progress ticks do not trigger a full report read, transitions do',()=>{
+  const first={current:1,status:'running',progress:{completed:0,total:4},modelSubmissions:1};
+  const tick={...first,version:2,progress:{completed:1,total:4},modelSubmissions:2};
+  assert.equal(reportChanged(first,tick),false);
+  assert.equal(reportChanged(tick,{...tick,current:2}),true);
+  assert.equal(reportChanged(tick,{...tick,status:'paused'}),true);
+  const stage=(status:string)=>({...tick,strategies:{a:{status:'validated',deployments:{receiver:{status}}}}});
+  assert.equal(reportChanged(tick,stage('pushing')),true);
+  assert.equal(reportChanged(stage('pushing'),stage('unknown')),true);
+  assert.equal(reportChanged(stage('staged'),stage('staged')),false);
+});
+
+test('fixed controls without parents never turn discovery-only evidence into a holdout win',()=>{
+  const t=(key:string)=>packs['zh-CN'][key]??key;
+  const row={discoveryBenchmark:{status:'supported',detail:'discovery · control:trailing-return:3'}};
+  const rows=benchmarkRows(row,t);
+  assert.equal(rows.length,1);
+  assert.match(rows[0][1],/发现期领先.*前 3 步收益/);
+  assert.doesNotMatch(rows[0][1],/两段时间|留出/);
+  assert.deepEqual(benchmarkRows({},t),[]);
+  assert.match(benchmarkRows({...row,benchmark:{status:'unsupported',detail:'confirmation · control:price-level · NO_GAIN'}},t)[1][1],/当前价格.*未超过/);
+});
+
+test('event results retain zero and distinguish no valid horizons from zero increases',()=>{
+  const ui={number:String,t:(key:string)=>packs['zh-CN'][key]};
+  const summary=eventSummary({hits:5,matured:5,up:0,upRate:0,meanReturn:-.03},ui);
+  assert.match(summary,/上涨 0 \/ 5 \(0%\).*平均收益 -3%/);
+  assert.match(eventSummary({hits:1,matured:0},ui),/没有可验证的到期记录/);
+  const labels=labelRows({cross_sectional:{clock:'decisions',targetField:'quote_mid',horizonMinutes:5,
+    maxAgeSeconds:0,validRows:7,coverage:.7,p50GapSeconds:0,p95GapSeconds:1,maxGapSeconds:2}},ui);
+  assert.deepEqual(labels[0].slice(1),['quote_mid','决策时刻','5','0','7','70%','0','1','2']);
+  assert.deepEqual(candidateCoverage({instruments:3,supportedInstruments:1},'zh-CN')[1],['有跨期证据的标的','1 / 3']);
+});
+
+test('measurement detail explains changed data and keeps links to the earlier measurement and reference',async()=>{
+  const item={id:'latest',kind:'factor',revisionId:'public:subject',referenceIds:['local:reference'],status:'completed',
+    previousMeasurement:{id:'last',snapshotId:'before',content:'changed'},snapshot:{snapshotId:'after'},
+    scope:{data:{data_cls:'nautilus_trader.model.data:Bar'},start:'2026-10-01',end:'2026-10-02',horizon:5,evaluationMode:'time_series'},
+    result:{overlap:'earlier',scopeMatch:'same',comparison:{comparisons:[
+      {referenceId:'local:reference',referenceKind:'baseline',status:'no_gain',delta:{rank_ic:0},coverage:{pairedRows:12}},
+    ]}}};
+  const visible:unknown[]=[];
+  const node=(name:string,text?:unknown)=>({name,text,append:(...values:unknown[])=>visible.push(...values)});
+  const page=evaluationsPage({replaceChildren:()=>{},append:()=>{}},{
+    api:async()=>item,t:(key:string)=>packs['zh-CN'][key],node,mast:node,link:(text:string,href:string)=>({text,href}),
+    number:String,date:String,state:String,blank:node,panel:node,detailPanel:node,properties:(rows:unknown)=>rows,
+    table:(_:unknown,rows:unknown)=>rows,
+  });
+  await page.open(item.id);
+  const output=JSON.stringify(visible);
+  assert.match(output,/数据已变更/);
+  assert.match(output,/在来源期之前/);
+  assert.match(output,/#evaluations\/last/);
+  assert.ok(output.includes(libraryPath('local:reference')));
+  assert.match(output,/未观察到增益/);
+});
+
+test('review and benchmark windows do not share an end label',()=>{
+  assert.match(packs['zh-CN'].reviewWindowEnd,/（含）/);
+  assert.match(packs['zh-CN'].dailyEnd,/不含/);
+  assert.match(packs['zh-CN'].windowEnd,/不含/);
 });
 
 test('review references reopen the source mode and preserve native identifiers',()=>{
@@ -225,11 +279,14 @@ test('review references reopen the source mode and preserve native identifiers',
 });
 
 test('saving a section sends edited fields and preserves a token until explicitly cleared or replaced',()=>{
-  const saved={python:'python3',targets:[{id:'node',roles:['deploy']}]};
+  const saved={python:'python3',targetsRevision:7,targets:[{id:'node',roles:['deploy']}]};
   const token={name:'strategyToken',value:''};
   assert.deepEqual(settingsPatch(saved,{...structuredClone(saved),python:'/bin/python'},token,false),{python:'/bin/python'});
+  const a={factorSources:{local:['a'],public:['b']}},b={factorSources:{local:['a'],public:[]}};
+  assert.deepEqual(settingsPatch(a,b),{factorSources:{public:[]}});
+  assert.deepEqual(changedTargets([{id:'a'},{id:'x'}],[{id:'a'},{id:'x',requireCashAudit:true},{id:'z'}]),['x','z']);
   assert.deepEqual(settingsPatch(saved,saved,token,true),{strategyToken:''});
-  assert.deepEqual(settingsPatch(saved,{...saved,targets:[]},{...token,value:'replacement'},false),{targets:[],strategyToken:'replacement'});
+  assert.deepEqual(settingsPatch(saved,{...saved,targets:[]},{...token,value:'replacement'},false),{targets:[],targetsRevision:7,strategyToken:'replacement'});
 });
 
 test('model usage keeps provider histories separate and formats recorded totals and API estimates',()=>{

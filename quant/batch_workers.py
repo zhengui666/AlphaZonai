@@ -83,31 +83,60 @@ def _worker(connection, parent, evaluate, infrastructure_failure):
         mask = candidate = job = None
 
 
-def worker_limit(requested, candidates, native):
-    """Measure host and container headroom before admitting calculations for a block."""
-    available = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+def memory_budget():
+    """Return currently available bytes and the hard memory ceiling, independently if known."""
+    available = hard = None
     try:
         with open("/proc/meminfo") as meminfo:
             for line in meminfo:
                 if line.startswith("MemAvailable:"):
                     available = int(line.split()[1]) * 1024
-                    break
-        cgroup = Path("/sys/fs/cgroup")
-        current = int((cgroup / "memory.current").read_text())
-        inactive_file = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines()).get("inactive_file", 0)
-        # The kernel can evict cold, clean file pages without swapping process memory.
-        reclaimable = int(inactive_file) // 2
-        for name in ("memory.max", "memory.high"):
-            limit = (cgroup / name).read_text().strip()
-            if limit != "max":
-                available = min(available, int(limit) - current + reclaimable)
+                elif line.startswith("MemTotal:"):
+                    hard = int(line.split()[1]) * 1024
     except (OSError, ValueError):
         pass
+    cgroup = Path("/sys/fs/cgroup")
+    try:
+        maximum = (cgroup / "memory.max").read_text().strip()
+        if maximum != "max":
+            hard = min(int(maximum), hard) if hard is not None else int(maximum)
+    except (OSError, ValueError):
+        pass
+    try:
+        current = int((cgroup / "memory.current").read_text())
+        ceiling = hard
+        try:
+            high = int((cgroup / "memory.high").read_text())
+            ceiling = min(ceiling, high) if ceiling is not None else high
+        except (OSError, ValueError):
+            pass
+        if ceiling is not None:
+            try:
+                stat = dict(line.split() for line in (cgroup / "memory.stat").read_text().splitlines())
+                reclaimable = int(stat.get("inactive_file", 0)) // 2
+            except (OSError, ValueError):
+                reclaimable = 0
+            free = max(0, ceiling - current + reclaimable)
+            available = min(available, free) if available is not None else free
+    except (OSError, ValueError):
+        pass
+    return available, hard
+
+
+def worker_limit(requested, candidates, native, diagnostics=None):
+    """A zero budget is known exhaustion. Unknown memory allows one worker."""
+    available, hard = memory_budget()
     # Plan assignments can each retain a numeric column. Allow for a separate
     # interpreter, ranks, correlations, pandas group indexes and aligned output.
     steps = max((len(c.steps) for c in candidates), default=0)
     scratch = 128 * 1024**2 + len(native) * (40 + steps) * 8
-    return max(1, min(requested, len(os.sched_getaffinity(0)), int(available * 0.8) // scratch))
+    if diagnostics is not None:
+        diagnostics.update(memoryKnown=available is not None, availableBytes=available,
+                           hardLimitBytes=hard, workerBytes=scratch)
+    if hard is not None and scratch > hard:
+        return 0
+    capacity = int(available * 0.8) // scratch if available is not None else 1
+    return min(requested, len(os.sched_getaffinity(0)), capacity)
 
 
 class Workers:
@@ -149,9 +178,25 @@ class Workers:
         pending = deque(c for c in candidates if c.ids and not c.failure)
         if not pending:
             return
-        limit = worker_limit(self.requested, pending, native)
-        while len(self.pool) > limit:
-            self.stop(next(iter(self.pool)))
+        deadline = time.monotonic() + 3
+        while True:
+            check_cancel()
+            limit = worker_limit(self.requested, pending, native, diagnostics)
+            while len(self.pool) > limit:
+                self.stop(next(iter(self.pool)))
+            if limit:
+                break
+            hard = diagnostics["hardLimitBytes"]
+            needed = diagnostics["workerBytes"]
+            if (hard is not None and needed > hard) or time.monotonic() >= deadline:
+                # The coordinator has already reduced the block to one full instrument.
+                # Never truncate a rolling history to fit the remaining memory.
+                detail = (f"One full instrument needs about {needed} bytes per worker. "
+                          f"Available: {diagnostics['availableBytes']}, hard limit: {hard}.")
+                for candidate in pending:
+                    candidate.failure = {"failure": "EVALUATOR_RESOURCE", "detail": detail}
+                return
+            time.sleep(0.1)
         running = {}
         with shared_block(self.scratch / f"block-{offset}.bin", native, labels) as descriptor:
             while pending or running:
