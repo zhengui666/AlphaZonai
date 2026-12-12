@@ -1,4 +1,4 @@
-import {arr,compile,obj,oneOf,opt,str,type Static} from '@earendil-works/pi-schema';
+import {z} from 'zod';
 import type {Report} from './performance.ts';
 import BigNumber from 'bignumber.js';
 import {utc,money,feeTotals,observed as available} from './review-money.ts';
@@ -172,42 +172,44 @@ Compare within commonWindow only. Manual windows include the endpoint. Daily per
 For combined fees use feeTotals, which deduplicates fills before sampling. Show known amounts by currency and note gaps or conflicts. Realized P&L may already include fees. Never net paper and live results.`;
 
 export function questionPrompt(context:ReviewContext){
-  return 'Answer the question directly using the supplied totals. Explain gaps that affect the answer. Cite both sides of comparisons. Suggest actions only if requested. Return {"answer":"...","refs":["..."]} with optional limitations and actions as strings.\n'+JSON.stringify(context);
+  return 'Answer the question directly using the supplied totals. Explain gaps that affect the answer. Cite both sides of comparisons. Suggest actions only if requested. Return {"answer":"...","refs":["..."]} with limitations and actions as strings or null.\n'+JSON.stringify(context);
 }
 export function diagnosisPrompt(context:ReviewContext){
-  return 'Start with the main findings about the question, or realized returns, fees and open risk. State uncertainty where it matters. Return {"findings":[{"observation":"...","refs":["..."]}]}. Optional field uncertainty is a string.\n'+JSON.stringify(context);
+  return 'Start with the main findings about the question, or realized returns, fees and open risk. State uncertainty where it matters. Return {"findings":[{"observation":"...","refs":["..."]}]}. Include uncertainty as a string or null.\n'+JSON.stringify(context);
 }
 export function decisionPrompt(context:ReviewContext,diagnosis:Diagnosis){
-  return 'Check these findings against their evidence. Recommend a change only when the records justify a test. Return JSON with relevant keys strategy, portfolio or parameters. Each value has action (keep, adjust or insufficient), reason and refs, optionally uncertainty and nextStep. Return {} if no recommendation is warranted.\n'+JSON.stringify({context,diagnosis});
+  return 'Check these findings against their evidence. Recommend a change only when the records justify a test. For strategy, portfolio and parameters, give action (keep, adjust or insufficient), reason and refs, with uncertainty and nextStep as strings or null. Use null for each category where no recommendation is warranted.\n'+JSON.stringify({context,diagnosis});
 }
-const prose=str({pattern:'\\S'});
-const references=arr(str({minLength:1}),{minItems:1,uniqueItems:true});
-const observation=obj({observation:prose,refs:references,uncertainty:opt(prose)});
-const diagnosisSchema=obj({findings:arr(observation,{minItems:1})});
-const decision=obj({action:oneOf(['keep','adjust','insufficient']),reason:prose,refs:references,uncertainty:opt(prose),nextStep:opt(prose)});
-const decisionsSchema=obj({strategy:opt(decision),portfolio:opt(decision),parameters:opt(decision)});
-const diagnoses=compile(diagnosisSchema),decisions=compile(decisionsSchema);
-export type Diagnosis=Static<typeof diagnosisSchema>;
+const prose=z.string().regex(/\S/);
+const references=z.array(z.string().min(1)).min(1).refine(refs=>new Set(refs).size===refs.length);
+const observation=z.strictObject({observation:prose,refs:references,uncertainty:prose.optional()});
+const diagnoses=z.strictObject({findings:z.array(observation).min(1)});
+const decision=z.strictObject({action:z.enum(['keep','adjust','insufficient']),reason:prose,refs:references,uncertainty:prose.optional(),nextStep:prose.optional()});
+const decisions=z.strictObject({strategy:decision,portfolio:decision,parameters:decision}).partial();
+export type Diagnosis=z.infer<typeof diagnoses>;
 
 function validateRefs(entries:{refs:string[]}[],context:ReviewContext){
   const known=new Set(context.reports.flatMap(r=>[r,...r.currencies,...r.window,...r.fees,...r.instruments,...r.positions,...(r.carriedPositions??[]),...(r.intradayOpen?.positions??[]),...r.fills,...r.parameters].map(row=>row.ref)));
   for(const group of context.feeTotals)known.add(group.ref);
   if(entries.some(entry=>entry.refs.some(ref=>!known.has(ref))))throw Error('MODEL_FORMAT');
 }
-export function validateDiagnosis(raw:unknown,context:ReviewContext){
-  if(!diagnoses.check(raw))throw Error('MODEL_FORMAT');
+export function validateDiagnosis(value:unknown,context:ReviewContext){
+  const {data:raw}=diagnoses.safeParse(value);
+  if(!raw)throw Error('MODEL_FORMAT');
   validateRefs(raw.findings,context);
   return raw;
 }
-export function validateDecisions(raw:unknown,context:ReviewContext){
-  if(!decisions.check(raw))throw Error('MODEL_FORMAT');
+export function validateDecisions(value:unknown,context:ReviewContext){
+  const {data:raw}=decisions.safeParse(value);
+  if(!raw)throw Error('MODEL_FORMAT');
   validateRefs(Object.values(raw).filter(d=>d!==undefined),context);
   return raw;
 }
 
-const answers=compile(obj({answer:prose,refs:references,limitations:opt(prose),actions:opt(prose)}));
-export function validateAnswer(raw:unknown,context:ReviewContext){
-  if(!answers.check(raw))throw Error('MODEL_FORMAT');
+const answers=z.strictObject({answer:prose,refs:references,limitations:prose.optional(),actions:prose.optional()});
+export function validateAnswer(value:unknown,context:ReviewContext){
+  const {data:raw}=answers.safeParse(value);
+  if(!raw)throw Error('MODEL_FORMAT');
   validateRefs([raw],context);
   const cited=new Set(raw.refs.map(r=>r.split('/')[0]));
   for(const group of context.feeTotals)if(raw.refs.includes(group.ref))for(const id of group.sourceReportIds)cited.add(id);

@@ -58,7 +58,7 @@ export class TimeSeriesBatches {
 
   async #drain(key: string, group: Group, snapshot: SnapshotShape, limit: () => number) {
     try {
-      // Coalesce near-simultaneous Pi task completions, then dispatch without a generation barrier.
+      // Coalesce near-simultaneous job completions, then dispatch without a generation barrier.
       const [memory] = await Promise.all([batchWorkingSet(group.directory, snapshot), delay(25)]);
       while (group.ready.size) {
         const controller = new AbortController();

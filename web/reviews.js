@@ -211,7 +211,9 @@ export function aiReview(mode,report,reports,ui,signal){
       output.append(node('h3',t('reviewDecisions')),cards);
     }
     if(snapshots)output.append(snapshots);
-    if(job.error)notice(job.error,true);
+    if(job.blockedReason||job.error)notice(job.blockedReason||job.error,true);
+    if(job.blockedCallId)output.append(node('p',t('modelRequest')+' · '+job.blockedCallId,'subtle'));
+    if(job.status==='blocked')output.append(link(t('modelSettings'),'#settings'));
   }
   async function read(id){
     clearTimeout(timer);selected=id;history.value=id;
@@ -225,7 +227,7 @@ export function aiReview(mode,report,reports,ui,signal){
         const expanded=new Set([...output.querySelectorAll('details[open] > summary')].map(s=>s.textContent));
         populate();drawSchedule();notice();show(job);lastDrawn=job;
         for(const detail of output.querySelectorAll('details'))if(expanded.has(detail.firstChild.textContent))detail.open=true;
-      }else if(!job.error)notice();
+      }else if(!job.error&&!job.blockedReason)notice();
       if(['preparing','answering','diagnosing','deciding'].includes(job.status))timer=setTimeout(()=>read(id),2500);
     }catch(e){
       if(signal.aborted||version!==readVersion)return;

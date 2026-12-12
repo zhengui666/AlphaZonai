@@ -11,14 +11,14 @@ import type {RunRecordData} from '../src/run-state.ts';
 import {settingsStore} from '../src/settings.ts';
 import {rm} from 'node:fs/promises';
 
-test('old Pi state is rejected without opening the database or writing a new protocol marker',async t=>{
+test('old application state is rejected without opening the database or writing a new protocol marker',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-protocol-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
   const state=join(cwd,'state');
   await settingsStore(state).edit(s=>{s.data.port=0;});
   const db=join(state,'pi.sqlite');
   await writeFile(db,'opaque previous release');
-  for(const marker of [undefined,1]){
+  for(const marker of [undefined,1,2]){
     if(marker)await writeFile(join(state,'protocol.json'),JSON.stringify({version:marker}));
     const before=await readdir(state);
     const result=spawnSync(process.execPath,[fileURLToPath(new URL('../src/server.ts',import.meta.url))],{cwd,encoding:'utf8',timeout:10000});
@@ -52,6 +52,8 @@ test('slow subscribers get just the newest status, without history, model prompt
   assert.equal(frames.length,1);
   response.emit('drain');
   assert.deepEqual(frames.map(line=>JSON.parse(line.slice(6))).map(x=>[x.version,x.progress.completed]),[[1,0],[2,100]]);
+  await notify({kind:'value',value:{...run,progress:{...run.progress,completed:100},generations:[]}});
+  assert.equal(frames.length,2);
   response.emit('close');
   assert.ok(stopped);
 });

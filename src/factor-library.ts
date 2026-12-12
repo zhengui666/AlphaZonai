@@ -1,6 +1,6 @@
-import {defineDoc,defineDocFamily,type Tx} from '@earendil-works/pi-durable';
-import type {JsonValue} from '@earendil-works/chord/json';
-import {equal} from '@earendil-works/pi-schema';
+import {tableRecord,type Tx} from './store.ts';
+import type {JSONType as JsonValue} from 'zod';
+import {isDeepStrictEqual} from 'node:util';
 import type {Candidate,Revision,FactorInputs,EvaluationMode} from './method.ts';
 import {researchDataSource} from './research-context.ts';
 import type {FactorSource} from './factor-discovery.ts';
@@ -55,16 +55,15 @@ export function relatedRevisions(entries:FactorSummary[],entry:FactorEntry){
   return entries.filter(other=>other.origin===entry.origin&&other.id.slice(0,other.id.lastIndexOf(':'))===series);
 }
 
-export const FactorIndex=defineDoc<{entries:Record<string,FactorSummary>}>({
-  kind:'alpha.factors.index',version:1,scope:'session',initial:()=>({entries:{}}),
-  checkpointWhen:(_value,_ops,info)=>info.deltasSinceBase>=255,
+export const FactorIndex=tableRecord<{entries:Record<string,FactorSummary>}>({
+  table:'factor_index',initial:()=>({entries:{}}),
 });
-export const FactorRecord=defineDocFamily<FactorEntry,FactorEntry|null>({
-  kind:'alpha.factors.revision',version:1,scope:'session',family:true,
+export const FactorRecord=tableRecord<FactorEntry,FactorEntry|null>({
+  table:'revisions',
   initial:entry=>{
     if(!entry)throw Error('FACTOR_REVISION_MISSING');
     return entry;
-  },checkpointWhen:()=>true,
+  },
 });
 
 export function localDefinition(runId:string,row:Candidate,index:number,sourceEndNs?:string):FactorDefinition{
@@ -110,11 +109,11 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
 /** Create the immutable definition and its searchable summary in the caller's transaction. */
 export async function saveLibraryRevision(tx:Tx,definition:FactorDefinition){
   const validation='draft' as const;
-  const index=await tx.doc(FactorIndex);
-  const record=await tx.doc(FactorRecord,definition.id,{...definition,validation});
+  const index=await tx.edit(FactorIndex);
+  const record=await tx.edit(FactorRecord,definition.id,{...definition,validation});
   if(Object.hasOwn(index.entries,definition.id)){
     const {validation:status,validationDetail,evaluation,benchmark,confirmation,...stored}=record;
-    if(!equal(stored,definition))throw Error('FACTOR_REVISION_CONFLICT');
+    if(!isDeepStrictEqual(stored,definition))throw Error('FACTOR_REVISION_CONFLICT');
     return;
   }
   const {code,hypothesis,stage,sourceProvenance,sources,sourceIds,rationale,change,evaluationPlan,...summary}=definition;
@@ -122,20 +121,20 @@ export async function saveLibraryRevision(tx:Tx,definition:FactorDefinition){
 }
 
 export async function saveLibraryConfirmation(tx:Tx,id:string,runId:string,confirmation:NonNullable<Candidate['confirmation']>){
-  const entry=await tx.doc(FactorRecord,id,null);
+  const entry=await tx.edit(FactorRecord,id,null);
   if(entry.runId!==runId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
-  if(entry.confirmation&&!equal(entry.confirmation,confirmation))throw Error('FACTOR_EVALUATION_CONFLICT');
+  if(entry.confirmation&&!isDeepStrictEqual(entry.confirmation,confirmation))throw Error('FACTOR_EVALUATION_CONFLICT');
   entry.confirmation=confirmation;
 }
 
 export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baselineId:string|undefined,
   verdict:NonNullable<Candidate['benchmark']>,evidence?:JsonValue){
-  const record=await tx.doc(FactorRecord,id,null);
+  const record=await tx.edit(FactorRecord,id,null);
   if(record.runId!==runId||record.baselineId!==baselineId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
   const result={runId,...(baselineId&&{baselineId}),...verdict};
   if(record.benchmark){
     const {evidence:prior,...stored}=record.benchmark;
-    if(!equal(stored,result)||prior!==undefined&&evidence!==undefined&&!equal(prior,evidence))throw Error('FACTOR_EVALUATION_CONFLICT');
+    if(!isDeepStrictEqual(stored,result)||prior!==undefined&&evidence!==undefined&&!isDeepStrictEqual(prior,evidence))throw Error('FACTOR_EVALUATION_CONFLICT');
     if(prior!==undefined||evidence===undefined)return;
   }
   record.benchmark={...result,...(evidence!==undefined&&{evidence})};
@@ -143,16 +142,16 @@ export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baseline
 
 /** Only the source run can attach its result. Updating qualification must preserve that observation. */
 export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorValidation,evaluation?:FactorEvaluation,validationDetail?:string){
-  const index=await tx.doc(FactorIndex);
+  const index=await tx.edit(FactorIndex);
   if(!Object.hasOwn(index.entries,id))throw Error('FACTOR_REVISION_MISSING');
-  const entry=await tx.doc(FactorRecord,id,null);
+  const entry=await tx.edit(FactorRecord,id,null);
   if(validation==='eligible'&&entry.confirmation&&entry.confirmation.status!=='passed')throw Error('FACTOR_CONFIRMATION_REQUIRED');
   if(validation==='eligible'&&(entry.baselineId||entry.benchmark)&&entry.benchmark?.status!=='supported')throw Error('FACTOR_CONFIRMATION_REQUIRED');
   if(validation==='eligible'&&!Object.values(evaluation?.scores??entry.evaluation?.scores??{}).some(Number.isFinite))
     throw Error('FACTOR_EVALUATION_REQUIRED');
   if(evaluation){
     if(evaluation.runId!==entry.runId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
-    if(entry.evaluation&&!equal(entry.evaluation,evaluation))throw Error('FACTOR_EVALUATION_CONFLICT');
+    if(entry.evaluation&&!isDeepStrictEqual(entry.evaluation,evaluation))throw Error('FACTOR_EVALUATION_CONFLICT');
     if(!entry.evaluation)entry.evaluation=evaluation;
   }
   entry.validation=validation;

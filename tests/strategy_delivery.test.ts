@@ -2,9 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {randomUUID} from 'node:crypto';
-import {createModels} from '@earendil-works/pi-ai/models';
-import {Harness,createRegistry,defineExtension,createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {Store} from '../src/store.ts';
+import {ctx} from '../src/store.ts';
 import {createStrategyTasks,submitStrategy,targetDigest,hasPendingStrategies,reconcileStrategies} from '../src/strategy-tasks.ts';
 import {RunIndex,RunRecord,createRun,editRun} from '../src/run-state.ts';
 import {nativeStatisticPanels} from '../web/backtests.js';
@@ -181,24 +180,21 @@ test('statistics preserve account scope and disabled analysis, without an aggreg
   assert.match(JSON.stringify(nativeStatisticPanels({statistics},ui)),/没有启用统计/);
 });
 
-test('a single Pi claim binds a build to its research and pins the destination before dispatch',async()=>{
-  const session=createSession(new MemoryStorage());
+test('a single SQLite claim binds a build to its research and pins the destination before dispatch',async()=>{
+  const session=new Store(':memory:',[]);
   try{
-    const root={id:(await session.commit(tx=>tx.createConversation({ownership:{kind:'ownerless'}}),ctx)).id,
-      commit:session.commit.bind(session)};
+    const root=session;
     const run={id:randomUUID(),preset:'minute',created:'2025-01-01',current:1,status:'completed',input:{end:'2025-01-01',direction:'test',horizon:1},generations:[factors()]};
     const other={...run,id:randomUUID()};
     for(const r of [run,other])await root.commit(tx=>createRun(tx,r),ctx);
     const target={id:'receiver',kind:'local',profile:'/example',label:'History',roles:['backtest','deploy']};
     const settings={python:'unused',targets:[target]};
-    let conversations=0,asks=0;
+    let asks=0;
     const tasks=createStrategyTasks({stateDir:'unused',nautilusSettings:async()=>settings},async()=>{asks++;throw Error('No model in this test');});
-    const api={root,ctx,run,...tasks,settings,model:async()=>({provider:'openai',model:'test',speed:null,thinking:'low'}),
-      modelConversation:tx=>{conversations++;return tx.createConversation({ownership:{kind:'ownerless'}});}};
+    const api={root,ctx,run,...tasks,settings,model:async()=>({connection:'api-key',model:'test',serviceTier:null,effort:'low'})};
     const raw={action:'build',id:randomUUID(),target:target.id,brief:'  sample ',start:'2025-02-01',end:'2025-03-01'};
     const pending=await Promise.all([1,2,3].map(()=>submitStrategy({...api,raw})));
     assert.deepEqual(pending.map(r=>r.status).sort(),[200,200,202]);
-    assert.equal(conversations,1);
     const entries=(await session.snapshot(RunIndex,ctx)).runs;
     assert.equal(entries[run.id].hasStrategies,true);
     assert.ok(!entries[other.id].hasStrategies);
@@ -211,8 +207,8 @@ test('a single Pi claim binds a build to its research and pins the destination b
     assert.equal(targetDigest(settings,target),key.targetDigest);
     target.requireCashAudit=true;
     assert.notEqual(targetDigest(settings,target),key.targetDigest);
-    const runtime={commit:root.commit,signal:new AbortController().signal,snapshot:session.snapshot.bind(session)};
-    await tasks.StrategyBuild.definition.phases.plan({input:key},runtime,ctx);
+    const runtime={commit:root.commit.bind(root),signal:new AbortController().signal,snapshot:session.snapshot.bind(session)};
+    await tasks.StrategyBuild.phases.plan({input:key},runtime,ctx);
     const read=async()=>(await session.snapshot(RunRecord,run.id,ctx)).strategies[raw.id];
     assert.equal(asks,0);
     assert.equal((await read()).error,'STRATEGY_TARGET_CHANGED');
@@ -223,7 +219,7 @@ test('a single Pi claim binds a build to its research and pins the destination b
     const push={action:'push',id:raw.id,target:target.id};
     assert.equal((await submitStrategy({...api,raw:push})).status,202);
     await root.commit(async tx=>{(await editRun(tx,run.id)).strategies[raw.id].deployments.receiver.dispatchedAt=123;},ctx);
-    await tasks.StrategyPush.definition.phases.stage({input:key},runtime,ctx);
+    await tasks.StrategyPush.phases.stage({input:key},runtime,ctx);
     const retry=await submitStrategy({...offline,raw:push});
     assert.equal(retry.status,200);
     assert.equal(retry.body.status,'unknown');
@@ -232,7 +228,7 @@ test('a single Pi claim binds a build to its research and pins the destination b
 });
 
 test('orphaned builds stop waiting and interrupted deployments preserve uncertainty after dispatch',async()=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   const id=randomUUID();
   try{
     const run={id,preset:'minute',created:'2025-01-01',current:1,status:'completed',input:{direction:'x'},strategies:{
@@ -243,7 +239,7 @@ test('orphaned builds stop waiting and interrupted deployments preserve uncertai
     }};
     await session.commit(async tx=>{
       await createRun(tx,run);
-      (await tx.doc(RunIndex)).runs[id].hasStrategies=true;
+      (await tx.edit(RunIndex)).runs[id].hasStrategies=true;
     },ctx);
     assert.ok(hasPendingStrategies(run));
     await session.commit(tx=>reconcileStrategies(tx),ctx);
@@ -259,7 +255,7 @@ test('orphaned builds stop waiting and interrupted deployments preserve uncertai
   }finally{await session.close(ctx);}
 });
 
-test('Pi builds, records one dispatch and returns the same receipt on retry with mocked model and receiver',{timeout:5000},async()=>{
+test('SQLite workflow builds, records one dispatch and returns the same receipt on retry with mocked model and receiver',{timeout:5000},async()=>{
   const id=randomUUID(),run={id:randomUUID(),preset:'minute',created:'2025-01-01',current:1,status:'completed',
     input:{end:'2025-01-01',direction:'Fixture',horizon:1},generations:[factors()]};
   const target={id:'receiver',kind:'local',profile:'/unused',label:'History',roles:['backtest','deploy']};
@@ -287,24 +283,22 @@ test('Pi builds, records one dispatch and returns the same receipt on retry with
       assert.equal(payload.bundle.sourceCandidates[0],'0@1');
       return {kind:'stage',schema:3,id,nautilus:'1.231.0',instance:target.id,status:'staged',activated:false};
     });
-  const registry=createRegistry();
-  registry.install(defineExtension({name:'fixture',tasks:[tasks.StrategyBuild,tasks.StrategyPush]}));
-  const h=await Harness.open(new MemoryStorage(),{models:createModels(),registry},ctx);
+
+  const h=new Store(':memory:',[tasks.StrategyBuild,tasks.StrategyPush]);
   const read=async()=>(await h.snapshot(RunRecord,run.id,ctx)).strategies[id];
   try{
-    const root=await h.root(ctx);
+    const root=h;
     await root.commit(tx=>createRun(tx,run),ctx);
-    const api={root,ctx,run,...tasks,settings,model:async()=>({provider:'openai',model:'test',speed:null,thinking:'low'}),
-      modelConversation:tx=>tx.createConversation({ownership:{kind:'ownerless'}})};
+    const api={root,ctx,run,...tasks,settings,model:async()=>({connection:'api-key',model:'test',serviceTier:null,effort:'low'})};
     assert.equal((await submitStrategy({...api,raw:build})).status,202);
     h.resume();
-    await h.waitForTask((await read()).task,ctx);
+    await h.waitForJob((await read()).task,ctx);
     const record=await read();
     assert.equal(record.status,'validated');
     assert.equal(record.targetsRevision,2);
     assert.equal((await submitStrategy({...api,raw:stage})).status,202);
     h.resume();
-    await h.waitForTask((await read()).deployments.receiver.task,ctx);
+    await h.waitForJob((await read()).deployments.receiver.task,ctx);
     const offline={...api,settings:{python:'unused',targets:[]},model:async()=>{throw Error('Offline');}};
     const prior=await submitStrategy({...offline,raw:build});
     assert.deepEqual(prior.body,{id,status:'validated'});

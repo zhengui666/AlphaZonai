@@ -1,0 +1,80 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {Client,TurnError} from '../src/codex/client.ts';
+
+function simulator(t:any,fail=false){
+  const child=spawn(process.execPath,['--input-type=module','-e',`
+    import {createInterface} from 'node:readline';
+    const send=msg=>console.log(JSON.stringify(msg));
+    const emit=(method,params)=>send({method,params});
+    const pending=[];
+    for await(const line of createInterface({input:process.stdin})){
+      const {method,id,params:p,error}=JSON.parse(line);
+      if(method==='initialize'){
+        if(!p.capabilities.experimentalApi||${fail})send({id,error:{message:'Handshake rejected'}});
+        else send({id,result:{}});
+      }
+      if(method==='account/login/start'){
+        send({id,result:{type:'chatgptDeviceCode',loginId:'login'}});
+        emit('account/login/completed',{loginId:'login',success:true});
+      }
+      if(method==='malformed')console.log('bad json');
+      if(method==='exit')process.exit(1);
+      if(method==='turn/interrupt')emit('interrupted',p);
+      if(method==='turn/start'){
+        const threadId=p.threadId,turnId='turn-'+threadId;
+        const turn={id:turnId,status:threadId==='failed'?'failed':'completed',
+          error:{codexErrorInfo:'rateLimitExceeded',message:'limited'}};
+        const ids={turnId,threadId};
+        emit('item/completed',{...ids,item:{id:'other',type:'agentMessage',phase:'commentary',text:'draft'}});
+        emit('item/completed',{...ids,turnId:'old',item:{type:'agentMessage',id:'old',text:'stale'}});
+        if(threadId==='waiting'){
+          send({id,result:{turn}});
+          continue;
+        }
+        emit('error',{...ids,willRetry:true});
+        const finish=()=>{
+          const item={id:'message',type:'agentMessage',phase:null,text:threadId};
+          emit('item/completed',{...ids,item});
+          emit('item/completed',{...ids,item});
+          emit('turn/completed',{threadId,turn});
+          send({id,result:{turn}});
+        };
+        if(threadId==='one')pending.push(finish);
+        else {finish();pending.pop()?.();}
+      }
+    }
+  `]);
+  const api=new Client(child);
+  t.after(()=>api.close());
+  return api;
+}
+
+test('Handshake, concurrent turns, early events, duplicate items, failures and interruption',async t=>{
+  await assert.rejects(simulator(t,true).initialize(),/Handshake rejected/);
+  const api=await simulator(t).initialize();
+  const loggedIn=new Promise(resolve=>api.on('account/login/completed',resolve));
+  await api.request('account/login/start',{type:'chatgptDeviceCode'});
+  assert.deepEqual(await loggedIn,{loginId:'login',success:true});
+  const controller=new AbortController();
+  const send=(threadId:string,onTurn=()=>{})=>api.execute({threadId,prompt:'',model:'test',effort:'low',
+    attemptId:crypto.randomUUID(),onTurn},controller.signal);
+  const one=send('one');
+  await assert.rejects(send('one'),/inProgress/);
+  const results=await Promise.all([one,send('two')]);
+  assert.deepEqual(results.map(r=>r.text),['one','two']);
+  assert.deepEqual(results.map(r=>r.retryCount),[1,1]);
+  await assert.rejects(send('failed'),e=>e instanceof TurnError&&e.code==='rateLimitExceeded');
+  const interrupted=new Promise(resolve=>api.on('interrupted',resolve));
+  await assert.rejects(send('waiting',()=>controller.abort()),{name:'AbortError'});
+  assert.deepEqual(await interrupted,{threadId:'waiting',turnId:'turn-waiting'});
+});
+
+test('Malformed messages and child exit reject all pending requests',async t=>{
+  for(const method of ['malformed','exit']){
+    const api=await simulator(t).initialize();
+    await Promise.all([assert.rejects(api.request('waiting')),assert.rejects(api.request(method))]);
+    assert.ok(api.closed);
+  }
+});

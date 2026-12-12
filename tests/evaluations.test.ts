@@ -4,10 +4,8 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
-import {createModels} from '@earendil-works/pi-ai/models';
-import {createRegistry,defineExtension,Harness} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+import {ctx,withAbortSignal} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import {EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation} from '../src/evaluations.ts';
 import {FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
@@ -15,7 +13,7 @@ import type {Driver} from '../src/driver.ts';
 
 test('a fixed revision can be measured without models, survives retries and never overwrites its source',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-measure-'));
-  const db=join(dir,'pi.sqlite');
+  const db=join(dir,'alpha.sqlite');
   const revision={...publicFactorPins[0],origin:'local',id:'local:r:0.0@1',runId:'r',revisionId:'0.0@1',sourceEndNs:'250'};
   const base={id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',horizon:5};
   const failed={...revision,id:'local:r:0.1@1',revisionId:'0.1@1'};
@@ -39,12 +37,12 @@ test('a fixed revision can be measured without models, survives retries and neve
     event:async(c,options)=>({condition:{targetField:'close',horizon:c.horizon,...options,dropThreshold:.02},eligibleRows:10,
       hits:5,matured:5,missing:0,up:0,flat:0,upRate:0,meanReturn:-.03,overlapping:0,suppressed:0}),
   };
-  const registry=createRegistry(),task=createEvaluationTask(driver);
-  registry.install(defineExtension({name:'test',tasks:[task]}));
-  const open=async()=>Harness.open(await openNodeSqliteStorage(db),{registry,models:createModels()},ctx);
+  const task=createEvaluationTask(driver);
+
+  const open=async()=>new Store(db,[task]);
   let harness=await open();
   t.after(async()=>{await harness.close(ctx);await rm(dir,{recursive:true,force:true});});
-  let root=await harness.root(ctx);
+  let root=harness;
   await root.commit(async tx=>{
     await saveLibraryRevision(tx,revision);
     await setLibraryEvaluation(tx,revision.id,'evaluated',{runId:'r',direction:-1,rawScores:{rank_ic:-.1},scope:{
@@ -58,7 +56,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   async function wait(id:string){
     const record=await harness.snapshot(EvaluationRecord,id,ctx);
     harness.resume();
-    const done=await harness.waitForTask(record!.task,withAbortSignal(AbortSignal.timeout(5000),ctx));
+    const done=await harness.waitForJob(record!.task,withAbortSignal(AbortSignal.timeout(5000),ctx));
     if(done.state.outcome?.status==='faulted')assert.fail(done.state.outcome.error.message);
     return harness.snapshot(EvaluationRecord,id,ctx);
   }
@@ -71,7 +69,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.equal(record.result.scopeMatch,'same');
   await harness.close(ctx);
   harness=await open();
-  root=await harness.root(ctx);
+  root=harness;
   await submit(base);
   await wait(base.id);
   assert.equal(measurements,1);

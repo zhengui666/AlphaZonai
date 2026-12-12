@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {defineDoc,defineDocFamily,defineTask,type Tx,type TaskId} from '@earendil-works/pi-durable';
-import type {JsonValue} from '@earendil-works/chord/json';
+import {tableRecord,workflowJob,type Tx,type JobId} from './store.ts';
+import type {JSONType as JsonValue} from 'zod';
 import {researchScope,scopeFields} from './research-context.ts';
 import {FactorIndex,FactorRecord,type FactorEntry} from './factor-library.ts';
 import type {BenchmarkResult} from './factor-benchmark.ts';
@@ -15,20 +15,20 @@ type Request={id:string;scope:Scope}&(
 type FactorResult={rawScores:Scores;rawSelectionScores?:Scores;direction?:SignalDirection;scores?:Scores;
   selectionScores?:Scores;coverage?:Record<string,JsonValue>;comparison:BenchmarkResult;
   overlap:'earlier'|'later'|'overlap'|'unknown';scopeMatch:'same'|'changed'|'unknown'};
-type Evaluation=Request&{created:string;task:TaskId<null>;status:'queued'|'running'|'completed'|'failed';
+type Evaluation=Request&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
   snapshot?:Coverage;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};result?:FactorResult|EventReport;error?:string;completedAt?:string};
 type Summary=Pick<Evaluation,'id'|'created'|'kind'|'status'|'completedAt'|'error'>&{revisionId?:string};
 type Input={request:Request;catalog:string;referenceDirections?:Record<string,SignalDirection>;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
-export const EvaluationIndex=defineDoc<{entries:Record<string,Summary>}>({
-  kind:'alpha.evaluations',version:1,scope:'session',checkpointWhen:(_value,_ops,info)=>info.deltasSinceBase>=255,initial:()=>({entries:{}}),
+export const EvaluationIndex=tableRecord<{entries:Record<string,Summary>}>({
+  table:'evaluations',initial:()=>({entries:{}}),
 });
-export const EvaluationRecord=defineDocFamily<Evaluation,Evaluation|null>({
-  kind:'alpha.measurement',version:1,scope:'session',family:true,checkpointWhen:()=>true,
+export const EvaluationRecord=tableRecord<Evaluation,Evaluation|null>({
+  table:'measurements',
   initial:value=>{if(!value)throw Error('EVALUATION_MISSING');return value;},
 });
 
-const LastMeasurement=defineDocFamily<{id?:string;snapshotId?:string},null>({
-  kind:'alpha.latest.measurement',version:1,scope:'session',family:true,checkpointWhen:()=>true,initial:()=>({}),
+const LastMeasurement=tableRecord<{id?:string;snapshotId?:string},null>({
+  table:'latest_measurements',initial:()=>({}),
 });
 function invalid(field:string,reason:string):never{throw Object.assign(Error('BAD_REQUEST'),{field,reason});}
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -76,17 +76,17 @@ function summary(record:Evaluation):Summary{
 }
 
 export async function submitEvaluation(tx:Tx,task:ReturnType<typeof createEvaluationTask>,raw:Record<string,unknown>,catalog:string){
-  const {entries}=await tx.doc(EvaluationIndex);
+  const {entries}=await tx.edit(EvaluationIndex);
   if(typeof raw.id==='string'&&Object.hasOwn(entries,raw.id)&&entries[raw.id].revisionId!==raw.revisionId)throw Error('EVALUATION_ID_CONFLICT');
   let revision:FactorEntry|undefined;
   if(raw.kind==='factor'&&typeof raw.revisionId==='string'){
-    if(!Object.hasOwn((await tx.doc(FactorIndex)).entries,raw.revisionId))throw Error('FACTOR_REVISION_MISSING');
-    revision=await tx.doc(FactorRecord,raw.revisionId,null);
+    if(!Object.hasOwn((await tx.edit(FactorIndex)).entries,raw.revisionId))throw Error('FACTOR_REVISION_MISSING');
+    revision=await tx.edit(FactorRecord,raw.revisionId,null);
   }
   const request=requestFrom(raw,revision?.evaluationMode??'time_series');
   const {id}=request;
   if(entries[id]){
-    const prior=await tx.doc(EvaluationRecord,id,null);
+    const prior=await tx.edit(EvaluationRecord,id,null);
     const {task,status,created,error,completedAt,snapshot,result,previousMeasurement,...original}=prior;
     if(!isDeepStrictEqual(request,original))
       throw Error('EVALUATION_ID_CONFLICT');
@@ -95,18 +95,18 @@ export async function submitEvaluation(tx:Tx,task:ReturnType<typeof createEvalua
   const input:Input={request,catalog};
   if(request.kind==='factor'&&revision){
     if(request.referenceIds){
-      const index=await tx.doc(FactorIndex);
+      const index=await tx.edit(FactorIndex);
       input.referenceDirections={};
       for(const key of request.referenceIds){
         if(!Object.hasOwn(index.entries,key))throw Error('FACTOR_REVISION_MISSING');
-        const ref=await tx.doc(FactorRecord,key,null);
+        const ref=await tx.edit(FactorRecord,key,null);
         if(ref.evaluationMode!==revision.evaluationMode)invalid('referenceIds','EVALUATION_MODE_MISMATCH');
         if(ref.evaluation?.direction)input.referenceDirections[key]=ref.evaluation.direction;
       }
     }
     if(request.directionFrom){
       if(entries[request.directionFrom]?.revisionId!==request.revisionId)invalid('directionFrom','REVISION_MISMATCH');
-      const prev=await tx.doc(EvaluationRecord,request.directionFrom,null);
+      const prev=await tx.edit(EvaluationRecord,request.directionFrom,null);
       const direction=prev.result&&'direction' in prev.result&&prev.result.direction;
       if(prev.status!=='completed'||!direction)invalid('directionFrom','MISSING_DIRECTION');
       if(!isDeepStrictEqual(comparable(prev.scope),comparable(request.scope)))invalid('directionFrom','SCOPE_MISMATCH');
@@ -128,9 +128,9 @@ export async function submitEvaluation(tx:Tx,task:ReturnType<typeof createEvalua
       }
     }
   }
-  const job=await tx.createTask(task,input,{ownership:{kind:'conversation'}});
+  const job=await tx.enqueue(task,input);
   const record:Evaluation={...request,status:'queued',created:new Date().toISOString(),task:job};
-  await tx.doc(EvaluationRecord,id,record);
+  await tx.edit(EvaluationRecord,id,record);
   entries[id]=summary(record);
   return id;
 }
@@ -169,7 +169,7 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
 }
 
 async function finish(tx:Tx,id:string,now:number,error?:string,result?:Evaluation['result']){
-  const record=await tx.doc(EvaluationRecord,id,null);
+  const record=await tx.edit(EvaluationRecord,id,null);
   record.status=error?'failed':'completed';
   if(error)record.error=error;
   if(result)record.result=result;
@@ -177,31 +177,31 @@ async function finish(tx:Tx,id:string,now:number,error?:string,result?:Evaluatio
   if(result&&snapshot?.snapshotId&&record.kind==='factor'){
     const key=createHash('sha256').update(JSON.stringify([record.revisionId,snapshot.queryWindow??[snapshot.startNs,snapshot.endExclusiveNs],
       comparable({...record.scope,targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');
-    const last=await tx.doc(LastMeasurement,key,null);
+    const last=await tx.edit(LastMeasurement,key,null);
     if(last.id&&last.snapshotId)record.previousMeasurement={id:last.id,snapshotId:last.snapshotId,
       content:last.snapshotId===snapshot.snapshotId?'same':'changed'};
     last.id=record.id;
     last.snapshotId=snapshot.snapshotId;
   }
   record.completedAt=new Date(now).toISOString();
-  (await tx.doc(EvaluationIndex)).entries[id]=summary(record);
+  (await tx.edit(EvaluationIndex)).entries[id]=summary(record);
   return {status:'terminal',outcome:error?{status:'failed' as const,error:{message:error}}:{status:'completed' as const,result:null}} as const;
 }
 
 export async function reconcileEvaluations(tx:Tx,id?:string){
-  const {entries}=await tx.doc(EvaluationIndex);
+  const {entries}=await tx.edit(EvaluationIndex);
   for(const e of id?[entries[id]]:Object.values(entries)){
     if(!e||e.status==='completed'||e.status==='failed')continue;
-    const record=await tx.doc(EvaluationRecord,e.id,null);
-    const task=await tx.task(record.task);
+    const record=await tx.edit(EvaluationRecord,e.id,null);
+    const task=await tx.job(record.task);
     if(!task||task.state.status==='terminal')await finish(tx,e.id,task?.endedAt??Date.now(),
       task?'TASK_'+task.state.outcome!.status.toUpperCase():'TASK_ORPHANED');
   }
 }
 
 export function createEvaluationTask(driver:Driver){
-  return defineTask<Input,{phase:'measure';attempt:number},null>({
-    name:'alpha.evaluate',version:1,initial:()=>({phase:'measure',attempt:0}),
+  return workflowJob<Input,{phase:'measure';attempt:number},null>({
+    name:'alpha.evaluate',initial:()=>({phase:'measure',attempt:0}),
     phases:{measure:async(task,api,ctx)=>{
       const input=task.input,{request}=input,{id,scope}=request;
       const config:DriverConfig={...scope,id:'evaluation-'+id,catalog:input.catalog,
@@ -216,11 +216,11 @@ export function createEvaluationTask(driver:Driver){
         })):[];
         const snapshot=await driver.prepare(config,api.signal);
         await api.commit(async tx=>{
-          const record=await tx.doc(EvaluationRecord,id,null);
+          const record=await tx.edit(EvaluationRecord,id,null);
           if(record.snapshot&&record.snapshot.snapshotId!==snapshot.snapshotId)throw Error('SNAPSHOT_CHANGED');
           record.status='running';
           record.snapshot=snapshot;
-          (await tx.doc(EvaluationIndex)).entries[id]=summary(record);
+          (await tx.edit(EvaluationIndex)).entries[id]=summary(record);
           return undefined;
         },ctx);
         result=await measure(driver,input,revision,references,snapshot,{...config,...snapshot,featureColumns:snapshot.columns},api.signal);

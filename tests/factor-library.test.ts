@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+import {ctx} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import type {Candidate} from '../src/method.ts';
 import {evaluationScope,FactorIndex,FactorRecord,localDefinition,relatedRevisions,
   saveLibraryBenchmark,saveLibraryRevision,searchFactorLibrary,setLibraryEvaluation,type FactorEntry} from '../src/factor-library.ts';
@@ -15,10 +14,10 @@ const seed:Candidate={
   revisions:[{stage:'generation',revisionId:'0.0@1',operator:'factor-seed',libraryId:'local:run-a:0.0@1',parentLibraryIds:[],parentRevisionIds:[],evaluationMode:'time_series',name:'Volume signal',hypothesis:'Volume persists.',formula:'volume',code:'def factor(df):\n    return df["volume"]',inputs:{fields:['volume']}}],
 };
 
-test('Pi preserves independent, immutable factor revisions and source-scoped evidence after restart',async()=>{
+test('SQLite preserves independent, immutable factor revisions and source-scoped evidence after restart',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-factor-library-'));
-  const db=join(dir,'pi.sqlite');
-  let session=createSession(await openNodeSqliteStorage(db));
+  const db=join(dir,'alpha.sqlite');
+  let session=new Store(db,[]);
   try{
     const a=localDefinition('run-a',seed,0),b=localDefinition('run-b',{...seed,revisions:[{...seed.revisions[0],libraryId:'local:run-b:0.0@1'}]},0);
     const save=(definition:typeof a)=>session.commit(tx=>saveLibraryRevision(tx,definition),ctx);
@@ -31,7 +30,7 @@ test('Pi preserves independent, immutable factor revisions and source-scoped evi
     await assert.rejects(session.commit(tx=>setLibraryEvaluation(tx,a.id,'failed',{...evidence,runId:'run-b'}),ctx),/FACTOR_EVALUATION_SOURCE_MISMATCH/);
     await assert.rejects(session.commit(tx=>setLibraryEvaluation(tx,a.id,'failed',{...evidence,failure:'RETRY'}),ctx),/FACTOR_EVALUATION_CONFLICT/);
     await session.close(ctx);
-    session=createSession(await openNodeSqliteStorage(db));
+    session=new Store(db,[]);
     assert.deepEqual(await session.snapshot(FactorRecord,a.id,ctx),{...a,validation:'eligible',evaluation:evidence});
     assert.deepEqual(await session.snapshot(FactorRecord,b.id,ctx),{...b,validation:'draft'});
     const summary=(await session.snapshot(FactorIndex,ctx))!.entries[a.id];
@@ -47,7 +46,7 @@ test('Pi preserves independent, immutable factor revisions and source-scoped evi
 });
 
 test('an exact revision stores its plan, adopted references and fixed comparison without a parent',async t=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   t.after(()=>session.close(ctx));
   const source={id:'ref:1',title:'Journal',url:'https://example.org'};
   const evaluationPlan={mode:'cross_sectional' as const,clock:'decisions' as const,method:'predictive_association' as const,fields:['volume']};
@@ -86,7 +85,7 @@ test('library queries filter canonical ids, origins and statuses with bounded ne
 });
 
 test('benchmark derivatives retain their change, canonical parents and source-scoped incremental evidence',async()=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   const baselineId='baseline-comparison',parent='public:catalog:immutable';
   const row={...seed,baselineId,revisions:[{...seed.revisions[0],parentLibraryIds:[parent],change:'Smooth volume',
     rationale:'Averaging suppresses event noise.'}]};

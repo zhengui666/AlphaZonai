@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {ctx} from '../src/store.ts';
 import {benchmarkGeneration,improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult,type BenchmarkReceipt,type Window} from '../src/factor-benchmark.ts';
 import type {Driver,DriverConfig} from '../src/driver.ts';
 import type {DiscoveredFactor} from '../src/factor-discovery.ts';

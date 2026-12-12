@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {defineDocFamily,defineTask,type Conversation,type ConversationId,type TaskId,type Tx} from '@earendil-works/pi-durable';
-import type {Context} from '@earendil-works/chord/context';
+import {tableRecord,workflowJob,type Store,type JobId,type Tx} from './store.ts';
+import type {Context} from './store.ts';
 import type {Workers} from './driver.ts';
 import {WorkflowError,json,type Ask} from './agent.ts';
 import {editRun,RunIndex,RunRecord,type RunRecordData} from './run-state.ts';
@@ -12,15 +12,15 @@ import {callTarget,planInstructions,strategyEvidence,strategyId,strategyWindow,v
 
 type Bundle={schema:3;plan:StrategyPlan;id:string;researchRun:string;modelSettings:ModelChoice;sourceCandidates:string[];
   nautilus:string;backtestTarget:string;strategy:BacktestReceipt['strategy'];backtest:BacktestReceipt};
-type Deployment={task:TaskId<null>;status:'pushing'|'staged'|'failed'|'unknown';targetDigest:string;packageDigest:string;
+type Deployment={task:JobId<null>;status:'pushing'|'staged'|'failed'|'unknown';targetDigest:string;packageDigest:string;
   targetsRevision?:number;dispatchedAt?:number;receipt?:StageReceipt;error?:string};
 export type StrategyRecord=EvidenceSelector & {
-  id:string;task:TaskId<null>;target:string;targetDigest:string;targetsRevision?:number;start:string;end:string;brief:string;
-  modelSettings:ModelChoice;status:'generating'|'backtesting'|'validated'|'failed';plan?:StrategyPlan;bundle?:Bundle;
+  id:string;task:JobId<null>;target:string;targetDigest:string;targetsRevision?:number;start:string;end:string;brief:string;
+  modelSettings:ModelChoice;blockedCallId?:string;status:'blocked'|'generating'|'backtesting'|'validated'|'failed';plan?:StrategyPlan;bundle?:Bundle;
   skipped:Omission[];deployments:Record<string,Deployment>;error?:string;
 };
 function building(item:StrategyRecord){
-  return item.status==='generating'||item.status==='backtesting';
+  return item.status==='blocked'||item.status==='generating'||item.status==='backtesting';
 }
 
 export function hasPendingStrategies(run:Pick<RunRecordData,'strategies'>){
@@ -36,9 +36,9 @@ function interruptStage(op:Deployment,error:string){
 
 // A scheduler fault or missing task can bypass the task's own abort phase.
 export async function reconcileStrategies(tx:Tx,id?:string){
-  const {runs}=await tx.doc(RunIndex);
-  async function interrupted(taskId:TaskId<null>){
-    const task=await tx.task(taskId);
+  const {runs}=await tx.edit(RunIndex);
+  async function interrupted(taskId:JobId<null>){
+    const task=await tx.job(taskId);
     if(!task)return 'TASK_ORPHANED';
     if(task.state.status!=='terminal')return;
     return task.state.outcome.status==='orphaned'?'TASK_ORPHANED':'TASK_FAULTED';
@@ -61,7 +61,7 @@ export async function reconcileStrategies(tx:Tx,id?:string){
 }
 
 type Key={runId:string;id:string;target:string;targetDigest:string};
-type Build=Key & {start:string;end:string;researchEnd:string;prompt:string;sourceCandidates:string[]};
+type Build=Key & {modelSettings:ModelChoice;start:string;end:string;researchEnd:string;prompt:string;sourceCandidates:string[]};
 type Phase={phase:'plan'}|{phase:'backtest';plan:StrategyPlan};
 const complete={status:'terminal',outcome:{status:'completed',result:null}} as const;
 const aborted={status:'terminal',outcome:{status:'aborted'}} as const;
@@ -76,8 +76,8 @@ function destination(settings:ReceiverSettings,target:Target){
 export function targetDigest(settings:ReceiverSettings,target:Target){
   return digest(destination(settings,target));
 }
-const Builds=defineDocFamily<{owner?:{runId:string;request:string;target:ReturnType<typeof destination>}},null>({
-  kind:'alpha.strategy.build',scope:'session',version:1,family:true,initial:()=>({}),checkpointWhen:()=>true,
+const Builds=tableRecord<{owner?:{runId:string;request:string;target:ReturnType<typeof destination>}},null>({
+  table:'strategy_builds',initial:()=>({}),
 });
 
 function problem(e:unknown,fallback:string){
@@ -91,8 +91,8 @@ async function currentTarget(workers:Workers,input:Key,role:'backtest'|'deploy')
 }
 
 export function createStrategyTasks(workers:Workers,ask:Ask,receive=callTarget){
-  const StrategyBuild=defineTask<Build,Phase,null>({
-    name:'alphazonai.strategy_build',version:2,initial:()=>({phase:'plan'}),
+  const StrategyBuild=workflowJob<Build,Phase,null>({
+    name:'alphazonai.strategy_build',initial:()=>({phase:'plan'}),
     abort:({input},api,ctx)=>api.commit(async tx=>{
       const item=await record(tx,input);
       item.status='failed';item.error='STRATEGY_BUILD_FAILED';
@@ -103,7 +103,7 @@ export function createStrategyTasks(workers:Workers,ask:Ask,receive=callTarget){
         let plan:StrategyPlan;
         try{
           await currentTarget(workers,input,'backtest');
-          plan=validateStrategyPlan(json(await ask(api,ctx,'strategy:plan',input.prompt,0.8)));
+          plan=validateStrategyPlan(json(await ask(api,ctx,'strategy:plan',input.prompt,undefined,undefined,{ownerId:input.id,runId:input.runId,model:input.modelSettings})));
         }catch(e){
           if(api.signal.aborted)throw e;
           return api.commit(async tx=>{
@@ -148,8 +148,8 @@ export function createStrategyTasks(workers:Workers,ask:Ask,receive=callTarget){
     },
   });
 
-  const StrategyPush=defineTask<Key,{phase:'stage'},null>({
-    name:'alphazonai.strategy_push',version:2,initial:()=>({phase:'stage'}),
+  const StrategyPush=workflowJob<Key,{phase:'stage'},null>({
+    name:'alphazonai.strategy_push',initial:()=>({phase:'stage'}),
     abort:({input},api,ctx)=>api.commit(async tx=>{
       const op=(await record(tx,input)).deployments[input.target];
       interruptStage(op,'STRATEGY_PUSH_FAILED');
@@ -188,23 +188,22 @@ export function createStrategyTasks(workers:Workers,ask:Ask,receive=callTarget){
 }
 
 type Admission=ReturnType<typeof createStrategyTasks> & {
-  root:Pick<Conversation,'id'|'commit'>;ctx:Context;run:RunRecordData;raw:unknown;
+  root:Pick<Store,'commit'>;ctx:Context;run:RunRecordData;raw:unknown;
   settings:ReceiverSettings&{targetsRevision?:number};model:()=>Promise<ModelChoice>;
-  modelConversation:(tx:Tx,choice:ModelChoice)=>Promise<{id:ConversationId}>;
 };
 const failure=(status:number,error:string)=>({status,body:{code:error}});
 const conflict=failure(409,'STRATEGY_ID_CONFLICT');
 const missing=failure(404,'STRATEGY_TARGET_MISSING');
 const accepted=(id:string)=>({status:202,body:{id}});
 
-export async function submitStrategy({root,ctx,run,raw,settings,model,modelConversation,StrategyBuild,StrategyPush}:Admission){
+export async function submitStrategy({root,ctx,run,raw,settings,model,StrategyBuild,StrategyPush}:Admission){
   const {id,target,action,start,end,brief='',evaluationMode,signalKind}=(raw??{}) as Record<string,unknown>;
   if(typeof id!=='string'||!strategyId.test(id)||typeof target!=='string'||!target||
     (action!=='build'&&action!=='push'))return failure(400,'BAD_REQUEST');
   const runId=run.id;
   if(action==='push'){
     return root.commit(async tx=>{
-      const claim=(await tx.doc(Builds,id,null)).owner;
+      const claim=(await tx.edit(Builds,id,null)).owner;
       if(claim&&claim.runId!==runId)return conflict;
       const item=(await editRun(tx,runId)).strategies?.[id];
       if(!item?.bundle||item.status!=='validated')return failure(409,'STRATEGY_NOT_VALIDATED');
@@ -218,7 +217,7 @@ export async function submitStrategy({root,ctx,run,raw,settings,model,modelConve
       const selected=settings.targets.find(t=>t.id===target&&t.roles.includes('deploy'));
       if(!selected)return missing;
       const key={runId,id,target,targetDigest:targetDigest(settings,selected)};
-      const task=await tx.createTask(StrategyPush,key,{ownership:{kind:'conversation'},conversationId:root.id});
+      const task=await tx.enqueue(StrategyPush,key);
       item.deployments[target]={task,status:'pushing',targetDigest:key.targetDigest,packageDigest,
         ...(settings.targetsRevision!==undefined&&{targetsRevision:settings.targetsRevision})};
       return accepted(id);
@@ -229,7 +228,7 @@ export async function submitStrategy({root,ctx,run,raw,settings,model,modelConve
     (signalKind!==undefined&&signalKind!=='binary'&&signalKind!=='continuous'))return failure(400,'BAD_REQUEST');
   const request=digest({runId,target,start,end,brief:brief.trim(),evaluationMode,signalKind});
   const prior=async(tx:Tx)=>{
-    const {owner}=await tx.doc(Builds,id,null);
+    const {owner}=await tx.edit(Builds,id,null);
     if(!owner)return;
     if(owner.runId!==runId||owner.request!==request)return conflict;
     const item=(await editRun(tx,runId)).strategies![id];
@@ -258,11 +257,9 @@ export async function submitStrategy({root,ctx,run,raw,settings,model,modelConve
     if(duplicate)return duplicate;
     const record=await editRun(tx,runId);
     const key={id,runId,target,targetDigest:targetDigest(settings,selected)};
-    (await tx.doc(Builds,id,null)).owner={runId,request,target:destination(settings,selected)};
-    const conversation=await modelConversation(tx,tracked);
-    const task=await tx.createTask(StrategyBuild,{...key,...window,prompt,sourceCandidates:evidence.map(x=>x.revisionId)},
-      {ownership:{kind:'conversation'},conversationId:conversation.id});
-    (await tx.doc(RunIndex)).runs[runId].hasStrategies=true;
+    (await tx.edit(Builds,id,null)).owner={runId,request,target:destination(settings,selected)};
+    const task=await tx.enqueue(StrategyBuild,{...key,...window,modelSettings:tracked,prompt,sourceCandidates:evidence.map(x=>x.revisionId)});
+    (await tx.edit(RunIndex)).runs[runId].hasStrategies=true;
     record.strategies??={};
     record.strategies[id]={id,task,status:'generating',target,targetDigest:key.targetDigest,
       ...(settings.targetsRevision!==undefined&&{targetsRevision:settings.targetsRevision}),

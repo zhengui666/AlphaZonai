@@ -1,16 +1,16 @@
-import {AssistantEntry, GenerationTask, LiveDoc, ProviderDoc, configure, defineDoc, hook,
-  type ConversationId,type TaskRuntime,type Tx} from '@earendil-works/pi-durable';
-import type {Context} from '@earendil-works/chord/context';
-import type {AssistantMessage} from '@earendil-works/pi-ai';
 import {readFile} from 'node:fs/promises';
-import {providerSpeed,type ResearchProfile,type ServiceTier} from './model-settings.ts';
-import {routePromptCache,type CacheArm,type CacheFamily} from './prompt-cache.ts';
-import {recordResearchCall,researchAttemptHooks,settleResearchCall,type ResearchCallTarget} from './provider-timings.ts';
+import {tableRecord,type Context,type JobRuntime,type Tx} from './store.ts';
+import type {ResearchProfile,ModelChoice} from './model-settings.ts';
+import type {ResearchCallTarget} from './provider-timings.ts';
+import {reserveCall,type Request} from './model-log.ts';
+import {client} from './codex/client.ts';
+import {performTurn,type Connect} from './model-turn.ts';
+import {outputContract} from './output-contract.ts';
 import type {PublicResearchContext} from './public-research.ts';
-import {PublicResearchSearch,LocalFactorSearch,prepareSearch} from './research-tools.ts';
+import {prepareSearch} from './research-tools.ts';
 import {researchPromptContext} from './research-context.ts';
 import {reviewInstructions} from './review-analysis.ts';
-import {editRun,type RunConfig,type RunRecordData} from './run-state.ts';
+import {editRun,type RunConfig} from './run-state.ts';
 import type {Branch} from './planning.ts';
 import type {Driver} from './driver.ts';
 
@@ -64,52 +64,53 @@ export function leadPrompt(config:RunConfig,driver:Driver,lenses:Lens[],feedback
   return [researchPromptContext(config),driver.operatorContract,
     'For each lens, name an observable change, its expected effect on forward returns and when it applies. Vary the prediction or conditions across branches. Preserve all requested conditions.',
     feedback&&'Use the measured differences and failures to choose the next tests.',
-    searchInstructions(config),'Return JSON {"briefs":{"<lens name>":"<hypothesis>"}}.',
+    searchInstructions(config),'Return JSON {"briefs":[{"lens":"<lens name>","hypothesis":"<hypothesis>"}],"sourceIds":[]}.',
     JSON.stringify({lenses,...(feedback?{previousGeneration:feedback}:{}),...(examples?.length&&{examples}),...(searches?.length&&{previousSearches:searches})}),
     retry].filter(Boolean).join('\n');
 }
 export function readLead(answer:string,lenses:Lens[]){
-  const reply=object(json(answer)),briefs=object(reply.briefs,'briefs'),valid:Record<string,string>={};
-  for(const {name} of lenses){
-    const brief=briefs[name];
-    if(typeof brief==='string'&&brief.trim())valid[name]=brief.trim();
+  const reply=object(json(answer)),valid:Record<string,string>={};
+  if(!Array.isArray(reply.briefs))invalidReply('briefs must be an array.');
+  const seen=new Set<string>();
+  for(const item of reply.briefs){
+    const {lens,hypothesis}=object(item);
+    if(typeof lens!=='string'||!lenses.some(l=>l.name===lens)||seen.has(lens))invalidReply('Use each requested lens once.');
+    seen.add(lens);
+    if(typeof hypothesis==='string'&&hypothesis.trim())valid[lens]=hypothesis.trim();
   }
   return {briefs:valid,sourceIds:reply.sourceIds===undefined?[]:strings(reply.sourceIds,'sourceIds')};
 }
 
-export const Calls=defineDoc<{byKey:Record<string,ConversationId>;charged:Record<string,true>}>({
-  kind:'alpha.calls',version:1,scope:'task',initial:()=>({byKey:{},charged:{}}),checkpointWhen:()=>true});
-const Request=defineDoc<{cacheFamily?:CacheFamily;maxTokens?:number;temperature?:number|null;speed?:ServiceTier|null}>({
-  kind:'alpha.request',version:1,scope:'conversation',history:'latest',fork:'initial',initial:()=>({}),checkpointWhen:()=>true});
-export async function setModelSpeed(tx:Tx,id:ConversationId,speed:ServiceTier|null){
-  (await tx.doc(Request,id)).speed=speed;
+export const Calls=tableRecord<{byKey:Record<string,string>;charged:Record<string,true>}>({
+  table:'role_sessions',initial:()=>({byKey:{},charged:{}})});
+
+export type AgentApi=Pick<JobRuntime<unknown,unknown>,'taskId'|'signal'|'now'|'snapshot'|'transaction'|'suspend'>;
+export type Source={id:string;title:string;url?:string};
+type Target=ResearchCallTarget & {publicSearch?:PublicResearchContext;localFactorSearch?:boolean;sources?:Source[]};
+type Owner={ownerId:string;runId?:string;model:ModelChoice};
+export type Ask=(api:AgentApi,ctx:Context,id:string,prompt:string,role?:ResearchProfile,target?:Target,owner?:Owner)=>Promise<string>;
+
+async function charge(tx:Tx,id:string,target:Target){
+  const run=await editRun(tx,target.runId);
+  const reserved=run.progress?.promotionReserve??0;
+  const firstReview=id.endsWith(':promotion');
+  const limit=run.input.rules.maxModelCalls-(firstReview?0:reserved);
+  if(run.modelSubmissions>=limit)throw new WorkflowError('MODEL_BUDGET_EXHAUSTED');
+  if(firstReview&&reserved)run.progress!.promotionReserve=reserved-1;
+  run.modelSubmissions++;
 }
 
-type AgentApi=Pick<TaskRuntime<unknown,unknown,unknown,object>,
-  'taskId'|'conversationId'|'signal'|'now'|'settings'|'watchDoc'|'report'|'snapshot'|'conversation'> & {
-    commit(change:(tx:Tx)=>Promise<undefined>,ctx:Context):Promise<void>
-  };
-export type Source={id:string;title:string;url?:string};
-type Target=ResearchCallTarget & {cacheFamily?:CacheFamily;publicSearch?:PublicResearchContext;localFactorSearch?:boolean;sources?:Source[]};
-export type Ask=(api:AgentApi,ctx:Context,id:string,prompt:string,sampling?:number,role?:ResearchProfile,target?:Target)=>Promise<string>;
-
-// Reserve once per Pi request, including format corrections. Reattaching after a crash and
-// provider transport retries reuse this reservation.
 export function budgetedAsk(ask:Ask):Ask{
-  return async(api,ctx,id,prompt,sampling,role,target)=>{
-    if(target)await api.commit(async tx=>{
-      const calls=await tx.doc(Calls,api.taskId);
+  if(nativeAgents.has(ask))return ask;
+  return async(...args)=>{
+    const [api,ctx,id,,,target]=args;
+    if(target)await api.transaction(async tx=>{
+      const calls=await tx.edit(Calls,api.taskId);
       if(calls.charged[id])return;
-      const run=await editRun(tx,target.runId);
-      const reserved=run.progress?.promotionReserve??0;
-      const firstReview=target.cacheFamily==='promotion'&&id.endsWith(':promotion');
-      const limit=run.input.rules.maxModelCalls-(firstReview?0:reserved);
-      if(run.modelSubmissions>=limit)throw new WorkflowError('MODEL_BUDGET_EXHAUSTED');
-      if(firstReview&&reserved)run.progress!.promotionReserve=reserved-1;
-      run.modelSubmissions++;
+      await charge(tx,id,target);
       calls.charged[id]=true;
     },ctx);
-    return ask(api,ctx,id,prompt,sampling,role,target);
+    return ask(...args);
   };
 }
 
@@ -120,80 +121,37 @@ async function instructions(id:string,role?:ResearchProfile){
   return role?researchRoles[role]+'\n'+skill:skill;
 }
 
-export const piAsk:Ask=async (api,ctx,id,prompt,sampling,role,target)=>{
-  const system=await instructions(id,role);
-  let cid!:ConversationId,session:string|undefined;
-  const trackedRun=async(tx:Tx)=>target&&editRun(tx,target.runId);
-  const callRecord=(run?:RunRecordData)=>{
-    if(!target||run?.current!==target.generation||!run.progress)return;
-    run.progress.modelCalls??={};
-    return run.progress.modelCalls[id]??={id,...(target.candidateId&&{candidateId:target.candidateId}),attempts:[]};
+const nativeAgents=new WeakSet<Ask>();
+export function createAgent(connect:Connect):Ask{
+  const ask:Ask=async(api,ctx,id,prompt,role,target,owner)=>{
+    const purpose=role?(id.includes(':promotion')?'promotion':role):id==='strategy:plan'?'strategy':
+      id==='review:question'?'review-question':id==='review:diagnosis'?'review-diagnosis':'review-decision';
+    const system=await instructions(id,role);
+    const {request,call}=await api.transaction(async tx=>{
+      const model=target&&role?(await editRun(tx,target.runId)).profiles[role]:owner?.model;
+      if(!model)throw new WorkflowError('MODEL_REQUIRED');
+      const key=role??purpose,sessionKey=api.taskId+':'+key;
+      const request:Request={taskId:api.taskId,ownerType:target?'run':purpose==='strategy'?'strategy':'review',
+        ownerId:target?.runId??owner!.ownerId,runId:owner?.runId,requestKey:id,sessionKey,purpose,
+        model,instructions:system,prompt,tools:[]};
+      if(target&&(role==='lead'||role==='research')){
+        if(target.publicSearch)request.tools.push('search_public_research');
+        if(target.localFactorSearch)request.tools.push('search_local_factors');
+        await prepareSearch(tx,sessionKey,{...target,context:target.publicSearch??{}});
+      }
+      const call=reserveCall(tx,request);
+      if(target&&call.created)await charge(tx,id,target);
+      (await tx.edit(Calls,api.taskId)).byKey[key]=sessionKey;
+      return {request,call};
+    },ctx);
+    if(call.status==='failed')throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
+    const contract=outputContract(purpose);
+    const answer=call.result??await performTurn(connect,api,ctx,call,request,contract.schema,target);
+    if(!answer.trim())throw new WorkflowError('MODEL_EMPTY');
+    try{return contract.decode(answer);}
+    catch(error){invalidReply(error instanceof Error?error.message.slice(0,1024):'Invalid model output.');}
   };
-  const parentRequest=await api.snapshot(Request,api.conversationId,ctx);
-  await api.commit(async tx=>{
-    const calls=await tx.doc(Calls,api.taskId);
-    const key=role??id;
-    const run=await trackedRun(tx);
-    const profile=role?run?.profiles?.[role]:undefined;
-    cid=calls.byKey[key];
-    const prior=target&&cid?await tx.submissionByRequest(cid,id):undefined;
-    if(!cid){
-      const child=await tx.createConversation({ownership:{kind:'task',taskId:api.taskId}});
-      await configure(tx,child.id,{instructions:system,tools:[],maxTurns:1,
-        ...(profile&&{model:{provider:profile.provider,modelId:profile.model},thinkingLevel:profile.thinking})});
-      cid=calls.byKey[key]=child.id;
-    }
-    if(target&&(role==='lead'||role==='research')){
-      const tools=[...(target.publicSearch?[PublicResearchSearch]:[]),...(target.localFactorSearch?[LocalFactorSearch]:[])];
-      await configure(tx,cid,{tools,maxTurns:tools.length?8:1});
-      if(tools.length||target.sources?.length)await prepareSearch(tx,cid,{runId:target.runId,generation:target.generation,
-        candidateId:target.candidateId,context:target.publicSearch??{},sources:target.sources});
-    }
-    const request=await tx.doc(Request,cid);
-    if(target?.cacheFamily)request.cacheFamily=target.cacheFamily;
-    request.maxTokens=role?4096:16000;
-    request.temperature=sampling??null;
-    request.speed=profile?profile.speed:parentRequest?.speed??null;
-    const call=callRecord(run);
-    if(call&&prior?.status==='placed'){
-      const last=call.attempts.at(-1);
-      if(last?.status==='running')last.status='interrupted';
-    }
-    if(target&&prior?.status!=='done'&&prior?.status!=='unanswered'){
-      session=(await tx.doc(ProviderDoc,cid)).sessionId;
-      await tx.doc(LiveDoc,cid);
-    }
-  },ctx);
-  const conversation=await api.conversation(cid,ctx);
-  if(!conversation)throw new WorkflowError('MODEL_UNANSWERED','Missing agent conversation.');
-  const stop=target&&session?await recordResearchCall(api,ctx,cid,session,change=>api.commit(async tx=>{
-    const call=callRecord(await trackedRun(tx));
-    if(call)change(call);
-  },ctx)):undefined;
-  let result;
-  try{result=await (await conversation.submit({type:'input',content:prompt,requestId:id},ctx)).wait(ctx);}
-  finally{await stop?.();}
-  let message:AssistantMessage|undefined;
-  await api.commit(async tx=>{
-    if(result.status==='done'&&result.type==='input'){
-      const first=(await tx.entry(AssistantEntry,result.answer))?.model?.[0];
-      if(first?.role==='assistant')message=first;
-    }
-    const call=callRecord(await trackedRun(tx));
-    if(call)settleResearchCall(call,message,result.reason??result.status);
-  },ctx);
-  if(result.status!=='done'||result.type!=='input')throw new WorkflowError('MODEL_UNANSWERED',result.reason);
-  const answer=message?.content.filter(item=>item.type==='text').map(item=>item.text).join('').trim();
-  if(!answer)throw new WorkflowError('MODEL_EMPTY');
-  return answer;
-};
-
-export function providerHook(promptCacheArm:CacheArm){
-  return hook(GenerationTask,{...researchAttemptHooks,beforeProviderRequest:async (request,api,ctx)=>{
-    const options=await api.snapshot(Request,api.conversationId,ctx);
-    if(!options||!['openai-responses','openai-codex-responses'].includes(request.model.api)||!request.payload||typeof request.payload!=='object')return;
-    const payload=providerSpeed({...request.payload,...(request.model.api==='openai-responses'&&options.maxTokens?{max_output_tokens:options.maxTokens}:{})},request.model,options.speed);
-    if(request.model.api==='openai-responses'&&options.temperature!=null&&(!request.model.reasoning||request.model.id.startsWith('gpt-oss-')))payload.temperature=options.temperature;
-    return routePromptCache(promptCacheArm,options.cacheFamily,{model:request.model,payload})??{payload};
-  }});
+  nativeAgents.add(ask);
+  return ask;
 }
+export const codexAsk=createAgent(client);

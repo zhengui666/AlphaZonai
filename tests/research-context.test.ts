@@ -25,7 +25,7 @@ test('field errors precede model and catalog lookup, including defaults that wou
     ['data',[]],['fieldUnits',{volume:1}],['evaluationMode','guess'],['benchmarkComparisons','none'],
     ['decisionIntervalSeconds',0],['maxQuoteAgeSeconds',1.5],['maxLabelAgeSeconds',-1],
     ['fixedReturnControlLag',1],['fixedReturnControlLag','3'],['fixedReturnControlLag',257],
-    ['provider','openai'],['parallel',1,{preset:'paper'}],['plateauWindow',1,{preset:'paper'}],
+    ['connection','api-key'],['parallel',1,{preset:'paper'}],['plateauWindow',1,{preset:'paper'}],
     ['targetField','price',{evaluationMode:'cross_sectional'}],['maxQuoteAgeSeconds',2,{evaluationMode:'time_series'}],
     ['maxLabelAgeSeconds',0,{evaluationMode:'cross_sectional'}],
     ['walkForwardFolds',0],['seedOnly',false],['unknown',42],

@@ -6,7 +6,7 @@ compatibility: Node.js 24+ and access to an AlphaZonai instance. Use the CLI fro
 
 # AlphaZonai
 
-Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists commands. `alphazonai schema runs start` shows one command’s options.
+Use CLI contract 3 and factor export schema 5. Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists commands. `alphazonai schema runs start` shows one command’s options.
 
 ## Choose the question first
 
@@ -42,7 +42,7 @@ alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
   --max-candidates 6 --max-model-calls 32 --parallel 2 --dry-run
 ```
 
-Use the agreed budgets. Preview locally, then remove `--dry-run` for submission. The first generation counts as one. The model may receive research inputs. Public and local searches are off unless explicitly selected. Use `--parent-revisions` with a JSON array of exact IDs to request derivatives. Use `runs wait`, `runs get` and `runs export` to read evidence and lineage.
+Use `runtime` to check Codex availability. Choose `--connection chatgpt` or `--connection api-key` and matching `--model`, `--effort` and `--service-tier` from `models list`, or use the saved defaults. Confirm any role overrides with `settings get --profile ROLE`. Use the agreed budgets. Preview locally, then remove `--dry-run` for submission. The first generation counts as one. The model may receive research inputs. Public and local searches are off unless explicitly selected. Use `--parent-revisions` with a JSON array of exact IDs to request derivatives. Use `runs wait`, `runs get` and `runs export` to read evidence and lineage.
 
 Separate discovery, holdout prediction, paired improvement and review. List the required comparisons and identify any missing evidence. Research ends here. Factor code belongs in the isolated evaluator. A request for research does not authorize trading, a strategy build or deployment.
 
@@ -57,3 +57,5 @@ Separate discovery, holdout prediction, paired improvement and review. List the 
 The CLI defaults to `http://127.0.0.1:8787`. Use an HTTPS origin with `--url` for remote access. Pass credentials via `--token-file FILE` or `--token-file -`. Settings behind Cloudflare Access take the application JWT. Protected research writes take the agent token. Strategy and performance writes take the strategy token.
 
 Read success JSON from stdout and error JSON from stderr. HTTP 202 acknowledges submission. Check the resource’s status for completion. A wait timeout ends local polling. For a write with an unknown outcome, reconcile against the original service with the returned `origin` as `--url`. Retry a run, strategy build or manual review with its original UUID and inputs. Check the current state before repeating a control or staging action.
+
+If a run, strategy or review wait reports `blocked`, read `error.reconcile` and inspect the call with `calls list` and `calls show --id "$CALL_ID"`. Filter research calls with `--run "$RUN_ID"`. For a strategy or performance review use `--auth strategy` and its token. A second unknown result stops automatic resends. Only resolve a call with the user's chosen action. `retry` authorizes another attempt and may incur duplicate charges. [Blocked model calls](cli/WORKFLOWS.md#blocked-model-calls)

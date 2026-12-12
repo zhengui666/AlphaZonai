@@ -1,6 +1,6 @@
 # Candidate workflow replay
 
-Run `node tests/bench-candidate-latency.mjs . . 1` with the development dependencies in [README](../README.md). The two dots select the same checkout for both runs. The replay creates a temporary Nautilus catalog and fresh Pi SQLite stores. A local transport returns scripted responses after 350 ms. Bubblewrap runs the factor code. No account or model credentials are needed.
+Run `node tests/bench-candidate-latency.mjs . . 1` with the development dependencies in [README](../README.md). The two dots select the same checkout for both runs. The replay creates a temporary Nautilus catalog and fresh SQLite stores. A local transport returns scripted responses after 350 ms. Bubblewrap runs the factor code. No account or model credentials are needed.
 
 ## One pair on the refactored workflow
 
@@ -8,17 +8,17 @@ Six concurrent candidates used seed 17, two repair attempts per branch, one gene
 
 | Request type | Submissions per run | Characters in the latest user message, summed across calls |
 |---|---:|---:|
-| Lead | 1 | 1,851 |
-| Research | 8 | 19,280 |
-| Coder | 10 | 68,459 |
-| Candidate review | 6 | 15,273 |
-| Final review | 1 | 4,419 |
+| Lead | 1 | 1,888 |
+| Research | 8 | 19,672 |
+| Coder | 10 | 68,949 |
+| Candidate review | 6 | 15,585 |
+| Final review | 1 | 4,471 |
 
-Each run recorded 26 Pi submissions and 26 successful transport attempts. The counts include corrections. The character totals exclude system messages, prior turns and generated output. Provider token counts, cache hits and actual costs require a separate measurement.
+Each run recorded 26 logical submissions and 26 successful transport attempts. The counts include corrections. The character totals exclude system messages, prior turns and generated output. Provider token counts, cache hits and actual costs require a separate measurement.
 
 | Sample | Median candidate | Candidate P90 | Generation |
 |---|---:|---:|---:|
-| First | 3.241 s | 4.414 s | 8.687 s |
-| Second | 4.666 s | 5.805 s | 11.494 s |
+| First | 2.618 s | 3.866 s | 7.321 s |
+| Second | 2.532 s | 4.499 s | 8.128 s |
 
-The [runner](../tests/bench-candidate-latency.mjs) measures each candidate from its queue timestamp through task completion. Generation timing starts after discovery preparation and ends at settlement. These two samples check reproducibility on a shared development machine. They cannot establish a speedup or predict latency under live model traffic. For the request routing experiment see [prompt-cache study](prompt-cache-study.md).
+The [runner](../tests/bench-candidate-latency.mjs) sums queue and stage durations for each candidate. Generation timing starts after discovery preparation and ends at settlement. These two samples check reproducibility on a shared development machine. They cannot establish a speedup or predict latency under live model traffic. For the request routing experiment see [prompt-cache study](prompt-cache-study.md).

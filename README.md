@@ -1,6 +1,6 @@
 # AlphaZonai
 
-Use NautilusTrader catalog data to count events, retest an existing formula, or search for new factors. Pi Durable records the requests, measurements and task state. The dashboard shows the evidence in English or Simplified Chinese.
+Use NautilusTrader catalog data to count events, retest an existing formula, or search for new factors. Codex App Server runs model turns. AlphaZonai records requests, measurements and job checkpoints in SQLite. The dashboard shows the evidence in English or Simplified Chinese.
 
 | Question | Command | Model access | Observations used |
 | --- | --- | --- | --- |
@@ -18,7 +18,7 @@ catalog read-only and start this release with a new persistent state volume.
 ```sh
 docker run --rm --name alphazonai -p 127.0.0.1:8787:8787 \
   --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-  -v alphazonai-state-v2:/state \
+  -v alphazonai-state-v3:/state \
   --mount type=bind,source="$PWD/catalog",destination=/catalog,readonly \
   ghcr.io/zhengui666/alphazonai:TAG
 ```
@@ -37,10 +37,10 @@ reads and updates the same settings. [Open local settings](http://127.0.0.1:8787
 
 | Section | What you can do |
 | --- | --- |
-| Model settings | Connect OpenAI or ChatGPT and choose a default model, reasoning effort and speed. Override all three for Lead, Research, Coder or Reviewer. View cumulative token usage by provider and model. |
+| Model settings | Connect OpenAI or ChatGPT and choose a default model, reasoning effort and service tier. Override all three for Lead, Research, Coder or Reviewer. View cumulative token usage by connection and model. |
 | NautilusTrader settings | Select the Python interpreter, configure local and SSH strategy targets, and set the strategy token for delivery and performance uploads. |
 | Performance review settings | Enable daily reviews (off by default), set the Shanghai time (default 08:00) and choose the review language and objective. |
-| Data settings | Set the Nautilus catalog, local and public factor manifests, Pi state directory, server address and port, research agent token and Cloudflare Access application. |
+| Data settings | Set the Nautilus catalog, local and public factor manifests, state directory, server address and port, research agent token and Cloudflare Access application. |
 
 ```sh
 alphazonai settings get
@@ -50,13 +50,26 @@ printf '%s\n' '{"time":"09:30","language":"en"}' | alphazonai settings set --sec
 Settings are stored in `state/settings.json` relative to the native service's
 working directory, or in `/state/settings.json` inside the container. The address, port and state directory take effect on restart. Model credentials come from the saved settings.
 
-**Changing releases.** This version uses CLI contract 2, state protocol 2 and factor export schema 4. Keep the old state directory separate. Stop the previous scheduler and resolve any pending external deliveries before switching. Start the matching service, CLI, dashboard and receivers, then configure the catalog, models and permissions again. A database with no matching protocol marker is rejected before Pi opens it. To roll back, stop writes first and use the previous release with its own directory. A rollback cannot undo external deliveries.
+**Changing releases.** This version uses CLI contract 3, state protocol 3 and factor export schema 5. Keep the old state directory separate. Stop the previous scheduler and resolve any pending external deliveries before switching. Start the matching service, CLI, dashboard and receivers, then configure the catalog, models and permissions again. The service rejects old state and creates a new `alpha.sqlite` in an empty directory. To roll back, stop writes first and use the previous release with its own directory. A rollback cannot undo external deliveries.
 
 Each research role inherits the run's default model settings until you save an override.
-New runs record the resolved choices and reuse them on resume. **Provider default**
-leaves speed to the provider. The settings page and `alphazonai models list` show
-which models offer **Standard**, **Fast** and **Ultrafast**. Access to faster
-tiers depends on your account. [ChatGPT speeds](https://learn.chatgpt.com/docs/agent-configuration/speed) · [OpenAI API Fast](https://openai.com/api-fast-mode/) · [OpenAI API Ultrafast](https://developers.openai.com/api/docs/guides/ultrafast-mode)
+New runs retain their selected connection, model, effort and service tier on restart.
+The settings page and `alphazonai models list` show each account's available options.
+Use the device code for ChatGPT or connect an API key. Each connection uses
+a separate Codex home under the state directory. Keep both directories private.
+
+The image pins Codex through the npm lockfile. Node starts it inside Bubblewrap.
+Use `GET /api/runtime` to check the version, connections and job counts.
+`ALPHA_MODEL_CONCURRENCY` sets the parallel turn limit per connection (default 8).
+A missing model leaves fixed evaluations, event statistics and fee summaries available.
+
+After an interrupted turn, AlphaZonai checks Codex history before resending.
+One automatic resend may incur a duplicate charge. A second uncertain result
+blocks the job. Inspect it with `alphazonai calls list --run "$RUN_ID"` and
+`alphazonai calls show --id "$CALL_ID"`. Use `calls resolve --id "$CALL_ID" --action fail`
+to record failure or `--action retry` to authorize one more attempt. Use
+`--auth strategy` for a strategy or performance review. An uncertain strategy
+delivery always requires checking the receiver before further action.
 
 ## CLI and external agents
 

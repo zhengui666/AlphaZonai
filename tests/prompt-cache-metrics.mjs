@@ -1,79 +1,40 @@
 import {quantile} from '../src/method.ts';
 
-const turns = ['first', 'later'];
-const isCount = value => Number.isSafeInteger(value) && value >= 0;
-const total = values => values.length ? values.reduce((a, b) => a + b, 0) : null;
-
-function timings(rows, key) {
-  const values = rows.map(row => row[key]).filter(value => Number.isFinite(value) && value >= 0);
-  return {observed:values.length, p50:quantile(values, 0.5), p90:quantile(values, 0.9)};
-}
-
-function tokens(values) {
-  const measured = values.filter(isCount);
-  return {observed:measured.length, total:total(measured)};
-}
-
-function summarize(rows) {
-  const successes = rows.filter(row => row.status === 'succeeded');
-  // A known cache count suffices to classify a hit. The weighted fraction also needs the raw total input.
-  const cacheCounts = successes.map(row => row.usage).filter(usage => isCount(usage?.cachedInputTokens));
-  const weighted = cacheCounts.filter(usage => isCount(usage.inputTokens));
-  const input = total(weighted.map(usage => usage.inputTokens));
-  const cached = total(weighted.map(usage => usage.cachedInputTokens));
-  const hits = cacheCounts.filter(usage => usage.cachedInputTokens > 0).length;
-  const outputs = rows.map(row => row.usage).filter(Boolean);
-  const split = outputs.filter(usage => isCount(usage.outputTokens) && isCount(usage.reasoningTokens));
-
+const isCount=value=>Number.isSafeInteger(value)&&value>=0;
+const total=values=>values.length?values.reduce((sum,value)=>sum+value,0):null;
+function summarize(rows){
+  const completed=rows.filter(r=>r.status==='succeeded');
+  const measured=completed.map(r=>r.usage).filter(u=>isCount(u?.cachedInputTokens)&&isCount(u.inputTokens));
+  const input=total(measured.map(u=>u.inputTokens));
+  const cached=total(measured.map(u=>u.cachedInputTokens));
+  const hits=measured.filter(u=>u.cachedInputTokens>0).length;
+  const timings={};
+  for(const key of ['queueMs','dispatchMs','firstEventMs','firstTextMs','toolMs','durationMs','recoveryMs']){
+    const values=rows.map(r=>r.timing[key]).filter(value=>Number.isFinite(value)&&value>=0);
+    timings[key]={observed:values.length,p50:quantile(values,.5),p90:quantile(values,.9)};
+  }
   return {
-    requests:rows.filter(row => !row.retry).length,
-    attempts:rows.length,
-    succeeded:successes.length,
-    failed:rows.filter(row => row.status === 'failed').length,
-    interrupted:rows.filter(row => row.status === 'interrupted').length,
-    retries:rows.filter(row => row.retry).length,
-    cache:{weightedRequests:weighted.length, inputTokens:input, cachedInputTokens:cached,
-      uncachedInputTokens:input === null ? null : input - cached, weightedFraction:input > 0 ? cached / input : null,
-      observedRequests:cacheCounts.length, hits, requestHitRate:cacheCounts.length ? hits / cacheCounts.length : null},
-    firstTokenMs:timings(successes, 'firstTokenMs'),
-    attemptDurationMs:timings(rows, 'durationMs'),
-    // The runner records these once per logical request, including the wait for any retries.
-    requestFirstTokenMs:timings(rows, 'requestFirstTokenMs'),
-    requestDurationMs:timings(rows, 'requestDurationMs'),
-    // Raw Responses output_tokens includes reasoning_tokens. Include any usage reported on failed attempts, too.
-    outputTokens:tokens(outputs.map(usage => usage.outputTokens)),
-    reasoningTokens:tokens(outputs.map(usage => usage.reasoningTokens)),
-    nonReasoningOutputTokens:tokens(split.map(usage => usage.outputTokens - usage.reasoningTokens)),
+    requests:new Set(rows.map(r=>r.callId)).size,attempts:rows.length,succeeded:completed.length,
+    failed:rows.filter(r=>r.status==='failed').length,interrupted:rows.filter(r=>r.status==='interrupted').length,
+    running:rows.filter(r=>r.status==='running').length,
+    possibleDuplicateCharges:rows.filter(r=>r.timing.possibleDuplicateCharge).length,
+    retries:total(rows.map(r=>r.timing.retryCount).filter(isCount)),
+    cache:{observed:measured.length,inputTokens:input,cachedInputTokens:cached,
+      weightedFraction:input>0?cached/input:null,hits,turnHitRate:measured.length?hits/measured.length:null},
+    usageIncomplete:rows.some(r=>!r.usage),timings,
+    outputTokens:total(rows.map(r=>r.usage?.outputTokens).filter(isCount)),
+    reasoningOutputTokens:total(rows.map(r=>r.usage?.reasoningOutputTokens).filter(isCount)),
   };
 }
 
-// Use the planned pairs and arms so unfinished pairs and unused promotion follow-ups remain visible.
-export function summarizePromptCache(samples, {pairs, arms}) {
-  const families = ['research', 'coder', 'reviewer', 'promotion'];
-  if (samples.some(row => row.family === 'lead')) families.push('lead');
-  for (const row of samples) {
-    if (!pairs.includes(row.pair) || !arms.includes(row.arm) || !families.includes(row.family) || !turns.includes(row.turn)) {
-      throw new Error('Provider attempt has unexpected pair, arm, family or turn');
-    }
-    if (!['succeeded', 'failed', 'interrupted'].includes(row.status) || typeof row.retry !== 'boolean') {
-      throw new Error('Provider attempt needs a terminal status and retry flag');
-    }
-    const usage = row.usage;
-    if (usage && ((isCount(usage.inputTokens) && usage.cachedInputTokens > usage.inputTokens) ||
-        (isCount(usage.outputTokens) && usage.reasoningTokens > usage.outputTokens))) {
-      throw new Error('Inconsistent provider token counts');
-    }
+export function summarizePromptCache(samples){
+  for(const {usage} of samples){
+    if(usage&&(usage.cachedInputTokens>usage.inputTokens||usage.reasoningOutputTokens>usage.outputTokens))
+      throw Error('Inconsistent Codex token counts');
   }
-  const byPair = [], pooled = [];
-  for (const arm of arms) {
-    for (const family of families) {
-      for (const turn of turns) {
-        const labels = {arm, family, turn};
-        const rows = samples.filter(row => row.arm === arm && row.family === family && row.turn === turn);
-        pooled.push({...labels, ...summarize(rows)});
-        for (const pair of pairs) byPair.push({pair, ...labels, ...summarize(rows.filter(row => row.pair === pair))});
-      }
-    }
-  }
-  return {byPair, pooled};
+  const groups=Map.groupBy(samples,r=>JSON.stringify([r.connection,r.model,r.purpose,r.turn]));
+  return {overall:summarize(samples),groups:Array.from(groups.values(),rows=>{
+    const {connection,model,purpose,turn}=rows[0];
+    return {connection,model,purpose,turn,...summarize(rows)};
+  })};
 }

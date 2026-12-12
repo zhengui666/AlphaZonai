@@ -60,8 +60,8 @@
             <label><span class="visually-hidden" data-i="status"></span><select id="reportStatus">
               <option value="" data-i="allStatuses"></option>
               <option value="queued" data-i="queued"></option><option value="running" data-i="running"></option>
-              <option value="pausing" data-i="pausing"></option><option value="paused" data-i="paused"></option>
-              <option value="completed" data-i="completed"></option><option value="stopped" data-i="stopped"></option><option value="failed" data-i="failed"></option>
+              <option value="pausing" data-i="pausing"></option><option value="paused" data-i="paused"></option><option value="blocked" data-i="blocked"></option>
+              <option value="completed" data-i="completed"></option><option value="stopping" data-i="stopping"></option><option value="stopped" data-i="stopped"></option><option value="failed" data-i="failed"></option>
             </select></label>
           </div>
         </header>
@@ -145,33 +145,31 @@
       </nav>
       <p id="settingsNotice" role="status" hidden></p>
       <div id="settings-model" class="settings-model-grid" hidden>
-        <section class="panel settings-card settings-providers">
-          <h2 data-i="modelProviders"></h2>
-          <div class="provider-row">
-            <div class="provider-heading">
-              <h3>ChatGPT</h3>
-              <p id="chatGPTStatus" class="provider-status" role="status"></p>
-            </div>
+        <p id="codexRuntime" class="subtle" role="status"></p>
+        <section class="panel settings-card">
+          <div class="connection-heading">
+            <h3>ChatGPT</h3>
+            <p id="chatGPTStatus" class="connection-status" role="status"></p>
+          </div>
+          <div class="settings-actions">
+            <button id="chatGPTStart" type="button" data-i="chatGPTStart"></button>
+            <button id="chatGPTCancel" type="button" data-i="chatGPTCancel" hidden></button>
+            <button id="chatGPTDisconnect" type="button" data-i="chatGPTDisconnect" hidden></button>
+          </div>
+          <p id="chatGPTDevice" role="status" hidden><a id="chatGPTLink" target="_blank" rel="noopener noreferrer" data-i="chatGPTOpen"></a> <code id="chatGPTCode"></code></p>
+        </section>
+        <section class="panel settings-card">
+          <div class="connection-heading">
+            <h3>OpenAI API</h3>
+            <p id="modelConnection" class="connection-status" role="status"></p>
+          </div>
+          <form id="modelKeyForm">
+            <label><span data-i="modelApiKey"></span><input name="key" type="password" autocomplete="off" spellcheck="false" required></label>
             <div class="settings-actions">
-              <button id="chatGPTStart" type="button" data-i="chatGPTStart"></button>
-              <button id="chatGPTCancel" type="button" data-i="chatGPTCancel" hidden></button>
-              <button id="chatGPTDisconnect" type="button" data-i="chatGPTDisconnect" hidden></button>
+              <button class="primary" data-i="connectModel" type="submit"></button>
+              <button data-i="disconnectModel" id="disconnectModel" type="button"></button>
             </div>
-            <p id="chatGPTDevice" role="status" hidden><a id="chatGPTLink" target="_blank" rel="noopener noreferrer" data-i="chatGPTOpen"></a> <code id="chatGPTCode"></code></p>
-          </div>
-          <div class="provider-row">
-            <div class="provider-heading">
-              <h3>OpenAI API</h3>
-              <p id="modelConnection" class="provider-status" role="status"></p>
-            </div>
-            <form id="modelKeyForm">
-              <label><span data-i="modelApiKey"></span><input name="key" type="password" autocomplete="off" spellcheck="false" required></label>
-              <div class="settings-actions">
-                <button class="primary" data-i="connectModel" type="submit"></button>
-                <button data-i="disconnectModel" id="disconnectModel" type="button"></button>
-              </div>
-            </form>
-          </div>
+          </form>
         </section>
         <section class="panel settings-card settings-defaults">
           <div class="section-heading">
@@ -191,8 +189,8 @@
             <label class="check" hidden><input name="inherit" type="checkbox"><span data-i="inheritRunModel"></span></label>
             <label><span data-i="model"></span><select name="model" required></select></label>
             <div class="settings-fields">
-              <label><span data-i="thinking"></span><select name="thinking"></select></label>
-              <label><span data-i="speed"></span><select name="speed"></select></label>
+              <label><span data-i="effort"></span><select name="effort"></select></label>
+              <label><span data-i="serviceTier"></span><select name="serviceTier"></select></label>
             </div>
             <div class="settings-actions">
               <button class="primary" data-i="saveSettings" type="submit"></button>

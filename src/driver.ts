@@ -1,4 +1,4 @@
-import type {JsonValue} from '@earendil-works/chord/json';
+import type {JSONType as JsonValue} from 'zod';
 import {spawn} from 'node:child_process';
 import {readFileSync} from 'node:fs';
 import {rm} from 'node:fs/promises';
@@ -156,7 +156,7 @@ export function nautilusDriver(workers:Workers):Driver {
     setParallel:(id,limit)=>batches.setParallel(id,limit),
     release:async id=>{
       batches.forget(id);
-      // This directory is private to the evaluator. The durable measurements live in Pi.
+      // This directory is private to the evaluator. The durable measurements live in SQLite.
       if(!/^[A-Za-z0-9_-]+$/.test(id))throw Error('INVALID_SNAPSHOT_ID');
       for(const name of ['features.parquet','labels.parquet','decisions.parquet','decision_labels.parquet','features.tmp','labels.tmp','decisions.tmp','decision_labels.tmp'])
         await rm(join(workers.stateDir,id,name),{force:true});

@@ -1,21 +1,20 @@
-import type {Context} from '@earendil-works/chord/context';
-import {defineDocFamily,type ToolExecutionApi,type Tx} from '@earendil-works/pi-durable';
+import {tableRecord,type Context,type Store,type Tx} from './store.ts';
 import {FactorIndex,FactorRecord,type FactorEntry,type FactorSummary,type FactorValidation} from './factor-library.ts';
 import {canDerive,visibleBefore} from './factor-parents.ts';
 
-type Reader=Pick<ToolExecutionApi,'snapshot'>;
+type Reader=Pick<Store,'snapshot'>;
 type Frozen={ids:Record<string,FactorValidation>};
-const VisibleFactors=defineDocFamily<Frozen,Frozen>({
-  kind:'alpha.visible-factors',version:1,scope:'session',family:true,initial:state=>state,checkpointWhen:()=>true,
+const VisibleFactors=tableRecord<Frozen,Frozen>({
+  table:'visible_factors',initial:state=>state,
 });
 
 export async function freezeLocalFactors(tx:Tx,runId:string,confirmationStartNs?:string){
-  const {entries}=await tx.doc(FactorIndex);
+  const {entries}=await tx.edit(FactorIndex);
   const ids:Frozen['ids']={};
   for(const entry of Object.values(entries)){
     if(entry.origin==='local'&&entry.runId!==runId&&visibleBefore(entry,confirmationStartNs))ids[entry.id]=entry.validation;
   }
-  await tx.doc(VisibleFactors,runId,{ids});
+  await tx.edit(VisibleFactors,runId,{ids});
 }
 
 async function frozenIndex(api:Reader,ctx:Context,runId:string):Promise<FactorSummary[]>{

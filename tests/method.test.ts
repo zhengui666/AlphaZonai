@@ -55,10 +55,10 @@ test('supported observations control direction and rank, identical rankings only
   assert.equal(select(pool.map(x=>({...x,coverage:{rankDigest:'same'}})),[],paper).elites.length,1);
 });
 test('factor input declarations accept subsecond freshness and whole observation counts',()=>{
-  assert.ok(factorInputs.check({fields:['price'],minHistory:2,windowSeconds:1,maxAgeSeconds:0.05}));
-  assert.ok(factorInputs.check({}));
+  assert.ok(factorInputs.safeParse({fields:['price'],minHistory:2,windowSeconds:1,maxAgeSeconds:0.05}).success);
+  assert.ok(factorInputs.safeParse({}).success);
   for(const invalid of [{minHistory:1.5},{maxAgeSeconds:0},{fields:'price'},{unknown:3}]){
-    assert.equal(factorInputs.check(invalid),false);
+    assert.equal(factorInputs.safeParse(invalid).success,false);
   }
 });
 

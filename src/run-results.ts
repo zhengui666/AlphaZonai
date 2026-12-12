@@ -8,7 +8,7 @@ import {revisionId} from './evolution.ts';
 import type {ParentSource} from './planning.ts';
 import type {Feedback,GenerationRecord,RunConfig,RunRecordData,Shortlist} from './run-state.ts';
 import {saveLibraryBenchmark,saveLibraryConfirmation,setLibraryEvaluation} from './factor-library.ts';
-import type {Tx} from '@earendil-works/pi-durable';
+import type {Tx} from './store.ts';
 import {researchDataSource} from './research-context.ts';
 
 type Windows=Partial<NonNullable<RunRecordData['benchmarkWindows']>>;

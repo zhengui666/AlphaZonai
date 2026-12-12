@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {Store} from '../src/store.ts';
+import {ctx} from '../src/store.ts';
 import {discoverFactors,manifestOrigin,pinDiscoveredFactors} from '../src/factor-discovery.ts';
 import type {Publication} from '../src/publication.ts';
 import type {PublicFinding} from '../src/public-research.ts';
@@ -82,7 +82,7 @@ test('compatible journal formulas retain matched citations across pinning and a 
     definition:{id:article.name,formula:'ask'+operator+'bid',code:'def factor(df):\n    return df.ask'+operator+'df.bid',
       evaluationMode:'time_series' as const,inputs:{fields:['ask','bid']}}}))];
   const first=await discoverFactors({...context,findings});
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   t.after(()=>session.close(ctx));
   const frozen=await session.commit(tx=>pinDiscoveredFactors(tx,first),ctx);
   const followup=await discoverFactors({...context,previous:frozen,findings:[pre]});

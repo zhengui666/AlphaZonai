@@ -3,13 +3,15 @@ import {readFile, writeFile} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as sleep} from 'node:timers/promises';
 
-const contract=2;
+const contract=3;
 const defaults={url:'http://127.0.0.1:8787',timeout:10000};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const arg=(type,description,required=false,rules={})=>({type,description,required,...rules});
 const pick=(description,values,required=false)=>arg('string',description,required,{enum:values});
 const integer=(description,min=1,max=Number.MAX_SAFE_INTEGER,required=false)=>arg('integer',description,required,{min,max});
 const id=arg('uuid','Existing research run UUID.',true);
+const callId=arg('string','Logical Codex call ID.',true);
+const callAuth=pick('Use the token for the owning operation (default agent).',['agent','strategy']);
 const strategy=arg('uuid','Strategy build UUID.',true);
 const reportId=arg('uuid','Performance report UUID.',true);
 const review=arg('uuid','Review UUID.',true);
@@ -37,7 +39,7 @@ const panelClock={
 const units=arg('string','JSON object of verified units by field name, scoped to this catalog selection.');
 const researchProfiles=['lead','research','coder','reviewer'];
 const settingsFields={
-  model:['action','key','profile','provider','model','thinking','speed'],
+  model:['action','key','profile','connection','model','effort','serviceTier'],
   nautilus:['python','targets','targetsRevision','strategyToken'],
   review:['enabled','time','language','objective'],
   data:['catalog','factorSources','stateDir','host','port','agentToken','accessTeam','accessAud'],
@@ -48,9 +50,14 @@ const commands={
   'settings get':{description:'Read settings locally or through Cloudflare Access.',method:'GET',path:'/api/settings',auth:'cloudflare-access',
     options:{profile:pick('Show effective settings for one research role.',researchProfiles)}},
   'settings set':{description:'Update one settings section locally or through Cloudflare Access.',method:'POST',path:'/api/settings/:section',auth:'cloudflare-access',
-    fields:settingsFields,modelActions:['connect','disconnect','chatgpt-start','chatgpt-cancel','chatgpt-disconnect','defaults','profile'],researchProfiles,
+    fields:settingsFields,modelActions:['connect-api-key','disconnect-api-key','start-chatgpt-login','cancel-chatgpt-login','disconnect-chatgpt','set-default','set-profile','clear-profile'],researchProfiles,
     options:{section:pick('Settings section.',Object.keys(settingsFields),true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
-  'models list':{description:'List model IDs, providers, thinking levels and speeds.',method:'GET',path:'/api/models',options:{}},
+  'models list':{description:'List Codex connections, model IDs, reasoning efforts and service tiers.',method:'GET',path:'/api/models',options:{}},
+  runtime:{description:'Inspect Codex runtime health and queues.',method:'GET',path:'/api/runtime',options:{}},
+  'calls list':{description:'List logical Codex calls, optionally for a run.',method:'GET',path:'/api/model-calls',auth:'agent',options:{run:{...id,required:false},auth:callAuth}},
+  'calls show':{description:'Inspect one call and its attempts.',method:'GET',path:'/api/model-calls/:id',auth:'agent',options:{id:callId,auth:callAuth}},
+  'calls resolve':{description:'Fail a blocked call or authorize one extra attempt with possible duplicate charges.',method:'POST',path:'/api/model-calls/:id/resolve',auth:'agent',
+    options:{id:callId,auth:callAuth,action:pick('Accept possible duplicate charges with retry, or fail this call.',['retry','fail'],true)}},
   'factors list':{description:'Search saved factor revisions and pinned public definitions.',method:'GET',path:'/api/factor-library',options:{
     q:arg('string','Search names, formulas, sources or revision IDs.'),origin:pick('Source of a revision.',['local','public']),
     validation:pick('Validation status.',['draft','failed','evaluated','eligible']),limit:integer('Page size (default 50).',1,200),
@@ -83,8 +90,8 @@ const commands={
     'fixed-return-control-lag':integer('Compare to trailing returns over this many prior observations.',2,256),
     'parent-revisions':arg('string','JSON array of up to 32 exact factor revision IDs.'),
     seed:integer('Random seed (default 42).',Number.MIN_SAFE_INTEGER),direction:arg('string','Research question, up to 4000 characters.'),
-    'direction-file':file,provider:pick('Provider for --model.',['openai','openai-codex']),model:arg('string','Model ID. Omit to use saved defaults.'),
-    thinking:arg('string','Thinking level from models list.'),speed:pick('Select a tier or use the provider default.',['provider','default','priority','ultrafast']),
+    'direction-file':file,connection:pick('Connection for --model.',['chatgpt','api-key']),model:arg('string','Model ID. Omit to use saved defaults.'),
+    effort:arg('string','Reasoning effort from models list.'),'service-tier':arg('string','Service tier from models list, or auto to clear the preference.'),
     parallel:integer('Optional concurrent candidate limit.'),generations:integer('Maximum generations including the first (default 1).'),
     'plateau-window':integer('Stop after this many generations without progress. Zero disables.',0),
   }},
@@ -110,6 +117,7 @@ const commands={
     objective:arg('string','Review focus. Defaults to the objective in review settings.'),language:pick('Defaults to the language in review settings.',['zh-CN','en']),
   }},
   'performance review-list':{description:'List AI performance review IDs and the daily schedule status.',method:'GET',path:'/api/performance/reviews',options:{}},
+  'performance review-wait':{description:'Wait for completion, failure or a blocked review.',method:'GET',path:'/api/performance/reviews/:review',options:{review,...waiting}},
   'performance review-show':{description:'Read the status and findings of an AI performance review.',method:'GET',path:'/api/performance/reviews/:review',options:{review}},
 };
 const globalOptions={
@@ -216,7 +224,11 @@ async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
   let path=spec.path.replace(/:(id|strategy|review|revision|section)/g,(_,key)=>encodeURIComponent(raw[key]));
   let body;
-  if(name==='factors list'){
+  if(name.startsWith('calls ')){
+    if(raw.id==='.'||raw.id==='..')throw usage('Invalid call ID.');
+    if(raw.run)path+='?run='+raw.run;
+    if(raw.action)body={action:raw.action};
+  }else if(name==='factors list'){
     const params=new URLSearchParams();
     for(const key of Object.keys(spec.options))if(raw[key]!==undefined)params.set(key,raw[key]);
     if(params.size)path+='?'+params;
@@ -248,7 +260,7 @@ async function requestPlan(name,spec,raw){
         if(body.referenceIds.includes(raw.revision))throw usage('Remove the tested revision from the references.','reference-revisions','SELF_REFERENCE');
       }
     }else{
-      if(raw.provider&&!raw.model)throw usage('--provider requires --model.','provider','MODEL_REQUIRED');
+      if(raw.connection&&!raw.model)throw usage('--connection requires --model.','connection','MODEL_REQUIRED');
       if(raw['evaluation-mode']==='time_series'&&(body.decisionIntervalSeconds||body.maxQuoteAgeSeconds))
         throw usage('Decision interval and quote age apply only to cross-sectional scoring.',body.maxQuoteAgeSeconds?'max-quote-age-seconds':'decision-interval-seconds','CROSS_SECTIONAL_ONLY');
       if(raw['evaluation-mode']==='cross_sectional'&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
@@ -259,9 +271,9 @@ async function requestPlan(name,spec,raw){
         maxCandidates:raw['max-candidates'],maxModelCalls:raw['max-model-calls'],
         webResearch:!!raw['web-research'],localFactorSearch:!!raw['local-factor-search']});
       if(raw['parent-revisions']!==undefined)body.parentRevisionIds=revisions(raw,'parent-revisions');
-      for(const key of ['provider','model','thinking','parallel','plateau-window','evaluation-mode','benchmark-comparisons','fixed-return-control-lag'])
+      for(const key of ['connection','model','effort','parallel','plateau-window','evaluation-mode','benchmark-comparisons','fixed-return-control-lag'])
         if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
-      if(raw.speed!==undefined)body.speed=raw.speed==='provider'?null:raw.speed;
+      if(raw['service-tier']!==undefined)body.serviceTier=raw['service-tier']==='auto'?null:raw['service-tier'];
     }
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
@@ -275,6 +287,8 @@ async function requestPlan(name,spec,raw){
     try{body=JSON.parse(contents);}catch{throw usage('--'+flag+' must contain valid JSON.');}
     if(name==='settings set'&&(!body||typeof body!=='object'||Array.isArray(body)||
       Object.keys(body).some(k=>!settingsFields[raw.section].includes(k))))throw usage('Expected a settings object with fields from alphazonai schema settings set.');
+    if(name==='settings set'&&raw.section==='model'&&!spec.modelActions.includes(body.action))
+      throw usage('Choose a model action from alphazonai schema settings set.','action','UNKNOWN_OPTION');
     if(name==='settings set'&&raw.section==='nautilus'&&(body.targets!==undefined||body.targetsRevision!==undefined)&&
       (!Array.isArray(body.targets)||!Number.isSafeInteger(body.targetsRevision)||body.targetsRevision<0))
       throw usage('Send targets with the targetsRevision returned by settings get.','targetsRevision','REVISION_REQUIRED_WITH_TARGETS');
@@ -293,7 +307,7 @@ async function requestPlan(name,spec,raw){
   }else if(spec.method==='POST'){
     body={action:name.split(' ')[1],pauseSeq:raw['pause-seq']};
   }
-  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??defaults.timeout};
+  return {method:spec.method,url:url+path,body,auth:raw.auth??spec.auth,timeout:raw['timeout-ms']??defaults.timeout};
 }
 function recovery(name,raw,body,lastStatus){
   const resource=lookupCommand(name,raw,body);
@@ -301,11 +315,12 @@ function recovery(name,raw,body,lastStatus){
 }
 function lookupCommand(name,raw,body){
   if(['events stats','factors evaluate','evaluations wait'].includes(name))return {command:'evaluations show',id:raw.id};
+  if(name==='calls resolve')return {command:'calls show',id:raw.id,auth:raw.auth??'agent'};
   if(name==='settings set')return {command:'settings get'};
   if(name.startsWith('runs ')&&name!=='runs list')return {command:'runs get',id:raw.id};
   if(name.startsWith('strategies ')&&raw.strategy)return {command:'strategies get',id:raw.id,strategy:raw.strategy,...(raw.target&&name!=='strategies build'?{target:raw.target}:{})};
   if(name==='performance import'&&uuid.test(body?.id))return {command:'performance show',id:body.id};
-  if(name==='performance review')return {command:'performance review-show',review:raw.review};
+  if(name==='performance review'||name==='performance review-wait')return {command:'performance review-show',review:raw.review};
 }
 const validCode=value=>typeof value==='string'&&/^[A-Z][A-Z_0-9]{0,79}$/.test(value);
 function apiFailure(data,status){
@@ -315,18 +330,18 @@ function apiFailure(data,status){
   const available=data?.params?.available;
   const params=Array.isArray(available)&&available.length<=16&&available.every(v=>typeof v==='string'&&/^[\w-]{1,32}$/.test(v))?{available}:undefined;
   const messages={
-    MODEL_PROVIDER_REQUIRED:'This model is available from multiple providers. Specify --provider.',
+    MODEL_CONNECTION_REQUIRED:'This model is available from multiple connections. Specify --connection.',
     MODEL_LIST_FORBIDDEN:'The credential cannot list models. Check its permissions.',
     MODEL_REQUIRED:'Choose a model or save a default in Settings.',
     MODEL_KEY_INVALID:'The service rejected the API key.',
-    MODEL_CONNECTION_FAILED:'Could not reach the model provider.',
+    MODEL_CONNECTION_FAILED:'Could not reach Codex.',
     TARGETS_CHANGED:'The target list changed. Read settings again and merge your edits before saving.',
     STRATEGY_GROUP_REQUIRED:'Select one source group with --evaluation-mode and --signal-kind.',
     DUPLICATE_REPORT:'Choose each report only once.',
     INVALID_INTEGER:'Use an integer within the allowed range.',
     UNKNOWN_FIELD:'Remove the unrecognized field.',
-    SPEED_UNSUPPORTED:'The selected model does not support that speed.',
-    THINKING_UNSUPPORTED:'The selected model does not support that reasoning level.',
+    SERVICE_TIER_UNSUPPORTED:'The selected model does not support that service tier.',
+    EFFORT_UNSUPPORTED:'The selected model does not support that reasoning level.',
   };
   const message=(field?field+' — ':'')+(messages[reason]??messages[code]??(reason??(code==='HTTP_ERROR'?'HTTP '+status:code)).toLowerCase().replaceAll('_',' '));
   return {code,message:message+(params?' Available choices: '+params.available.join(', ')+'.':''),field,reason,params};
@@ -364,7 +379,7 @@ async function request(req,name,raw,waitSignal){
     else if(retry&&/^\d+$/.test(retry))extra.retryAfterMs=Number(retry)*1000;
     else if(retry&&Number.isFinite(Date.parse(retry)))extra.retryAfterMs=Math.max(0,Date.parse(retry)-Date.now());
     if(response.status===401&&req.auth)extra.hint='Supply the configured '+req.auth+' token with --token-file.';
-    if(['MODEL_UNKNOWN','THINKING_UNSUPPORTED','SPEED_UNSUPPORTED'].includes(code))extra.hint='Run alphazonai models list to see available options.';
+    if(['MODEL_UNKNOWN','EFFORT_UNSUPPORTED','SERVICE_TIER_UNSUPPORTED'].includes(code))extra.hint='Run alphazonai models list to see available options.';
     throw new CliError(code,message,3,extra);
   }
   return {data,status:response.status};
@@ -382,12 +397,18 @@ async function waitForRecord(req,name,raw){
   const signal=AbortSignal.timeout(duration);
   const strategy=name==='strategies wait';
   const url=new URL(req.url);
-  if(name!=='evaluations wait')url.searchParams.set('view','status');
+  const fullRecord=name==='evaluations wait'||name==='performance review-wait';
+  if(!fullRecord)url.searchParams.set('view','status');
   if(strategy&&raw.target)url.searchParams.set('target',raw.target);
   let lastStatus;
   function done(record){
     if(typeof record?.status!=='string')throw new CliError('INVALID_RESPONSE','The status response has no status.',4);
     lastStatus=record.status;
+    if(lastStatus==='blocked'){
+      const reason=record.blockedReason??record.error;
+      throw new CliError(validCode(reason)?reason:'OPERATION_BLOCKED','The operation is blocked. Check the saved record before retrying.',3,
+        {callId:record.blockedCallId});
+    }
     if(lastStatus==='unknown')throw new CliError('STRATEGY_STAGE_UNKNOWN','No staging receipt. Check the receiver before retrying.',3);
     if(lastStatus==='failed'){
       const code=validCode(record.error)?record.error:'OPERATION_FAILED';
@@ -403,7 +424,7 @@ async function waitForRecord(req,name,raw){
       if(expired())break;
       const record=strategy?strategySelection(response.data?.strategies?.[raw.strategy],raw):response.data;
       if(done(record)){
-        if(name==='evaluations wait')return response;
+        if(fullRecord)return response;
         const result=await request(req,name,raw,signal);
         if(expired())break;
         // A different client may have resumed a paused run during the final read.
@@ -435,7 +456,7 @@ async function execute({name,raw,spec,selected}){
     const preview=name==='settings set'?{fields:Object.keys(req.body)}:{body:req.body};
     return {data:{method:req.method,url:req.url,...preview,auth:req.auth},meta:{dryRun:true}};
   }
-  const {data,status}=name.endsWith(' wait')?await waitForRecord(req,name,raw):await request(req,name,raw);
+  const {data,status}=name.endsWith(' wait')||name==='performance review-wait'?await waitForRecord(req,name,raw):await request(req,name,raw);
   let result=['strategies get','strategies wait'].includes(name)?strategySelection(data,raw):data;
   if(name==='settings get'&&raw.profile&&data.writable){
     const override=data.model.profiles?.[raw.profile];

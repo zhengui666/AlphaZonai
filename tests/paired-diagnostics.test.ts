@@ -6,15 +6,15 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {Store} from '../src/store.ts';
+import {ctx} from '../src/store.ts';
 import {pairedDiagnostics} from '../src/paired-diagnostics.ts';
 
 test('protected loopback diagnostic opt-in, sanitization, and one claim across retries',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'alpha-pair-gate-'));
   const secret='synthetic-auth-fake-'.repeat(2);
   const id='00000000-0000-4000-8000-000000000003', digest='a'.repeat(64);
-  const root=createSession(new MemoryStorage());
+  const root=new Store(':memory:',[]);
   const tokenFile=join(dir,'token'), executable='/synthetic/python';
   await writeFile(tokenFile,secret,{mode:0o600});
   let count=0;

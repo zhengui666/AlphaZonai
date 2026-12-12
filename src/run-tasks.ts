@@ -1,4 +1,4 @@
-import {defineTask,type TaskId,type Tx} from '@earendil-works/pi-durable';
+import {workflowJob,type JobId,type JobOutcome,type JobRuntime,type Tx} from './store.ts';
 import type {Coverage,Driver,Workers} from './driver.ts';
 import {Calls,WorkflowError,leadPrompt,readLead,formatCorrections,type Ask} from './agent.ts';
 import {initialCandidate,createCandidateTask,createPromotionTask,type CandidateInput,type PromotionDecision} from './candidate.ts';
@@ -11,13 +11,13 @@ import {discoverFactors,pinDiscoveredFactors,type DiscoveredFactor} from './fact
 import {benchmarkParents,incrementalEvidence,researchExamples,splitBenchmarkWindow,type ModeBenchmark} from './factor-benchmark.ts';
 import {researchPromptContext} from './research-context.ts';
 import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
-import {RunRecord,Resume,closeRun,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,
+import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,
   type RunConfig,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
 import {failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,saveResults,validateShortlist} from './run-results.ts';
 
 type GenInput={config:CandidateInput['config'];plan:Omit<CandidateInput,'config'|'feedback'|'sources'>[];
   feedback:Feedback|null;sources?:Lead['sources'];queuedAt:number};
-type Dispatch={phase:'dispatch';rows:Candidate[];pending:TaskId<Candidate>[]};
+type Dispatch={phase:'dispatch';children:JobId<Candidate>[];pending:JobId<Candidate>[]};
 type Round={
   g:number;parents:ParentSource[];elite:Candidate[];library:ParentSource[];feedback:Feedback|null;
   history:(number|null)[];dataContext:Partial<RunConfig>;terminalAfterPlateau?:boolean;
@@ -26,15 +26,14 @@ type Discover=Round & {phase:'discover';lead?:Lead;entries?:PublicSearchEntry[];
 type Boundary=Round & {phase:'boundary';lead?:Lead};
 type Plan=Round & {phase:'lead';lenses:Branch['role'][];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
 type Measured=Round & {lead:Lead;terminal:boolean;rows:Candidate[];selection:FrozenSelection;shortlist:Shortlist;benchmarks:ModeBenchmark[]};
-type Promote=Measured & {phase:'promote';pending:Record<string,TaskId<PromotionDecision>>;reviews:Record<string,PromotionDecision>};
+type Promote=Measured & {phase:'promote';pending:Record<string,JobId<PromotionDecision>>;reviews:Record<string,PromotionDecision>};
 type RunState={phase:'prepare'}|Discover|Boundary|Plan|
-  (Round & {phase:'benchmark';lead:Lead;terminal:boolean;child:TaskId<Candidate[]>})|
+  (Round & {phase:'benchmark';lead:Lead;terminal:boolean;child:JobId<JobId<Candidate>[]>})|
   (Measured & {phase:'prepareConfirmation'})|(Measured & {phase:'validate'})|Promote|
   (Measured & {phase:'settle'})|{phase:'finish';error?:string;stopReason?:string};
 const next=(checkpoint:RunState)=>({status:'running' as const,checkpoint});
 const finish=(stopReason:string)=>next({phase:'finish',stopReason});
 const fail=(error:string)=>error==='MODEL_BUDGET_EXHAUSTED'?finish(error):next({phase:'finish',error});
-const owner=(taskId:TaskId)=>({ownership:{kind:'task' as const,taskId}});
 const parentsOf=(st:Round)=>[...st.parents,...st.library];
 
 function interimRows(rows:Candidate[],reviews:Record<string,PromotionDecision>){
@@ -49,7 +48,7 @@ async function pause(tx:Tx,run:RunRecordData,checkpoint:Boundary){
   run.waitingFor=run.id+':'+run.pauseSeq;
   run.status='paused';
   await indexRun(tx,run);
-  return {status:'sleeping' as const,checkpoint,signals:[Resume.key(run.waitingFor)]};
+  return {status:'sleeping' as const,checkpoint,waitingFor:run.waitingFor};
 }
 
 function checkDefinition(driver:Driver,c:RunConfig,signal:AbortSignal){
@@ -60,13 +59,28 @@ function checkDefinition(driver:Driver,c:RunConfig,signal:AbortSignal){
 export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
   const CandidateTask=createCandidateTask(driver,ask);
   const PromotionTask=createPromotionTask(driver,ask);
-  const release=async(id:string,api:{report:(e:unknown)=>void})=>{
-    try{await driver.release?.(id);return true;}
-    catch(e){api.report(e);return false;}
-  };
-  const Gen=defineTask<GenInput,Dispatch,Candidate[]>({
-    name:'alphazonai.generation',version:1,
-    initial:()=>({phase:'dispatch',rows:[],pending:[]}),
+  async function finalize(id:string,api:JobRuntime<RunState,null>,outcome:JobOutcome<null>,stopReason?:string){
+    const pending=await api.transaction(async tx=>{
+      const run=await editRun(tx,id);
+      if(!isTerminal(run.status)){
+        if(stopReason)run.stopReason=stopReason;
+        await closeRun(tx,run,outcome,api.now(),!!driver.release);
+      }
+      return run.cleanupPending;
+    });
+    let cleaned=false;
+    if(pending){
+      try{await driver.release?.(id);cleaned=true;}
+      catch(error){api.report(error);}
+    }
+    await api.commit(async tx=>{
+      if(cleaned)await confirmCleanup(tx,id);
+      return {status:'terminal',outcome};
+    });
+  }
+  const Gen=workflowJob<GenInput,Dispatch,JobId<Candidate>[]>({
+    name:'alphazonai.generation',
+    initial:()=>({phase:'dispatch',children:[],pending:[]}),
     abort:(_task,api,ctx)=>api.commit(()=>({status:'terminal',outcome:{status:'aborted'}}),ctx),
     phases:{
       dispatch:(task,api,ctx)=>api.commit(async tx=>{
@@ -74,37 +88,36 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const run=await editRun(tx,config.id);
         const progress=run.progress!;
         const parallel=runParallel(run,run.input.rules.parallel)??plan.length;
-        const rows=[...task.state.checkpoint.rows],pending:TaskId<Candidate>[]=[];
+        const children=[...task.state.checkpoint.children],pending:JobId<Candidate>[]=[];
         for(const childId of task.state.checkpoint.pending){
-          const child=(await tx.task(childId))!;
+          const child=(await tx.job(childId))!;
           if(child.state.status!=='terminal'){pending.push(childId);continue;}
-          const item=child.input as CandidateInput,outcome=child.state.outcome;
-          if(outcome.status==='completed')rows.push(outcome.result as Candidate);
-          else {
-            interruptResearchCalls(progress.modelCalls,item.id);
-            rows.push({...initialCandidate(item),failure:'CANDIDATE_INTERRUPTED'});
-          }
-          if(progress.active)delete progress.active[item.id];
+          const {id}=child.input as CandidateInput;
+          if(child.state.outcome.status!=='completed')interruptResearchCalls(progress.modelCalls,id);
+          if(progress.active)delete progress.active[id];
         }
-        progress.completed=rows.length;
-        for(let i=rows.length+pending.length;i<plan.length&&pending.length<parallel;i++){
-          pending.push(await tx.createTask(CandidateTask,{...plan[i],config,feedback,...(sources&&{sources}),queuedAt},owner(api.taskId)));
+        progress.completed=children.length-pending.length;
+        while(children.length<plan.length&&pending.length<parallel){
+          const child=await tx.enqueue(CandidateTask,{...plan[children.length],config,feedback,...(sources&&{sources}),queuedAt},api.taskId);
+          children.push(child);
+          pending.push(child);
           run.candidateSubmissions++;
         }
-        if(pending.length)return {status:'waiting',checkpoint:{phase:'dispatch',rows,pending},on:pending,
-          policy:rows.length+pending.length===plan.length?'allSettled':'any'};
-        const byId=new Map(rows.map(row=>[row.id,row]));
-        return {status:'terminal',outcome:{status:'completed',result:plan.map(item=>byId.get(item.id)!)}};
+        if(pending.length)return {status:'waiting',checkpoint:{phase:'dispatch',children,pending},on:pending,
+          policy:children.length===plan.length?'allSettled':'any'};
+        return {status:'terminal',outcome:{status:'completed',result:children}};
       },ctx),
     },
   });
 
-  const Run=defineTask<RunConfig,RunState,null>({
-    name:'alphazonai.run',version:1,initial:()=>({phase:'prepare'}),
-    abort:async(task,api,ctx)=>{
-      const clean=await release(task.input.id,api);
-      await api.commit(async tx=>closeRun(tx,await editRun(tx,task.input.id),{status:'aborted'},api.now(),!clean),ctx);
+  const Run=workflowJob<RunConfig,RunState,null>({
+    name:'alphazonai.run',initial:()=>({phase:'prepare'}),
+    onStop:async(tx,{id})=>{
+      const run=await editRun(tx,id);
+      run.status='stopping';
+      await indexRun(tx,run);
     },
+    abort:(task,api)=>finalize(task.input.id,api,{status:'aborted'}),
     phases:{
       prepare:async(task,api,ctx)=>{
         const c=task.input;
@@ -190,8 +203,8 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           const available=c.rules.maxModelCalls-run.modelSubmissions;
           run.progress!.promotionReserve=Math.min(branches.length,c.rules.parents,Math.floor(available/4));
         }
-        const child=await tx.createTask(Gen,{config:candidateConfig(c),plan:branches,feedback:st.feedback,
-          ...(lead.sources&&{sources:lead.sources}),queuedAt:api.now()},owner(api.taskId));
+        const child=await tx.enqueue(Gen,{config:candidateConfig(c),plan:branches,feedback:st.feedback,
+          ...(lead.sources&&{sources:lead.sources}),queuedAt:api.now()},api.taskId);
         run.progress!.total=branches.length;
         return {status:'waiting',checkpoint:{...st,phase:'benchmark',child,lead,terminal:final},on:[child],policy:'allSettled'};
       },ctx),
@@ -206,7 +219,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         try{
           const key='lead:'+st.g+(attempt?':format:'+attempt:'');
           const prompt=leadPrompt(c,driver,missing,st.feedback,examples,searches,correction);
-          const answer=await ask(api,ctx,key,prompt,0.8,'lead',{runId:c.id,generation:st.g,localFactorSearch:c.localFactorSearch,
+          const answer=await ask(api,ctx,key,prompt,'lead',{runId:c.id,generation:st.g,localFactorSearch:c.localFactorSearch,
             ...(c.webResearch&&{publicSearch:{confirmationStartNs:c.confirmationStartNs}})});
           reply=readLead(answer,missing);
         }catch(error){
@@ -216,7 +229,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           issue=error.detail??'Reply with a JSON object containing briefs.';
         }
         return api.commit(async tx=>{
-          const sessionId=(await tx.doc(Calls,api.taskId)).byKey.lead;
+          const sessionId=(await tx.edit(Calls,api.taskId)).byKey.lead;
           const ids=[...sourceIds,...reply?.sourceIds??[]];
           const sources=ids.length&&sessionId?(await resolveSources(tx,sessionId,ids))?.sources:undefined;
           const invalidSource=ids.length&&!sources;
@@ -240,7 +253,12 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const c={...task.input,...st.dataContext};
         const run=(await api.snapshot(RunRecord,c.id,ctx))!;
         const windows:Partial<NonNullable<RunRecordData['benchmarkWindows']>>=run.benchmarkWindows??{};
-        const frozen=await freezeSelection(driver,c,generation.result,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal);
+        const rows=await api.transaction(tx=>Promise.all(generation.result.map(async id=>{
+          const child=(await tx.job(id))!;
+          return child.state.outcome?.status==='completed'?child.state.outcome.result:
+            {...initialCandidate(child.input as CandidateInput),failure:'CANDIDATE_INTERRUPTED'};
+        })));
+        const frozen=await freezeSelection(driver,c,rows,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal);
         return api.commit(async tx=>{
           const measured={...st,...frozen};
           if(!st.terminal||failures(frozen.rows).fatal)return next({...measured,phase:'settle'});
@@ -284,7 +302,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const run=await editRun(tx,c.id);
         const reviews={...completed},pending:Promote['pending']={};
         for(const [id,taskId] of Object.entries(before)){
-          const child=(await tx.task(taskId))!;
+          const child=(await tx.job(taskId))!;
           if(child.state.status!=='terminal')pending[id]=taskId;
           else reviews[id]=child.state.outcome.status==='completed'?child.state.outcome.result as PromotionDecision:
             {reviews:[],promotion:{status:'unconfirmed',detail:'PROMOTION_INTERRUPTED'}};
@@ -309,8 +327,8 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           const increment=group&&row.benchmark&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,
             ...incrementalEvidence(row,group,ids)};
           const prediction={direction,rawScores,scores,selectionScores,coverage,confirmation};
-          pending[id]=await tx.createTask(PromotionTask,{id,revision,context:researchPromptContext(c,revision.evaluationMode,false),
-            ...(increment&&{increment}),prediction,target:{runId:c.id,generation:st.g,candidateId:id}},owner(api.taskId));
+          pending[id]=await tx.enqueue(PromotionTask,{id,revision,context:researchPromptContext(c,revision.evaluationMode,false),
+            ...(increment&&{increment}),prediction,target:{runId:c.id,generation:st.g,candidateId:id}},api.taskId);
         }
         const waiting=Object.values(pending);
         const count=Object.keys(reviews).length;
@@ -348,14 +366,9 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         return next({phase:'boundary',g:st.g+1,parents:sel.parents,elite:sel.elites,feedback:sample,history,
           dataContext:st.dataContext,library:st.library,...(plateau&&{terminalAfterPlateau:true})});
       },ctx),
-      finish:async(task,api,ctx)=>{
-        const clean=await release(task.input.id,api);
-        await api.commit(async tx=>{
-          const run=await editRun(tx,task.input.id);
-          const {error,stopReason}=task.state.checkpoint;
-          if(stopReason)run.stopReason=stopReason;
-          return closeRun(tx,run,error?{status:'failed',error:{message:error}}:{status:'completed',result:null},api.now(),!clean);
-        },ctx);
+      finish:(task,api)=>{
+        const {error,stopReason}=task.state.checkpoint;
+        return finalize(task.input.id,api,error?{status:'failed',error:{message:error}}:{status:'completed',result:null},stopReason);
       },
     },
   });

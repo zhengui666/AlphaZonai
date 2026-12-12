@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
+import {Store} from '../src/store.ts';
+import {ctx} from '../src/store.ts';
 import {searchExactPublicResearch} from '../src/public-research.ts';
 import {discoverFactors} from '../src/factor-discovery.ts';
 import {PublicResearchSearch,leadSearches,prepareSearch,resolveSources} from '../src/research-tools.ts';
@@ -84,24 +84,24 @@ test('provider queries preserve exact text, avoid unrelated downloads and keep a
 });
 
 test('Lead and Research share public results, reject private queries and cite only visible sources',async t=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   t.after(()=>session.close(ctx));
   const runId='test-run-23145';
-  await session.commit(tx=>tx.doc(RunRecord,runId,{id:runId,researchSearches:[]}),ctx);
+  await session.commit(tx=>tx.edit(RunRecord,runId,{id:runId,researchSearches:[]}),ctx);
   const create=async(candidateId?:string)=>{
-    const conversationId=await session.commit(async tx=>{
-      const {id}=await tx.createConversation({ownership:{kind:'ownerless'}});
+    const sessionKey=await session.commit(async tx=>{
+      const id=crypto.randomUUID();
       await prepareSearch(tx,id,{runId,generation:0,candidateId,context:{confirmationStartNs:'200'}});
       return id;
     },ctx);
-    const api={conversationId,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
-    return {id:conversationId,search:async(query:string)=>{
+    const api={sessionKey,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
+    return {id:sessionKey,search:async(query:string)=>{
       const response=await PublicResearchSearch.execute({query,provider:'github'},api,ctx);
-      return JSON.parse(response.output[0].text);
+      return JSON.parse(response);
     }};
   };
   const lead=await create(),research=await create('0.0');
-  const mock=t.mock.method(globalThis,'fetch',github({schemaVersion:4,run:'later',benchmarkWindows:{confirmation:{endExclusiveNs:'201'}},factors:[definition]}));
+  const mock=t.mock.method(globalThis,'fetch',github({schemaVersion:5,run:'later',benchmarkWindows:{confirmation:{endExclusiveNs:'201'}},factors:[definition]}));
   for(const role of [lead,research]){
     assert.equal((await role.search('from /home/user/file')).status,'rejected');
     assert.equal((await role.search(runId)).status,'rejected');
@@ -131,22 +131,22 @@ test('Lead and Research share public results, reject private queries and cite on
 });
 
 test('an unavailable provider can recover and the next empty result is cached',async t=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   t.after(()=>session.close(ctx));
-  const conversationId=await session.commit(async tx=>{
-    const {id}=await tx.createConversation({ownership:{kind:'ownerless'}});
+  const sessionKey=await session.commit(async tx=>{
+    const id=crypto.randomUUID();
     await prepareSearch(tx,id,{runId:'retry-study',generation:0,context:{}});
     return id;
   },ctx);
   let count=0;
   t.mock.method(globalThis,'fetch',async()=>++count===1?new Response('',{status:503}):Response.json({items:[]}));
-  const api={conversationId,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
-  const query=async()=>JSON.parse((await PublicResearchSearch.execute({query:'liquidity',provider:'github'},api,ctx)).output[0].text);
+  const api={sessionKey,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
+  const query=async()=>JSON.parse((await PublicResearchSearch.execute({query:'liquidity',provider:'github'},api,ctx)));
   assert.equal((await query()).status,'unavailable');
   assert.equal((await query()).status,'no_match');
   assert.equal((await query()).status,'no_match');
   assert.equal(count,2);
-  const records=await session.commit(tx=>leadSearches(tx,conversationId),ctx);
+  const records=await session.commit(tx=>leadSearches(tx,sessionKey),ctx);
   assert.equal(records.length,2);
   assert.match(records[0].record.error!,/503/);
   assert.equal(records[1].record.error,undefined);

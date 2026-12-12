@@ -2,10 +2,11 @@ import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {mkdir,readFile,writeFile,access} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {Harness,createRegistry,configure,defineExtension,type Tx} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createCogAlpha,setModelSpeed} from './extension.ts';
+import {Store,ctx,type Tx} from './store.ts';
+import {createCogAlpha} from './extension.ts';
+import {configureCodex,closeCodex} from './codex/client.ts';
+import {modelRoutes} from './model-routes.ts';
+import {listCalls,showCall,resolveCall,modelUsage} from './model-log.ts';
 import {reconcileEvaluations,EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation} from './evaluations.ts';
 import {RunIndex,RunRecord,createRun,reconcileRuns,confirmCleanup,terminal,controlRun,setRunParallel,type RunRecordData} from './run-state.ts';
 import {agentWriteError,existingRun,runConfiguration,runStatus,streamRun} from './run-api.ts';
@@ -14,40 +15,40 @@ import {factorExport,libraryAncestors} from './evolution.ts';
 import {FactorIndex,FactorRecord,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
 import {installPublicFactors} from './factor-parents.ts';
 import {runAdmission} from './research-context.ts';
-import {chatGPTLogin,checkOpenAIKey,choice,createSettingsModels,modelStore,modelView,recordedStrategyModel,isolateModelEnvironment,researchProfileNames,type ModelChoice} from './model-settings.ts';
+import {bindAccount,choice,modelStore,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {authorizedStrategyWrite,strategyId,strategyPortfolios} from './strategy.ts';
 import {importPerformance,performanceReport,PerformanceIndex,PerformanceReport} from './performance.ts';
 import {reconcileReviews,Reviews,ReviewInputs,reviewRequest,sameReviewRequest} from './review.ts';
 import {createDailySchedule,DailyScheduleState,ensureDailySchedule} from './daily-review.ts';
-
 import {pairedDiagnostics} from './paired-diagnostics.ts';
+import pkg from '../package.json' with {type:'json'};
 
+const runtime={engine:'codex',version:pkg.dependencies['@openai/codex']};
 const container=process.argv.includes('--container');
 const store=settingsStore(container?'/state':resolve('state'),container?'0.0.0.0':'127.0.0.1');
-const {data:startup,nautilus:startupNautilus}=await store.read();
-isolateModelEnvironment();
+const {data:startup,nautilus:startupNautilus,model:savedModel}=await store.read();
+
 const nautilusSettings=async()=>(await store.read()).nautilus;
 const modelPrefs=modelStore(store);
-const models=createSettingsModels(modelPrefs.credentials);
-const chatGPT=chatGPTLogin(models);
-const registry=createRegistry();
-const {extension,driver,Run,StrategyBuild,StrategyPush,PerformanceReview}=createCogAlpha({stateDir:startup.stateDir,nautilusSettings});
-registry.install(extension);
+const models=modelRoutes(store,savedModel);
+const {availableModels}=models;
+const {jobs,driver,Run,StrategyBuild,StrategyPush,PerformanceReview}=createCogAlpha({stateDir:startup.stateDir,nautilusSettings});
+
 const DailySchedule=createDailySchedule({modelSettings:reviewModel,startReview});
 const Evaluate=createEvaluationTask(driver);
-registry.install(defineExtension({name:'alphazonai.services',tasks:[DailySchedule,Evaluate]}));
 await mkdir(startup.stateDir,{recursive:true});
 const protocol=join(startup.stateDir,'protocol.json');
 const exists=(path:string)=>access(path).then(()=>true,e=>{if(e.code!=='ENOENT')throw e;return false;});
+const marker={version:3,engine:'codex',database:'alpha.sqlite'};
+if(await exists(join(startup.stateDir,'pi.sqlite'))||'openai' in savedModel||'openai-codex' in savedModel||savedModel.defaults&&'provider' in savedModel.defaults)
+  throw Error('STATE_PROTOCOL_MISMATCH');
 if(await exists(protocol)){
-  if(JSON.parse(await readFile(protocol,'utf8')).version!==2)throw Error('STATE_PROTOCOL_MISMATCH');
-}else{
-  if(await exists(join(startup.stateDir,'pi.sqlite')))throw Error('STATE_PROTOCOL_MISMATCH: select a fresh state directory');
-  await writeFile(protocol,JSON.stringify({version:2}),{flag:'wx'});
-}
-const harness=await Harness.open(await openNodeSqliteStorage(join(startup.stateDir,'pi.sqlite')),{models,registry},ctx);
-const root=await harness.root(ctx);
+  const {version,engine,database}=JSON.parse(await readFile(protocol,'utf8'));
+  if(version!==marker.version||engine!==marker.engine||database!==marker.database)throw Error('STATE_PROTOCOL_MISMATCH');
+}else await writeFile(protocol,JSON.stringify(marker),{flag:'wx'});
+configureCodex(startup.stateDir);
+const root=new Store(join(startup.stateDir,marker.database),[...jobs,DailySchedule,Evaluate]);
 const paired=await pairedDiagnostics(root,process.env,[startup.agentToken,startupNautilus.strategyToken]);
 await root.commit(async tx=>{
   await installPublicFactors(tx);
@@ -68,30 +69,30 @@ await reconcile();
 async function syncDailySchedule(changed=false){
   const {review}=await store.read();
   const retired=await root.commit(tx=>ensureDailySchedule(tx,DailySchedule,Date.now(),review,changed),ctx);
-  if(retired&&await harness.getTask(retired,ctx))await harness.abortTask(retired,ctx);
-  harness.resume();
+  if(retired&&await root.getJob(retired,ctx))await root.abortJob(retired,ctx);
+  root.resume();
 }
 await syncDailySchedule();
-const runIndex=async()=>(await harness.snapshot(RunIndex,ctx))?.runs??{};
+const runIndex=async()=>(await root.snapshot(RunIndex,ctx))?.runs??{};
 async function readRun(id:string){
-  const run=await harness.snapshot(RunRecord,id,ctx);
+  const run=await root.snapshot(RunRecord,id,ctx);
   if(!run)return;
   if(hasPendingStrategies(run)){
     await root.commit(tx=>reconcileStrategies(tx,id),ctx);
-    return harness.snapshot(RunRecord,id,ctx);
+    return root.snapshot(RunRecord,id,ctx);
   }
   if(run.cleanupPending){
     await reconcile(id);
-    return harness.snapshot(RunRecord,id,ctx);
+    return root.snapshot(RunRecord,id,ctx);
   }
   if(terminal(run.status))return run;
-  const task=await harness.getTask(run.task,ctx);
+  const task=await root.getJob(run.task,ctx);
   if(task&&task.state.status!=='terminal')return run;
   await reconcile(id);
-  return harness.snapshot(RunRecord,id,ctx);
+  return root.snapshot(RunRecord,id,ctx);
 }
 async function evaluations(){
-  const list=async()=>Object.values((await harness.snapshot(EvaluationIndex,ctx))?.entries??{}).reverse();
+  const list=async()=>Object.values((await root.snapshot(EvaluationIndex,ctx))?.entries??{}).reverse();
   const entries=await list();
   if(!entries.some(e=>e.status==='queued'||e.status==='running'))return entries;
   await root.commit(tx=>reconcileEvaluations(tx),ctx);
@@ -102,11 +103,11 @@ const assetFiles=['style.css','report.css','performance.css','backtests.css','se
   'app.js','evaluations.js','theme.js','locale.js','feedback.js','reviews.js','backtests.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
 const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
-const factorEntries=async()=>Object.values((await harness.snapshot(FactorIndex,ctx))?.entries??{});
-const factorRecord=(id:string)=>harness.snapshot(FactorRecord,id,ctx);
+const factorEntries=async()=>Object.values((await root.snapshot(FactorIndex,ctx))?.entries??{});
+const factorRecord=(id:string)=>root.snapshot(FactorRecord,id,ctx);
 const send=(res:ServerResponse,status:number,result:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
 function parseRunBody(text:string){
-  // Pi persists JSON. Keep large integer query bounds as decimal strings so a
+  // Keep large integer query bounds as decimal strings so a
   // read, retry or handoff to Python cannot round away a nanosecond.
   const bounds:[Record<string,unknown>,string,string][]=[];
   const raw=JSON.parse(text,function(this:Record<string,unknown>,key:string,value:unknown,context?:{source?:string}){
@@ -134,33 +135,24 @@ async function body(req:IncomingMessage,kind?:'report'|'settings'|'run'){
     return raw as Record<string,unknown>;
   }catch{throw Error('BAD_REQUEST');}
 }
-async function availableModels(){return (await models.getAvailable()).map(modelView);}
-async function modelConversation(tx:Tx,settings:ModelChoice){
-  const conversation=await tx.createConversation({ownership:{kind:'ownerless'}});
-  await configure(tx,conversation.id,{model:{provider:settings.provider,modelId:settings.model},thinkingLevel:settings.thinking,maxTurns:1,tools:[]});
-  await setModelSpeed(tx,conversation.id,settings.speed);
-  return conversation;
-}
 async function reviewModel(){
   const defaults=await modelPrefs.defaults();
   if(!defaults)throw Error('MODEL_REQUIRED');
-  if(!await models.checkAuth(defaults.provider))throw Error('MODEL_CREDENTIAL');
-  return choice(defaults,await availableModels());
+  if(!await models.checkAuth(defaults.connection))throw Error('MODEL_CREDENTIAL');
+  return bindAccount(choice(defaults,await availableModels()),(await store.read()).model);
 }
 
 type ReviewInput=ReturnType<typeof reviewRequest> & {trigger?:'daily';period?:{date:string;start:string;end:string}};
 async function startReview(tx:Tx,input:ReviewInput,mode:'paper'|'live',modelSettings?:ModelChoice){
-  const {reviews}=await tx.doc(Reviews);
+  const {reviews}=await tx.edit(Reviews);
   const prior=reviews[input.id];
   if(prior)return (prior.trigger??'manual')===(input.trigger??'manual')&&sameReviewRequest(prior,input);
-  const conversation=modelSettings&&await modelConversation(tx,modelSettings);
-  const task=await tx.createTask(PerformanceReview,input,{ownership:{kind:'conversation'},...(conversation&&{conversationId:conversation.id})});
+  const task=await tx.enqueue(PerformanceReview,input);
   reviews[input.id]={...input,mode,...(modelSettings&&{modelSettings}),task,created:new Date().toISOString(),status:'preparing'};
   return true;
 }
 async function settingsView({model,nautilus:{strategyToken,...nautilus},review,data:{agentToken,...data}}:Settings){
-  return {writable:true,model:{connected:model.openai?.type==='api_key',chatGPTConnected:model['openai-codex']?.type==='oauth',
-    chatGPT:chatGPT.view(),defaults:model.defaults??null,profiles:model.profiles??{},models:await availableModels()},
+  return {writable:true,model:await models.settings(model),
     nautilus:{...nautilus,strategyTokenConfigured:Boolean(strategyToken)},review,data:{...data,agentTokenConfigured:Boolean(agentToken)}};
 }
 // A connection published on the Docker host's loopback can arrive from its bridge gateway.
@@ -195,7 +187,7 @@ const server=createServer(async (req,res)=>{
       return send(res,status,status===409?{code:'PERFORMANCE_ID_CONFLICT'}:{id:report.id});
     }
     if(path==='/api/performance'&&method==='GET'){
-      const index=await harness.snapshot(PerformanceIndex,ctx);
+      const index=await root.snapshot(PerformanceIndex,ctx);
       const reports=Object.values(index?.reports??{}).sort((a,b)=>Date.parse(b.asOf)-Date.parse(a.asOf));
       return send(res,200,{reports});
     }
@@ -205,18 +197,18 @@ const server=createServer(async (req,res)=>{
         if(!req.headers.origin||!local)return send(res,403,{code:'WEB_READ_ONLY'});
       }else if(!authorizedStrategyWrite(req.headers.authorization,nautilus.strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
       const raw=await body(req);
-      const prior=(await harness.snapshot(Reviews,ctx))?.reviews[String(raw.id)];
+      const prior=(await root.snapshot(Reviews,ctx))?.reviews[String(raw.id)];
       const input=reviewRequest(raw,prior??review);
       const {id,reportIds}=input;
       const reply=(ok:boolean)=>send(res,ok?202:409,ok?{id}:{code:'REVIEW_ID_CONFLICT'});
       if(prior)return reply(prior.trigger!=='daily'&&sameReviewRequest(prior,input));
-      const reports=(await harness.snapshot(PerformanceIndex,ctx))?.reports??{};
+      const reports=(await root.snapshot(PerformanceIndex,ctx))?.reports??{};
       const selected=reportIds.map((key:string)=>reports[key]);
       if(selected.some(r=>!r))return send(res,404,{code:'NOT_FOUND'});
       const mode=selected[0].mode;
       const modelSettings=input.kind==='fees'?undefined:await reviewModel();
       const admitted=await root.commit(tx=>startReview(tx,input,mode,modelSettings),ctx);
-      harness.resume();
+      root.resume();
       return reply(admitted);
     }
     if(path==='/api/performance/reviews'&&method==='GET'){
@@ -225,11 +217,11 @@ const server=createServer(async (req,res)=>{
       const mode=url.searchParams.get('mode');
       if(mode!==null&&mode!=='paper'&&mode!=='live')return send(res,400,{code:'BAD_REQUEST'});
       await root.commit(tx=>reconcileReviews(tx),ctx);
-      const records=Object.values((await harness.snapshot(Reviews,ctx))?.reviews??{});
+      const records=Object.values((await root.snapshot(Reviews,ctx))?.reviews??{});
       const reviews=records.filter(r=>reportId?r.reportIds.includes(reportId):(!mode||r.mode===mode))
         .map(({id,status,created,reportIds,objective,mode,trigger,period,kind})=>({id,status,created,reportIds,objective,mode,trigger:trigger??'manual',period,kind}))
         .sort((a,b)=>b.created.localeCompare(a.created));
-      const schedule=await harness.snapshot(DailyScheduleState,ctx);
+      const schedule=await root.snapshot(DailyScheduleState,ctx);
       const daily=schedule&&{enabled:Boolean(schedule.task),time:schedule.settings?.time,
         nextAt:schedule.nextAt,nextCheckAt:schedule.nextCheckAt,lastDate:schedule.lastDate,modes:schedule.modes};
       return send(res,200,{reviews,daily,writable:local});
@@ -238,14 +230,14 @@ const server=createServer(async (req,res)=>{
       const id=path.slice('/api/performance/reviews/'.length);
       if(!strategyId.test(id))return send(res,404,{code:'NOT_FOUND'});
       await root.commit(tx=>reconcileReviews(tx,id),ctx);
-      const record=(await harness.snapshot(Reviews,ctx))?.reviews[id];
+      const record=(await root.snapshot(Reviews,ctx))?.reviews[id];
       if(!record)return send(res,404,{code:'NOT_FOUND'});
-      const context=await harness.snapshot(ReviewInputs,id,ctx);
+      const context=await root.snapshot(ReviewInputs,id,ctx);
       return send(res,200,{...record,context:context??null});
     }
     if(method==='GET'&&path.startsWith('/api/performance/')){
       const id=path.slice('/api/performance/'.length);
-      const report=strategyId.test(id)?await harness.snapshot(PerformanceReport,id,ctx):undefined;
+      const report=strategyId.test(id)?await root.snapshot(PerformanceReport,id,ctx):undefined;
       return report?send(res,200,report):send(res,404,{code:'NOT_FOUND'});
     }
     if(path==='/api/backtests'&&method==='GET'){
@@ -262,7 +254,7 @@ const server=createServer(async (req,res)=>{
       if(method==='POST'){
         const raw=await body(req,'run'),{data}=await store.read();
         const id=await root.commit(tx=>submitEvaluation(tx,Evaluate,raw,data.catalog),ctx);
-        harness.resume();
+        root.resume();
         return send(res,202,{id});
       }
     }
@@ -270,12 +262,41 @@ const server=createServer(async (req,res)=>{
       const id=path.slice('/api/evaluations/'.length);
       if(!strategyId.test(id))return send(res,404,{code:'NOT_FOUND'});
       await root.commit(tx=>reconcileEvaluations(tx,id),ctx);
-      const record=await harness.snapshot(EvaluationRecord,id,ctx);
+      const record=await root.snapshot(EvaluationRecord,id,ctx);
       return record?send(res,200,record):send(res,404,{code:'NOT_FOUND'});
     }
     if(path==='/api/strategy-targets'&&method==='GET'){
       const {targets,strategyToken}=await nautilusSettings();
       return send(res,200,{targets:targets.map(({id,label,roles})=>({id,label,roles})),enabled:Boolean(strategyToken)});
+    }
+    if(path==='/api/runtime'&&method==='GET'){
+      const queue=await root.commit(({db})=>Object.fromEntries(db.prepare(
+        'SELECT status,count(*) n FROM jobs WHERE finished_at IS NULL GROUP BY status').all().map(r=>[r.status,r.n])),ctx);
+      return send(res,200,{...runtime,queue,connections:await models.status()});
+    }
+    const calls=path.match(/^\/api\/model-calls(?:\/([\w-]+)(\/resolve)?)?$/);
+    if(calls&&method===(calls[2]?'POST':'GET')){
+      const [,id,resolve]=calls;
+      const {data,nautilus}=await store.read();
+      const authorization=req.headers.authorization;
+      const agent=!agentWriteError({origin:req.headers.origin,browser:req.headers['sec-fetch-site'],authorization,localHost:local},data.agentToken);
+      const strategy=!req.headers.origin&&!req.headers['sec-fetch-site']&&authorizedStrategyWrite(authorization,nautilus.strategyToken);
+      const allowed=(owner:unknown)=>owner==='run'?agent:strategy;
+      if(!id){
+        const run=url.searchParams.get('run')??undefined;
+        if(!agent&&(run||!strategy))return send(res,401,{code:'AGENT_AUTH_REQUIRED'});
+        const rows=await root.commit(tx=>listCalls(tx,run),ctx);
+        return send(res,200,{calls:rows.filter(row=>allowed(row.ownerType))});
+      }
+      const call=await root.commit(tx=>showCall(tx,id),ctx);
+      if(!call)return send(res,404,{code:'NOT_FOUND'});
+      if(!allowed(call.ownerType))return send(res,401,{code:call.ownerType==='run'?'AGENT_AUTH_REQUIRED':'STRATEGY_AUTH_REQUIRED'});
+      if(!resolve)return send(res,200,call);
+      const {action}=await body(req);
+      if(action!=='retry'&&action!=='fail')throw Error('BAD_REQUEST');
+      await root.commit(tx=>resolveCall(tx,id,action),ctx);
+      root.resume();
+      return send(res,202,{id,action});
     }
     if(path==='/api/models'&&method==='GET')return send(res,200,{models:await availableModels()});
     if(path==='/api/factor-library'&&method==='GET'){
@@ -295,10 +316,7 @@ const server=createServer(async (req,res)=>{
       const writable=local||await cloudflareSettingsAccess(req.headers['cf-access-jwt-assertion'],saved.data);
       if(path==='/api/settings')return send(res,200,writable?await settingsView(saved):{writable:false});
       if(!writable)return send(res,403,{code:'SETTINGS_ACCESS'});
-      if(usageRequest){
-        const {models}=await harness.usage(ctx);
-        return send(res,200,{models});
-      }
+      if(usageRequest)return send(res,200,await root.commit(modelUsage,ctx));
       if((!origin&&req.headers['sec-fetch-site'])||(!local&&origin&&origin!=='https://'+req.headers.host))
         return send(res,403,{code:'SETTINGS_ACCESS'});
       const raw=await body(req,'settings');
@@ -307,24 +325,7 @@ const server=createServer(async (req,res)=>{
         if(section==='review')await syncDailySchedule();
         return send(res,200,await settingsView(await store.read()));
       }
-      if(raw?.action==='connect'){
-        const key=await checkOpenAIKey(raw.key);
-        await modelPrefs.credentials.modify('openai',async()=>({type:'api_key',key}));
-      }else if(raw?.action==='disconnect'){
-        await modelPrefs.credentials.delete('openai');
-      }else if(raw?.action==='chatgpt-start'){
-        chatGPT.start();
-      }else if(raw?.action==='chatgpt-cancel'){
-        chatGPT.cancel();
-      }else if(raw?.action==='chatgpt-disconnect'){
-        chatGPT.cancel();await models.logout('openai-codex');
-      }else if(raw?.action==='defaults'){
-        await modelPrefs.save(choice(raw,await availableModels()));
-      }else if(raw?.action==='profile'){
-        const role=researchProfileNames.find(item=>item===raw.profile);
-        if(!role)throw Error('BAD_REQUEST');
-        await modelPrefs.saveProfile(role,raw.model===null?null:choice(raw,await availableModels()));
-      }else throw Error('BAD_REQUEST');
+      await models.apply(raw);
       await syncDailySchedule(true);
       return send(res,200,await settingsView(await store.read()));
     }
@@ -341,14 +342,12 @@ const server=createServer(async (req,res)=>{
       const config=runConfiguration(admission,await store.read(),await availableModels());
       await root.commit(async tx=>{
         if(await existingRun(tx,admission))return;
-        const conversation=await modelConversation(tx,config);
         const {input,catalog,factorSources,...settings}=config;
-        const task=await tx.createTask(Run,{...settings,...input,catalog,...(factorSources&&{factorSources})},
-          {ownership:{kind:'conversation'},conversationId:conversation.id});
+        const task=await tx.enqueue(Run,{...settings,...input,catalog,...(factorSources&&{factorSources})});
         await createRun(tx,{...settings,task,admission,input,status:'queued',created:new Date().toISOString(),
-          generations:[],current:0,limit:input.rules.generations,candidateSubmissions:0,modelSubmissions:0});
+          generations:[],current:0,limit:input.rules.generations,candidateSubmissions:0,modelSubmissions:0,modelAttempts:0,possibleDuplicateCharges:0,usageComplete:true});
       },ctx);
-      harness.resume();
+      root.resume();
       return send(res,202,{id,input:config.input});
     }
     const m=path.match(/^\/api\/runs\/([0-9a-f-]{36})(?:\/(events|actions|export|strategies))?$/);
@@ -366,17 +365,17 @@ const server=createServer(async (req,res)=>{
         }
         if(view!==null)throw Error('BAD_REQUEST');
         const {admission,...report}=run;
-        return send(res,200,report);
+        return send(res,200,{runtime,...report});
       }
       if(action==='strategies'&&method==='POST'){
         const settings=await nautilusSettings();
         if(!authorizedStrategyWrite(req.headers.authorization,settings.strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
-        const {status,body:result}=await submitStrategy({root,ctx,run,settings,raw:await body(req),StrategyBuild,StrategyPush,modelConversation,
+        const {status,body:result}=await submitStrategy({root,ctx,run,settings,raw:await body(req),StrategyBuild,StrategyPush,
           model:async()=>{
-            if(!await models.checkAuth(run.provider))throw Error('MODEL_CREDENTIAL');
+            if(!await models.checkAuth(run.connection))throw Error('MODEL_CREDENTIAL');
             return recordedStrategyModel(run,await availableModels());
           }});
-        if(status===202)harness.resume();
+        if(status===202)root.resume();
         return send(res,status,result);
       }
       if(action==='strategies'&&method==='GET'&&url.searchParams.has('download')){
@@ -392,16 +391,16 @@ const server=createServer(async (req,res)=>{
         for(const {runId} of ancestors){
           if(runId&&!sourceCatalogQueries[runId])sourceCatalogQueries[runId]=(await readRun(runId))?.input.data;
         }
-        const {preset,provider,model,thinking,speed,profiles,input,coverage,discoveryCoverage,confirmationCoverage,
+        const {preset,connection,model,effort,serviceTier,profiles,input,coverage,discoveryCoverage,confirmationCoverage,
           parentSelection,exposure,measurements,candidateSubmissions,modelSubmissions}=run;
         const selections=run.generations.map(({index,selection,reasons,failures,firstFailure})=>({index,selection,reasons,failures,firstFailure}));
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
-        return send(res,200,{schemaVersion:4,run:id,preset,provider,model,thinking,speed,profiles,input,coverage,
+        return send(res,200,{schemaVersion:5,runtime,modelAttempts:run.modelAttempts,possibleDuplicateCharges:run.possibleDuplicateCharges,usageComplete:run.usageComplete,run:id,preset,connection,model,effort,serviceTier,profiles,input,coverage,
           ...exported,libraryAncestors:ancestors,sourceCatalogQueries,discoveryCoverage,confirmationCoverage,
           parentSelection,exposure,measurements,candidateSubmissions,modelSubmissions,selections});
       }
       if(action==='events'&&method==='GET'){
-        const watch=await harness.watchDoc(RunRecord,id,ctx);
+        const watch=await root.watch(RunRecord,id,ctx);
         if(!watch)return send(res,404,{code:'NOT_FOUND'});
         return streamRun(res,watch,url.searchParams);
       }
@@ -409,7 +408,7 @@ const server=createServer(async (req,res)=>{
         const {action:command,parallel=null,pauseSeq}=await body(req);
         if(terminal(run.status))return send(res,409,{code:'RUN_TERMINAL'});
         if(command==='stop'){
-          if(await harness.abortTask(run.task,ctx)==='terminal')return send(res,409,{code:'RUN_TERMINAL'});
+          if(await root.abortJob(run.task,ctx)==='terminal')return send(res,409,{code:'RUN_TERMINAL'});
         }else if(command==='parallel'){
           if(parallel!==null&&typeof parallel!=='number')throw Error('BAD_REQUEST');
           const applied=await root.commit(tx=>setRunParallel(tx,id,parallel),ctx);
@@ -420,18 +419,18 @@ const server=createServer(async (req,res)=>{
           const applied=await root.commit(tx=>controlRun(tx,id,command,pauseSeq??run.pauseSeq??0),ctx);
           if(!applied)return send(res,409,{code:'RUN_STATE_CHANGED'});
         }else throw Error('BAD_REQUEST');
-        harness.resume();
+        root.resume();
         return send(res,202,{id,...(command==='parallel'&&{parallel})});
       }
     }
     return send(res,404,{code:'NOT_FOUND'});
   }catch(error){
     const {message,field,reason,params}=error as Error&{field?:string;reason?:string;params?:object};
-    const invalid=['BAD_REQUEST','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','MODEL_PROVIDER_REQUIRED','MODEL_LIST_FORBIDDEN','THINKING_UNSUPPORTED',
-      'SPEED_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
+    const invalid=['BAD_REQUEST','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','MODEL_CONNECTION_REQUIRED','MODEL_LIST_FORBIDDEN','EFFORT_UNSUPPORTED',
+      'SERVICE_TIER_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
       'INVALID_RESEARCH_DIRECTION','INVALID_PERFORMANCE_REPORT'];
     const status=invalid.includes(message)?400:message==='FACTOR_REVISION_MISSING'?404:
-      ['RUN_ID_CONFLICT','EVALUATION_ID_CONFLICT','TARGETS_CHANGED'].includes(message)?409:
+      ['MODEL_CALL_INACTIVE','RUN_ID_CONFLICT','EVALUATION_ID_CONFLICT','TARGETS_CHANGED'].includes(message)?409:
       ['PERFORMANCE_REPORT_TOO_LARGE','RESEARCH_REQUEST_TOO_LARGE'].includes(message)?413:500;
     if(status===500)console.error(error);
     if(res.headersSent)res.end();
@@ -439,4 +438,4 @@ const server=createServer(async (req,res)=>{
   }
 });
 server.listen(startup.port,startup.host);
-for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async ()=>{server.close();server.closeAllConnections();await harness.close(ctx);process.exit(0);});
+for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async ()=>{server.close();server.closeAllConnections();await root.close(ctx);await closeCodex();process.exit(0);});

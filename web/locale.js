@@ -1,5 +1,5 @@
-const en={language:'Language',appearance:'Appearance',themeSystem:'System',themeLight:'Light',themeDark:'Dark',runs:'Runs',newRun:'New run',preset:'Preset',paper:'Paper Method',minute:'Factor research',model:'Model',thinking:'Reasoning',startDate:'Requested start',endDate:'End · UTC',horizon:'Horizon · minutes',seed:'Seed',generations:'Generations',concurrency:'Concurrency',run:'Run',queued:'Queued',running:'Running',pausing:'Pausing',paused:'Paused',completed:'Completed',failed:'Failed',stopped:'Stopped',pause:'Pause',resume:'Resume',stop:'Stop',export:'Export factors',generation:'Generation',candidates:'Candidates',lineage:'Lineage',artifacts:'Artifacts',code:'Code',diff:'Diff',reviews:'Reviews',coverage:'Coverage',assetCount:'Instruments',observedMinutes:'Observed minutes',expectedMinutes:'Expected minutes',rows:'Rows',candidate:'Candidate',operator:'Operator',parent:'Parents',status:'Status',qualified:'Qualified',elite:'Elite',plot:'Metrics',limit:'Generation limit',plateau:'Plateau',plateauWindow:'Plateau window · generations',empty:'No records',seedOp:'Seed',inject:'Injection',mutation:'Mutation',crossover:'Crossover',crossover_mutation:'Crossover + mutation',BAD_REQUEST:'Invalid input',INVALID_DATES:'Invalid UTC date range',MODEL_REQUIRED:'Select a model',MODEL_UNKNOWN:'Model unavailable',THINKING_UNSUPPORTED:'Reasoning level unavailable',MODEL_CREDENTIAL:'Model credential unavailable',SERVER_ERROR:'Server error',NOT_FOUND:'Not found',RUN_TERMINAL:'Run already ended',MODEL_UNANSWERED:'Model did not answer',MODEL_EMPTY:'Empty model response',MODEL_FORMAT:'Invalid model output',CANDIDATE_FAILED:'Candidate failed',CANDIDATE_INTERRUPTED:'Candidate interrupted',CODE_QUALITY:'Code quality',DESIGN_UNSUPPORTED:'Design cannot be implemented',DATA_UNIT_UNKNOWN:'Data unit not documented',LOGIC:'Logic review',MISSING_VALUES:'Insufficient factor output',OUTPUT_ALIGNMENT:'Misaligned output',NON_FINITE:'Non-finite output',LOOKAHEAD:'Future data detected',FACTOR_INPUT:'Invalid candidate input',FACTOR_ENTRY:'Missing factor function',FACTOR_RUNTIME:'Factor execution failed',INSUFFICIENT_CROSS_SECTIONS:'Insufficient cross-sections',EVALUATION_FAILED:'Evaluation failed',SANDBOX_UNAVAILABLE:'Isolated executor unavailable',QUANT_WORKER_FAILED:'Quant worker failed',GENERATION_FAILED:'Generation failed',NO_BARS:'No matching bars'};
-const zh={language:'语言',appearance:'外观',themeSystem:'跟随系统',themeLight:'浅色',themeDark:'深色',runs:'运行记录',newRun:'新建运行',preset:'预设',paper:'论文方法',minute:'因子研究',model:'模型',thinking:'推理强度',startDate:'请求起点',endDate:'结束日期 · UTC',horizon:'预测窗口 · 分钟',seed:'随机种子',generations:'代数',concurrency:'并发数',run:'运行',queued:'排队中',running:'运行中',pausing:'正在暂停',paused:'已暂停',completed:'已完成',failed:'失败',stopped:'已停止',pause:'暂停',resume:'继续',stop:'停止',export:'导出因子',generation:'代次',candidates:'候选',lineage:'谱系',artifacts:'产物',code:'代码',diff:'差异',reviews:'评审',coverage:'数据覆盖',assetCount:'标的数',observedMinutes:'实际分钟数',expectedMinutes:'预期分钟数',rows:'行数',candidate:'候选',operator:'算子',parent:'亲代',status:'状态',qualified:'合格',elite:'精英',plot:'指标',limit:'达到代数上限',plateau:'平台期',plateauWindow:'平台期窗口 · 代',empty:'暂无记录',seedOp:'初始生成',inject:'注入',mutation:'变异',crossover:'交叉',crossover_mutation:'交叉后变异',BAD_REQUEST:'输入无效',INVALID_DATES:'UTC 日期范围无效',MODEL_REQUIRED:'请选择模型',MODEL_UNKNOWN:'模型不可用',THINKING_UNSUPPORTED:'该模型不支持此推理强度',MODEL_CREDENTIAL:'模型凭证不可用',SERVER_ERROR:'服务错误',NOT_FOUND:'未找到',RUN_TERMINAL:'运行已结束',MODEL_UNANSWERED:'模型未应答',MODEL_EMPTY:'模型返回为空',MODEL_FORMAT:'模型输出格式错误',CANDIDATE_FAILED:'候选失败',CANDIDATE_INTERRUPTED:'候选中断',CODE_QUALITY:'代码质量未通过',DESIGN_UNSUPPORTED:'设计无法实现',DATA_UNIT_UNKNOWN:'缺少数据单位说明',LOGIC:'逻辑评审未通过',MISSING_VALUES:'可用因子输出不足',OUTPUT_ALIGNMENT:'输出未对齐',NON_FINITE:'存在非有限输出',LOOKAHEAD:'检测到未来信息',FACTOR_INPUT:'候选输入无效',FACTOR_ENTRY:'缺少因子函数',FACTOR_RUNTIME:'因子执行失败',INSUFFICIENT_CROSS_SECTIONS:'可用横截面不足',EVALUATION_FAILED:'评估失败',SANDBOX_UNAVAILABLE:'隔离执行环境不可用',QUANT_WORKER_FAILED:'量化进程失败',GENERATION_FAILED:'本代失败',NO_BARS:'没有匹配的 K 线'};
+const en={language:'Language',appearance:'Appearance',themeSystem:'System',themeLight:'Light',themeDark:'Dark',runs:'Runs',newRun:'New run',preset:'Preset',paper:'Paper Method',minute:'Factor research',model:'Model',effort:'Reasoning',startDate:'Requested start',endDate:'End · UTC',horizon:'Horizon · minutes',seed:'Seed',generations:'Generations',concurrency:'Concurrency',run:'Run',queued:'Queued',running:'Running',pausing:'Pausing',paused:'Paused',completed:'Completed',failed:'Failed',stopped:'Stopped',pause:'Pause',resume:'Resume',stop:'Stop',export:'Export factors',generation:'Generation',candidates:'Candidates',lineage:'Lineage',artifacts:'Artifacts',code:'Code',diff:'Diff',reviews:'Reviews',coverage:'Coverage',assetCount:'Instruments',observedMinutes:'Observed minutes',expectedMinutes:'Expected minutes',rows:'Rows',candidate:'Candidate',operator:'Operator',parent:'Parents',status:'Status',qualified:'Qualified',elite:'Elite',plot:'Metrics',limit:'Generation limit',plateau:'Plateau',plateauWindow:'Plateau window · generations',empty:'No records',seedOp:'Seed',inject:'Injection',mutation:'Mutation',crossover:'Crossover',crossover_mutation:'Crossover + mutation',BAD_REQUEST:'Invalid input',INVALID_DATES:'Invalid UTC date range',MODEL_REQUIRED:'Select a model',MODEL_UNKNOWN:'Model unavailable',EFFORT_UNSUPPORTED:'Reasoning level unavailable',MODEL_CREDENTIAL:'Model credential unavailable',SERVER_ERROR:'Server error',NOT_FOUND:'Not found',RUN_TERMINAL:'Run already ended',MODEL_UNANSWERED:'Model did not answer',MODEL_EMPTY:'Empty model response',MODEL_FORMAT:'Invalid model output',CANDIDATE_FAILED:'Candidate failed',CANDIDATE_INTERRUPTED:'Candidate interrupted',CODE_QUALITY:'Code quality',DESIGN_UNSUPPORTED:'Design cannot be implemented',DATA_UNIT_UNKNOWN:'Data unit not documented',LOGIC:'Logic review',MISSING_VALUES:'Insufficient factor output',OUTPUT_ALIGNMENT:'Misaligned output',NON_FINITE:'Non-finite output',LOOKAHEAD:'Future data detected',FACTOR_INPUT:'Invalid candidate input',FACTOR_ENTRY:'Missing factor function',FACTOR_RUNTIME:'Factor execution failed',INSUFFICIENT_CROSS_SECTIONS:'Insufficient cross-sections',EVALUATION_FAILED:'Evaluation failed',SANDBOX_UNAVAILABLE:'Isolated executor unavailable',QUANT_WORKER_FAILED:'Quant worker failed',GENERATION_FAILED:'Generation failed',NO_BARS:'No matching bars'};
+const zh={language:'语言',appearance:'外观',themeSystem:'跟随系统',themeLight:'浅色',themeDark:'深色',runs:'运行记录',newRun:'新建运行',preset:'预设',paper:'论文方法',minute:'因子研究',model:'模型',effort:'推理强度',startDate:'请求起点',endDate:'结束日期 · UTC',horizon:'预测窗口 · 分钟',seed:'随机种子',generations:'代数',concurrency:'并发数',run:'运行',queued:'排队中',running:'运行中',pausing:'正在暂停',paused:'已暂停',completed:'已完成',failed:'失败',stopped:'已停止',pause:'暂停',resume:'继续',stop:'停止',export:'导出因子',generation:'代次',candidates:'候选',lineage:'谱系',artifacts:'产物',code:'代码',diff:'差异',reviews:'评审',coverage:'数据覆盖',assetCount:'标的数',observedMinutes:'实际分钟数',expectedMinutes:'预期分钟数',rows:'行数',candidate:'候选',operator:'算子',parent:'亲代',status:'状态',qualified:'合格',elite:'精英',plot:'指标',limit:'达到代数上限',plateau:'平台期',plateauWindow:'平台期窗口 · 代',empty:'暂无记录',seedOp:'初始生成',inject:'注入',mutation:'变异',crossover:'交叉',crossover_mutation:'交叉后变异',BAD_REQUEST:'输入无效',INVALID_DATES:'UTC 日期范围无效',MODEL_REQUIRED:'请选择模型',MODEL_UNKNOWN:'模型不可用',EFFORT_UNSUPPORTED:'该模型不支持此推理强度',MODEL_CREDENTIAL:'模型凭证不可用',SERVER_ERROR:'服务错误',NOT_FOUND:'未找到',RUN_TERMINAL:'运行已结束',MODEL_UNANSWERED:'模型未应答',MODEL_EMPTY:'模型返回为空',MODEL_FORMAT:'模型输出格式错误',CANDIDATE_FAILED:'候选失败',CANDIDATE_INTERRUPTED:'候选中断',CODE_QUALITY:'代码质量未通过',DESIGN_UNSUPPORTED:'设计无法实现',DATA_UNIT_UNKNOWN:'缺少数据单位说明',LOGIC:'逻辑评审未通过',MISSING_VALUES:'可用因子输出不足',OUTPUT_ALIGNMENT:'输出未对齐',NON_FINITE:'存在非有限输出',LOOKAHEAD:'检测到未来信息',FACTOR_INPUT:'候选输入无效',FACTOR_ENTRY:'缺少因子函数',FACTOR_RUNTIME:'因子执行失败',INSUFFICIENT_CROSS_SECTIONS:'可用横截面不足',EVALUATION_FAILED:'评估失败',SANDBOX_UNAVAILABLE:'隔离执行环境不可用',QUANT_WORKER_FAILED:'量化进程失败',GENERATION_FAILED:'本代失败',NO_BARS:'没有匹配的 K 线'};
 Object.assign(en,{
   settings:'Settings',modelSettings:'Model settings',nautilusSettings:'NautilusTrader settings',reviewSettings:'Performance review settings',dataSettings:'Data settings',
   requireCashAudit:'Require simulated cash audit for backtests',requireSessionAudit:'Require regular-session backtest audit',pythonInterpreter:'Python interpreter',strategyTargets:'Strategy targets',strategyTarget:'Target',addTarget:'Add target',removeTarget:'Remove target',
@@ -21,12 +21,12 @@ Object.assign(en,{
   chatGPTOpen:'Open the sign-in page and enter this code:',chatGPTConnected:'ChatGPT connected',chatGPTFailed:'ChatGPT sign-in failed',
   modelConnected:'OpenAI connected',modelDisconnected:'OpenAI not connected',
   modelUsage:'Model usage',refreshUsage:'Refresh usage',instanceTokens:'Lifetime tokens on this instance',
-  usageProvider:'Provider',usageInput:'Uncached input',usageOutput:'Output',usageCacheRead:'Cache read',usageCacheWrite:'Cache write',
-  usageTotal:'Total tokens',usageCost:'OpenAI API estimate (USD)',usageEmpty:'No model usage recorded on this instance yet.',
+  usageConnection:'Connection',usageInput:'Input',usageOutput:'Output',usageCacheRead:'Cache read',usageCacheWrite:'Cache write',
+  usageTotal:'Total tokens',usageReasoning:'Reasoning',usageCost:'Estimated cost',usageEmpty:'No model usage recorded on this instance yet.',
   usageFailed:'Could not load model usage. Refresh to try again.',
-  speed:'Reasoning speed',providerDefault:'Provider default',
+  serviceTier:'Service tier',serviceDefault:'Service default',
   MODEL_KEY_INVALID:'The API key was rejected',MODEL_CONNECTION_FAILED:'Cannot connect to OpenAI',
-  SPEED_UNSUPPORTED:'The selected model does not support this speed',
+  SERVICE_TIER_UNSUPPORTED:'The selected model does not support this service tier',
 });
 Object.assign(zh,{
   settings:'设置',modelSettings:'模型设置',nautilusSettings:'NautilusTrader 设置',reviewSettings:'绩效复盘设置',dataSettings:'数据设置',
@@ -49,12 +49,12 @@ Object.assign(zh,{
   chatGPTOpen:'打开登录页面并输入此代码：',chatGPTConnected:'ChatGPT 已连接',chatGPTFailed:'ChatGPT 登录失败',
   modelConnected:'OpenAI 已连接',modelDisconnected:'OpenAI 未连接',
   modelUsage:'模型使用情况',refreshUsage:'刷新用量',instanceTokens:'本实例累计 Token',
-  usageProvider:'提供方',usageInput:'未缓存输入',usageOutput:'输出',usageCacheRead:'缓存读取',usageCacheWrite:'缓存写入',
-  usageTotal:'总 Token',usageCost:'OpenAI API 估算费用（美元）',usageEmpty:'本实例暂无模型用量记录。',
+  usageConnection:'连接',usageInput:'总输入',usageOutput:'输出',usageCacheRead:'缓存读取',usageCacheWrite:'缓存写入',
+  usageTotal:'总 Token',usageReasoning:'推理',usageCost:'预估费用',usageEmpty:'本实例暂无模型用量记录。',
   usageFailed:'无法加载模型用量，请刷新重试。',
-  speed:'推理速度',providerDefault:'服务默认',
+  serviceTier:'服务档位',serviceDefault:'服务默认',
   MODEL_KEY_INVALID:'OpenAI 拒绝了这个 API 密钥',MODEL_CONNECTION_FAILED:'无法连接 OpenAI',
-  SPEED_UNSUPPORTED:'该模型不支持此推理速度',
+  SERVICE_TIER_UNSUPPORTED:'该模型不支持此服务档位',
 });
 Object.assign(en,{"strategyDelivery":"Strategy delivery","strategyToken":"Strategy access token","strategyBacktestTarget":"Backtest target","strategyBacktestStart":"Backtest start (UTC)","strategyBacktestEnd":"Backtest end (UTC)","strategyDeployTarget":"Deployment target","strategyBuild":"Generate and backtest","strategyBrief":"Strategy brief (optional)","strategyPackage":"Strategy package","strategyFills":"Filled orders","strategyBacktestMetrics":"Native backtest metrics","strategyDownload":"Download package","strategyPush":"Push inactive package","strategy_generating":"Generating","strategy_backtesting":"Backtesting","strategy_validated":"Backtest completed","strategy_failed":"Failed","strategy_pushing":"Pushing","strategy_staged":"Staged, not running","STRATEGY_AUTH_REQUIRED":"A strategy access token is required.","STRATEGY_TARGET_MISSING":"Target unavailable.","STRATEGY_RUN_INCOMPLETE":"Finish factor research first.","STRATEGY_NO_ELITES":"This run has no eligible elite factors.","STRATEGY_BACKTEST_DATES":"Choose a later, non-overlapping backtest window.","STRATEGY_ID_CONFLICT":"This request ID already has different settings.","STRATEGY_NOT_VALIDATED":"Complete a qualifying backtest before pushing.","STRATEGY_PLAN_INVALID":"The model returned an invalid strategy plan.","STRATEGY_BUILD_FAILED":"Strategy generation stopped.","STRATEGY_BACKTEST_FAILED":"The backtest target could not complete this job.","STRATEGY_PUSH_FAILED":"The deployment target could not stage the package.","STRATEGY_CONFIG_MISMATCH":"The package differs from the source or configuration that was backtested.","STRATEGY_NO_FILLS":"The backtest produced no executed orders.","STRATEGY_RECEIPT_INVALID":"The target returned an invalid receipt."});
 Object.assign(zh,{"strategyDelivery":"策略交付","strategyToken":"策略访问令牌","strategyBacktestTarget":"回测实例","strategyBacktestStart":"回测开始日期（UTC）","strategyBacktestEnd":"回测结束日期（UTC）","strategyDeployTarget":"部署实例","strategyBuild":"生成并回测","strategyBrief":"策略要求（可选）","strategyPackage":"策略包","strategyFills":"有成交的订单数","strategyBacktestMetrics":"原生回测指标","strategyDownload":"下载策略包","strategyPush":"推送未启用策略","strategy_generating":"生成中","strategy_backtesting":"回测中","strategy_validated":"回测已完成","strategy_failed":"失败","strategy_pushing":"推送中","strategy_staged":"已就绪，未启动","STRATEGY_AUTH_REQUIRED":"需要策略访问令牌。","STRATEGY_TARGET_MISSING":"目标实例不可用。","STRATEGY_RUN_INCOMPLETE":"请先完成因子研究。","STRATEGY_NO_ELITES":"这次研究没有合格的精英因子。","STRATEGY_BACKTEST_DATES":"请选择更晚且不重叠的回测区间。","STRATEGY_ID_CONFLICT":"这个请求编号已用于不同的配置。","STRATEGY_NOT_VALIDATED":"请先完成符合条件的回测。","STRATEGY_PLAN_INVALID":"模型返回的策略不符合格式。","STRATEGY_BUILD_FAILED":"策略生成已中止。","STRATEGY_BACKTEST_FAILED":"回测实例未能完成本次任务。","STRATEGY_PUSH_FAILED":"部署实例未能接收策略包。","STRATEGY_CONFIG_MISMATCH":"策略源码或配置与回测记录不一致。","STRATEGY_NO_FILLS":"本次回测没有任何成交。","STRATEGY_RECEIPT_INVALID":"实例返回的凭据无效。"});
@@ -109,18 +109,18 @@ export function utcNanos(ns){
 }
 Object.assign(en,{
   settingsModelsTab:'Models',settingsReviewsTab:'Reviews',settingsDataTab:'Data & access',
-  modelProviders:'Model providers',providerOn:'Connected',providerOff:'Disconnected',signInPending:'Awaiting sign-in',
+  connectionOn:'Connected',connectionOff:'Disconnected',signInPending:'Awaiting sign-in',
   effort_off:'Off',effort_minimal:'Minimal',effort_low:'Low',effort_medium:'Medium',effort_high:'High',effort_xhigh:'Extra high',effort_max:'Maximum',
-  speed_default:'Standard',speed_priority:'Fast',speed_ultrafast:'Ultrafast',
+  serviceTier_default:'Standard',serviceTier_priority:'Fast',
   noAvailableModels:'No models available',nautilusRuntime:'NautilusTrader runtime',noStrategyTargets:'No strategy targets configured.',
   reviewSchedule:'Daily review schedule',reviewDayHint:'Each review covers the previous calendar day in Shanghai time.',
   dataStorage:'Data storage',serviceConnection:'Service connection',
 });
 Object.assign(zh,{
   settingsModelsTab:'模型',settingsReviewsTab:'复盘',settingsDataTab:'数据与访问',
-  modelProviders:'模型提供方',providerOn:'已连接',providerOff:'未连接',signInPending:'等待登录',
+  connectionOn:'已连接',connectionOff:'未连接',signInPending:'等待登录',
   effort_off:'关闭',effort_minimal:'最低',effort_low:'低',effort_medium:'中',effort_high:'高',effort_xhigh:'极高',effort_max:'最高',
-  speed_default:'标准',speed_priority:'快速',speed_ultrafast:'极速',
+  serviceTier_default:'标准',serviceTier_priority:'快速',
   noAvailableModels:'暂无可用模型',nautilusRuntime:'NautilusTrader 运行环境',noStrategyTargets:'尚未配置策略目标实例。',
   reviewSchedule:'每日复盘计划',reviewDayHint:'每次复盘覆盖北京时间的上一个自然日。',
   dataStorage:'数据存储',serviceConnection:'服务连接',
@@ -136,16 +136,15 @@ export function candidateTimingStages(activities){
     activities.some(activity=>activity.stage===stage||Number.isFinite(activity.timingsMs?.[stage])));
 }
 
-export function providerAttempts(modelCalls){
+export function codexAttempts(modelCalls){
   const calls=Object.entries(modelCalls||{});
   const attempts=calls.flatMap(([id,call])=>call.attempts.map(attempt=>({id,...attempt})));
-  let failedMs,backoffMs;
+  let failedMs;
   for(const attempt of attempts){
     if((attempt.status==='failed'||attempt.status==='interrupted')&&Number.isFinite(attempt.durationMs))
       failedMs=(failedMs??0)+attempt.durationMs;
-    if(Number.isFinite(attempt.backoffMs))backoffMs=(backoffMs??0)+attempt.backoffMs;
   }
-  return {callCount:calls.length,attempts,failedMs,backoffMs};
+  return {callCount:calls.length,attempts,failedMs};
 }
 
 Object.assign(en,{
@@ -279,11 +278,16 @@ Object.assign(en,{
   generationWall:'Generation wall time',leadPlanning:'Lead planning',promotion:'Promotion review',promotionSession:'Promotion reviewer session',
   promotion_confirmed:'Promotion confirmed',promotion_rejected:'Promotion rejected',promotion_unconfirmed:'Promotion unconfirmed',
   PROMOTION_UNCONFIRMED:'The promotion review could not complete.',PROMOTION_INTERRUPTED:'The promotion review was interrupted.',
-  modelCalls:'Model calls',providerAttempts:'Provider attempts',modelRequest:'Model request',attemptNumber:'Attempt',attemptDuration:'Attempt duration',
-  firstResponse:'Time to first response event',retryBackoff:'Scheduled Pi retry backoff',retryGap:'Observed transport retry gap',
-  failedAttemptTime:'Measured time in failed or interrupted attempts',totalBackoff:'Total scheduled Pi retry backoff',
+  modelCalls:'Model calls',codexAttempts:'Codex attempts',modelRequest:'Model request',attemptNumber:'Attempt',attemptDuration:'Attempt duration',
+  billing:'Billing',duplicateRisk:'Possible duplicate charge',queueMs:'Queue',dispatchMs:'Dispatch',firstEventMs:'First event',firstTextMs:'First text',toolMs:'Tools',recoveryMs:'Recovery',
+  retryCount:'Codex retries',replayCount:'Resends',modelAttempts:'Codex sends',possibleDuplicateCharges:'Possible duplicate charges',
+  usageIncomplete:'Token usage is incomplete. Only recorded counts are shown.',runtimeUnavailable:'Codex runtime unavailable',
+  automatic:'Auto',stopping:'Stopping',blocked:'Blocked',review_blocked:'Review blocked',strategy_blocked:'Build blocked',daily_blocked:'Daily review blocked',
+  MODEL_OUTCOME_UNKNOWN:'Codex did not confirm the result. Another attempt may incur duplicate charges.',
+  failedAttemptTime:'Measured time in failed or interrupted attempts',
   attempt_running:'In progress',attempt_succeeded:'Succeeded',attempt_failed:'Failed',attempt_interrupted:'Interrupted',
-  attempt_overload:'Provider overloaded',attempt_stream_interrupted:'Stream interrupted',attempt_provider_error:'Provider error',
+  MODEL_AUTH_REQUIRED:'Sign in again using the original Codex connection.',MODEL_QUOTA:'The selected Codex connection has no remaining quota.',
+  MODEL_RATE_LIMIT:'Codex request limit reached.',SANDBOX_UNAVAILABLE:'The isolated runtime is unavailable.',
   scoringRows:'Rows assessed for coverage',inputUnavailable:'Required input unavailable',eligibleRows:'Rows with eligible input',
   abstained:'Intentional abstentions on eligible input',outputMissing:'Missing output on eligible input',scoredRows:'Usable factor/return pairs',
   abstentionRate:'Share of eligible rows abstained',outputMissingRate:'Missing share of expected outputs',independentBlocks:'Independent time blocks',
@@ -306,11 +310,16 @@ Object.assign(zh,{
   generationWall:'整代耗时',leadPlanning:'Lead 规划耗时',promotion:'晋级复核',promotionSession:'晋级复核会话',
   promotion_confirmed:'晋级通过',promotion_rejected:'晋级未通过',promotion_unconfirmed:'晋级未确认',
   PROMOTION_UNCONFIRMED:'未能完成晋级复核。',PROMOTION_INTERRUPTED:'晋级复核中断。',
-  modelCalls:'模型调用数',providerAttempts:'模型请求尝试明细',modelRequest:'模型请求',attemptNumber:'尝试序号',attemptDuration:'本次尝试耗时',
-  firstResponse:'至首个响应事件',retryBackoff:'Pi 计划的重试等待',retryGap:'传输层重试间隔',
-  failedAttemptTime:'已测得的失败或中断尝试总耗时',totalBackoff:'Pi 计划的累计重试等待',
+  modelCalls:'模型调用数',codexAttempts:'Codex 发送明细',modelRequest:'模型请求',attemptNumber:'尝试序号',attemptDuration:'本次尝试耗时',
+  billing:'计费',duplicateRisk:'可能重复计费',queueMs:'排队',dispatchMs:'发送确认',firstEventMs:'首个事件',firstTextMs:'首段文本',toolMs:'工具耗时',recoveryMs:'恢复耗时',
+  retryCount:'Codex 重试次数',replayCount:'补发次数',modelAttempts:'Codex 发送次数',possibleDuplicateCharges:'可能重复计费次数',
+  usageIncomplete:'Token 用量不完整，仅显示已记录的数量。',runtimeUnavailable:'Codex 运行时不可用',
+  automatic:'自动',stopping:'正在停止',blocked:'已阻塞',review_blocked:'复盘已阻塞',strategy_blocked:'策略构建已阻塞',daily_blocked:'每日复盘已阻塞',
+  MODEL_OUTCOME_UNKNOWN:'Codex 未确认结果。再次发送可能重复计费。',
+  failedAttemptTime:'已测得的失败或中断尝试总耗时',
   attempt_running:'进行中',attempt_succeeded:'成功',attempt_failed:'失败',attempt_interrupted:'中断',
-  attempt_overload:'服务方过载',attempt_stream_interrupted:'响应流中断',attempt_provider_error:'服务方错误',
+  MODEL_AUTH_REQUIRED:'请重新登录原来的 Codex 连接。',MODEL_QUOTA:'该 Codex 连接的可用额度已用完。',
+  MODEL_RATE_LIMIT:'已达到 Codex 请求频率限制。',SANDBOX_UNAVAILABLE:'隔离运行环境不可用。',
   scoringRows:'计算覆盖率的总行数',inputUnavailable:'所需输入不足的行数',eligibleRows:'输入满足条件的行数',
   abstained:'输入满足条件时主动弃权的行数',outputMissing:'输入满足条件时输出缺失的行数',scoredRows:'有效因子与收益配对数',
   abstentionRate:'合格输入中的主动弃权率',outputMissingRate:'应输出行中的缺失率',independentBlocks:'独立时间段数',
@@ -485,7 +494,7 @@ Object.assign(zh,{
 
 Object.assign(en,{
   MODEL_LIST_FORBIDDEN:'This API key cannot list models. Check its permissions.',
-  MODEL_PROVIDER_REQUIRED:'This model is offered by multiple providers. Choose one.',
+  MODEL_CONNECTION_REQUIRED:'Choose a connection for this model.',
   TARGETS_CHANGED:'Another edit changed the targets. Your draft has not been saved. Changed IDs',
   reloadTargets:'Discard draft and load current targets',
   strategy_unknown:'No staging receipt',STRATEGY_GROUP_REQUIRED:'Select a scoring mode and signal type.',
@@ -554,7 +563,7 @@ Object.assign(en,{
 });
 Object.assign(zh,{
   MODEL_LIST_FORBIDDEN:'这个密钥无权读取模型列表。请检查密钥权限。',
-  MODEL_PROVIDER_REQUIRED:'多个服务商提供同名模型。请选择服务商。',
+  MODEL_CONNECTION_REQUIRED:'请为该模型选择连接。',
   TARGETS_CHANGED:'其他人已修改目标列表。草稿还在，尚未保存。变更的实例为',
   reloadTargets:'放弃草稿，载入最新目标',
   strategy_unknown:'未收到暂存回执',STRATEGY_GROUP_REQUIRED:'请选择评分方式和信号类型。',
