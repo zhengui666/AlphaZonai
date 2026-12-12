@@ -20,6 +20,12 @@ test('English and Simplified Chinese cover every static and runtime UI label',as
   }
 });
 
+test('portfolio scope is visible below the header independently of results',async()=>{
+  const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
+  const section=template.split('<section id="portfolios"')[1]?.split('</section>')[0]??'';
+  assert.match(section,/<h1 id="portfoliosTitle"[\s\S]*?<\/header>\s*<p class="subtle" data-i="portfolioScope"><\/p>[\s\S]*?<div id="portfolioContent"/);
+});
+
 test('receiver target cash audit checkbox round-trips and is hidden for deploy only',async()=>{
   const template=await readFile(new URL('../web/index.html',import.meta.url),'utf8');
   assert.match(template,/<span data-i="requireCashAudit"><\/span><input name="requireCashAudit" type="checkbox">/);
