@@ -1,7 +1,7 @@
 export type ResearchCallTarget={runId:string;generation:number;candidateId?:string};
 export type Attempt={
   number:number;startedAt:number;status:'running'|'succeeded'|'failed'|'interrupted';
-  rateLimitCount?:number;retryAfterMs?:number;promptChars?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty';
+  rateLimitCount?:number;retryAfterMs?:number;promptChars?:number;omittedPromptChars?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty';
   queueMs:number;dispatchMs?:number;firstEventMs?:number;firstTextMs?:number;durationMs?:number;
   recoveryMs?:number;toolMs?:number;retryCount?:number;replayCount:number;possibleDuplicateCharge?:boolean;reason?:string;
 };

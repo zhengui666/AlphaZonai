@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto';
+import {isDeepStrictEqual} from 'node:util';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Tx} from './store.ts';
+import {researchInputs} from './research-context.ts';
 import type {AgentPurpose} from './output-contract.ts';
 import type {ModelChoice} from './model-settings.ts';
 import type {Attempt} from './provider-timings.ts';
@@ -72,22 +74,33 @@ export function readSession(tx:Tx,key:string):Session|undefined{
   if(row)return {threadId:String(row.thread_id),lastTurnId:row.last_turn_id as string|undefined,
     total:row.total_json?JSON.parse(String(row.total_json)):undefined};
 }
-// Only the immediately preceding reply in the same role thread can supply the original prompt.
+// Only reuse text from the most recent accepted turn in this exact role thread.
 export function dispatchPrompt(tx:Tx,request:Request,threadId:string){
-  const {requestKey,sessionKey,prompt,ownerId,ownerType}=request;
+  const {requestKey,sessionKey,prompt,ownerId,ownerType,purpose}=request;
   const format=/^(.+):format:(\d+)$/.exec(requestKey);
-  if(!format)return prompt;
-  const previous=Number(format[2])-1;
-  const priorKey=previous?format[1]+':format:'+previous:format[1];
-  const row=tx.db.prepare(`SELECT json_extract(base.request_json,'$.prompt') AS original
-    FROM model_sessions s JOIN model_attempts a ON a.thread_id=s.thread_id AND a.turn_id=s.last_turn_id
-    JOIN model_calls prior ON prior.accepted_attempt_id=a.id AND prior.session_key=s.id
-    JOIN model_calls base ON base.owner_type=? AND base.owner_id=? AND base.request_key=? AND base.session_key=s.id
-    WHERE s.id=? AND s.thread_id=? AND prior.owner_type=base.owner_type AND prior.owner_id=base.owner_id
-      AND prior.request_key=? AND json_extract(base.request_json,'$.model')=?`)
-    .get(ownerType,ownerId,format[1],sessionKey,threadId,priorKey,JSON.stringify(request.model));
-  return typeof row?.original==='string'&&prompt.startsWith(row.original)&&prompt.length>row.original.length
-    ?prompt.slice(row.original.length).trimStart():prompt;
+  if(!format&&!['research','coder','reviewer'].includes(purpose))return prompt;
+  const row=tx.db.prepare(`SELECT prior.request_json FROM model_sessions s
+    JOIN model_calls prior ON prior.session_key=s.id
+    JOIN model_attempts a ON prior.accepted_attempt_id=a.id AND a.thread_id=s.thread_id AND a.turn_id=s.last_turn_id
+    WHERE s.id=? AND s.thread_id=? AND prior.owner_type=? AND prior.owner_id=? AND prior.purpose=?`)
+    .get(sessionKey,threadId,ownerType,ownerId,purpose);
+  if(!row)return prompt;
+  const prior:Request=JSON.parse(String(row.request_json));
+  if(!isDeepStrictEqual(prior.model,request.model)||prior.instructions!==request.instructions||
+    !isDeepStrictEqual(prior.tools,request.tools))return prompt;
+  if(format){
+    const previous=Number(format[2])-1;
+    if(prior.requestKey!==(previous?format[1]+':format:'+previous:format[1]))return prompt;
+    const original=previous?tx.db.prepare(`SELECT json_extract(request_json,'$.prompt') AS prompt FROM model_calls
+      WHERE owner_type=? AND owner_id=? AND session_key=? AND request_key=?`).get(ownerType,ownerId,sessionKey,format[1])?.prompt:prior.prompt;
+    return typeof original==='string'&&prompt.startsWith(original)&&prompt.length>original.length
+      ?prompt.slice(original.length).trimStart():prompt;
+  }
+  // Keep all new instructions, inputs, design, implementation and feedback on revisions.
+  const marker='\n'+researchInputs+'\n';
+  const end=prior.prompt.indexOf(marker)+1;
+  return end&&prompt.startsWith(prior.prompt.slice(0,end))&&prompt.includes(marker)
+    ?'Apply the same instructions to this revision.\n'+prompt.slice(end):prompt;
 }
 export type Dispatch={id:string;threadId:string;turnId?:string;timing:Attempt};
 export function pendingDispatch(tx:Tx,callId:string):Dispatch|undefined{
@@ -221,7 +234,7 @@ export function runUsage(tx:Tx,runId:string){
     WHERE owner_type='run' AND owner_id=? ORDER BY a.rowid`).iterate(runId);
   const threads=new Set<string>();
   const totals=()=>({attempts:0,missingUsage:0,withCache:0,inputTokens:0,cachedInputTokens:0,
-    outputTokens:0,retries:0,rateLimits:0,queueMs:0,durationMs:0});
+    outputTokens:0,reasoningOutputTokens:0,retries:0,rateLimits:0,queueMs:0,durationMs:0,omittedPromptChars:0});
   const all=totals(),groups=new Map<string,ReturnType<typeof totals>>();
   for(const row of rows){
     const thread=String(row.thread_id);
@@ -234,6 +247,7 @@ export function runUsage(tx:Tx,runId:string){
     for(const item of [all,group]){
       item.attempts++;
       item.queueMs+=timing.queueMs;
+      item.omittedPromptChars+=timing.omittedPromptChars??0;
       item.durationMs+=timing.durationMs??0;
       item.retries+=timing.retryCount??0;
       item.rateLimits+=timing.rateLimitCount??0;
@@ -242,6 +256,7 @@ export function runUsage(tx:Tx,runId:string){
       item.inputTokens+=usage.inputTokens;
       item.cachedInputTokens+=usage.cachedInputTokens;
       item.outputTokens+=usage.outputTokens;
+      item.reasoningOutputTokens+=usage.reasoningOutputTokens;
     }
   }
   const report=(item:ReturnType<typeof totals>)=>({...item,uncachedInputTokens:item.inputTokens-item.cachedInputTokens,

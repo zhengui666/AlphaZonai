@@ -19,7 +19,7 @@ from score import decision_frames, evaluate
 HAS_FACTOR_SANDBOX = sandbox_available()
 
 class Metrics(unittest.TestCase):
-    def test_terminal_percentile_sums_preserve_ties_only_on_shared_cohorts(self):
+    def test_percentile_arithmetic_keeps_ties_across_operators_on_shared_cohorts(self):
         frame = pd.DataFrame({"ts": [1] * 5, "left": range(5), "right": range(4, -1, -1)})
 
         def run(expression):
@@ -35,14 +35,22 @@ class Metrics(unittest.TestCase):
         self.assertTrue(np.isnan(result[0]))
         self.assertEqual(len(set(result[1:])), 1)
         np.testing.assert_allclose(result[1:], 0.2)
-        raw = (frame.left.rank(pct=True) - .5) + (frame.right.rank(pct=True) - .5)
-        np.testing.assert_array_equal(run("s * s"), raw * raw)
+        np.testing.assert_array_equal(run("cs_rank(s * s)"), np.full(5, 3.))
+        np.testing.assert_array_equal(run("(a + .5 + b) / 2 > .6"), np.zeros(5))
+        np.testing.assert_array_equal(run("cs_rank(-2 * a - 2 * b)"), np.full(5, 3.))
+        frame["distinct"] = 1. + np.arange(5) * np.spacing(1.)
+        np.testing.assert_array_equal(run("cs_rank(s + df.distinct)"), np.arange(1., 6.))
+        extreme = frame.right.rank(pct=True) * 1e308 + 1e308
+        np.testing.assert_array_equal(run("(b * 1e308 + 1e308) - (b * 1e308 + 1e308)"), extreme - extreme)
         frame.loc[0, "right"] = np.nan
         unequal = (frame.left.rank(pct=True) - .5) + (frame.right.rank(pct=True) - .5)
         np.testing.assert_array_equal(run("s"), unequal)
         # A different membership mask tomorrow must not change today's ties.
         frame = pd.concat([frame.assign(right=range(4, -1, -1)), frame.assign(ts=2)], ignore_index=True)
         np.testing.assert_array_equal(run("s")[:5], np.full(5, .2))
+        frame = pd.concat([pd.DataFrame({"ts": n, "left": range(n), "right": reversed(range(n))})
+                           for n in (7, 18, 51)], ignore_index=True)
+        np.testing.assert_array_equal(run("cs_rank(.1 * (a - .3) + .1 * b)"), (frame.ts + 1) / 2)
 
     def test_matched_statistics_rescale_extreme_values_and_share_target_ranks(self):
         from score import _group_statistics
@@ -53,6 +61,14 @@ class Metrics(unittest.TestCase):
         self.assertAlmostEqual(a[1], frame.a.rank().corr(frame.target.rank()))
         np.testing.assert_allclose(a, [-b[0], -b[1], b[2]])
         self.assertIsNone(_group_statistics(frame.assign(b=0), ["a", "b"])[0])
+
+    def test_correlation_is_invariant_to_large_offsets_and_extreme_column_scales(self):
+        from score import _group_statistics
+        x = np.arange(10_000) % 5
+        data = pd.DataFrame({"level": 1e18 + np.spacing(1e18) * x, "target": x})
+        for scale in (1., 1e-160, 1e250):
+            stats, _ = _group_statistics(data.assign(other=-x * scale), ["level", "other"])
+            np.testing.assert_allclose(np.array(stats)[:, :2], [[1., 1.], [-1., -1.]], atol=1e-14, rtol=0)
 
     def test_factor_scoring(self):
         rnd=np.random.default_rng(31)
@@ -345,7 +361,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v3")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v4")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}

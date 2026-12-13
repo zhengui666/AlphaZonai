@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+from typing import NamedTuple
 
 
 if __name__ == "__main__":
@@ -72,43 +73,61 @@ def decode_native_fields(frame, metadata):
     return frame
 
 
-def _percentile_sum(steps):
-    """Recognize a terminal sum of two percentile ranks, optionally centered or masked."""
-    def resolve(node):
-        while node[0] == "ref":
-            node = steps[node[1]][1]
-        return node
+class _Percentile(NamedTuple):
+    value: pd.Series
+    numerator: pd.Series
+    count: pd.Series
+    scale: float = 1.
+    offset: float = 0.
 
-    node = resolve(steps[-1][1])
-    if node[0] == "output":
-        node = resolve(node[1])
-    while node[0] in ("where", "mask") and len(node) == 3:
-        node = resolve(node[1])
-    offset = 0
-    if node[0] == "sub" and node[2] in (["literal", 1], ["literal", 0.5]):
-        offset = node[2][1]
-        node = resolve(node[1])
-    if node[0] != "add":
-        return None
-    terms = []
-    for child in node[1:]:
-        term = resolve(child)
-        if term[0] == "sub" and term[2] == ["literal", 0.5]:
-            offset += 0.5
-            term = resolve(term[1])
-        if term[0] != "cs_rank" or not term[2].get("pct"):
-            return None
-        terms.append(id(term))
-    return terms, offset
+
+def _rank_arithmetic(op, operands, result, ts):
+    """Keep average ranks in numerator units across affine operations on the same cohort."""
+    fn = ARITHMETIC[op]
+    if op in ("neg", "pos"):
+        rank, = operands
+        return rank._replace(value=result, scale=fn(rank.scale), offset=fn(rank.offset))
+    if op not in ("add", "sub", "mul", "div"):
+        return result
+    a, b = operands
+    if isinstance(a, _Percentile) and isinstance(b, _Percentile):
+        if op in ("mul", "div"):
+            return result
+        same = a.numerator.isna().eq(b.numerator.isna()).groupby(ts, sort=False).transform("all")
+        count = a.count.where(same & a.count.eq(b.count))
+        # Factor out a common weight before addition so even a non-binary weight
+        # leaves half-integer rank sums exact for the next comparison or rank.
+        if abs(a.scale) == abs(b.scale):
+            scale = a.scale
+            numerator = fn(a.numerator, b.numerator if a.scale == b.scale else -b.numerator)
+        else:
+            scale = 1.
+            numerator = fn(a.numerator * a.scale, b.numerator * b.scale)
+        offset = fn(a.offset, b.offset)
+        exact = (numerator * scale + count * offset) / count
+        value = exact.where(np.isfinite(exact) & np.isfinite(result), result)
+        return _Percentile(value, numerator, count, scale, offset)
+    rank, scalar = (a, b) if isinstance(a, _Percentile) else (b, a)
+    if not np.isscalar(scalar):
+        return result
+    if op in ("add", "sub"):
+        offset = fn(rank.offset, scalar) if a is rank else fn(scalar, rank.offset)
+        scale = -rank.scale if op == "sub" and b is rank else rank.scale
+    elif op == "div" and (b is rank or scalar == 0):
+        return result
+    else:
+        scale, offset = fn(rank.scale, scalar), fn(rank.offset, scalar)
+    return rank._replace(value=result, scale=scale, offset=offset)
 
 
 def evaluate_entry(steps, frame, panel, name):
     saved = []
-    rank_sum = _percentile_sum(steps) if panel else None
-    raw_ranks = {}
 
     def series(value):
         return value if isinstance(value, pd.Series) else pd.Series(value, index=frame.index)
+
+    def unpack(value):
+        return value.value if isinstance(value, _Percentile) else value
 
     def apply(node):
         op, *args = node
@@ -123,7 +142,7 @@ def evaluate_entry(steps, frame, panel, name):
             keys = [frame.instrument]
             if not panel and "bar_type" in frame:
                 keys.append(frame.bar_type)
-            by_stream = series(apply(child)).groupby(keys, observed=True, sort=False)
+            by_stream = series(unpack(apply(child))).groupby(keys, observed=True, sort=False)
             if method == "lag":
                 return by_stream.shift(options[0])
             if method == "diff":
@@ -138,30 +157,33 @@ def evaluate_entry(steps, frame, panel, name):
         if op == "cs_rank":
             if not panel:
                 raise FactorOutput("CROSS_SECTION_ONLY")
-            grouped = series(apply(args[0])).groupby(frame.ts, sort=False)
-            if rank_sum and id(node) in rank_sum[0]:
+            grouped = series(unpack(apply(args[0]))).groupby(frame.ts, sort=False)
+            if args[1].get("pct"):
                 raw = grouped.rank(ascending=args[1].get("ascending", True))
                 counts = grouped.transform("count")
-                raw_ranks[id(node)] = raw, counts
-                return raw / counts
+                return _Percentile(raw / counts, raw, counts)
             return grouped.rank(**args[1])
         if op == "cast":
-            return series(apply(args[0])).astype(args[1])
+            return series(unpack(apply(args[0]))).astype(args[1])
         if op in ("frame", "group"):
             raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
-        values = [apply(v) for v in args]
+        operands = [apply(v) for v in args]
+        values = [unpack(v) for v in operands] if panel else operands
         if op in ARITHMETIC:
             if any(not pd.api.types.is_numeric_dtype(v.dtype if isinstance(v, pd.Series) else type(v)) for v in values):
                 raise TypeError
             if op == "pow" and all(type(v) is int for v in values):
                 values[0] = np.float64(values[0])
-            return ARITHMETIC[op](*values)
+            result = ARITHMETIC[op](*values)
+            if panel and any(isinstance(v, _Percentile) for v in operands):
+                return _rank_arithmetic(op, operands, result, frame.ts)
+            return result
         if op in ELEMENTWISE:
             return ELEMENTWISE[op](*values)
         if op == "output":
             return tuple(map(series, values))
         if op == "copy":
-            return values[0]
+            return operands[0]
         if op in ("where", "mask"):
             return getattr(series(values[0]), op)(series(values[1]), *values[2:])
         if op == "fillna":
@@ -178,7 +200,7 @@ def evaluate_entry(steps, frame, panel, name):
     try:
         for line, expression in steps:
             saved.append(apply(expression))
-        values = saved[-1]
+        values = unpack(saved[-1])
         if isinstance(values, tuple):
             if name != "factor":
                 raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
@@ -186,14 +208,6 @@ def evaluate_entry(steps, frame, panel, name):
             if not pd.api.types.is_bool_dtype(flags.dtype) or flags.hasnans:
                 raise FactorOutput("ABSTAIN_TYPE")
             flags = (flags if ordered else flags.sort_index()).to_numpy(dtype=bool)
-        if rank_sum:
-            terms, offset = rank_sum
-            (a, counts), (b, _) = (raw_ranks[key] for key in terms)
-            # Average ranks are exact half-integers. Divide once on a shared universe
-            # so mathematically equal sums stay tied, without rounding other signals.
-            mismatch = (a.isna() != b.isna()).groupby(frame.ts, sort=False).transform("any")
-            exact = (a + b - offset * counts) / counts
-            values = values.where(mismatch | values.isna(), exact)
         if not isinstance(values, pd.Series):
             raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
         try:

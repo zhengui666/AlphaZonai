@@ -24,7 +24,7 @@ type Round={
 };
 type Discover=Round & {phase:'discover';lead?:Lead;entries?:PublicSearchEntry[];parentDefinitions?:FactorEntry[]};
 type Boundary=Round & {phase:'boundary';lead?:Lead};
-type Plan=Round & {phase:'lead';branches:LeadBranch[];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
+type Plan=Round & {phase:'lead';lead?:Lead;branches:LeadBranch[];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
 type Measured=Round & {lead:Lead;terminal:boolean;rows:Candidate[];selection:FrozenSelection;shortlist:Shortlist;benchmarks:ModeBenchmark[]};
 type Promote=Measured & {phase:'promote';pending:Record<string,JobId<PromotionDecision>>;reviews:Record<string,PromotionDecision>};
 type RunState={phase:'prepare'}|Discover|Boundary|Plan|
@@ -190,12 +190,14 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const plan=generationPlan(c,st.g,st.parents,st.library,run.factorLibrary?.selected,terminal,budget);
         run.status='running';run.current=st.g;
         await indexRun(tx,run);
-        if(!st.lead){
-          run.progress={completed:0,total:plan.length,startedAt:api.now(),leadStartedAt:api.now(),timingsMs:{}};
+        const {lead}=st;
+        // A search can make a previously irrelevant local parent eligible for a new branch.
+        if(!lead||plan.some(branch=>!lead.briefs[branch.id])){
+          if(!lead)run.progress={completed:0,total:plan.length,startedAt:api.now(),timingsMs:{}};
+          run.progress!.leadStartedAt=run.progress!.startedAt;
           const branches=plan.map(({id,role,mode,operation,inheritedMode})=>({id,role,mode,operation,inheritedMode}));
-          return next({...st,phase:'lead',branches,briefs:{},attempt:0,sourceIds:[]});
+          return next({...st,phase:'lead',branches,briefs:lead?.briefs??{},attempt:0,sourceIds:lead?.sources?.map(s=>s.id)??[]});
         }
-        const lead=st.lead;
         const branches=plan.map(item=>({...item,brief:lead.briefs[item.id]}));
         const final=terminal||plan.length>=budget;
         if(final){
@@ -211,14 +213,14 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
       },ctx),
       lead:async(task,api,ctx)=>{
         const {branches,briefs,sourceIds,attempt,correction,...st}=task.state.checkpoint;
-        const c={...task.input,...st.dataContext};
+        const c={...task.input,...st.dataContext,...(st.lead&&{webResearch:false})};
         const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const examples=researchExamples(run.factorLibrary,run.benchmarkWindows?.confirmation,c,run.webSearches?.at(-1)?.urls);
         const searches=run.webSearches?.map(({query,provider,found})=>({query,provider,found}))??[];
         const missing=branches.filter(branch=>!briefs[branch.id]);
         let reply:ReturnType<typeof readLead>|undefined,issue:string|undefined;
         try{
-          const key='lead:'+st.g+(attempt?':format:'+attempt:'');
+          const key='lead:'+st.g+(st.lead?':additional':'')+(attempt?':format:'+attempt:'');
           const prompt=leadPrompt(c,driver,missing,st.feedback,examples,searches,correction);
           const answer=await ask(api,ctx,key,prompt,'lead',{runId:c.id,generation:st.g,localFactorSearch:c.localFactorSearch,
             ...(c.webResearch&&{publicSearch:{confirmationStartNs:c.confirmationStartNs}})});

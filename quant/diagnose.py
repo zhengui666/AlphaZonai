@@ -62,7 +62,7 @@ def interval(days, counts):
 def family_test(daily):
     """Apply identical signs to all candidates observed on the same dates."""
     daily = daily.sort_index()
-    x = daily.loc[:, daily.count() >= 10]
+    x = daily.loc[:, daily.count() >= 10].dropna(how="all")
     if x.empty:
         return {}
     n = x.count().to_numpy()

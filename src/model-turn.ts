@@ -104,8 +104,9 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
           const next=await transaction(async tx=>{
             if(model.authRef&&!authReady(tx,request))throw new TurnError('unauthorized');
             const dispatch=beginDispatch(tx,call.id,nextThread,queueMs,now());
-            const prompt=dispatchPrompt(tx,request,nextThread);
+            const prompt=session?.threadId===nextThread?dispatchPrompt(tx,request,nextThread):request.prompt;
             dispatch.timing.promptChars=prompt.length;
+            if(prompt.length<request.prompt.length)dispatch.timing.omittedPromptChars=request.prompt.length-prompt.length;
             await progress(tx,dispatch);
             return {dispatch,prompt};
           });

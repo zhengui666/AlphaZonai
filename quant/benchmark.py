@@ -124,7 +124,11 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     required = {parent for candidate in candidates for parent in parents(candidate)}
     all_references = config.get("benchmarkComparisons") == "all"
     references = [entry for entry in config["factors"] if entry["kind"] == "baseline" and (all_references or entry["id"] in required)]
-    simple = controls(mode, config.get("targetField"), config.get("fixedReturnControlLag"))
+    lag = config.get("fixedReturnControlLag")
+    if config.get("benchmarkPhase") == "evaluation" and lag is None:
+        # An evaluation can inherit a configured trailing control from the source discovery.
+        lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
+    simple = controls(mode, config.get("targetField"), lag)
     references.extend(simple)
 
     # Score ready definitions before loading the full matched-support labels. In

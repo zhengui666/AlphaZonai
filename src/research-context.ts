@@ -127,6 +127,7 @@ type PromptInputs={
   instruments?:number;labelRows?:number;decisionLabelRows?:number;discoveryWindow?:{startNs:string;endExclusiveNs:string};
 };
 
+export const researchInputs='Research inputs';
 export function researchPromptContext(input:PromptInputs={},mode=input.evaluationMode,includeDirection=true){
   if(!mode){
     const modes=availableModes(input);
@@ -151,9 +152,9 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     ...(panel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds,
       decisionLabelRows:input.decisionLabelRows}),
   };
-  const lines=['Research inputs',JSON.stringify(context)];
+  const lines=[researchInputs,JSON.stringify(context)];
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
   if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and quote_bid, quote_ask, quote_mid, quote_ts (quote receipt time in UTC nanoseconds). Quote freshness does not imply native feature freshness. Returns use fresh midpoints. event_signal(events) can supply the latest per-event value.');
-  lines.push('Use only observations available then. Lags count available rows. Gaps can span sessions. Return one signal vector. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
+  lines.push('Use only observations available then. Lags count available rows. Gaps can span sessions. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
   return lines.join('\n');
 }

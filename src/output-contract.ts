@@ -1,9 +1,12 @@
 import {z} from 'zod';
+import {factorInputs} from './method.ts';
 
 const text=z.string(),strings=z.array(text),optionalText=text.nullable();
 const status=z.enum(['supported','unsupported']);
+const {fields,minHistory,windowSeconds,maxAgeSeconds}=factorInputs.shape;
 const inputs=z.strictObject({
-  fields:strings.nullable(),minHistory:z.int().nullable(),windowSeconds:z.number().nullable(),maxAgeSeconds:z.number().nullable(),
+  fields:fields.unwrap().nullable(),minHistory:minHistory.unwrap().nullable(),
+  windowSeconds:windowSeconds.unwrap().nullable(),maxAgeSeconds:maxAgeSeconds.unwrap().nullable(),
 });
 const verdict=z.strictObject({pass:z.boolean(),reason:text});
 const reviewer=z.strictObject({

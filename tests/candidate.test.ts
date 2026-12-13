@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {ctx} from '../src/store.ts';
 import {FactorRecord} from '../src/factor-library.ts';
-import {config,scores,success,workflow} from './workflow-fixture.ts';
+import {config,prepared,scores,success,workflow} from './workflow-fixture.ts';
 
 const reject=(inputCorrection?:object)=>JSON.stringify({
   logic:{pass:true},codeQuality:{pass:false,reason:'Insufficient history',counterexample:'one row',inputCorrection},
@@ -90,6 +90,41 @@ test('a declaration-only correction skips Coder and runs review again before sco
   assert.ok(reviewed>=2);
 });
 
+test('Reviewer reconsiders unread fields without changing inputs or adding a revision',async t=>{
+  const checked:unknown[]=[],reviews:string[]=[];
+  const app=await workflow(t,{preflight:async(_code,_config,_signal,_mode,inputs)=>{
+    checked.push(inputs);
+    return {plan};
+  }},async(...args)=>{
+    if(args[4]==='reviewer'&&args[2].includes(':review:')){
+      reviews.push(args[3]);
+      if(reviews.length===1)return reject({fields:['price','ts','high'],minHistory:72});
+    }
+    return success(...args);
+  });
+  await app.wait(await app.start());
+  const row=(await app.read()).generations[0].rows[0];
+  assert.ok(row.scores);
+  assert.equal(row.revisions.length,1);
+  assert.deepEqual(checked,[{fields:['price']}]);
+  assert.match(reviews[1],/ts, high/);
+});
+
+test('a unit missing on an aliased native field ends review without redesign',async t=>{
+  const cross={native:['native.quote_bid'],derived:['quote_bid'],index:['ts','instrument'],aliases:{'native.quote_bid':'quote_bid'}};
+  const app=await workflow(t,{prepare:async()=>({...prepared,columns:['quote_bid'],fieldCatalog:{cross_sectional:cross}})},async(...args)=>{
+    const reply=JSON.parse(await success(...args));
+    if(args[4]==='research')Object.assign(reply,{formula:'native.quote_bid',fields:cross.native});
+    if(args[4]==='coder')reply.inputs={fields:['quote_bid']};
+    if(args[4]==='reviewer')Object.assign(reply,{missingUnit:cross.native[0],logic:{pass:false,reason:'Unknown units'}});
+    return JSON.stringify(reply);
+  });
+  await app.wait(await app.start(config('test',{evaluationMode:'cross_sectional'})));
+  const row=(await app.read()).generations[0].rows[0];
+  assert.equal(row.failure,'DATA_UNIT_UNKNOWN');
+  assert.match(row.detail!,/quote_bid/);
+});
+
 test('one Lead lens yields per-branch briefs and concurrent identical designs reach Coder once',async t=>{
   const coded:string[]=[],briefs=new Map<string,string>();
   let attempts=0;
@@ -173,6 +208,24 @@ test('missing final review keeps the measured revision without marking it reject
   assert.equal(entry?.validation,'evaluated');
   assert.equal(entry?.validationDetail,row.promotion?.detail);
   assert.equal(entry?.evaluation?.scores?.rank_ic,.2);
+});
+
+test('renaming an already scored crossover is not a mutation',async t=>{
+  const coded:string[]=[];
+  const app=await workflow(t,{},async(...args)=>{
+    const [,,id,,role,target]=args;
+    const reply=JSON.parse(await success(...args));
+    if(role==='research')reply.hypothesis='Alternative wording '+id;
+    if(role==='coder')coded.push(target!.candidateId!);
+    return JSON.stringify(reply);
+  });
+  const c=config();
+  Object.assign(c.rules,{initial:4,children:3,generations:2});
+  await app.wait(await app.start(c));
+  const row=(await app.read()).generations[1].rows.find(r=>r.operation==='crossover_mutation')!;
+  assert.equal(coded.filter(id=>id===row.id).length,1);
+  assert.equal(row.failure,'DUPLICATE_DESIGN');
+  assert.equal(row.duplicateOf,row.revisions[0].revisionId);
 });
 
 test('restarting a generation keeps design ownership and a duplicate cannot hide a scorer outage',async t=>{

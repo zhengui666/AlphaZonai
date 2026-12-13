@@ -14,7 +14,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {Store} from '../src/store.ts';
-import {reserveCall,beginDispatch,accept,runUsage} from '../src/model-log.ts';
+import {reserveCall,beginDispatch,accept,runUsage,dispatchPrompt} from '../src/model-log.ts';
 import {settingsStore} from '../src/settings.ts';
 
 async function withServer(cwd:string,check:(port:number)=>Promise<void>){
@@ -57,6 +57,33 @@ function usage(units:number){
   return {inputTokens:8*units,outputTokens:4*units,cachedInputTokens:2*units,cacheWriteInputTokens:units,
     reasoningOutputTokens:units,totalTokens:12*units};
 }
+
+test('revisions reuse only unchanged instructions on the accepted role thread',async()=>{
+  const store=new Store(':memory:');
+  try{
+    await store.commit(tx=>{
+      const model={connection:'chatgpt',model:'shared-model',effort:'medium',serviceTier:null} as const;
+      const base={ownerType:'run',ownerId:'run',taskId:'task',requestKey:'draft',sessionKey:'task:coder',
+        purpose:'coder',tools:[],instructions:'Coder',model,prompt:'Use the agreed formula.\nResearch inputs\nold'} as const;
+      const first={...base,tools:[]};
+      const call=reserveCall(tx,first),attempt=beginDispatch(tx,call.id,'thread',0,Date.now());
+      accept(tx,call.id,first.sessionKey,attempt,{turnId:'turn',text:'accepted',usage:usage(1),retryCount:0});
+      const next={...first,requestKey:'revision',prompt:'Use the agreed formula.\nFix the issue.\nResearch inputs\nnew formula and inputs'};
+      const short=dispatchPrompt(tx,next,'thread');
+      assert.match(short,/Fix the issue.\nResearch inputs\nnew formula and inputs$/);
+      assert.doesNotMatch(short,/Use the agreed formula/);
+      for(const change of [{model:{...model,effort:'high'}},{instructions:'different'},{sessionKey:'other'},
+        {ownerId:'other'},{tools:['search']},{prompt:'Different instructions.\nResearch inputs\nnew'}]){
+        const changed={...next,...change};
+        assert.equal(dispatchPrompt(tx,changed,'thread'),changed.prompt);
+      }
+      assert.equal(dispatchPrompt(tx,next,'fork'),next.prompt);
+      const fix={...first,requestKey:'draft:format:1',prompt:first.prompt+'\nCorrect the format.'};
+      assert.equal(dispatchPrompt(tx,fix,'thread'),'Correct the format.');
+      assert.equal(dispatchPrompt(tx,{...fix,requestKey:'draft:format:2'},'thread'),fix.prompt);
+    });
+  }finally{await store.close();}
+});
 
 test('a run admitted with four explicit profiles keeps its choices on a repeated request',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-run-profiles-'));
@@ -127,6 +154,7 @@ test('model settings report persisted per-connection usage across turns to autho
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
         const report=runUsage(tx,key);
         assert.equal(report.weightedHitRate,.25);
+        assert.equal(report.reasoningOutputTokens,units);
         assert.equal(report.uncachedInputTokens,6*units);
         assert.equal(report.byRoleAndTurn[connection+"/shared-model/lead/first"].attempts,1);
       }

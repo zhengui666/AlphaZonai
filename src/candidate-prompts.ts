@@ -99,10 +99,11 @@ export async function designPrompt(input:CandidateInput,driver:Driver,key:string
       ...(parents.length&&{parents}),benchmarkParents,sources})].filter(Boolean).join('\n');
 }
 
+const nativeInputs='inputs.fields names physical native columns only (values of fieldCatalog.aliases). Index and derived decision fields need no declaration. minHistory counts native observations, not decision rows.';
 export async function implementationPrompt(input:CandidateInput,driver:Driver,design:Design,objection?:Objection,previous?:Revision){
   const sparse=design.sparse||previous?.code.includes('abstain');
   return [driver.contract,
-    'Implement this formula. Return JSON with the full function in code and its native input requirements in inputs (fields, minHistory, windowSeconds, maxAgeSeconds).',blocked,
+    'Implement this formula. Return JSON with the full function in code and its native input requirements in inputs (fields, minHistory, windowSeconds, maxAgeSeconds).',nativeInputs,blocked,
     sparse&&driver.sparseContract,previous&&await loadOperator('factor-repair'),
     researchPromptContext(input.config,design.evaluationPlan.mode,false),
     JSON.stringify({design,objection,...(previous&&{previous:{code:previous.code,inputs:previous.inputs}})})].filter(Boolean).join('\n');
@@ -110,10 +111,12 @@ export async function implementationPrompt(input:CandidateInput,driver:Driver,de
 
 const verdictFormat='Give separate codeQuality and logic verdicts. Set pass=true and reason="" for acceptance and null for unused fields. For each rejection set pass=false and give a reason identifying the expression or assumption and when it fails.';
 const sparseReview='Trace warm-up, a known exclusion with another input missing, and an unknown input with no known exclusion.';
-export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:FactorResult['plan'],inputChange?:InputChange,evidence?:FactorResult){
+export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:FactorResult['plan'],inputChange?:InputChange,evidence?:FactorResult,unread?:string[]){
   return ['Check codeQuality against the formula, prediction time, actual field use and declared requirements. Check logic separately. Does expectedDirection match the hypothesis and raw formula? Can this measurement answer the hypothesis? An implementation error alone leaves the design intact.',
     'You may give a minimal counterexample in codeQuality.counterexample. For a declaration-only defect, give the entire corrected inputs object in codeQuality.inputCorrection. Preserve real requirements. If a missing unit blocks the verdict, reject and identify the field in missingUnit.',
-    verdictFormat,
+    verdictFormat,nativeInputs,
+    plan&&'preflight.nativeFields lists every physical column read, including event inputs. An empty list is valid.',
+    unread&&'Reconsider the declaration. Your proposed additions are not native inputs read by this code: '+unread.join(', '),
     revision.code.includes('abstain')&&sparseReview,
     inputChange&&'Review the proposed input change and its effect on eligible observations. Reject codeQuality if unjustified.',
     researchPromptContext(input.config,revision.evaluationMode,false),JSON.stringify({revision,preflight:plan,inputChange,evidence,

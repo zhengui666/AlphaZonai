@@ -23,10 +23,14 @@ type Activity=NonNullable<RunProgress['active']>[string];
 function elapsed({stage,since,timingsMs}:Activity,now:number):CandidateTimings{
   return {...timingsMs,[stage]:(timingsMs[stage]??0)+Math.max(0,now-since)};
 }
-function finish(progress:RunProgress,id:string,now:number){
+function finish(progress:RunProgress,id:string,now:number,scored:boolean){
   const current=progress.active?.[id];
   if(current)delete progress.active![id];
   progress.completed++;
+  if(!scored){
+    progress.unscored=(progress.unscored??0)+1;
+    if(progress.promotionReserve)progress.promotionReserve=Math.min(progress.promotionReserve,progress.total-progress.unscored);
+  }
   return current?elapsed(current,now):{};
 }
 
@@ -34,7 +38,7 @@ type Cycle={row:Candidate;tag:'crossover'|'final';key:string;used:number};
 type Draft=Cycle&{phase:'design';duplicateOf?:string;objection?:Objection;prior?:unknown;implementationIssue?:Objection};
 type Code=Cycle&{phase:'code';design:Design;fix?:true;issue?:Objection};
 type Check=Cycle&{design:Design;inputChange?:InputChange};
-type State=Draft|Code|(Check&{phase:'preflight'})|(Check&{phase:'review';plan?:FactorResult['plan'];evidence?:FactorResult})|(Check&{phase:'score'});
+type State=Draft|Code|(Check&{phase:'preflight'})|(Check&{phase:'review';plan?:FactorResult['plan'];evidence?:FactorResult;unread?:string[]})|(Check&{phase:'score'});
 type Runtime=JobRuntime<State,Candidate>;
 type Assessment=FactorResult & Pick<Candidate,'rawScores'|'direction'|'rawSelectionScores'>;
 type Transition={next?:State;assessment?:Assessment};
@@ -52,6 +56,9 @@ const done=<T>(result:T)=>({status:'terminal' as const,outcome:{status:'complete
 function fail(row:Candidate,{failure,detail,coverage}:Assessment):Transition{
   Object.assign(row,{failure,...(detail&&{detail}),...(coverage&&{coverage})});
   return {};
+}
+function addedUnread({before,after}:InputChange,native:string[]){
+  return after.fields?.filter(f=>!before.fields?.includes(f)&&!native.includes(f));
 }
 function unchanged(current:Revision,proposed:Revision){
   return current.code.trim()===proposed.code.trim()&&sameInputs(current.inputs,proposed.inputs)
@@ -151,7 +158,7 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
   if(state.phase==='review'){
     const {evidence}=state;
     const label=tag+':'+(evidence?'eligibility_':'');
-    const prompt=reviewPrompt(input,current,state.plan,state.inputChange,evidence);
+    const prompt=reviewPrompt(input,current,state.plan,state.inputChange,evidence,state.unread);
     let verdict;
     try{
       verdict=await askParsed(id+':'+label+'review:'+used,(request,correction)=>
@@ -164,8 +171,9 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     const {logic,codeQuality,counterexample,inputCorrection,missingUnit}=verdict;
     row.reviews.push({stage:label+'code_quality:'+used,...codeQuality,revisionId:current.revisionId},
       {stage:label+'judge:'+used,...logic,revisionId:current.revisionId});
-    if((!logic.pass||!codeQuality.pass)&&missingUnit&&config.featureColumns?.includes(missingUnit)&&!Object.hasOwn(config.fieldUnits??{},missingUnit)){
-      const assessment={failure:'DATA_UNIT_UNKNOWN',detail:'Missing unit for '+missingUnit+'.'};
+    const field=missingUnit&&(config.fieldCatalog?.[current.evaluationMode]?.aliases[missingUnit]??missingUnit);
+    if((!logic.pass||!codeQuality.pass)&&field&&config.featureColumns?.includes(field)&&!Object.hasOwn(config.fieldUnits??{},field)){
+      const assessment={failure:'DATA_UNIT_UNKNOWN',detail:'Missing unit for '+field+'.'};
       return {...fail(row,assessment),assessment};
     }
     const issue={reason:codeQuality.reason,...(counterexample&&{counterexample})};
@@ -175,6 +183,9 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
       const assessment=evidence??{failure:'CODE_QUALITY',detail:codeQuality.reason};
       if(inputCorrection&&used<config.rules.repairs){
         const change={before:current.inputs,after:inputCorrection,reason:codeQuality.reason};
+        const native=state.plan?.nativeFields??config.featureColumns;
+        const unread=native&&addedUnread(change,native);
+        if(unread?.length)return {next:{...state,used:used+1,unread}};
         const repair={row,tag,key:tag+':code_repair:'+used,used:used+1};
         return {...append(repair,design,current.code,inputCorrection,change),assessment};
       }
@@ -195,8 +206,7 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     result=evaluateError(error);
   }
   if(preflight&&result.plan&&state.inputChange&&!result.failure){
-    const change=state.inputChange;
-    const extra=change.after.fields?.filter(f=>!change.before.fields?.includes(f)&&!result.plan!.nativeFields.includes(f));
+    const extra=addedUnread(state.inputChange,result.plan.nativeFields);
     if(extra?.length)result={failure:'FACTOR_INPUT',detail:'Added fields are not read by this implementation — '+extra.join(', ')};
   }
   if(result.failure){
@@ -262,6 +272,11 @@ export function createCandidateTask(driver:Driver,ask:Ask){
         const {coverage,failure,detail}=assessment;
         await setLibraryEvaluation(tx,previous.libraryId!,failure?'failed':'evaluated',{runId:config.id,scope:evaluationScope(config,previous),
           ...recordedScores(assessment),...(coverage&&{coverage}),...(failure&&{failure}),...(detail&&{detail})});
+        // The subsequent mutation must differ from the measured crossover, even within one branch.
+        if(phase==='score'&&next?.key==='mutation'){
+          const key=designKey(config.id,run.current,row,state.design);
+          (await tx.edit(DesignOwner,key,id)).id=previous.revisionId!;
+        }
       }
       if(phase==='design'&&next?.phase==='code'){
         const key=designKey(config.id,run.current,row,next.design);
@@ -276,7 +291,7 @@ export function createCandidateTask(driver:Driver,ask:Ask){
           fail(row,{failure:'DUPLICATE_DESIGN',detail:'Same design as '+owner.id+'.'});
         }else return {status:'running',checkpoint:next};
       }else if(next)return {status:'running',checkpoint:next};
-      row.timingsMs=finish(run.progress!,id,api.now());
+      row.timingsMs=finish(run.progress!,id,api.now(),!!row.scores);
       const {research,coder,reviewer}=(await tx.edit(Calls,api.taskId)).byKey;
       row.sessions={...(research&&{research}),...(coder&&{coder}),...(reviewer&&{reviewer})};
       return done(row);
@@ -291,7 +306,7 @@ export function createCandidateTask(driver:Driver,ask:Ask){
     },
     abort:(task,api,ctx)=>api.commit(async tx=>{
       const run=await editRun(tx,task.input.config.id);
-      const result={...task.state.checkpoint.row,failure:'CANDIDATE_INTERRUPTED',timingsMs:finish(run.progress!,task.input.id,api.now())};
+      const result={...task.state.checkpoint.row,failure:'CANDIDATE_INTERRUPTED',timingsMs:finish(run.progress!,task.input.id,api.now(),false)};
       return {status:'terminal',outcome:{status:'aborted',result}};
     },ctx),
     phases:{design:step,code:step,preflight:step,review:step,score:step},

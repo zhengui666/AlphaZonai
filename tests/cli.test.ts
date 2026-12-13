@@ -580,6 +580,15 @@ test('native service remains available without Codex credentials and rejects mod
     assert.equal(JSON.parse(runtime.out).data.version,report.runtime.version);
     const calls=await invoke(['calls','list','--run',run,'--url',base]);
     assert.deepEqual(JSON.parse(calls.out).data.calls,[]);
+    const bounds='"start":1790816400000000001,"end":1790816400000000002';
+    const batch=await invoke(['evaluations','batch','--url',base,'--file','-'],
+      `{"items":[{"kind":"event","id":"${strategy}","dropThreshold":0.02,${bounds},"data":{${bounds}}}]}`);
+    assert.equal(batch.code,0,batch.err);
+    const {scope}=await (await fetch(base+'/api/evaluations/'+strategy)).json();
+    for(const query of [scope,scope.data]){
+      assert.equal(query.start,'1790816400000000001');
+      assert.equal(query.end,'1790816400000000002');
+    }
     const replaceTargets=()=>fetch(base+'/api/settings/nautilus',{method:'POST',
       headers:{'content-type':'application/json'},body:JSON.stringify({targets:[],targetsRevision:0})});
     const [ok,stale]=(await Promise.all([replaceTargets(),replaceTargets()])).sort((a,b)=>a.status-b.status);

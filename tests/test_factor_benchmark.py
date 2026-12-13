@@ -145,6 +145,13 @@ class CommonSupport(unittest.TestCase):
             feature[["ts", "instrument"]].assign(target=target).to_parquet(path / "labels.parquet", index=False)
             result = compare_snapshot(path, {"factors": definitions, "benchmarkComparisons": "all", "evaluationMode": "time_series", "horizon": 1,
                                               "targetField": "close", "nanLimit": 0.3}, score_frame)
+            directions = {"control:price-level": 1, "control:one-step-return": -1, "control:trailing-return:7": -1}
+            again = compare_snapshot(path, {"factors": [{"id": "c", "kind": "candidate", "direction": 1,
+                                      "code": "def factor(df): return df.edge"}], "evaluationMode": "time_series",
+                                      "horizon": 1, "targetField": "close", "nanLimit": .3, "benchmarkPhase": "evaluation",
+                                      "directions": directions}, score_frame)
+            self.assertEqual({r["referenceId"]: r["reference"]["direction"] for r in again["comparisons"]}, directions)
+            self.assertTrue(all("delta" in r for r in again["comparisons"]))
         json.dumps(result, allow_nan=False)
         rows = {row["id"]: row for row in result["standalone"]}
         self.assertEqual(rows["parent"]["coverage"]["scoredRows"], 100)

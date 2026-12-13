@@ -14,8 +14,9 @@ import type {Driver} from '../src/driver.ts';
 test('a fixed revision can be measured without models, survives retries and never overwrites its source',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-measure-'));
   const db=join(dir,'alpha.sqlite');
-  const revision={...publicFactorPins[0],origin:'local',id:'local:r:0.0@1',runId:'r',revisionId:'0.0@1',sourceEndNs:'250'};
+  const revision={...publicFactorPins[0],origin:'local',id:'local:r:0.0@1',runId:'r',candidateId:'0.0',revisionId:'0.0@1',sourceEndNs:'250'};
   const base={id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',horizon:5};
+  const control={id:'control:one-step-return',kind:'control',version:'2',direction:-1};
   const failed={...revision,id:'local:r:0.1@1',revisionId:'0.1@1'};
   let prepares=0,measurements=0,failOnce=true,snapshotId='snapshot',targetField='close';
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
@@ -24,6 +25,7 @@ test('a fixed revision can be measured without models, survives retries and neve
     score:async()=>assert.fail('unexpected extra measurement'),
     compare:async(factors,config)=>{
       const {id,code}=factors.at(-1)!;
+      assert.equal(config.directions?.[control.id],id===revision.id&&config.horizon===5?-1:undefined);
       if(factors.length>1){
         assert.equal(factors[0].id,failed.id);
         assert.equal(config.directions?.[failed.id],1);
@@ -32,7 +34,7 @@ test('a fixed revision can be measured without models, survives retries and neve
       assert.equal(code,revision.code);
       if(failOnce){failOnce=false;throw Error('QUANT_WORKER_FAILED');}
       measurements++;
-      return {scope:{},comparisons:[],standalone:[{id,kind:'candidate',rawScores:{ic:.01,rank_ic:.03}}]};
+      return {scope:{},comparisons:[],standalone:[control,{id,kind:'candidate',rawScores:{ic:.01,rank_ic:.03}}]};
     },
     event:async(c,options)=>({condition:{targetField:'close',horizon:c.horizon,...options,dropThreshold:.02},eligibleRows:10,
       hits:5,matured:5,missing:0,up:0,flat:0,upRate:0,meanReturn:-.03,overlapping:0,suppressed:0}),
@@ -44,6 +46,9 @@ test('a fixed revision can be measured without models, survives retries and neve
   t.after(async()=>{await harness.close(ctx);await rm(dir,{recursive:true,force:true});});
   let root=harness;
   await root.commit(async tx=>{
+    const benchmarks=[{evaluationMode:'time_series',discovery:{standalone:[control]},confirmation:{standalone:[{...control,direction:1}]}}];
+    tx.db.prepare('INSERT INTO generations VALUES(?,?,?)').run('r',0,JSON.stringify({benchmarks}));
+    tx.db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?)').run('r',0,0,'0.0',JSON.stringify({revisions:[{libraryId:revision.id}]}));
     await saveLibraryRevision(tx,revision);
     await setLibraryEvaluation(tx,revision.id,'evaluated',{runId:'r',direction:-1,rawScores:{rank_ic:-.1},scope:{
       dataSource:{data_cls:'nautilus_trader.model.data:Bar'},instrumentField:null,targetField:'close',horizon:5,evaluationMode:'time_series'}});
@@ -87,6 +92,8 @@ test('a fixed revision can be measured without models, survives retries and neve
   targetField='close';
   const unknown=await wait(await submit({...base,id:randomUUID(),revisionId:publicFactorPins[0].id}));
   assert.equal(unknown.result.scores,undefined);
+  const shifted=await wait(await submit({...base,id:randomUUID(),horizon:10}));
+  assert.equal(shifted.result.scopeMatch,'changed');
   assert.equal(unknown.result.direction,undefined);
   assert.deepEqual(await harness.snapshot(FactorRecord,revision.id,ctx),original);
   await assert.rejects(submit({...base,id:randomUUID(),referenceIds:null}),{field:'referenceIds',reason:'INVALID_REVISION_IDS'});
@@ -122,4 +129,50 @@ test('a fixed revision can be measured without models, survives retries and neve
   await batch();
   assert.equal(prepares-before,2);
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
+});
+
+test('a retried batch preserves previous failures, per-item retries and a single market snapshot',async t=>{
+  let prepares=0,snapshotId='original';
+  const faults:string[]=[];
+  const task=createEvaluationTask({
+    keys:[],contract:'',score:async()=>assert.fail('unexpected score'),
+    prepare:async()=>{
+      prepares++;
+      if(!snapshotId)throw Error('NO_DATA');
+      return {snapshotId,targetField:'close'};
+    },
+    event:async(c,options)=>{
+      const fault=faults.shift();
+      if(fault==='changed')snapshotId='replacement';
+      if(fault)throw Error(fault==='invalid'?'INVALID_EVENT':'QUANT_WORKER_FAILED');
+      return {condition:{targetField:'close',horizon:c.horizon,...options},eligibleRows:1,hits:0,matured:0,
+        missing:0,up:0,flat:0,upRate:null,meanReturn:null,overlapping:0,suppressed:0};
+    },
+  });
+  const store=new Store(':memory:',[task]);
+  t.after(()=>store.close());
+  const batch=async()=>{
+    const items=[.01,.02,.03].map(dropThreshold=>({kind:'event',start:'200',end:'400',dropThreshold,id:randomUUID()}));
+    const ids=await store.commit(tx=>submitEvaluationBatch(tx,task,items,'catalog'));
+    const {task:job}=(await store.snapshot(EvaluationRecord,ids[0]))!;
+    store.resume();
+    const done=await store.waitForJob(job,withAbortSignal(AbortSignal.timeout(5000)));
+    const rows=await Promise.all(ids.map(id=>store.snapshot(EvaluationRecord,id)));
+    return [done.state.outcome?.status,...rows.map(row=>row?.error??row?.status)];
+  };
+  faults.push('invalid','retry');
+  const prior=await batch();
+  faults.push('retry','','retry');
+  const partial=await batch();
+  faults.push('','changed');
+  const changed=await batch();
+  snapshotId='';
+  prepares=0;
+  const missing=await batch();
+  assert.deepEqual({prior,partial,changed,missing,prepares},{
+    prior:['failed','INVALID_EVENT','completed','completed'],
+    partial:['completed','completed','completed','completed'],
+    changed:['failed','completed','SNAPSHOT_CHANGED','SNAPSHOT_CHANGED'],
+    missing:['failed','NO_DATA','NO_DATA','NO_DATA'],prepares:1,
+  });
 });

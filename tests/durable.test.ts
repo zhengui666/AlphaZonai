@@ -78,7 +78,9 @@ test('Record updates notify only their own run, and never copy model output to t
   assert.deepEqual(Object.keys(index!.value.runs.a).sort(),['created','current','direction','id','preset','status','stopReason']);
   assert.equal(index!.value.runs.a.status,'completed');
   assert.equal((await app.read('b')).progress!.timingsMs.wall,1234);
-  assert.deepEqual((await app.read('b')).exposure?.priorRuns.length!+(await app.read('a')).exposure?.priorRuns.length!,1);
+  const history=[(await app.read('a')).exposure!, (await app.read('b')).exposure!];
+  assert.deepEqual(history.flatMap(h=>h.priorRuns),[]);
+  assert.deepEqual(history.flatMap(h=>h.overlaps.filter(o=>o.phase==='confirmation').map(o=>o.query)),['unknown']);
   await a!.stop();await index!.stop();
 });
 
@@ -238,6 +240,18 @@ test('candidate format repair cannot spend the last shortlisted promotion reques
   assert.deepEqual(run.generations[0].elites,['0.0']);
 });
 
+test('an unscored candidate frees its promotion budget for a sibling repair',async t=>{
+  const app=await workflow(t,{score:async code=>code==='0.0'?{failure:'INSUFFICIENT_SIGNAL_COVERAGE'}:{scores:scores()}},
+    async(...args)=>args[2]==='0.1:generation'?'malformed':success(...args));
+  const c=config();
+  Object.assign(c.rules,{initial:2,parallel:1,maxModelCalls:9});
+  await app.wait(await app.start(c));
+  const run=await app.read(),[first,second]=run.generations[0].rows;
+  assert.equal(first.failure,'INSUFFICIENT_SIGNAL_COVERAGE');
+  assert.equal(second.promotion?.status,'confirmed');
+  assert.equal(run.modelSubmissions,9);
+});
+
 test('restarts preserve complete siblings and refill candidate slots at the current limit',async t=>{
   const starts:string[]=[];
   let restarted=false;
@@ -332,6 +346,32 @@ test('a partial Lead retry fills only missing hypotheses, then the candidate cap
   assert.equal(run.candidateSubmissions,3);
   assert.equal(run.stopReason,'CANDIDATE_BUDGET_EXHAUSTED');
   assert.equal(run.generations[0].exploratory,false);
+});
+
+test('a newly available parent gets its own Lead brief without rerunning public discovery',async t=>{
+  const planned:string[][]=[],search:boolean[]=[],calls:string[]=[];
+  const app=await workflow(t,{},async(...args)=>{
+    const [api,,id,,role,target]=args;
+    calls.push(id);
+    const reply=JSON.parse(await success(...args));
+    if(role==='lead'){
+      planned.push(reply.briefs.map(b=>b.branchId));
+      search.push(!!target!.publicSearch);
+      for(const b of reply.briefs)b.hypothesis=id;
+      if(planned.length===1)await api.transaction(async tx=>{
+        (await editRun(tx,'test')).factorLibrary={selected:[{id:'parent',libraryId:'source',name:'Level',canDerive:true,
+          formula:'price',hypothesis:'Level',code:'level',evaluationMode:'time_series',inputs:{},
+          provenance:[{kind:'run',location:'older',endExclusiveNs:'50'}],reason:'Matched'}],skipped:[]};
+      });
+    }
+    return JSON.stringify(reply);
+  });
+  await app.wait(await app.start(config('test',{webResearch:true})));
+  const run=await app.read();
+  assert.deepEqual(planned,[['0.0'],['0.1']]);
+  assert.deepEqual(search,[true,false]);
+  assert.deepEqual(run.generations[0].rows.map(r=>r.brief),['lead:0','lead:0:additional']);
+  assert.equal(run.modelSubmissions,calls.length);
 });
 
 test('distinct data selections do not report each other as previous identical holdouts',async t=>{

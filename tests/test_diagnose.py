@@ -48,6 +48,11 @@ class Diagnostics(unittest.TestCase):
         self.assertEqual(a["p"], a["pMax"])
         self.assertNotIn("short", family["1"]["candidates"])
 
+    def test_excluded_dates_do_not_move_sign_blocks(self):
+        daily = pd.DataFrame({"a": [1., 0., -1., -1., 1., 1., 1., 1., 1., 1.]})
+        sparse = pd.Series({-1: 1., 2: -1.}, name="short")
+        self.assertEqual(family_test(daily), family_test(pd.concat([daily, sparse], axis=1)))
+
     def test_time_series_equal_instrument_weights_and_empty_pair(self):
         labels = pd.DataFrame({"ts": np.tile(np.arange(5) * MINUTE, 3),
                                "instrument": list("A" * 10 + "B" * 5),

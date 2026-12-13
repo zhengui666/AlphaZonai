@@ -19,7 +19,7 @@ type FactorResult={rawScores:Scores;rawSelectionScores?:Scores;direction?:Signal
 type Evaluation=Request&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
   snapshot?:Coverage;exposure?:Exposure;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};result?:FactorResult|EventReport;error?:string;completedAt?:string};
 type Summary=Pick<Evaluation,'id'|'created'|'kind'|'status'|'completedAt'|'error'>&{revisionId?:string};
-type Input={request:Request;catalog:string;referenceDirections?:Record<string,SignalDirection>;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
+type Input={request:Request;catalog:string;controlDirections?:Record<string,SignalDirection>;referenceDirections?:Record<string,SignalDirection>;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
 export const EvaluationIndex=tableRecord<{entries:Record<string,Summary>}>({
   table:'evaluations',initial:()=>({entries:{}}),
 });
@@ -76,6 +76,21 @@ function summary(record:Evaluation):Summary{
     ...(record.kind==='factor'&&{revisionId:record.revisionId})};
 }
 
+function controlDirections(standalone:BenchmarkResult['standalone']){
+  return Object.fromEntries(standalone.flatMap(f=>f.kind==='control'&&f.version==='2'&&f.direction?[[f.id,f.direction]]:[]));
+}
+
+// Read the measured revision's own discovery group, never a later revision or the confirmation window.
+function discoveryControls(tx:Tx,revision:FactorEntry){
+  if(!revision.runId||!revision.candidateId)return;
+  const row=tx.db.prepare(`SELECT json_extract(b.value,'$.discovery.standalone') AS factors
+    FROM candidates c JOIN generations g USING(run_id,generation), json_each(g.data,'$.benchmarks') b
+    WHERE c.run_id=? AND c.candidate_id=? AND json_extract(c.data,'$.revisions[#-1].libraryId')=?
+      AND json_extract(b.value,'$.evaluationMode')=?`)
+    .get(revision.runId,revision.candidateId,revision.id,revision.evaluationMode);
+  if(row?.factors)return controlDirections(JSON.parse(String(row.factors)));
+}
+
 async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Promise<Input|string>{
   const {entries}=await tx.edit(EvaluationIndex);
   if(typeof raw.id==='string'&&Object.hasOwn(entries,raw.id)&&entries[raw.id].revisionId!==raw.revisionId)throw Error('EVALUATION_ID_CONFLICT');
@@ -109,6 +124,7 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
       if(prev.status!=='completed'||!direction)invalid('directionFrom','MISSING_DIRECTION');
       if(!isDeepStrictEqual(comparable(prev.scope),comparable(request.scope)))invalid('directionFrom','SCOPE_MISMATCH');
       input.direction=direction;
+      if(prev.result&&'comparison' in prev.result)input.controlDirections=controlDirections(prev.result.comparison.standalone);
       const end=prev.snapshot?.queryWindow?.endExclusiveNs??prev.snapshot?.endExclusiveNs;
       if(end)input.directionSourceEnd=end;
       const start=prev.snapshot?.queryWindow?.startNs??prev.snapshot?.startNs;
@@ -117,7 +133,10 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
       const queryDigest=prev.snapshot?.provenance?.queryDigest;
       input.sourceScope={...prev.scope,...(targetField&&{targetField}),...(queryDigest&&{queryDigest})};
     }else{
-      if(revision.evaluation?.direction)input.direction=revision.evaluation.direction;
+      if(revision.evaluation?.direction){
+        input.direction=revision.evaluation.direction;
+        input.controlDirections=discoveryControls(tx,revision);
+      }
       if(revision.sourceEndNs)input.directionSourceEnd=revision.sourceEndNs;
       if(revision.evaluation){
         input.sourceScope=revision.evaluation.scope;
@@ -178,8 +197,9 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
   if(request.directionFrom&&scopeMatch!=='same')throw Error('DIRECTION_SCOPE_CHANGED');
   const {code,inputs,id,evaluationMode}=revision;
   const baselines=references.map(({id,code,inputs})=>({id,kind:'baseline' as const,code,inputs}));
+  const directions={...input.referenceDirections,...(scopeMatch==='same'&&input.controlDirections)};
   const comparison=await driver.compare([...baselines,{id,kind:'candidate',code,inputs,...(direction&&{direction})}],
-    {...config,benchmarkComparisons:'all',directions:input.referenceDirections},signal,evaluationMode);
+    {...config,benchmarkComparisons:'all',directions},signal,evaluationMode);
   const factor=comparison.standalone.find(f=>f.id===id);
   if(!factor?.rawScores)throw Error(factor?.failure??comparison.failure??'SCORE_UNAVAILABLE');
   const {rawScores,rawSelectionScores,coverage}=factor;
@@ -229,20 +249,24 @@ export async function reconcileEvaluations(tx:Tx,id?:string){
 }
 
 export function createEvaluationTask(driver:Driver){
-  return workflowJob<Input & {others?:Input[]},{phase:'measure';attempt:number},null>({
-    name:'alpha.evaluate',initial:()=>({phase:'measure',attempt:0}),
+  return workflowJob<Input & {others?:Input[]},{phase:'measure';retried:string[]},null>({
+    name:'alpha.evaluate',initial:()=>({phase:'measure',retried:[]}),
     phases:{measure:async(task,api,ctx)=>{
       const inputs=[task.input,...task.input.others??[]];
       const {scope,id}=task.input.request;
       const config:DriverConfig={...scope,id:'evaluation-'+id,catalog:task.input.catalog,
         rules:{nanLimit:minute.nanLimit},benchmarkPhase:'evaluation'};
-      let snapshot:Coverage|undefined;
-      let failed:string|undefined;
+      const {retried}=task.state.checkpoint;
+      let preparation:Promise<Coverage>|undefined;
+      let snapshotId:string|undefined,failed:string|undefined;
       try{
         for(const input of inputs){
           const {request}=input,key=request.id;
           const current=await api.snapshot(EvaluationRecord,key,ctx);
+          snapshotId??=current?.snapshot?.snapshotId;
+          if(current?.status==='failed')failed??=current.error;
           if(current?.status==='completed'||current?.status==='failed')continue;
+          let snapshot:Coverage|undefined;
           let result:Evaluation['result'],failure:string|undefined;
           try{
             const revision=request.kind==='factor'?await api.snapshot(FactorRecord,request.revisionId,ctx):undefined;
@@ -251,11 +275,12 @@ export function createEvaluationTask(driver:Driver){
               if(!ref)throw Error('FACTOR_REVISION_MISSING');
               return ref;
             })):[];
-            snapshot??=await driver.prepare(config,api.signal);
+            preparation??=driver.prepare(config,api.signal);
+            snapshot=await preparation;
             const prepared=snapshot;
+            if(snapshotId&&snapshotId!==prepared.snapshotId)throw Error('SNAPSHOT_CHANGED');
             await api.transaction(async tx=>{
               const record=await tx.edit(EvaluationRecord,key,null);
-              if(record.snapshot&&record.snapshot.snapshotId!==prepared.snapshotId)throw Error('SNAPSHOT_CHANGED');
               record.status='running';
               record.snapshot=prepared;
               (await tx.edit(EvaluationIndex)).entries[key]=summary(record);
@@ -264,8 +289,9 @@ export function createEvaluationTask(driver:Driver){
           }catch(error){
             api.signal.throwIfAborted();
             failure=error instanceof Error?error.message:'EVALUATION_FAILED';
-            if(failure==='QUANT_WORKER_FAILED'&&task.state.checkpoint.attempt===0)
-              return api.commit(()=>({status:'running',checkpoint:{phase:'measure',attempt:1}}),ctx);
+            const retry=snapshot?key:'prepare';
+            if(failure==='QUANT_WORKER_FAILED'&&!retried.includes(retry))
+              return api.commit(()=>({status:'running',checkpoint:{phase:'measure',retried:[...retried,retry]}}),ctx);
             failed??=failure;
           }
           await api.transaction(tx=>finish(tx,key,api.now(),failure,result),ctx);

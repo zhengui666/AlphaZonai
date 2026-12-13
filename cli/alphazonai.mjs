@@ -224,6 +224,8 @@ function revisions(raw,key){
     throw usage('--'+key+' must be a JSON array of up to 32 revision IDs.',key,'INVALID_REVISION_IDS');
   return [...new Set(ids)];
 }
+// Preserve numeric literals in native queries, including nanosecond timestamps.
+const exactNumbers=(_key,value,context)=>typeof value==='number'?JSON.rawJSON(context.source):value;
 async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
   let path=spec.path.replace(/:(id|strategy|review|revision|section)/g,(_,key)=>encodeURIComponent(raw[key]));
@@ -240,9 +242,7 @@ async function requestPlan(name,spec,raw){
     body={id:raw.id,start:raw.start,end:raw.end,horizon:raw.horizon??5};
     if(raw['data-file']!==undefined){
       const contents=await readText(raw,'data-file');
-      // Keep the original numeric literals when serializing native query arguments,
-      // including nanosecond timestamps outside JavaScript's safe integer range.
-      try{body.data=JSON.parse(contents,(_key,value,context)=>typeof value==='number'?JSON.rawJSON(context.source):value);}
+      try{body.data=JSON.parse(contents,exactNumbers);}
       catch{throw usage('--data-file must contain valid JSON.');}
       if(!body.data||typeof body.data!=='object'||Array.isArray(body.data)||JSON.isRawJSON(body.data))throw usage('--data-file must contain a JSON object.');
     }
@@ -288,7 +288,7 @@ async function requestPlan(name,spec,raw){
   }else if(name==='performance import'||name==='settings set'||name==='evaluations batch'){
     const flag=name==='performance import'?'report-file':'file';
     const contents=await readText(raw,flag);
-    try{body=JSON.parse(contents);}catch{throw usage('--'+flag+' must contain valid JSON.');}
+    try{body=JSON.parse(contents,name==='evaluations batch'?exactNumbers:undefined);}catch{throw usage('--'+flag+' must contain valid JSON.');}
     if(name==='settings set'&&(!body||typeof body!=='object'||Array.isArray(body)||
       Object.keys(body).some(k=>!settingsFields[raw.section].includes(k))))throw usage('Expected a settings object with fields from alphazonai schema settings set.');
     if(name==='settings set'&&raw.section==='model'&&!spec.modelActions.includes(body.action))

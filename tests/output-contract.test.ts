@@ -21,6 +21,8 @@ test('structured replies declare every field and reject changes to the agreed co
     inputsReason:null,reason:null};
   assert.deepEqual(JSON.parse(decode(JSON.stringify(reply))),{status:'supported',code:reply.code,inputs:{fields:['close'],minHistory:2}});
   assert.throws(()=>decode(JSON.stringify({...reply,hypothesis:'replacement'})));
+  for(const change of [{minHistory:0},{windowSeconds:-1},{maxAgeSeconds:0},{fields:['']}])
+    assert.throws(()=>decode(JSON.stringify({...reply,inputs:{...reply.inputs,...change}})));
 });
 
 test('strategy configJson retains nested nulls and cannot introduce nonfinite numbers',()=>{

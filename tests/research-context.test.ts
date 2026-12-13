@@ -51,6 +51,7 @@ test('each role gets the selected clock and documented units only',()=>{
   const prompt=researchPromptContext(input,'cross_sectional',false);
   assert.match(prompt,/quote_ts \(quote receipt time in UTC nanoseconds\)/);
   assert.match(prompt,/one signal vector/);
+  assert.match(prompt,/factor is the sole signal, abstain is a Boolean exclusion mask/);
   assert.match(prompt,/"fieldUnits":\{"volume":"base"\}/);
   assert.doesNotMatch(prompt,/contracts|untrusted|targetField/);
   const time=researchPromptContext(input,'time_series');

@@ -114,9 +114,9 @@ function parseRunBody(text:string){
       bounds.push([this,key,context.source]);
     return value;
   });
-  for(const [owner,key,literal] of bounds){
-    if(owner===raw||owner===raw?.data)owner[key]=literal;
-  }
+  const requests=Array.isArray(raw?.items)?raw.items:[raw];
+  const scopes=new Set(requests.flatMap((item:{data?:unknown})=>[item,item?.data]));
+  for(const [owner,key,literal] of bounds)if(scopes.has(owner))owner[key]=literal;
   return raw;
 }
 async function body(req:IncomingMessage,kind?:'report'|'settings'|'run'){

@@ -30,7 +30,7 @@ export type RunProgress={
   completed:number;total:number;startedAt:number;leadStartedAt?:number;
   timingsMs:{leadPlanning?:number;wall?:number};modelCalls?:Record<string,ResearchCall>;
   active?:Record<string,{stage:Exclude<keyof CandidateTimings,'queue'>;since:number;timingsMs:CandidateTimings}>;
-  promotionReserve?:number;
+  promotionReserve?:number;unscored?:number;
   promotion?:{completed:number;total:number};
 };
 export type Lead={briefs:Record<string,string>;sessionId?:string;sources?:{id:string;title:string;url?:string}[]};
@@ -189,7 +189,7 @@ export async function registerWindow(tx:Tx,id:string,phase:Phase,window:Window,q
     if(BigInt(startNs)>=BigInt(endExclusiveNs))continue;
     const query=!queryDigest||!other.queryDigest?'unknown':queryDigest===other.queryDigest?'same':'different';
     overlaps.push({id:owner,phase:previous,query,startNs,endExclusiveNs});
-    if(previous==='confirmation'&&other.queryDigest===queryDigest)priorRuns.push(owner);
+    if(previous==='confirmation'&&query==='same')priorRuns.push(owner);
   }
   windows[phase==='confirmation'?id:phase+':'+id]={...window,phase,owner:id,...(queryDigest&&{queryDigest})};
   return {window,history:'local',overlaps,priorRuns};

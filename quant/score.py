@@ -7,6 +7,7 @@ from factor_plan import MODES
 
 MIN_PAIRS = 5
 MIN_MI_PAIRS = 16
+MIN_NORMAL_NORM = np.sqrt(np.finfo(float).tiny)
 
 
 def _decision_clock(received, start, stop, interval, max_age):
@@ -106,10 +107,12 @@ def _mutual_information(ix, iy, bins):
 
 
 def _correlations(data):
-    centered = data - data.mean(axis=0)
-    norms = np.sqrt(np.einsum("ij,ij->j", centered, centered))
-    norms[~np.isfinite(norms)] = np.nan
-    cross = np.einsum("ij,i->j", centered[:, :-1], centered[:, -1])
+    # Remove the common level before summing. A large level can hide the entire spread.
+    centered = np.subtract(data, data[0], order="F")
+    centered -= centered.mean(axis=0)
+    norms = np.sqrt(np.vecdot(centered, centered, axis=0))
+    norms[~np.isfinite(norms) | (norms < MIN_NORMAL_NORM)] = np.nan
+    cross = np.vecdot(centered[:, :-1], centered[:, -1:], axis=0)
     return cross / norms[:-1] / norms[-1]
 
 
@@ -118,13 +121,15 @@ def _group_statistics(group, columns, minimum=MIN_PAIRS, with_mi=True):
     size = len(group)
     if size < minimum:
         return None, None
-    data = np.column_stack([group[c].to_numpy(dtype=float, copy=False) for c in (*columns, "target")])
+    data = np.asarray([group[c].to_numpy(dtype=float, copy=False) for c in (*columns, "target")]).T
     if not np.isfinite(data).all() or (data.min(axis=0) == data.max(axis=0)).any():
         return None, None
     with np.errstate(all="ignore"):
         ic = _correlations(data)
         if not np.isfinite(ic).all():
-            ic = _correlations(data / np.abs(data).max(axis=0))
+            # A power-of-two scale also preserves tiny differences in the other columns.
+            _, exponents = np.frexp(np.abs(data).max(axis=0))
+            ic = _correlations(np.ldexp(data, -exponents))
         if not np.isfinite(ic).all():
             return None, None
     ranks = pd.DataFrame(data, copy=False).rank(method="average").to_numpy()
