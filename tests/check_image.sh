@@ -22,8 +22,8 @@ case "$check" in
         printf 'Ready after %d attempt(s): %s\n' "$attempt" "$result"
         curl --noproxy '*' -fsS --max-time 3 "http://$address/api/settings" >/dev/null
         page=$(curl --noproxy '*' -fsS --max-time 3 "http://$address/")
-        [[ "$page" == *'/assets/theme.js'* ]]
-        curl --noproxy '*' -fsS --max-time 3 "http://$address/assets/theme.js" >/dev/null
+        [[ $page =~ src=\"(/assets/[a-zA-Z0-9_-]+\.js)\" ]]
+        curl --noproxy '*' -fsS "http://$address${BASH_REMATCH[1]}" >/dev/null
         status=$(curl --noproxy '*' -sS --max-time 3 -o /dev/null -w '%{http_code}' \
           -H "Origin: http://$address" -H 'Content-Type: application/json' \
           -d '{}' "http://$address/api/runs")

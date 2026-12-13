@@ -3,3 +3,4 @@ node_modules
 state
 .env*
 **/__pycache__
+web/dist
