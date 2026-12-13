@@ -235,6 +235,8 @@ const backtest=z.looseObject({
   }),
 });
 
+export type BacktestMetrics=z.infer<typeof backtest>['metrics'];
+
 export function validateReceipt(value:unknown,operation:Operation,id:string,
   {allowZeroFills,includeTerminalReceipt,requireCashAudit,requireSessionAudit}:Options&Pick<Target,'requireCashAudit'|'requireSessionAudit'>={}){
   const result=value as Partial<BacktestReceipt|StageReceipt>;

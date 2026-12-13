@@ -98,10 +98,7 @@ async function evaluations(){
   await root.commit(tx=>reconcileEvaluations(tx),ctx);
   return list();
 }
-const site=fileURLToPath(new URL('../web/',import.meta.url));
-const assetFiles=['style.css','report.css','performance.css','backtests.css','settings.css','method-stage.css','factor-library.css','icons.svg',
-  'app.js','evaluations.js','theme.js','locale.js','feedback.js','reviews.js','backtests.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
-const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
+const site=fileURLToPath(new URL('../web/dist/',import.meta.url));
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const factorRecord=(id:string)=>root.snapshot(FactorRecord,id,ctx);
 const send=(res:ServerResponse,status:number,result:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
@@ -165,8 +162,14 @@ const server=createServer(async (req,res)=>{
     const path=url.pathname;
     const method=req.method;
     const local=localSettingsRequest(req.headers.host,req.socket,gateway);
-    if(method==='GET'&&Object.hasOwn(assets,path)){
-      const name=assets[path];res.writeHead(200,{'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8','Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(await readFile(join(site,name)));return;
+    if(method==='GET'&&(path==='/'||/^\/assets\/[\w-]+\.(?:css|js|svg)$/.test(path))){
+      const name=path==='/'?'index.html':path.slice(1);
+      const content=await readFile(join(site,name)).catch(e=>{
+        if(e.code!=='ENOENT')throw e;
+      });
+      if(!content)return send(res,404,{code:'NOT_FOUND'});
+      res.writeHead(200,{'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8','Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});
+      res.end(content);return;
     }
     if(method==='POST'&&(path==='/api/runs'||path==='/api/evaluations'||path==='/api/evaluations/batch'||path==='/api/performance'||/^\/api\/runs\/[0-9a-f-]{36}\/(actions|strategies)$/.test(path))){
       const isStrategy=path.endsWith('/strategies')||path==='/api/performance';

@@ -19,6 +19,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci --ignore-scripts
       - run: npm run typecheck
+      - run: npm run build:web
       - run: npm run check:codex-protocol
       - run: pip install -r quant/requirements.txt
       - name: Require native evaluator and delivery fixtures

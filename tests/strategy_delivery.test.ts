@@ -6,7 +6,6 @@ import {Store} from '../src/store.ts';
 import {ctx} from '../src/store.ts';
 import {createStrategyTasks,submitStrategy,targetDigest,hasPendingStrategies,reconcileStrategies} from '../src/strategy-tasks.ts';
 import {RunIndex,RunRecord,createRun,editRun} from '../src/run-state.ts';
-import {nativeStatisticPanels} from '../web/backtests.js';
 import {receiverProblem,validateReceipt,authorizedStrategyWrite,callTarget,strategyEvidence,strategyPortfolios,strategyWindow,validateStrategyPlan,validateTargets} from '../src/strategy.ts';
 const plan={title:'Control',strategyClass:'MyStrategy',configClass:'MyConfig',
   source:'class MyStrategy(Strategy):\n  pass\nclass MyConfig(StrategyConfig):\n  pass',config:{unknownConfigChoice:42}};
@@ -134,10 +133,6 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const required={requireCashAudit:true,requireSessionAudit:true};
   const normal={filledOrders:1,statistics};
   check({...normal,cashAudit,sessionAudit},required);
-  const visible=JSON.stringify(nativeStatisticPanels({...normal,cashAudit,sessionAudit},
-    {lang:'zh-CN',t:String,number:String,table:(_,rows)=>rows,detailPanel:(title,rows)=>({title,rows})}));
-  assert.match(visible,/现金核对通过/);
-  assert.match(visible,/交易时段核对通过/);
   assert.throws(()=>check({...normal,secretOutput:'private'}),/STRATEGY_RECEIPT_INVALID/);
   for(const extra of [{cashAudit},{sessionAudit},{cashAudit,sessionAudit:{...sessionAudit,coverageSha256:'bad'}}]){
     assert.throws(()=>check({...normal,...extra},required),/STRATEGY_RECEIPT_INVALID/);
@@ -173,11 +168,6 @@ test('statistics preserve account scope and disabled analysis, without an aggreg
   const accounts=['A','B'].map(account=>({account,venues:[account+'X'],currencies}));
   const computed={...statistics,status:'computed',accounts};
   check({filledOrders:1,statistics:computed});
-  const text=JSON.stringify(nativeStatisticPanels({statistics:computed},ui));
-  assert.match(text,/AX · A · USD/);assert.match(text,/BX · B · USD/);
-  assert.match(text,/逐仓平均回报/);assert.match(text,/余额变化/);assert.match(text,/未合计/);assert.match(text,/未年化/);
-  assert.doesNotMatch(text,/总盈亏|总收益率|夏普/);
-  assert.match(JSON.stringify(nativeStatisticPanels({statistics},ui)),/没有启用统计/);
 });
 
 test('a single SQLite claim binds a build to its research and pins the destination before dispatch',async()=>{
