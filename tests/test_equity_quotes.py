@@ -45,3 +45,22 @@ class EquityQuotesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Fractional ask_size"):
             import_equity_quotes(self.source, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_partitioned_quotes_use_only_source_equities_and_preserve_times(self):
+        original = self.write("27.00000000")
+        root = self.source.parent / "partitions"
+        def tick(t, instrument=original.instrument_id):
+            return QuoteTick(instrument, original.bid_price, original.ask_price,
+                             original.bid_size, original.ask_size, t, t+1)
+        other = TestInstrumentProvider.equity(symbol="OTHER", venue="XSIM")
+        ParquetDataCatalog(str(root / "a")).write_data([tick(300), tick(400, other.id)])
+        ParquetDataCatalog(str(root / "b")).write_data([tick(150), tick(200)])
+        self.assertEqual(import_equity_quotes(self.source, self.output, root), {"instruments": 1, "quotes": 3})
+        ticks = ParquetDataCatalog(str(self.output)).quote_ticks()
+        self.assertEqual([(q.ts_event, q.ts_init) for q in ticks], [(150, 151), (200, 201), (300, 301)])
+        ParquetDataCatalog(str(root / "c")).write_data([tick(300)])
+        with self.assertRaisesRegex(ValueError, "Duplicate quote filename"):
+            import_equity_quotes(self.source, root.parent / "duplicate", root)
+        ParquetDataCatalog(str(root / "d")).write_data([tick(180)])
+        with self.assertRaisesRegex(ValueError, "Overlapping quote partitions"):
+            import_equity_quotes(self.source, root.parent / "overlap", root)
