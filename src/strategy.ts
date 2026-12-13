@@ -119,12 +119,14 @@ export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},sk
       skipped.push({id,reason:'MISSING_EVIDENCE'});continue;
     }
     const {formula,revisionId,inputs,evaluationMode,name,code}=revision;
-    if([...formula].length>1500){skipped.push({id,reason:'FORMULA_TOO_LONG'});continue;}
+    // Use the combined text allowance for the complete formula before optional source.
+    const sourceRoom=13_500-[...formula].length;
+    if(sourceRoom<0){skipped.push({id,reason:'FORMULA_TOO_LONG'});continue;}
     evidence.push({id,revisionId,name,inputs,evaluationMode,signalKind:group.signalKind,rank:rank+1,
       scores:row.scores,direction:row.direction,confirmation:row.confirmation,holdoutChecks:holdoutChecks(run,id),
       ...(row.rawScores&&{rawScores:row.rawScores}),...(row.selectionScores&&{selectionScores:row.selectionScores}),
       ...(row.coverage&&{coverage:row.coverage}),formula,
-      ...(code&&[...code].length<=12000?{source:code}:{omitted:['source']})});
+      ...(code&&[...code].length<=sourceRoom?{source:code}:{omitted:['source']})});
     if(evidence.length===8)break;
   }
   return evidence;

@@ -245,7 +245,7 @@ export async function submitStrategy({root,ctx,run,raw,settings,model,StrategyBu
   let evidence:ReturnType<typeof strategyEvidence>;
   try{evidence=strategyEvidence(run,{evaluationMode,signalKind},skipped);}
   catch(e){if(e instanceof Error&&e.message==='STRATEGY_GROUP_REQUIRED')return failure(409,e.message);throw e;}
-  if(!evidence.length)return {status:409,body:{code:'STRATEGY_NO_ELITES',skipped}};
+  if(!evidence.length)return {status:409,body:{code:'STRATEGY_NO_ELITES',reason:skipped[0]?.reason,skipped}};
   const tracked=await model();
   const coverage=run.discoveryCoverage??run.coverage;
   const context=researchPromptContext({...run.input,instruments:coverage?.instruments,featureColumns:coverage?.columns,
