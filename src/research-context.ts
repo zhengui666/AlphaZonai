@@ -155,6 +155,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
       decisionLabelRows:input.decisionLabelRows}),
   };
   const lines=[researchInputs,JSON.stringify(context)];
+  if(input.discoveryWindow)lines.push(
+    'The platform applies discoveryWindow when selecting data and runs the same formula on later dates. Never use the discovery boundaries as signal inputs or eligibility cutoffs. Keep recurring session rules and explicitly requested calendar exceptions. Reject a formula or implementation that would abstain simply because discovery ended.');
   const controls=includeDirection&&input.discoveryControls?.filter(c=>!mode||c.mode===mode);
   if(controls&&controls.length)lines.push(
     'Discovery-only controls with raw signs. Try an omitted source of information at this same decision time. Explain why its effect might last beyond the first price update. The evaluator checks delay separately. Do not copy, flip or tune a control to these scores.',

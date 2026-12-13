@@ -67,6 +67,15 @@ test('large bar selections retain a shared specification without listing symbols
   assert.doesNotMatch(prompt(),/barSpecification/);
 });
 
+test('every research role distinguishes the discovery sample from signal eligibility',()=>{
+  const discoveryWindow={startNs:'100',endExclusiveNs:'500'};
+  for(const includeDirection of [true,false]){
+    const prompt=researchPromptContext({discoveryWindow},'time_series',includeDirection);
+    assert.match(prompt,/Never use the discovery boundaries/);
+    assert.match(prompt,/explicitly requested calendar exceptions/);
+  }
+});
+
 test('each role gets the selected clock and documented units only',()=>{
   const input={...admit({direction:'untrusted',fieldUnits:{volume:'base',size:'contracts'},targetField:'last'}),featureColumns:['volume']};
   const prompt=researchPromptContext(input,'cross_sectional',false);
