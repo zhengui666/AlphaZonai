@@ -280,6 +280,7 @@ test('SQLite workflow builds, records one dispatch and returns the same receipt 
     async(_api,_ctx,_key,prompt)=>{
       calls.push('model');
       assert.match(prompt,/0@1/);
+      assert.match(prompt,/inherited methods.*\b_start\b.*\bon_start\b/);
       return JSON.stringify(plan);
     },async(_settings,_target,operation,payload)=>{
       calls.push(operation);

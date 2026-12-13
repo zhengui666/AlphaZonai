@@ -91,6 +91,7 @@ Return one JSON object with exactly these fields
 
 In source, define two top-level classes with different names in one self-contained Python module.
 Subclass nautilus_trader.trading.strategy.Strategy and accept the config in __init__.
+Use a distinct prefix such as self._signal_ for strategy state and helpers. Keep inherited methods such as _start, _stop and _reset callable. Use on_start, on_stop and on_reset for lifecycle callbacks.
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
 Put those class names in strategyClass and configClass, and encode the config object as a JSON string in configJson. The receiver supplies the module paths.
 
