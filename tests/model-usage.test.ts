@@ -67,6 +67,12 @@ test('revisions reuse only unchanged instructions on the accepted role thread',a
         purpose:'coder',tools:[],instructions:'Coder',model,prompt:'Use the agreed formula.\nResearch inputs\nold'} as const;
       const first={...base,tools:[]};
       const call=reserveCall(tx,first),attempt=beginDispatch(tx,call.id,'thread',0,Date.now());
+      const rebuilt={...first,prompt:'New template',instructions:'Updated role'};
+      assert.throws(()=>reserveCall(tx,rebuilt),/MODEL_INPUT_CHANGED/);
+      assert.deepEqual(reserveCall(tx,rebuilt,true).request,first);
+      for(const change of [{taskId:'another'},{model:{...model,model:'other'}},{tools:['search']}]){
+        assert.throws(()=>reserveCall(tx,{...rebuilt,...change},true),/MODEL_INPUT_CHANGED/);
+      }
       accept(tx,call.id,first.sessionKey,attempt,{turnId:'turn',text:'accepted',usage:usage(1),retryCount:0});
       const next={...first,requestKey:'revision',prompt:'Use the agreed formula.\nFix the issue.\nResearch inputs\nnew formula and inputs'};
       const short=dispatchPrompt(tx,next,'thread');

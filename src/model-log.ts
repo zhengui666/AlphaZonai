@@ -42,20 +42,23 @@ export type Request={
   model:ModelChoice;instructions:string;prompt:string;tools:string[];
 };
 export type Call={id:string;status:string;result?:string;errorCode?:string;replayUsed:number;rateWaits:number};
-export function reserveCall(tx:Tx,request:Request):Call&{created:boolean}{
+export function reserveCall(tx:Tx,request:Request,resume=false):Call&{created:boolean;request:Request}{
   const {taskId,ownerType,ownerId,requestKey,sessionKey,purpose,model}=request;
-  // Exact input comparison also catches changes to instructions, tools or the selected model.
   const data=JSON.stringify(request);
   const prior=tx.db.prepare(`SELECT id,status,result,error_code as errorCode,request_json,replay_used as replayUsed,rate_waits as rateWaits
     FROM model_calls WHERE owner_type=? AND owner_id=? AND request_key=?`).get(ownerType,ownerId,requestKey);
   if(prior){
-    if(prior.request_json!==data)throw Error('MODEL_INPUT_CHANGED');
-    return {...prior as unknown as Call,created:false};
+    // A resumed phase can render different text after an upgrade. Deliver the original turn.
+    const saved:Request=JSON.parse(String(prior.request_json));
+    if(prior.request_json!==data&&(!resume||!isDeepStrictEqual(
+      {...saved,instructions:request.instructions,prompt:request.prompt},JSON.parse(data)
+    )))throw Error('MODEL_INPUT_CHANGED');
+    return {...prior as unknown as Call,created:false,request:saved};
   }
   const id=randomUUID();
   tx.db.prepare(`INSERT INTO model_calls(id,task_id,owner_type,owner_id,request_key,session_key,purpose,connection,model,request_json,status,created_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,'ready',?)`).run(id,taskId,ownerType,ownerId,requestKey,sessionKey,purpose,model.connection,model.model,data,Date.now());
-  return {id,status:'ready',created:true,replayUsed:0,rateWaits:0};
+  return {id,status:'ready',created:true,replayUsed:0,rateWaits:0,request};
 }
 
 type Usage=NonNullable<TurnResult['usage']>;

@@ -74,7 +74,9 @@ test('native recovery releases only its own estimated delay and preserves Retry-
 
 test('an unknown outcome replays once across restart, then a manual retry cannot replenish replay',async t=>{
   const seen=new Set<string>();
+  const prompts:string[]=[];
   const app=await workflow(t,{},offline(async request=>{
+    prompts.push(request.prompt);
     seen.add(request.attemptId);
     await request.onTurn(crypto.randomUUID());
     throw Error('stream disconnected');
@@ -82,6 +84,7 @@ test('an unknown outcome replays once across restart, then a manual retry cannot
   const task=await app.start();
   const blocked=()=>until(async()=> (await app.read()).status==='blocked');
   await blocked();
+  app.driver.operatorContract='New instructions after an upgrade';
   await app.restart();
   const [call]=await app.root.commit(tx=>listCalls(tx,'test'));
   assert.equal(call.errorCode,'MODEL_OUTCOME_UNKNOWN');
@@ -97,6 +100,7 @@ test('an unknown outcome replays once across restart, then a manual retry cannot
   assert.equal(run.usageComplete,false);
   assert.deepEqual(detail!.attempts.map(a=>a.replayCount),[0,1,2]);
   assert.equal(seen.size,3);
+  assert.deepEqual(prompts,[prompts[0],prompts[0],prompts[0]]);
   await app.root.commit(tx=>resolveCall(tx,id,'fail'));
   app.h.resume();
   assert.equal((await app.wait(task)).status,'failed');

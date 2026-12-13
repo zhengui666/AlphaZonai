@@ -140,26 +140,27 @@ export function createAgent(connect:Connect):Ask{
     const purpose=role?(id.includes(':promotion')?'promotion':role):id==='strategy:plan'?'strategy':
       id==='review:question'?'review-question':id==='review:diagnosis'?'review-diagnosis':'review-decision';
     const system=await instructions(id,role);
-    const {request,call}=await api.transaction(async tx=>{
+    const call=await api.transaction(async tx=>{
       const model=target&&role?(await editRun(tx,target.runId)).profiles[role]:owner?.model;
       if(!model)throw new WorkflowError('MODEL_REQUIRED');
       const key=role??purpose,sessionKey=api.taskId+':'+key;
       const request:Request={taskId:api.taskId,ownerType:target?'run':purpose==='strategy'?'strategy':'review',
         ownerId:target?.runId??owner!.ownerId,runId:owner?.runId,requestKey:id,sessionKey,purpose,
         model,instructions:system,prompt,tools:[]};
-      if(target&&(role==='lead'||role==='research')){
-        if(target.publicSearch)request.tools.push('search_public_research');
-        if(target.localFactorSearch)request.tools.push('search_local_factors');
-        await prepareSearch(tx,sessionKey,{...target,context:target.publicSearch??{}});
+      const search=target&&(role==='lead'||role==='research');
+      if(search&&target.publicSearch)request.tools.push('search_public_research');
+      if(search&&target.localFactorSearch)request.tools.push('search_local_factors');
+      const call=reserveCall(tx,request,true);
+      if(target&&call.created){
+        if(search)await prepareSearch(tx,sessionKey,{...target,context:target.publicSearch??{}});
+        await charge(tx,id,target);
       }
-      const call=reserveCall(tx,request);
-      if(target&&call.created)await charge(tx,id,target);
       (await tx.edit(Calls,api.taskId)).byKey[key]=sessionKey;
-      return {request,call};
+      return call;
     },ctx);
-    if(call.status==='failed')throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
+    if(['failed','blocked','cancelled'].includes(call.status))throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
     const contract=outputContract(purpose);
-    const answer=call.result??await performTurn(connect,api,ctx,call,request,contract,target);
+    const answer=call.result??await performTurn(connect,api,ctx,call,call.request,contract,target);
     if(call.errorCode==='MODEL_CONFLICT')invalidReply('Conflicting final answers. Return one unambiguous JSON object.');
     if(!answer.trim())throw new WorkflowError('MODEL_EMPTY');
     try{return contract.decode(answer);}
