@@ -50,9 +50,13 @@ Separate discovery, holdout prediction, paired improvement and review. List the 
 
 - `settings get` reads dashboard settings. `settings set` updates one section from JSON.
 - `strategies build` generates and backtests a strategy. Use a completed run with elite factors, a separate build UUID, a backtest target from `strategies targets` and a later window in UTC dates. `strategies push` stages a validated package inactive on the deployment target the user requested.
+- For whole-share Equity data with excess QuoteTick size precision, run `python quant/equity_quotes.py --source-catalog INPUT --output-catalog NEW`. This copies equities and quotes only and rejects fractional sizes.
+- For flat intraday cash backtests, set `cash_audit_daily_closes` to true in the receiver profile. Supply the opening time and one closing time for every session as UTC nanoseconds in `cash_audit_checkpoints`. Read `metrics.cashAudit.daily` for net returns and Sharpe (252 sessions, zero risk-free rate). Open inventory at a checkpoint prevents this calculation.
 - Use `performance import` for an existing node snapshot, `performance show` for trades, and `performance review --kind fees` for exact fee arithmetic. Use `--kind question` for one answer or `--kind full` for a detailed review. Find scheduled and manual review IDs with `performance review-list`, then read their findings with `performance review-show`.
 
 ## Access and retries
+
+If `runtime` reports `SANDBOX_UNAVAILABLE`, check Bubblewrap and the container's user namespace permissions before reconnecting an account.
 
 The CLI defaults to `http://127.0.0.1:8787`. Use an HTTPS origin with `--url` for remote access. Pass credentials via `--token-file FILE` or `--token-file -`. Settings behind Cloudflare Access take the application JWT. Protected research writes take the agent token. Strategy and performance writes take the strategy token.
 
