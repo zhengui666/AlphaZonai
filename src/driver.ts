@@ -8,6 +8,7 @@ import {metrics, type EvaluationMode, type FactorInputs, type Scores} from './me
 import type {ReceiverSettings} from './strategy.ts';
 import {ScoreResources,batchWorkingSet,scoreWorkingSet,prepareWorkingSet,type SnapshotShape} from './score-resources.ts';
 import {TimeSeriesBatches} from './score-batches.ts';
+import {TurnQueue} from './provider-timings.ts';
 import type {BenchmarkFactor,BenchmarkResult,BenchmarkReceipt,Window} from './factor-benchmark.ts';
 
 export type FieldCatalog = {native:string[];index:string[];derived:string[];aliases:Record<string,string>};
@@ -133,7 +134,7 @@ export function nautilusDriver(workers:Workers):Driver {
     sparseContract:'A known excluded row can abstain even when a different input is missing. Unknown prerequisites alone never justify abstention. Example:\n'+sparseFactorExample,
     describe:async(c,s)=>python<Coverage>((await workers.nautilusSettings()).python,'describe',snapshotDir(c),
       {start:c.start,end:c.end,data:c.data},s),
-    prepare:async(c,s)=>prepareSlot.run(1,s,async()=>{
+    prepare:async(c,s)=>prepareSnapshot(c.benchmarkPhase,s,async()=>{
       const {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,
         decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,benchmarkPhase,benchmarkWindow,fixedReturnControlLag}=c;
       // An explicit quote clock adds midpoint diagnostics only during preparation.
@@ -183,4 +184,10 @@ export function nautilusDriver(workers:Workers):Driver {
     },
   };
 }
-const prepareSlot = new ScoreResources(()=>({cpus:1,memory:Number.MAX_SAFE_INTEGER}));
+
+// Rotate preparation phases so a batch of measurements cannot starve active research.
+const preparations=new TurnQueue();
+async function prepareSnapshot<T>(phase:DriverConfig['benchmarkPhase'],signal:AbortSignal,work:()=>Promise<T>){
+  const release=await preparations.acquire(phase??'discovery',1,signal);
+  try{return await work();}finally{release();}
+}

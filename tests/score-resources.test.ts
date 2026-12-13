@@ -269,6 +269,12 @@ process.stdin.on('end', () => {
     const base = {id: 'run', horizon: 1, rules: {nanLimit: 0.3}}, discovery = {...base, benchmarkPhase: 'discovery', snapshotId: 'd'};
     const native = {...base, evaluationMode:'time_series'};
     assert.equal((await driver.prepare(native, signal)).evaluationMode, 'time_series');
+    const finished: string[] = [];
+    await Promise.all(['evaluation','evaluation','evaluation','confirmation','discovery'].map(async benchmarkPhase => {
+      await driver.prepare({...native, benchmarkPhase}, signal);
+      finished.push(benchmarkPhase);
+    }));
+    assert.deepEqual(finished, ['evaluation','evaluation','confirmation','discovery','evaluation']);
     for (const benchmarkPhase of ['discovery', 'confirmation', 'evaluation']) {
       const prepared = await driver.prepare({...native, benchmarkPhase, decisionIntervalSeconds:300, maxQuoteAgeSeconds:60}, signal);
       assert.equal(prepared.evaluationMode, undefined);
