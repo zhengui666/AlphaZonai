@@ -231,7 +231,7 @@ const backtest=z.looseObject({
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
       openingCash:text,closingCash:text,chargedCommission:text,
       daily:z.strictObject({
-        samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number()})).min(1).max(255),
+        samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number()})).min(1).max(4096),
         mean:z.number(),sampleStdDev:z.number().nonnegative().nullable(),annualizedSharpe:z.number().nullable(),
         periodsPerYear:z.literal(252),riskFreeRate:z.literal(0),
       }).optional()}).optional(),

@@ -136,6 +136,12 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const daily={samples:[{atNs:'1',closingCash:'101',netReturn:.01}],mean:.01,sampleStdDev:null,
     annualizedSharpe:null,periodsPerYear:252,riskFreeRate:0};
   check({...normal,cashAudit:{...cashAudit,daily},sessionAudit},required);
+  const checkDays=(days:number)=>{
+    const samples=Array.from({length:days},(_,i)=>({...daily.samples[0],atNs:String(BigInt(i)*86_400_000_000_000n+1n)}));
+    check({...normal,cashAudit:{...cashAudit,checkpoints:days+1,daily:{...daily,samples}}});
+  };
+  checkDays(4096);
+  assert.throws(()=>checkDays(4097),/STRATEGY_RECEIPT_INVALID/);
   assert.throws(()=>check({...normal,cashAudit:{...cashAudit,checkpoints:3,daily}}),/STRATEGY_RECEIPT_INVALID/);
   assert.throws(()=>check({...normal,secretOutput:'private'}),/STRATEGY_RECEIPT_INVALID/);
   for(const extra of [{cashAudit},{sessionAudit},{cashAudit,sessionAudit:{...sessionAudit,coverageSha256:'bad'}}]){

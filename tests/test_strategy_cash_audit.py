@@ -95,6 +95,18 @@ class CashAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one cash close"):
             CashAudit(["1", "2", "3"], 0, 4, daily_closes=True)
 
+    def test_multi_year_daily_closes_fit_the_receiver_budget(self):
+        offsets = [S // 2] + [day * DAY + 4 * S for day in range(4096)]
+        audit, cache = self.exercise(offsets, daily_closes=True)
+        report = audit.reconcile(cache)
+        self.assertEqual(len(report["daily"]["samples"]), 4096)
+        self.assertLess(len(json.dumps(report).encode()), 1_000_000)
+        checkpoints = [str(T + x) for x in offsets]
+        with self.assertRaisesRegex(ValueError, "2–256"):
+            CashAudit(checkpoints[:257], T, T + offsets[-1])
+        with self.assertRaisesRegex(ValueError, "2–4097"):
+            CashAudit(checkpoints + [str(T + 4096 * DAY)], T, T + 4096 * DAY, daily_closes=True)
+
     def test_terminal_receipt_rejects_duplicate_real_fill_identity(self):
         from nautilus_trader.model.events import OrderFilled
         from strategy_terminal_receipt import capture

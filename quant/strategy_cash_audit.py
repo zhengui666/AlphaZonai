@@ -14,16 +14,17 @@ from nautilus_trader.model.instruments import Equity
 class CashAudit(Actor):
     def __init__(self, checkpoints, start_ns, end_ns, daily_closes=False):
         super().__init__()
-        if (not isinstance(checkpoints, list) or not 2 <= len(checkpoints) <= 256
+        # Only the profile can designate the checkpoints after opening as daily closes.
+        self.report_daily = daily_closes is True
+        limit = 1 + 4096 if self.report_daily else 256
+        if (not isinstance(checkpoints, list) or not 2 <= len(checkpoints) <= limit
                 or any(not isinstance(x, str) or not x.isascii() or not x.isdecimal()
                        or len(x) > 20 for x in checkpoints)):
-            raise ValueError("Cash audit requires 2–256 UTC nanosecond checkpoints")
+            raise ValueError(f"Cash audit requires 2–{limit} UTC nanosecond checkpoints")
         self.checkpoints = list(map(int, checkpoints))
         if (self.checkpoints != sorted(set(self.checkpoints))
                 or self.checkpoints[0] < start_ns or self.checkpoints[-1] > end_ns):
             raise ValueError("Cash audit checkpoints must be unique, ordered and inside the replay window")
-        # Only the profile can designate the checkpoints after opening as daily closes.
-        self.report_daily = daily_closes is True
         if self.report_daily and len({t // 86_400_000_000_000 for t in self.checkpoints[1:]}) != len(checkpoints) - 1:
             raise ValueError("Expected one cash close per UTC day")
         self.samples = {}
