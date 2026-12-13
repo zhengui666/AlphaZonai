@@ -146,7 +146,8 @@ export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baseline
   const record=await tx.edit(FactorRecord,id,null);
   if(record.runId!==runId||record.baselineId!==baselineId)throw Error('FACTOR_EVALUATION_SOURCE_MISMATCH');
   const result={runId,...(baselineId&&{baselineId}),...verdict};
-  if(record.benchmark){
+  const pending=record.benchmark?.status==='unconfirmed'&&record.benchmark.detail==='confirmation · NOT_MEASURED';
+  if(record.benchmark&&!(pending&&record.confirmation)){
     const {evidence:prior,...stored}=record.benchmark;
     if(!isDeepStrictEqual(stored,result)||prior!==undefined&&evidence!==undefined&&!isDeepStrictEqual(prior,evidence))throw Error('FACTOR_EVALUATION_CONFLICT');
     if(prior!==undefined||evidence===undefined)return;

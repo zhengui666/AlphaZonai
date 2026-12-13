@@ -5,11 +5,13 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from causal import is_event_signal
 
 
 FACTOR_RUNTIME_VERSION = "causal-v4"
 MODES = ("time_series", "cross_sectional")
-PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "event_signal")
+PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_ts",
+                "quote_bid_size", "quote_ask_size", "event_signal")
 
 
 def field_catalog(columns, mode):
@@ -66,7 +68,7 @@ def inspect_source(source, mode, catalog):
 
     plan = json.loads(result.stdout)
     native, events, used, operators = set(), set(), set(), set()
-    if "event_signal" in plan and mode != "cross_sectional":
+    if len(plan) > 1 and mode != "cross_sectional":
         return {"failure": "UNSUPPORTED_FACTOR", "detail": "event_signal requires cross-sectional evaluation."}
 
     def expressions(node):
@@ -77,6 +79,8 @@ def inspect_source(source, mode, catalog):
 
     for entry, steps in plan.items():
         panel = mode == "cross_sectional" and entry == "factor"
+        if entry != "factor" and catalog and entry in catalog["aliases"]:
+            return {"failure": "FACTOR_INPUT", "detail": f"Rename {entry} to avoid an existing native field."}
         for line, expression in steps:
             for node in expressions(expression):
                 op = node[0]
@@ -92,19 +96,21 @@ def inspect_source(source, mode, catalog):
                     used.add(field)
                 if field in ("ts", "instrument"):
                     continue
+                if panel and is_event_signal(field) and (not catalog or field not in catalog["aliases"]):
+                    if field not in plan:
+                        return {"failure": "FACTOR_INPUT", "detail": f"factor line {line}: define {field}(events)."}
+                    continue
                 if panel and field in PANEL_FIELDS:
-                    if field == "event_signal" and "event_signal" not in plan:
-                        return {"failure": "FACTOR_INPUT", "detail": f"factor line {line}: define event_signal(events)."}
                     continue
                 actual = field
                 if catalog:
-                    if entry == "event_signal":
+                    if entry != "factor":
                         actual = field if field in catalog["aliases"].values() else None
                     else:
                         actual = catalog["aliases"].get(field)
                     if actual is None:
                         return {"failure": "FACTOR_INPUT", "detail": f"{entry} line {line}: unavailable field {field!r}."}
-                if entry == "event_signal":
+                if entry != "factor":
                     events.add(actual)
                 native.add(actual)
     return {"plan": {"fields": sorted(used), "nativeFields": sorted(native),

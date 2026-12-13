@@ -18,6 +18,7 @@ from hashlib import sha256
 import numpy as np
 import pandas as pd
 from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_isolated, field_catalog
+from causal import is_event_signal
 from preflight import scoring_inputs, snapshot_facts
 from score import ambiguous_streams, decision_frames, evaluate
 from benchmark import compare_snapshot
@@ -362,15 +363,16 @@ def snapshot_digest(snapshots):
 def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     from nautilus_trader.model.data import QuoteTick
 
-    columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price"]
+    columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price", "bid_size", "ask_size"]
     if issubclass(data_cls, QuoteTick) and not frame.empty:
-        return frame[["ts", "instrument_id", "ts_event", "bid_price", "ask_price"]].set_axis(columns, axis=1)
+        return frame[["ts", "instrument_id", *columns[2:]]].set_axis(columns, axis=1)
     instruments = frame.instrument.dropna().unique().tolist()
     parts = []
-    if len(instruments) > 1:
+    if instruments:
         for ticks in catalog_batches(catalog, QuoteTick, identifiers=instruments, start=start_ns, end=end_ns):
             part = pd.DataFrame.from_records(
-                ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price))
+                ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price),
+                  float(tick.bid_size), float(tick.ask_size))
                  for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
             )
             del ticks
@@ -536,9 +538,9 @@ def factor_failure(process, source):
         return {"failure": "EVALUATOR_RESOURCE", "detail": "The evaluator exhausted its process or storage resources."}
     if last.startswith('{"failure":'):
         return json.loads(last)
-    entry = "factor"
-    if last.startswith("event_signal: "):
-        entry = "event_signal"
+    entry = last.partition(": ")[0]
+    if not is_event_signal(entry):
+        entry = "factor"
     last = last.removeprefix(f"{entry}: ")
     checks = {
         "OUTPUT_ALIGNMENT_TYPE": ("OUTPUT_ALIGNMENT", "Return a pandas Series or a DataFrame with factor and abstain columns."
@@ -547,7 +549,8 @@ def factor_failure(process, source):
         "ABSTAIN_VALUE": ("OUTPUT_ALIGNMENT", "Set the factor to NaN on rows marked abstain."),
         "FACTOR_NONNUMERIC": ("FACTOR_RUNTIME", "The returned factor contains values that cannot be converted to floats."),
         "NON_FINITE": ("NON_FINITE", "The returned factor contains positive or negative infinity."),
-        "CROSS_SECTION_ONLY": ("UNSUPPORTED_FACTOR", "cs_rank requires the eligible universe of a cross-sectional decision."),
+        "EVENT_FIELD_CONFLICT": ("FACTOR_INPUT", "Rename this event signal to avoid an existing native field."),
+        "CROSS_SECTION_ONLY": ("UNSUPPORTED_FACTOR", "Event signals and cs_rank require cross-sectional evaluation. Use cs_rank only in factor(df)."),
     }
     if last in checks:
         code, detail = checks[last]

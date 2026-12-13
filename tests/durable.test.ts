@@ -207,6 +207,11 @@ test('ordinary retained parents require a shared mode and seeded crossover is re
   assert.ok(crossover.length);
   assert.ok(crossover.every(item=>item.inheritedMode==='time_series'&&item.ancestors.length===2));
   assert.deepEqual(first,generationPlan(c,1,[a,b,d]));
+  c.direction='';
+  const open=generationPlan(c,1,[a]);
+  assert.deepEqual(open.map(b=>b.operation),['mutation','inject','inject','mutation','inject','inject']);
+  assert.ok(open.filter(b=>b.operation==='inject').every(b=>!b.ancestors.length));
+  assert.ok(generationPlan(c,1,[],[a]).every(b=>b.operation==='mutation'));
 });
 
 test('candidate and logical model budgets cap concurrent dispatch without recounting provider retries',async t=>{
@@ -426,4 +431,19 @@ test('small open searches cover distinct data sources before repeating a family'
     assert.ok(roles.some(name=>['VolumeStructure','Liquidity','PriceVolumeCoherence'].includes(name)));
     assert.ok(roles.some(name=>['BarShape','RangeVol'].includes(name)));
   }
+});
+
+test('one open seed can combine independently measured mechanisms without choosing by score',()=>{
+  const c=config('open',{direction:'',evaluationMode:'cross_sectional'});
+  c.rules.initial=4;
+  const control={mode:'cross_sectional' as const,id:'a',formula:'x',rawIC:-.1,rawRankIC:-.2};
+  c.discoveryControls=[control,{...control,id:'b',formula:'y'}];
+  const plan=generationPlan(c,0,[]);
+  assert.equal(plan[1].role.name,'Composite');
+  assert.match(plan[1].mode,/a and b from discoveryControls/);
+  assert.equal(plan.filter(b=>b.mode.includes('complementarity')).length,1);
+  control.rawRankIC=.8;
+  assert.deepEqual(generationPlan(c,0,[]),plan);
+  c.discoveryControls.pop();
+  assert.ok(generationPlan(c,0,[]).every(b=>!b.mode.includes('complementarity')));
 });

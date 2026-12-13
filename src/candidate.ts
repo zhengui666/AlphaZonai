@@ -29,7 +29,8 @@ function finish(progress:RunProgress,id:string,now:number,scored:boolean){
   progress.completed++;
   if(!scored){
     progress.unscored=(progress.unscored??0)+1;
-    if(progress.promotionReserve)progress.promotionReserve=Math.min(progress.promotionReserve,progress.total-progress.unscored);
+    if(progress.promotionReserve)progress.promotionReserve=Math.min(progress.promotionReserve,
+      (progress.priorContenders??0)+progress.total-progress.unscored);
   }
   return current?elapsed(current,now):{};
 }

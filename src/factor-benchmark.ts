@@ -25,7 +25,7 @@ export function splitBenchmarkWindow(window:Window) {
     confirmation:{startNs:String(boundary),endExclusiveNs:window.endExclusiveNs}};
 }
 
-type Parent=Pick<Candidate,'id'|'revisions'>;
+type Parent=Pick<Candidate,'id'|'revisions'|'direction'>;
 export function benchmarkParents(row:Candidate,baselines:DiscoveredFactor[]){
   const mode=row.revisions.at(-1)?.evaluationMode;
   const ids=row.parents.map(id=>{
@@ -59,7 +59,7 @@ export async function benchmarkGeneration(driver:Driver,config:DriverConfig,rows
     if(!candidates.length)continue;
     const needed=new Set(candidates.flatMap(f=>f.parentIds??[]));
     const definitions:BenchmarkFactor[]=baselines.filter(b=>b.evaluationMode===mode&&(all||needed.has(b.id))).map(b=>
-      ({kind:'baseline',id:b.id,code:b.code,inputs:b.inputs}));
+      ({kind:'baseline',id:b.id,code:b.code,inputs:b.inputs,...(b.direction&&{direction:b.direction})}));
     // A post-crossover mutation must add information beyond its measured intermediate formula.
     for(const row of rows)for(const rev of row.revisions){
       if(rev.crossoverDirection&&rev.revisionId&&needed.has(rev.revisionId)&&rev.evaluationMode===mode)
@@ -69,7 +69,7 @@ export async function benchmarkGeneration(driver:Driver,config:DriverConfig,rows
       if(!all&&!needed.has(p.id)||definitions.some(b=>b.id===p.id))continue;
       const revision=p.revisions.at(-1);
       if(revision?.evaluationMode===mode)
-        definitions.push({kind:'baseline',id:p.id,code:revision.code,inputs:revision.inputs});
+        definitions.push({kind:'baseline',id:p.id,code:revision.code,inputs:revision.inputs,...(p.direction&&{direction:p.direction})});
     }
     const previous=discovered.find(group=>group.evaluationMode===mode);
     const directions=Object.fromEntries((previous?.discovery.standalone??[]).filter(f=>f.direction).map(f=>[f.id,f.direction!]));
@@ -97,8 +97,8 @@ export function incrementalEvidence(row:Candidate,group:ModeBenchmark,parents:st
 }
 
 // Rank on the weakest paired improvement. This search penalty is a heuristic, not a confidence interval.
-export function discoveryQuality(row:Candidate,group:ModeBenchmark,trials:number){
-  const required=group.required?.[row.id];
+export function discoveryQuality(row:Candidate,group:ModeBenchmark,trials:number,controlsOnly=false){
+  const required=group.required?.[row.id]?.filter(id=>!controlsOnly||id.startsWith('control:'));
   if(!required?.length)return;
   const pairs=indexed(group.discovery).pairs;
   const gains:number[]=[],adjusted:number[]=[];

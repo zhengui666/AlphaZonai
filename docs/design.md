@@ -135,8 +135,11 @@ Use the [causal operator reference](../skills/cogalpha/causal-operators.md).
 The evaluator supplies a field catalog per mode. `native` lists exposed
 feature names. `aliases` maps them to physical native columns. Reserved
 index names are `ts` and `instrument`. The panel adds `quote_bid`,
-`quote_ask`, `quote_mid`, `quote_ts` and the optional output of
-`event_signal(events)`. For example, a native `quote_mid` is accessed as
+`quote_ask`, `quote_mid`, `quote_bid_size`, `quote_ask_size`, availability
+time `quote_ts` and source time `quote_event_ts` from the same quote.
+Native histories can supply `event_signal(events)` or multiple named
+`event_signal_<name>(events)` functions. Read each output by function name
+on the decision row and return one final signal. A native `quote_mid` is accessed as
 `df["native.quote_mid"]` on the panel when that alias is free.
 The event expression sees native observations before decision alignment.
 `cs_rank` applies only to eligible instruments at the current decision.
@@ -280,6 +283,11 @@ family use the same intersection. Additional references requested by
 `benchmarkComparisons: "all"` are measured pairwise. A missing required
 comparison leaves the claim unconfirmed. A missing optional comparison
 cannot remove observations from the required family.
+Each pair carries one shared `coverage` object. Both sides retain their
+own raw and oriented scores. Bar and trade panels also compare with the
+latest native price relative to the midpoint and displayed size imbalance
+when available. Each diagnostic uses its own intersection. A known effect
+can pass confirmation without showing any gain over these diagnostics.
 
 The paired score uses only groups with common support. `delta` subtracts
 the reference from the candidate in their recorded directions. Identical
@@ -303,10 +311,19 @@ observed day's first origin.
 
 For timing sensitivity, shift the entire return interval forward by one
 decision interval or the median positive native spacing across streams.
-Use only exact timestamps in the same stream, taking the final observation
-at ties. Recompute the ordinary and delayed correlations on the same rows
+Use only exact timestamps in the same stream. Native ties use the final
+observation. Duplicate panel labels at one instrument and decision use
+their mean. Recompute the ordinary and delayed correlations on the same rows
 and varying groups. The reviewer sees the change in both candidate and
 reference. This check cannot estimate fills or execution costs.
+
+An explicit quote clock on a time-series factor run or remeasurement
+requests a midpoint comparison when the target is close or trade price.
+Only exact common endpoints enter the paired comparison. Signals retain
+their native history, label clock and original scores. Without a quote
+clock a time-series-only request skips the additional quote scan.
+Exported elites and strategy inputs carry `holdoutChecks` with gains,
+comparison status and the available price and timing diagnostics.
 
 ## Discovery, confirmation and stopping
 
@@ -370,6 +387,18 @@ two measured days or horizons of a day or more leave the daily adjustment
 unavailable. Order those cases by the smallest pooled gain after adjusted
 cases. Break ties using oriented Rank IC, IC and stable ID. Drivers without
 paired measurements use that tie order directly.
+
+The final round pools distinct eligible discoveries from all generations.
+Each still needs its original comparisons, including direct parents with
+their recorded signs. The pooled order uses only the required controls
+shared across generations with the run-wide K. The final selection stores
+these margins as `controlGains`. The candidate retains the margin across
+all its required references. A parent and its descendant can both reach
+confirmation. They keep separate reference sets and share the same
+confirmation window. Each revision stays in its original generation.
+When open exploration has no compatible second parent, crossover slots
+test independent mechanisms. Explicit questions and requested parents
+retain their original scope.
 
 This ordering rewards consistent gains when searching many possibilities.
 It estimates neither a probability of false discovery nor a simultaneous

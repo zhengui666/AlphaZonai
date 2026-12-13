@@ -38,7 +38,7 @@ const runFields=new Set<string>([...scopeFields,'id','preset','direction','seed'
   'benchmarkComparisons','fixedReturnControlLag','singleModel','model','connection','effort','serviceTier']);
 
 // Keep native Nautilus query options and nanosecond timestamp strings intact.
-export function researchScope(raw:Record<string,unknown>){
+export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
   function timestamp(key:'start'|'end'){
     const value=raw[key];
     if(typeof value==='number'&&Number.isSafeInteger(value))return value;
@@ -54,14 +54,16 @@ export function researchScope(raw:Record<string,unknown>){
       fieldUnits[field]=text(unit,'fieldUnits');
     }
   }
+  const quotes=mode!=='time_series'||raw.decisionIntervalSeconds!==undefined||raw.maxQuoteAgeSeconds!==undefined;
+  const interval=raw.decisionIntervalSeconds===undefined?60:integer(raw.decisionIntervalSeconds,'decisionIntervalSeconds');
   return {
     start:timestamp('start'),end:timestamp('end'),horizon:integer(raw.horizon===undefined?5:raw.horizon,'horizon'),
     ...(raw.data!==undefined&&{data:raw.data as Record<string,JsonValue>}),
     ...(Object.keys(fieldUnits).length>0&&{fieldUnits}),
     ...(raw.instrumentField!==undefined&&{instrumentField:text(raw.instrumentField,'instrumentField')}),
     ...(raw.targetField!==undefined&&{targetField:text(raw.targetField,'targetField')}),
-    ...(raw.decisionIntervalSeconds!==undefined&&{decisionIntervalSeconds:integer(raw.decisionIntervalSeconds,'decisionIntervalSeconds')}),
-    ...(raw.maxQuoteAgeSeconds!==undefined&&{maxQuoteAgeSeconds:integer(raw.maxQuoteAgeSeconds,'maxQuoteAgeSeconds')}),
+    ...(quotes&&{decisionIntervalSeconds:interval,
+      maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds===undefined?interval:integer(raw.maxQuoteAgeSeconds,'maxQuoteAgeSeconds')}),
     ...(raw.maxLabelAgeSeconds!==undefined&&{maxLabelAgeSeconds:integer(raw.maxLabelAgeSeconds,'maxLabelAgeSeconds',0)}),
   };
 }
@@ -80,14 +82,10 @@ export function runAdmission(raw:Record<string,unknown>){
   if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=='string'||!id.trim()||id.length>512))
     invalid('parentRevisionIds','INVALID_REVISION_IDS');
   if(raw.connection!==undefined&&raw.model===undefined)invalid('connection','MODEL_REQUIRED');
-  const scope=researchScope(raw);
-  if(evaluationMode==='time_series'){
-    for(const key of ['decisionIntervalSeconds','maxQuoteAgeSeconds'])if(raw[key]!==undefined)invalid(key,'CROSS_SECTIONAL_ONLY');
-  }
+  const scope=researchScope(raw,evaluationMode);
   if(evaluationMode==='cross_sectional'){
     for(const key of ['targetField','maxLabelAgeSeconds'])if(raw[key]!==undefined)invalid(key,'TIME_SERIES_ONLY');
   }
-  const decisionIntervalSeconds=scope.decisionIntervalSeconds??60;
   return {
     id,preset,...scope,data:{data_cls:'nautilus_trader.model.data:Bar',...scope.data},
     direction:researchDirection(raw.direction),seed:integer(seed,'seed',Number.MIN_SAFE_INTEGER),
@@ -98,7 +96,6 @@ export function runAdmission(raw:Record<string,unknown>){
     ...(raw.plateauWindow!==undefined&&{plateauWindow:integer(raw.plateauWindow,'plateauWindow',0)}),
     ...(ids.length>0&&{parentRevisionIds:[...new Set<string>(ids)]}),
     ...(evaluationMode&&{evaluationMode}),
-    ...(evaluationMode!=='time_series'&&{decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds??decisionIntervalSeconds}),
     ...(benchmarkComparisons&&{benchmarkComparisons:'all' as const}),
     ...(raw.fixedReturnControlLag!==undefined&&{fixedReturnControlLag:integer(raw.fixedReturnControlLag,'fixedReturnControlLag',2,256)}),
     ...(flag(raw.singleModel,'singleModel')&&{singleModel:true}),
@@ -139,7 +136,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   const catalog=mode?selected:input.fieldCatalog;
   const fields=selected?.native??input.featureColumns;
   const units=input.fieldUnits;
-  const fieldUnits=units&&Object.fromEntries((fields??Object.keys(units)).flatMap(name=>{
+  const exposed=selected?[...selected.native,...selected.derived.filter(k=>!Object.values(selected.aliases).includes(k))]:fields;
+  const fieldUnits=units&&Object.fromEntries((exposed??Object.keys(units)).flatMap(name=>{
     const source=selected?.aliases[name]??name;
     return Object.hasOwn(units,source)?[[name,units[source]]]:[];
   }));
@@ -159,7 +157,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     'Discovery-only controls with raw signs. Try an omitted source of information at this same decision time. Explain why its effect might last beyond the first price update. The evaluator checks delay separately. Do not copy, flip or tune a control to these scores.',
     JSON.stringify({discoveryControls:controls}));
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
-  if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and quote_bid, quote_ask, quote_mid, quote_ts (quote receipt time in UTC nanoseconds). Quote freshness does not imply native feature freshness. Returns use fresh midpoints. event_signal(events) can supply the latest per-event value.');
+  if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and a fresh quote. quote_bid, quote_ask, quote_mid and displayed quote_bid_size, quote_ask_size come from the same snapshot. quote_ts is availability and quote_event_ts is event time (UTC ns). Snapshots do not show intervening order flow. Quote freshness does not imply native feature freshness. Returns use fresh midpoints. For separate native histories define event_signal_<name>(events) functions. Read each latest value as df.event_signal_<name> at decisions. List the source fields only.');
   lines.push('Use only observations available then. Lags count available rows. A typical positive native gap is descriptive. Tied timestamps and session gaps preclude exact conversions to elapsed time. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
   return lines.join('\n');
 }

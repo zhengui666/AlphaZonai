@@ -225,27 +225,37 @@ def evaluate_entry(steps, frame, panel, name):
         raise FactorOutput(f"{name}: FACTOR_RUNTIME {type(exc).__name__} {line}") from None
 
 
+def time_series_factor(plan):
+    if len(plan) > 1:
+        raise FactorOutput("factor: CROSS_SECTION_ONLY")
+    return plan["factor"]
+
+
 def execute_plan(plan, features, decisions=None, eligible=None):
-    factor = plan["factor"]
-    requested = fields(factor, stream=decisions is None)
     if decisions is None:
-        native = read_columns(features, requested)
+        factor = time_series_factor(plan)
+        native = read_columns(features, fields(factor, stream=True))
         return evaluate_entry(factor, native, False, "factor")
 
-    event = plan.get("event_signal", [])
+    factor = plan["factor"]
+    requested = fields(factor, stream=False)
+    events = {name: steps for name, steps in plan.items() if name != "factor"}
     native_names = pq.read_schema(features).names
     decision_names = set(pq.read_schema(decisions).names) - {"source_row"}
     aliases = field_catalog(native_names, "cross_sectional")["aliases"]
     needed = {name: aliases[name] for name in requested if name in aliases}
-    native = read_columns(features, fields(event, stream=True) | set(needed.values())) if needed or event else None
+    columns = set(needed.values())
+    for steps in events.values():
+        columns.update(fields(steps, stream=True))
+    native = read_columns(features, columns) if needed or events else None
     panel = read_columns(decisions, {"source_row"} | (requested & decision_names))
     rows = panel.pop("source_row").to_numpy(dtype=int)
-    if needed:
-        for name, field in needed.items():
-            panel[name] = native[field].array.take(rows)
-    if event:
-        signal, _ = evaluate_entry(event, native, False, "event_signal")
-        panel["event_signal"] = signal[rows]
+    for name, field in needed.items():
+        panel[name] = native[field].array.take(rows)
+    for name, steps in events.items():
+        if name in aliases:
+            raise FactorOutput(f"{name}: EVENT_FIELD_CONFLICT")
+        panel[name] = evaluate_entry(steps, native, False, name)[0][rows]
     del native
     if eligible is None or np.all(eligible):
         return evaluate_entry(factor, panel, True, "factor")

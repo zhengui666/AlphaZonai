@@ -61,7 +61,7 @@ export function feedback(selection:ReturnType<typeof select>,seed:number,groups:
     const revision=a.revisions.at(-1);
     const scores=a.selectionScores??a.scores;
     const reason=selection.reasons[id];
-    const group=groups.find(g=>g.evaluationMode===revision?.evaluationMode);
+    const group=groups.find(g=>g.required?.[id]);
     const comparisons=group?.discovery.comparisons.filter(p=>p.candidateId===id&&(p.diagnostic||group.required?.[id]?.includes(p.referenceId)))
       .map(({referenceId,status,delta,stability,diagnostic})=>({referenceId,status,rankGain:delta?.rank_ic,stability,diagnostic}));
     return {id,...(revision&&{revisionId:revision.revisionId,hypothesis:revision.hypothesis,formula:revision.formula}),
@@ -90,10 +90,18 @@ export function searchTrials(rows:Candidate[]){
   return trials;
 }
 
+export function contenders(history:GenerationRecord[]){
+  return history.flatMap(g=>{
+    const ids=new Set(g.selection.groups.flatMap(group=>group.ordered));
+    return g.rows.filter(row=>ids.has(row.id)&&row.discoveryBenchmark?.status==='supported');
+  });
+}
+
 export async function freezeSelection(driver:Driver,config:RunConfig,candidates:Candidate[],baselines:DiscoveredFactor[],
-  parents:ParentSource[],windows:Windows,signal:AbortSignal,terminal:boolean,priorTrials=0){
-  const benchmarks=failures(candidates).fatal?[]:await benchmarkGeneration(driver,config,candidates,baselines,parents,'discovery',windows,signal);
-  const trials=priorTrials+searchTrials(candidates);
+  parents:ParentSource[],windows:Windows,signal:AbortSignal,terminal:boolean,history:GenerationRecord[]=[]){
+  const fatal=failures(candidates).fatal;
+  const benchmarks=fatal?[]:await benchmarkGeneration(driver,config,candidates,baselines,parents,'discovery',windows,signal);
+  const trials=history.reduce((n,g)=>n+searchTrials(g.rows),searchTrials(candidates));
   const rows=candidates.map(row=>{
     const ids=benchmarkParents(row,baselines);
     if(row.failure||!needsComparison(driver,config,ids))return row;
@@ -105,9 +113,30 @@ export async function freezeSelection(driver:Driver,config:RunConfig,candidates:
       {status:'unconfirmed' as const,detail:'confirmation · NOT_MEASURED'}:{status:discoveryBenchmark.status,detail:discoveryBenchmark.detail};
     return {...row,...(config.fixedReturnControlLag&&{fixedControlRequired:true}),discoveryBenchmark,benchmark};
   });
-  const {selection}=select(rows,[],config.rules,driver.keys,!terminal);
+  // Compete across vintages before any holdout read. Parents still have to be beaten,
+  // but the ordering objective must be comparable for seeds and descendants.
+  const across=terminal&&!fatal&&history.length&&driver.compare;
+  const earlier=across?contenders(history):[];
+  const pool=[...rows,...earlier];
+  const groups=across?[...benchmarks,...history.flatMap(g=>g.benchmarks??[])]:[];
+  const ranked=across?pool.map(row=>{
+    const group=groups.find(g=>g.required?.[row.id]);
+    if(!group||!row.discoveryBenchmark)return row;
+    return {...row,discoveryBenchmark:{...row.discoveryBenchmark,quality:discoveryQuality(row,group,trials,true)}};
+  }):rows;
+  const {selection}=select(ranked,[],config.rules,driver.keys,!terminal);
   const retained=new Set(selection.groups.flatMap(group=>[...group.parents,...group.elites]));
+  const order=selection.groups.flatMap(group=>group.ordered);
+  if(across){
+    const gains=new Map(ranked.map(r=>[r.id,r.discoveryBenchmark?.quality]));
+    selection.controlGains=Object.fromEntries(order.flatMap(id=>gains.get(id)?[[id,gains.get(id)!]]:[]));
+  }
+  for(const row of earlier)if(retained.has(row.id)){
+    const group=groups.find(g=>g.required?.[row.id])!;
+    rows.push({...row,discoveryBenchmark:{...row.discoveryBenchmark!,quality:discoveryQuality(row,group,trials)}});
+  }
   const shortlist=rows.filter(row=>terminal&&retained.has(row.id)&&(!row.discoveryBenchmark||row.discoveryBenchmark.status==='supported'))
+    .sort((a,b)=>order.indexOf(a.id)-order.indexOf(b.id))
     .map(row=>({id:row.id,revisionId:revisionId(row),...(row.direction&&{direction:row.direction})}));
   return {benchmarks,rows,selection,shortlist};
 }
@@ -176,13 +205,35 @@ export async function saveResults(tx:Tx,run:RunRecordData,generation:GenerationR
     if(row.confirmation)await saveLibraryConfirmation(tx,id,run.id,row.confirmation);
     if(row.benchmark){
       const ids=benchmarkParents(row,run.factorLibrary?.selected??[]);
-      const group=generation.benchmarks?.find(b=>b.evaluationMode===revision.evaluationMode);
+      const group=generation.benchmarks?.find(b=>b.required?.[row.id]);
       await saveLibraryBenchmark(tx,id,run.id,row.baselineId,row.benchmark,group&&incrementalEvidence(row,group,ids));
     }
     if(!generation.exploratory&&row.promotion?.status==='confirmed'&&selected.has(row.id))
       await setLibraryEvaluation(tx,id,'eligible');
     else if(row.promotion&&row.promotion.status!=='confirmed')
       await setLibraryEvaluation(tx,id,row.promotion.status==='rejected'?'failed':'evaluated',undefined,row.promotion.detail);
+  }
+  const passed=generation.rows.filter(r=>r.confirmation?.status==='passed').length;
+  // A finalist keeps its original candidate and revision. Append only new candidates.
+  if(!generation.exploratory&&generation.index){
+    const final=new Map(generation.rows.map(r=>[r.id,r]));
+    for(const previous of run.generations){
+      const winners=previous.rows.filter(row=>final.has(row.id));
+      if(!winners.length)continue;
+      const ids=new Set(winners.map(row=>row.id));
+      previous.confirmationShortlist=generation.confirmationShortlist!.filter(s=>ids.has(s.id));
+      for(const row of winners){
+        Object.assign(row,final.get(row.id));
+        final.delete(row.id);
+        tx.db.prepare('UPDATE candidates SET data=? WHERE run_id=? AND candidate_id=?').run(JSON.stringify(row),run.id,row.id);
+      }
+      previous.benchmarks=previous.benchmarks?.map(original=>
+        generation.benchmarks?.find(group=>winners.some(row=>original.required?.[row.id]&&group.required?.[row.id]))??original);
+      const {rows,...report}=previous;
+      tx.db.prepare('UPDATE generations SET data=? WHERE run_id=? AND generation=?').run(JSON.stringify(report),run.id,previous.index);
+    }
+    generation.rows=[...final.values()];
+    if(generation.benchmarks)generation.benchmarks=generation.benchmarks.filter(g=>Object.keys(g.required??{}).some(id=>final.has(id)));
   }
   run.generations.push(generation);
   const implementations=new Set<string>();
@@ -191,7 +242,7 @@ export async function saveResults(tx:Tx,run:RunRecordData,generation:GenerationR
     implementations.add(fingerprint);
   }
   run.measurements={distinctImplementations:implementations.size,admitted:run.confirmationShortlist?.length??0,
-    passed:generation.rows.filter(r=>r.confirmation?.status==='passed').length};
+    passed};
 }
 
 export function reachedPlateau(history:(number|null)[],rules:RunConfig['rules']){

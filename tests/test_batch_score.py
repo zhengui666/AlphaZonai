@@ -223,6 +223,7 @@ class SharedTimeSeriesScoring(unittest.TestCase):
     def test_rejection_and_cancellation_leave_other_ready_candidates_scoreable(self):
         hidden_label = {"id": "label", "code": "def factor(df): return df.target"}
         lookahead = {"id": "lookahead", "code": "def factor(df): return df.close.shift(-1)"}
+        event = {"id": "event", "code": "def event_signal_move(e): return e.close\ndef factor(df): return df.close"}
         missing = {**lookahead, "id": "missing", "inputs": {"fields": ["missing_field"]}}
         malformed = {**INSTRUMENT, "id": "malformed", "inputs": {"fields": None}}
         cancelled = {"id": "cancelled", "code": "def factor(df): return df.amount"}
@@ -237,7 +238,7 @@ class SharedTimeSeriesScoring(unittest.TestCase):
             # A prior independent preflight caches eligibility in physical row order.
             bridge.scoring_inputs(shared, CONFIG["nanLimit"], "time_series", ROLLING["inputs"])
             twin = {**ROLLING, "id": "twin"}
-            cfg = {**request(hidden_label, lookahead, missing, malformed, cancelled, INSTRUMENT, ROLLING, twin),
+            cfg = {**request(hidden_label, lookahead, event, missing, malformed, cancelled, INSTRUMENT, ROLLING, twin),
                    "cancelDir": str(cancelled_dir)}
             compiler = batch_score.compile_isolated
             compiled = []
@@ -253,10 +254,11 @@ class SharedTimeSeriesScoring(unittest.TestCase):
             results = batch["results"]
             self.assertEqual(results["label"]["failure"], "FACTOR_RUNTIME")
             self.assertEqual(results["lookahead"]["failure"], "LOOKAHEAD")
+            self.assertEqual(results["event"]["failure"], "UNSUPPORTED_FACTOR")
             self.assertEqual(results["missing"]["failure"], "INSUFFICIENT_INPUT_COVERAGE")
             self.assertEqual(results["malformed"]["failure"], "FACTOR_INPUT")
             self.assertEqual(results["cancelled"]["failure"], "CANDIDATE_INTERRUPTED")
-            for entry in (hidden_label, lookahead, missing, INSTRUMENT):
+            for entry in (hidden_label, lookahead, event, missing, INSTRUMENT):
                 self.assertEqual(results[entry["id"]], standalone(isolated, entry)[0])
             expected_rolling, expected_rows = standalone(isolated, ROLLING)
             self.assertEqual(results["twin"], expected_rolling)

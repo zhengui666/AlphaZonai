@@ -40,16 +40,14 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
   if(typeof id!=='string'||!uuid.test(id))invalid('id','INVALID_UUID');
   const fields=new Set(['id','kind',...scopeFields,...(kind==='factor'?['revisionId','directionFrom','referenceIds']:['dropThreshold','cooldown'])]);
   for(const k of Object.keys(raw))if(!fields.has(k))invalid(k,'UNKNOWN_FIELD');
-  const base=researchScope(raw);
-  if(mode==='time_series'){
+  const base=researchScope(raw,mode);
+  if(kind==='event'){
     for(const k of ['decisionIntervalSeconds','maxQuoteAgeSeconds'])if(raw[k]!==undefined)invalid(k,'CROSS_SECTIONAL_ONLY');
-  }else{
+  }else if(mode==='cross_sectional'){
     if(base.targetField)invalid('targetField','TIME_SERIES_ONLY');
     if(base.maxLabelAgeSeconds!==undefined)invalid('maxLabelAgeSeconds','TIME_SERIES_ONLY');
   }
-  const clock=base.decisionIntervalSeconds??60;
-  const scope={...base,evaluationMode:mode,data:{data_cls:'nautilus_trader.model.data:Bar',...base.data},
-    ...(mode==='cross_sectional'&&{decisionIntervalSeconds:clock,maxQuoteAgeSeconds:base.maxQuoteAgeSeconds??clock})};
+  const scope={...base,evaluationMode:mode,data:{data_cls:'nautilus_trader.model.data:Bar',...base.data}};
   if(kind==='event'){
     if(typeof dropThreshold!=='number'||!(dropThreshold>0&&dropThreshold<1))invalid('dropThreshold','FRACTION_REQUIRED');
     if(typeof cooldown!=='boolean')invalid('cooldown','BOOLEAN_REQUIRED');
@@ -71,10 +69,20 @@ function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope
     evaluationMode,data,maxLabelAgeSeconds,...(evaluationMode==='cross_sectional'&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
 }
-function summary(record:Evaluation):Summary{
+// A midpoint diagnostic changes the snapshot, but leaves native signal and control directions intact.
+function measurementScope(scope:Record<string,JsonValue>){
+  return {...comparable(scope),decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds};
+}
+function summary(tx:Tx,id:string):Summary|undefined{
+  const row=tx.db.prepare('SELECT data FROM evaluations WHERE id=?').get(id);
+  if(row)return JSON.parse(String(row.data));
+}
+function indexEvaluation(tx:Tx,record:Evaluation){
   const {id,kind,created,status,completedAt,error}=record;
-  return {id,kind,created,status,...(completedAt&&{completedAt}),...(error&&{error}),
+  const entry:Summary={id,kind,created,status,...(completedAt&&{completedAt}),...(error&&{error}),
     ...(record.kind==='factor'&&{revisionId:record.revisionId})};
+  tx.db.prepare(`INSERT INTO evaluations(id,data) VALUES (?,?)
+    ON CONFLICT(id) DO UPDATE SET data=excluded.data,revision=revision+1 WHERE data<>excluded.data`).run(id,JSON.stringify(entry));
 }
 
 function controlDirections(standalone:BenchmarkResult['standalone']){
@@ -116,15 +124,15 @@ function discoveryControls(tx:Tx,revision:FactorEntry,data:Scope['data']){
 }
 
 async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Promise<Input|string>{
-  const {entries}=await tx.edit(EvaluationIndex);
-  if(typeof raw.id==='string'&&Object.hasOwn(entries,raw.id)&&entries[raw.id].revisionId!==raw.revisionId)throw Error('EVALUATION_ID_CONFLICT');
+  const existing=typeof raw.id==='string'&&summary(tx,raw.id);
+  if(existing&&existing.revisionId!==raw.revisionId)throw Error('EVALUATION_ID_CONFLICT');
   let revision:FactorEntry|undefined;
   if(raw.kind==='factor'&&typeof raw.revisionId==='string'){
     revision=await tx.edit(FactorRecord,raw.revisionId,null);
   }
   const request=requestFrom(raw,revision?.evaluationMode??'time_series');
   const {id}=request;
-  if(entries[id]){
+  if(existing){
     const prior=await tx.edit(EvaluationRecord,id,null);
     const {task,status,created,error,completedAt,snapshot,result,exposure,previousMeasurement,...original}=prior;
     if(!isDeepStrictEqual(request,original))
@@ -146,11 +154,11 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
       }
     }
     if(request.directionFrom){
-      if(entries[request.directionFrom]?.revisionId!==request.revisionId)invalid('directionFrom','REVISION_MISMATCH');
+      if(summary(tx,request.directionFrom)?.revisionId!==request.revisionId)invalid('directionFrom','REVISION_MISMATCH');
       const prev=await tx.edit(EvaluationRecord,request.directionFrom,null);
       const direction=prev.result&&'direction' in prev.result&&prev.result.direction;
       if(prev.status!=='completed'||!direction)invalid('directionFrom','MISSING_DIRECTION');
-      if(!isDeepStrictEqual(comparable(prev.scope),comparable(request.scope)))invalid('directionFrom','SCOPE_MISMATCH');
+      if(!isDeepStrictEqual(measurementScope(prev.scope),measurementScope(request.scope)))invalid('directionFrom','SCOPE_MISMATCH');
       input.direction=direction;
       if(prev.result&&'comparison' in prev.result){
         input.controlDirections=controlDirections(prev.result.comparison.standalone);
@@ -189,14 +197,13 @@ export async function submitEvaluationBatch(tx:Tx,task:EvaluateTask,items:unknow
     if(group)group.push(input);
     else groups.push([input]);
   }
-  const {entries}=await tx.edit(EvaluationIndex);
   for(const group of groups){
     const [first,...others]=group;
     const job=await tx.enqueue(task,others.length?{...first,others}:first);
     for(const {request} of group){
       const record:Evaluation={...request,status:'queued',created:new Date().toISOString(),task:job};
       await tx.edit(EvaluationRecord,request.id,record);
-      entries[request.id]=summary(record);
+      indexEvaluation(tx,record);
     }
   }
   return ids;
@@ -265,7 +272,7 @@ async function finish(tx:Tx,id:string,now:number,error?:string,result?:Evaluatio
   if(result&&window)record.exposure=await registerWindow(tx,id,'evaluation',window,snapshot?.provenance?.queryDigest);
   if(result&&snapshot?.snapshotId&&record.kind==='factor'){
     const key=createHash('sha256').update(JSON.stringify([record.revisionId,snapshot.queryWindow??[snapshot.startNs,snapshot.endExclusiveNs],
-      comparable({...record.scope,targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');
+      measurementScope({...record.scope,targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');
     const last=await tx.edit(LastMeasurement,key,null);
     if(last.id&&last.snapshotId)record.previousMeasurement={id:last.id,snapshotId:last.snapshotId,
       content:last.snapshotId===snapshot.snapshotId?'same':'changed'};
@@ -273,17 +280,17 @@ async function finish(tx:Tx,id:string,now:number,error?:string,result?:Evaluatio
     last.snapshotId=snapshot.snapshotId;
   }
   record.completedAt=new Date(now).toISOString();
-  (await tx.edit(EvaluationIndex)).entries[id]=summary(record);
+  indexEvaluation(tx,record);
   return {status:'terminal',outcome:error?{status:'failed' as const,error:{message:error}}:{status:'completed' as const,result:null}} as const;
 }
 
 export async function reconcileEvaluations(tx:Tx,id?:string){
-  const {entries}=await tx.edit(EvaluationIndex);
-  for(const e of id?[entries[id]]:Object.values(entries)){
-    if(!e||e.status==='completed'||e.status==='failed')continue;
-    const record=await tx.edit(EvaluationRecord,e.id,null);
+  const pending="SELECT id FROM evaluations WHERE data->>'$.status' IN ('queued','running')";
+  const rows=id?tx.db.prepare(pending+' AND id=?').all(id):tx.db.prepare(pending+' ORDER BY rowid').all();
+  for(const row of rows){
+    const record=await tx.edit(EvaluationRecord,String(row.id),null);
     const task=await tx.job(record.task);
-    if(!task||task.state.status==='terminal')await finish(tx,e.id,task?.endedAt??Date.now(),
+    if(!task||task.state.status==='terminal')await finish(tx,record.id,task?.endedAt??Date.now(),
       task?'TASK_'+task.state.outcome!.status.toUpperCase():'TASK_ORPHANED');
   }
 }
@@ -360,7 +367,7 @@ export function createEvaluationTask(driver:Driver){
               const record=await tx.edit(EvaluationRecord,key,null);
               record.status='running';
               record.snapshot=prepared;
-              (await tx.edit(EvaluationIndex)).entries[key]=summary(record);
+              indexEvaluation(tx,record);
             },ctx);
             const merged={...config,...snapshot,featureColumns:snapshot.columns};
             if(!shared.has(key))await compareTogether(index,snapshot,merged);

@@ -43,6 +43,7 @@ export function researchSourceRows(source,t,link){
 export function confirmationNotes(pairs,t){
   const notes=[];
   if(pairs.some(p=>p.diagnostic&&p.status==='recycled'))notes.push(t('knownRanks'));
+  if(pairs.some(p=>p.diagnostic&&p.status==='no_gain'))notes.push(t('diagnosticNoGain'));
   for(const [field,key] of [['midpoint','midpointReversal'],['delayed','delayReversal']]){
     if(pairs.some(({stability})=>stability?.[field]?.currentCandidate>0&&stability[field].candidate<=0))notes.push(t(key));
   }

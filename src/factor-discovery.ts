@@ -4,7 +4,7 @@ import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {factorInputs,type EvaluationMode,type FactorInputs} from './method.ts';
+import {factorInputs,type EvaluationMode,type FactorInputs,type SignalDirection} from './method.ts';
 import {isEvaluationMode} from './research-context.ts';
 import type {Tx} from './store.ts';
 import {saveLibraryRevision,type FactorDefinition,type FactorEntry} from './factor-library.ts';
@@ -30,7 +30,7 @@ export type FactorSource=SourceReference & {
   derivedFrom?:{id:string;sources?:SourceReference[]};
 };
 export type DiscoveredFactor={
-  id:string;name:string;hypothesis:string;formula:string;code:string;evaluationMode:EvaluationMode;
+  id:string;name:string;hypothesis:string;formula:string;code:string;evaluationMode:EvaluationMode;direction?:SignalDirection;
   canDerive:boolean;inputs:FactorInputs;provenance:FactorSource[];reason:string;libraryId?:string;requestedParentIds?:string[];adaptation?:string;
 };
 export type DiscoverySkip={
@@ -76,7 +76,7 @@ async function readManifest(kind:'local'|'public',location:string,signal?:AbortS
   return readPublicBody(response);
 }
 
-type RecordFields=Partial<Pick<FactorEntry,'name'|'formula'|'hypothesis'|'code'|'inputs'|'evaluationMode'|'change'|'rationale'|'parentRevisionIds'>>&{
+type RecordFields=Partial<Pick<FactorEntry,'name'|'formula'|'hypothesis'|'code'|'inputs'|'evaluationMode'|'evaluation'|'change'|'rationale'|'parentRevisionIds'>>&{
   source?:string|FactorEntry['source'];adapted?:boolean;
 };
 type Entry={record:RecordFields;source:FactorSource;aliases?:FactorSource[];canDerive?:boolean;requested?:boolean;adaptation?:string};
@@ -296,6 +296,7 @@ function prepareEntry({record,source,aliases=[],canDerive=false,requested,adapta
   const keywords=query.size?terms([name,hypothesis,formula,...(inputs.fields??[])].join(' ')):new Set<string>();
   const matches=[...query].filter(term=>keywords.has(term));
   return {canDerive,name:name!,hypothesis:hypothesis??'',formula,code:record.code,evaluationMode,inputs,provenance,matches,
+    ...(record.evaluation?.direction&&{direction:record.evaluation.direction}),
     ...(source.libraryId&&{libraryId:source.libraryId}),...(requested&&source.libraryId&&{requestedParentIds:[source.libraryId]}),...(adaptation&&{adaptation})};
 }
 
@@ -454,8 +455,9 @@ export async function discoverFactors(input:DiscoveryInput){
     if(prior?.eligibleLibraryId&&input.readRevision){
       const entry=await input.readRevision(prior.eligibleLibraryId);
       if(!entry)throw Error('FACTOR_REVISION_MISSING');
-      const {name,formula,hypothesis,code,inputs}=entry;
+      const {name,formula,hypothesis,code,inputs,evaluation}=entry;
       Object.assign(metadata,{name,formula,hypothesis,code,inputs,libraryId:entry.id,canDerive:true,
+        ...(evaluation?.direction&&{direction:evaluation.direction}),
         provenance:[...prior.provenance,...metadata.provenance]});
       skipped.splice(skipped.indexOf(prior),1);
     }

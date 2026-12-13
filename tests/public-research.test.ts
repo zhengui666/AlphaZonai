@@ -192,6 +192,7 @@ test('Research receives the mechanism and inputs from the selected manifest only
   const prompt=await designPrompt({id:'0.0',config:{webResearch:true},role:{},operation:'seed',ancestors:[],sources:selected!.sources},
     {},'generation',['time_series']);
   const {sources}=JSON.parse(prompt.split('\n').at(-1)!);
+  assert.ok(prompt.indexOf('"sources":')<prompt.indexOf('"branch":'));
   assert.equal(sources.length,1);
   assert.equal(sources[0].mechanism,definition.formula);
   assert.deepEqual(sources[0].requires,definition.inputs.fields);

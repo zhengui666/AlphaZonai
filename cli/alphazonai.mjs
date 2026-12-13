@@ -33,7 +33,7 @@ const market={
   'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
 };
 const panelClock={
-  'decision-interval-seconds':integer('Cross-sectional decision interval (default 60 seconds).'),
+  'decision-interval-seconds':integer('Decision interval for cross-sectional scoring or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
 };
 const units=arg('string','JSON object of verified units by field name, scoped to this catalog selection.');
@@ -265,8 +265,6 @@ async function requestPlan(name,spec,raw){
       }
     }else{
       if(raw.connection&&!raw.model)throw usage('--connection requires --model.','connection','MODEL_REQUIRED');
-      if(raw['evaluation-mode']==='time_series'&&(body.decisionIntervalSeconds||body.maxQuoteAgeSeconds))
-        throw usage('Decision interval and quote age apply only to cross-sectional scoring.',body.maxQuoteAgeSeconds?'max-quote-age-seconds':'decision-interval-seconds','CROSS_SECTIONAL_ONLY');
       if(raw['evaluation-mode']==='cross_sectional'&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
         throw usage('Cross-sectional returns use quote midpoints and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
       const direction=raw.direction??await readText(raw,'direction-file');

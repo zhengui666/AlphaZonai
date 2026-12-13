@@ -11,6 +11,7 @@ import type {Context,Tx} from './store.ts';
 type Transport=Pick<Client,'createThread'|'forkThread'|'resumeThread'|'execute'|'reconcile'|'unsubscribe'>;
 export type Connect=(connection:Connection)=>Promise<Transport>;
 const queues={chatgpt:new TurnQueue(),'api-key':new TurnQueue()};
+const researchBase='You are an AlphaZonai factor research agent. Complete your assigned role using the supplied context and available tools. Return only the requested JSON object.';
 
 function classify(error:unknown){
   const code=error instanceof TurnError?error.code:'';
@@ -99,7 +100,8 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
           }else if(session){
             threadId=session.threadId;
             await transport.resumeThread(threadId);
-          }else threadId=await transport.createThread({model:model.model,instructions,tools});
+          }else threadId=await transport.createThread({model:model.model,instructions,tools,
+            baseInstructions:request.ownerType==='run'?researchBase:undefined});
           signal.throwIfAborted();
           const nextThread=threadId;
           const next=await transaction(async tx=>{

@@ -370,9 +370,12 @@ test('budget and scope are explicit and no preview silently drops incompatible f
   for(const more of [[],limits.slice(0,2),[...limits,'--generations','0'],[...limits,'--seed-only'],
     [...limits,'--evaluation-mode','cross_sectional','--target-field','close'],
     [...limits,'--evaluation-mode','cross_sectional','--max-label-age-seconds','0'],
-    [...limits,'--evaluation-mode','time_series','--max-quote-age-seconds','60']]){
+    [...limits,'--evaluation-mode','time_series','--max-quote-age-seconds','0']]){
     assert.equal((await invoke([...args,...more])).code,2);
   }
+  const joint=await invoke([...args,...limits,'--evaluation-mode','time_series','--decision-interval-seconds','300','--max-quote-age-seconds','60']);
+  assert.deepEqual(JSON.parse(joint.out).data.body,{...budget,id:run,preset:'minute',start:'2026-10-01',end:'2026-10-08',
+    horizon:5,seed:42,evaluationMode:'time_series',decisionIntervalSeconds:300,maxQuoteAgeSeconds:60,webResearch:false,localFactorSearch:false});
   const value=await invoke([...args,...limits,'--web-research','--local-factor-search','--max-label-age-seconds','0','--service-tier','auto']);
   assert.deepEqual(JSON.parse(value.out).data.body,{...budget,id:run,preset:'minute',start:'2026-10-01',end:'2026-10-08',
     horizon:5,seed:42,serviceTier:null,maxLabelAgeSeconds:0,webResearch:true,localFactorSearch:true});

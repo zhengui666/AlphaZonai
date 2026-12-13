@@ -61,14 +61,28 @@ def equal_assets(stats):
     return stats.groupby(level="instrument").mean().mean()
 
 
-def daily_rank_terms(group, ranks, panel):
+def decision_terms(group, ranks):
+    """Decision ranks are integers or half-integers, including across ties."""
+    ts = group.ts.to_numpy()
+    starts = np.r_[0, np.flatnonzero(ts[1:] != ts[:-1]) + 1]
+    counts = np.diff(np.r_[starts, len(ts)])
+    size = np.repeat(counts, counts)[:, None]
+    centered = ranks - (size + 1) / 2
+    ss = np.add.reduceat(centered * centered, starts)
+    norm = np.sqrt(ss)
+    cross = np.add.reduceat(centered[:, 1:-1] * centered[:, :1], starts)
+    rho = cross / norm[:, 1:-1] / norm[:, :1]
+    labels = np.add.reduceat(centered[:, :-1] * centered[:, -1:], starts)
+    rank_ic = labels / np.sqrt(ss[:, :-1] * ss[:, -1:])
+    return size, rho, (ts[starts] // DAY, rank_ic)
+
+
+def daily_rank_terms(group, ranks):
     """Keep the original ranks, including ties, and partition their dot products by UTC day."""
     center = (len(group) + 1) / 2
     x = ranks[:, :-1] - center
     y = ranks[:, -1] - center
     norm = np.sqrt(np.vecdot(x, x, axis=0) * np.dot(y, y))
-    if panel:
-        return [int(group.ts.iat[0]) // DAY], (y @ x / norm)[None, :]
     days = group.ts.to_numpy() // DAY
     starts = np.r_[0, np.flatnonzero(np.diff(days)) + 1]
     terms = np.add.reduceat(x * y[:, None], starts, axis=0) / norm
@@ -80,9 +94,10 @@ def daily_residuals(by_instrument, totals, panel):
     """Native terms are centered within each stream. Panel terms are centered over decisions."""
     days, parts = [], []
     for series in by_instrument.values():
+        weight = sum(len(dates) for dates, _ in series) if panel else len(series)
         for dates, terms in series:
             days.extend(dates)
-            parts.append((terms - totals if panel else terms) / len(series))
+            parts.append((terms - totals if panel else terms) / weight)
     return pd.DataFrame(np.concatenate(parts), index=days).groupby(level=0).sum() / len(by_instrument)
 
 

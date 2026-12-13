@@ -248,7 +248,7 @@ async function open(id,version,revisionId){
     active=result;
     if(revisionId){
       const rowId=revisionId.split('@')[0];
-      const gen=take(active.generations).find(g=>take(g.rows).some(row=>row.id===rowId));
+      const gen=candidateGeneration(rowId);
       if(gen){
         generation=gen.index;candidate=rowId;
         $('detail').dataset.run=id;$('detail').dataset.section='factorAnalysis';
@@ -655,10 +655,16 @@ function focusRevision(reference){
   if(revision){revision.open=true;revision.querySelector('summary').focus();}
   else $('candidate-result')?.focus();
 }
+function candidateGeneration(id){
+  const generations=take(active.generations);
+  const last=generations.at(-1);
+  if(last?.selection?.controlGains&&last.selection.groups.some(group=>group.ordered.includes(id)))return last;
+  return generations.find(g=>take(g.rows).some(row=>row.id===id));
+}
 function factorLink(reference){
   if(reference.startsWith('local:')||reference.startsWith('public:'))return libraryRef(reference,t,link);
   const [id]=reference.split('@');
-  const gen=take(active.generations).find(g=>take(g.rows).some(row=>row.id===id));
+  const gen=candidateGeneration(id);
   if(!gen){
     const baseline=active.factorLibrary?.selected?.find(f=>f.id===reference);
     if(!baseline)return node('span',reference,'tag');
@@ -701,6 +707,9 @@ function sourcePanel(row,g){
     if(measurement.detail)content.append(node('p',t(measurement.detail),'subtle'));
   }
   const compare=benchmarkRows(row,t);
+  const gain=g.selection?.controlGains?.[row.id]&&g.selection.groups.some(group=>group.ordered.includes(row.id))
+    ?g.selection.controlGains[row.id]:undefined;
+  if(gain)compare.push([t('controlOrdering'),number(gain.adjustedGain??gain.minGain)],[t('directionTrials'),gain.trials]);
   if(compare.length)content.append(properties(compare));
   const pairs=take(g.benchmarks).flatMap(group=>['discovery','confirmation'].flatMap(phase=>
     take(group[phase]?.comparisons).filter(c=>c.candidateId===row.id).map(c=>[
@@ -890,7 +899,7 @@ function render(){
     ...(r.benchmarkWindows?.discovery?[[t('discoveryEnd'),utcNanos(r.benchmarkWindows.discovery.endExclusiveNs)]]:[]),
     ...(input.evaluationMode?[[t('evaluationMode'),t(input.evaluationMode)]]:[]),
     ...(input.benchmarkComparisons==='all'?[[t('factorBenchmarks'),t('allBenchmarkComparisons')]]:[]),
-    ...(input.decisionIntervalSeconds!=null&&input.evaluationMode!=='time_series'?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
+    ...(input.decisionIntervalSeconds!=null?[[t('decisionIntervalSeconds'),number(input.decisionIntervalSeconds,0)],[t('maxQuoteAgeSeconds'),number(input.maxQuoteAgeSeconds,0)]]:[]),
     ...(cov?.decisionLabelRows!=null?[[t('quoteRows'),number(cov.quoteRows,0)],[t('decisionRows'),number(cov.decisionRows,0)],[t('decisionLabelRows'),number(cov.decisionLabelRows,0)]]:[]),
     ...catalogSourceRows(input.data,t),
     ...(input.instrumentField?[[t('instrumentField'),input.instrumentField]]:[]),
@@ -906,7 +915,11 @@ function render(){
   if(generations.length){
     sections.push(['factorAnalysis',analysis]);
     summary.append(panel(t('generationProgress'),generationChart(generations),'generation-history'));
-    const current=generations.find(g=>g.index===generation)||generations.at(-1);
+    const selected=generations.find(g=>g.index===generation)||generations.at(-1);
+    const rankedAcross=selected.selection.controlGains;
+    const rankedIds=new Set(selected.selection.groups.flatMap(group=>group.ordered));
+    const current=rankedAcross?{...selected,rows:[...selected.rows,...generations.filter(g=>g!==selected)
+      .flatMap(g=>g.rows.filter(row=>rankedIds.has(row.id)))],benchmarks:generations.flatMap(g=>g.benchmarks??[])}:selected;
     const sel=node('select');sel.setAttribute('aria-label',t('generation'));
     sel.append(...generations.map(g=>makeOption(g.index,t('generation')+' '+number(g.index,0))));
     sel.value=current.index;
@@ -916,6 +929,7 @@ function render(){
     chartHeader.append(node('h2',current.rows?.some(c=>c.direction)?t('orientedScore'):t('discoveryScores')),sel);
     const score=node('section',undefined,'panel score-panel');
     score.append(chartHeader);
+    if(rankedAcross)score.append(node('p',t('acrossGenerations'),'subtle'));
     if(!current.selection.groups.length)score.append(node('p',t('noRankedGroup'),'subtle'));
     for(const group of current.selection.groups){
       const plots=node('div',undefined,'distributions');

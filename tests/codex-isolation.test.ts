@@ -56,7 +56,8 @@ test('Codex native sandbox, dynamic tools, schema, usage and history',{timeout:3
   const chat=await open('chatgpt');
   assert.equal((await chat.request('account/read')).account,null);
   const model='gpt-5.4';
-  const threadId=await api.createThread({model,instructions:'Report the result.',tools:[{
+  const baseInstructions='You are a factor research agent.';
+  const threadId=await api.createThread({model,baseInstructions,instructions:'Report the result.',tools:[{
     name:'search_local_factors',description:'Search local factors',inputSchema:{type:'object',
       properties:{query:{type:'string'}},required:['query'],additionalProperties:false}}]});
   const attemptId=crypto.randomUUID();
@@ -84,8 +85,14 @@ test('Codex native sandbox, dynamic tools, schema, usage and history',{timeout:3
   assert.equal(continued.text,'{"ok":true}');
   assert.equal(independent.text,'{"ok":false}');
   const continuedRequest=requests.find(r=>r.input.at(-1)?.content?.[0]?.text==='Continue');
+  for(const request of [requests[0],continuedRequest]){
+    const text=request.input.filter(item=>item.role==='developer').flatMap(item=>item.content.map(c=>c.text));
+    assert.ok(text.includes(baseInstructions));
+    assert.ok(text.includes('Report the result.'));
+  }
   assert.ok(continuedRequest.tools.some((tool:any)=>tool.name==='search_local_factors'));
   const isolated=requests.find(r=>r.input.at(-1)?.content?.[0]?.text==='No tools');
+  assert.ok(!JSON.stringify(isolated.input).includes(baseInstructions));
   assert.ok(isolated.tools.every((tool:any)=>tool.name==='message_user'));
   await restarted.unsubscribe(threadId);
   const pendingId=crypto.randomUUID();

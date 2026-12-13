@@ -85,6 +85,8 @@ alphazonai evaluations show --id "$MEASUREMENT_ID"
 
 Check `result.overlap` and `result.scopeMatch` before comparing periods. If the same revision has already been measured with that scope and effective interval, `previousMeasurement.content` reports whether the data has changed. The dashboard’s **Measurements** page links each result to its source revision and the earlier measurement.
 
+For time-series revisions targeting `close` or `price`, add `--decision-interval-seconds 300 --max-quote-age-seconds 60` to compare native and midpoint returns at matching start and end receipts. Use the same quote settings across retests and read `stability.midpoint` on each supported comparison. Omit both options to skip the quote scan.
+
 To compare on shared observations, add `--reference-revisions "$REFERENCE_IDS_JSON"`. Supply a JSON array of up to 32 other revision IDs using the same scoring mode. Revisions that failed earlier checks can serve as references. A comparison with insufficient support is reported as unavailable. Read `result.comparison.comparisons` for the measured differences and paired row counts.
 
 ### Count events
@@ -124,6 +126,7 @@ To pause between generations, use `alphazonai runs pause --id "$RUN_ID"` and wai
 Candidates can use either scoring mode unless the request sets `--evaluation-mode`.
 
 - `time_series` scores each instrument’s own event stream. `--target-field` selects the numeric field for forward returns. Set `--max-label-age-seconds` to reject stale horizon prices. Zero requires an exact match. For custom instrument IDs, pass the source column, for example `--instrument-field series_id`.
+  With `close` or `price`, either quote clock option enables the same optional [midpoint comparison](#retest-a-factor) during research. Proposals and scoring remain time series only.
 - `cross_sectional` ranks instruments at common UTC decisions. Quotes must be fresh at both the decision and its horizon. `--decision-interval-seconds 5 --max-quote-age-seconds 2` sets a five-second grid and a two-second quote age. The defaults are 60 seconds and one decision interval.
 
 Use `--web-research` to allow public searches and public manifests. Use `--local-factor-search` to allow local searches and local manifests. Explicit parent revisions are separate. To include a particular local or public library, pass a file with the following data settings to `alphazonai settings set --section data --file sources.json`. Replace the local path with a manifest readable by the service. [Example manifest](../examples/bar-factors.json)

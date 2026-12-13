@@ -6,27 +6,30 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, equal_assets, groups,
+from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, decision_terms, equal_assets, groups,
                         shifted_ns, streams, typical_step_ns)
-from score import _correlations, grouped_scores
+from score import _correlations, decision_rows, grouped_scores
 from score_cache import label_file
 
 
 MINIMUM_RANK_IC_GAIN = 1e-6
+DECISION_KEYS = ["ts", "instrument"]
 
 
-def market_control(mode, source, units, target_field=None):
+def market_control(mode, source, units, target_field=None, *, panel_sizes=False):
     """Compare against a simple observable mechanism on its own eligible rows."""
     source = source.removeprefix("nautilus_trader.model.data:")
-    if source == "QuoteTick":
-        if units.get("bid_size") != units.get("ask_size"):
+    if source == "QuoteTick" or panel_sizes:
+        bid, ask = ("quote_bid_size", "quote_ask_size") if panel_sizes else ("bid_size", "ask_size")
+        if units.get(bid) != units.get(ask):
             return
-        fields = required = ["bid_size", "ask_size"]
+        required = [bid, ask]
+        fields = [] if panel_sizes else required
         key, name = "displayed-imbalance", "Displayed size imbalance"
-        formula = "(bid_size - ask_size) / (bid_size + ask_size)"
-        code = ("    total = df.bid_size + df.ask_size\n"
+        formula = f"({bid} - {ask}) / ({bid} + {ask})"
+        code = (f"    total = df.{bid} + df.{ask}\n"
                 "    skip = total <= 0\n"
-                "    value = (df.bid_size - df.ask_size) / total.where(~skip)\n"
+                f"    value = (df.{bid} - df.{ask}) / total.where(~skip)\n"
                 "    return pd.DataFrame({'factor': value, 'abstain': skip})\n")
     elif mode == "time_series" and source == "Bar" and target_field == "close":
         fields = required = ["open", "close"]
@@ -46,7 +49,7 @@ def market_control(mode, source, units, target_field=None):
             "version": "2", "code": "def factor(df):\n" + code, "diagnostic": True}
 
 
-def controls(mode, target_field, return_lag=None, diagnostic=None):
+def controls(mode, target_field, return_lag=None, diagnostics=()):
     field = "quote_mid" if mode == "cross_sectional" else target_field
     inputs = {"fields": [field]} if field and mode != "cross_sectional" else {}
     common = {"kind": "control", "version": "2", "inputs": inputs, "requiredData": [field] if field else []}
@@ -71,22 +74,32 @@ def controls(mode, target_field, return_lag=None, diagnostic=None):
         if type(return_lag) is not int or not 2 <= return_lag <= 256:
             raise ValueError("fixedReturnControlLag must be an integer in [2, 256]")
         standard.append(trailing(return_lag))
-    if diagnostic:
-        standard.append(diagnostic)
+    standard.extend(diagnostics)
     for entry in standard:
         entry["definitionDigest"] = sha256(entry["code"].encode()).hexdigest()
     return standard
 
 
+def _panel_labels(labels):
+    # Delayed targets must still align after filtering one of several rows for a vote.
+    if not labels.index.is_unique:
+        labels = labels.reset_index(drop=True)
+    return labels, labels.duplicated(DECISION_KEYS).any()
+
+
 def delayed_target(labels, config):
     """Move the start and end of the return by one exact observation interval."""
+    target = labels.target
     if config["evaluationMode"] == "cross_sectional":
         delay = config.get("decisionIntervalSeconds", 60) * 1_000_000_000
+        labels, repeated = _panel_labels(labels)
+        if repeated:
+            target = labels.groupby(DECISION_KEYS, sort=False).target.transform("mean")
     else:
         delay = labels.attrs.get("typicalStepNs") or typical_step_ns(labels)
         if delay is None:
             return None
-    return delay / MINUTE, shifted_ns(labels, labels.target, delay)
+    return delay / MINUTE, shifted_ns(labels, target, delay)
 
 
 def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
@@ -136,6 +149,10 @@ def stability_metrics(frame, columns, directions, panel, delayed, scores, residu
 
 def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None, *, on_common=None):
     """Retain native row positions, including repeated (ts, instrument) events."""
+    panel = mode == "cross_sectional"
+    repeated = False
+    if panel:
+        labels, repeated = _panel_labels(labels)
     ids = list(signals)
     columns = [f"signal_{i}" for i in range(len(ids))]
     labeled_mask = (labels.instrument.notna() & labels.target.notna()).to_numpy()
@@ -164,7 +181,8 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     correlations = {}
     supported = []
     terms = {}
-    panel = mode == "cross_sectional"
+    if repeated:
+        frame = decision_rows(frame, columns)
 
     def check_ranks(group, ranked):
         ranks = ranked[:, :-1]
@@ -172,13 +190,18 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
         # pure sign change reverses all ranks, including average ranks at ties.
         first = ranks[:, :1]
         same[:] &= (ranks == first).all(axis=0)
-        reversed_order[:] &= (ranks == len(group) + 1 - first).all(axis=0)
-        # Average bar streams within an instrument before weighting instruments equally.
-        unit = group.instrument.iat[0] if mode == "time_series" else None
-        correlations.setdefault(unit, []).append(_correlations(np.roll(ranks, -1, axis=1)))
+        if panel:
+            size, rho, by_day = decision_terms(group, ranked)
+            correlations.setdefault(None, []).extend(rho)
+            unit = None
+        else:
+            size = len(group)
+            unit = group.instrument.iat[0]
+            correlations.setdefault(unit, []).append(_correlations(np.roll(ranks, -1, axis=1)))
+        reversed_order[:] &= (ranks == size + 1 - first).all(axis=0)
         if on_common:
             supported.append(group.index)
-            terms.setdefault(unit, []).append(daily_rank_terms(group, ranked, panel))
+            terms.setdefault(unit, []).append(by_day if panel else daily_rank_terms(group, ranked))
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
     coverage["scoredRows"] = coverage.get("supportedSamples", coverage["samples"]) if "selectionScores" in result else 0
@@ -199,7 +222,9 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
         candidate = emitted(ids[0])
         similarity = {}
         for key, correlation in zip(ids[1:], rho):
-            overlap = coverage["scoredRows"] / int((candidate | emitted(key)).sum())
+            union = candidate | emitted(key)
+            count = len(labels.loc[union, DECISION_KEYS].drop_duplicates()) if repeated else int(union.sum())
+            overlap = coverage["scoredRows"] / count
             similarity[key] = {"rankCorrelation": float(np.clip(correlation, -1, 1)), "overlap": overlap,
                                "highSimilarity": bool(abs(correlation) >= .95 and overlap >= .8)}
         coverage["similarity"] = similarity
@@ -232,10 +257,13 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     if config.get("benchmarkPhase") == "evaluation" and lag is None:
         # An evaluation can inherit a configured trailing control from the source discovery.
         lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
-    market = market_control(mode, config.get("dataClass", ""), config.get("fieldUnits", {}), config.get("targetField"))
-    if market and config.get("benchmarkPhase") == "evaluation" and market["id"] not in directions:
-        market = None
-    simple = controls(mode, config.get("targetField"), lag, market)
+    source, units = config.get("dataClass", ""), config.get("fieldUnits", {})
+    diagnostics = [market_control(mode, source, units, config.get("targetField"))]
+    if mode == "cross_sectional" and source.removeprefix("nautilus_trader.model.data:") in ("Bar", "TradeTick"):
+        diagnostics.append(market_control(mode, source, units, panel_sizes=True))
+    retest = config.get("benchmarkPhase") == "evaluation"
+    simple = controls(mode, config.get("targetField"), lag,
+                      [d for d in diagnostics if d and (not retest or d["id"] in directions)])
     references.extend(simple)
 
     # Score ready definitions before loading the full matched-support labels. In
@@ -409,8 +437,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             if scores:
                 candidate_score = orient(scores[key], results[key].get("direction"))
                 reference_score = orient(scores[rid], results[rid].get("direction"))
-                comparison.update(candidate={**candidate_score, "coverage": coverage}, reference={**reference_score, "coverage": coverage},
-                                  recycled=copied[rid])
+                # Both scores use exactly the rows described by comparison.coverage.
+                comparison.update(candidate=candidate_score, reference=reference_score, recycled=copied[rid])
                 if "scores" in candidate_score and "scores" in reference_score:
                     a, b = candidate_score["scores"], reference_score["scores"]
                     delta = {metric: a[metric] - b[metric] if a[metric] is not None and b[metric] is not None else None for metric in a}

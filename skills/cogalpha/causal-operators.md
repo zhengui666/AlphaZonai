@@ -34,9 +34,11 @@ A column expression returns a value aligned to each observation.
   `cs_rank(x, ascending=True, pct=False)` ranks nonmissing values for eligible instruments
   at the current cross-sectional decision, with average ranks on ties.
   It does not run on native events or in time-series mode.
-  Optional `event_signal(events)` returns one native aligned numeric Series
-  before cross-sectional alignment; its latest available value is exposed
-  as `event_signal` to the panel factor.
+  Optional `event_signal(events)` or named functions such as
+  `event_signal_move(events)` and `event_signal_size(events)` each return
+  one numeric Series on the original native rows. Combine their latest
+  available values as `df.event_signal_move` and `df.event_signal_size`
+  inside the single panel factor. Declare only their native inputs.
 - **Warm-up and output:** `cumsum(1)` counts received rows within the native
   stream (or eligible decision rows in a panel), including the current row.
   For example, `cumsum(1) <= n` marks the first `n` rows before `lag(x, n)`

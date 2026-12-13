@@ -6,10 +6,40 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ctx,withAbortSignal} from '../src/store.ts';
 import {Store} from '../src/store.ts';
-import {EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation,submitEvaluationBatch} from '../src/evaluations.ts';
+import {EvaluationIndex,EvaluationRecord,createEvaluationTask,reconcileEvaluations,submitEvaluation,submitEvaluationBatch} from '../src/evaluations.ts';
+import {registerWindow} from '../src/run-state.ts';
 import {FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
 import type {Driver} from '../src/driver.ts';
+
+test('reconciling one evaluation keeps the other pending and preserves admission order',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const task=createEvaluationTask({} as Driver);
+  const items=[.01,.02].map(dropThreshold=>({kind:'event',start:'200',end:'400',dropThreshold,id:randomUUID()}));
+  const ids=await store.commit(tx=>submitEvaluationBatch(tx,task,items,'catalog'));
+  await store.commit(tx=>tx.db.exec('DELETE FROM jobs'));
+  await store.commit(tx=>reconcileEvaluations(tx,ids[0]));
+  const entries=(await store.snapshot(EvaluationIndex))!.entries;
+  assert.deepEqual(Object.keys(entries),ids);
+  assert.equal(entries[ids[0]].error,'TASK_ORPHANED');
+  assert.equal(entries[ids[1]].status,'queued');
+  await store.commit(tx=>reconcileEvaluations(tx));
+  assert.equal((await store.snapshot(EvaluationRecord,ids[1]))!.error,'TASK_ORPHANED');
+});
+
+test('overlap includes the last nanosecond and excludes adjacent windows',async t=>{
+  const store=new Store(':memory:');
+  t.after(()=>store.close());
+  const last=2n**63n-1n;
+  const window={startNs:String(last),endExclusiveNs:String(last+1n)};
+  await store.commit(async tx=>{
+    await registerWindow(tx,'before','evaluation',{startNs:String(last-1n),endExclusiveNs:window.startNs});
+    await registerWindow(tx,'same','confirmation',window,'market');
+    const history=await registerWindow(tx,'after','evaluation',window,'market');
+    assert.deepEqual(history.overlaps,[{id:'same',phase:'confirmation',query:'same',...window}]);
+  });
+});
 
 test('a fixed revision can be measured without models, survives retries and never overwrites its source',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-measure-'));
@@ -23,9 +53,12 @@ test('a fixed revision can be measured without models, survives retries and neve
   let prepares=0,measurements=0,joined=0,failOnce=true,snapshotId='snapshot',targetField='close';
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
     prepare:async c=>{prepares++;assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
+      assert.equal(c.evaluationMode,'time_series');
       return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,...(c.start==='900'&&{rows:0})};},
     score:async()=>assert.fail('unexpected extra measurement'),
-    compare:async(factors,config)=>{
+    compare:async(factors,config,signal,mode)=>{
+      assert.equal(mode,'time_series');
+      assert.equal(config.evaluationMode,mode);
       const {id,code}=factors.at(-1)!;
       if(factors.length>1&&factors[0].kind==='candidate'){
         joined++;
@@ -137,6 +170,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   const afterReference=await wait(await submit({...compared,id:randomUUID(),start:'250'}));
   assert.equal(afterReference.result.comparison.standalone[1].direction,1);
   const event={kind:'event',start:'200',end:'400',dropThreshold:.02,id:randomUUID()};
+  await assert.rejects(submit({...event,decisionIntervalSeconds:60}),{reason:'CROSS_SECTIONAL_ONLY'});
   assert.equal((await wait(await submit(event))).result.meanReturn,-.03);
   assert.equal((await wait(await submit({...event,id:randomUUID(),dropThreshold:.01}))).error,'EVENT_CONDITION_MISMATCH');
 
@@ -177,6 +211,17 @@ test('a fixed revision can be measured without models, survives retries and neve
     });
   }
   const pool={...base,start:'500',end:'600',data:bars('BBB')};
+  const joint={...base,id:randomUUID(),decisionIntervalSeconds:300,maxQuoteAgeSeconds:60};
+  const paired=[joint,{...joint,id:randomUUID()},{...base,id:randomUUID()}];
+  const ids=await root.commit(tx=>submitEvaluationBatch(tx,task,paired,'catalog'),ctx);
+  const [mid,repeatMid,native]=await Promise.all(ids.map(wait));
+  assert.equal(mid.task,repeatMid.task);
+  assert.notEqual(mid.task,native.task);
+  assert.equal(mid.previousMeasurement,undefined);
+  assert.equal(repeatMid.previousMeasurement.id,mid.id);
+  assert.equal(mid.result.comparison.standalone[0].direction,-1);
+  assert.deepEqual(mid.result.scores,native.result.scores);
+  await assert.rejects(submit({...joint,id:randomUUID(),directionFrom:mid.id,maxQuoteAgeSeconds:120}),{reason:'SCOPE_MISMATCH'});
   const transfer=await wait(await submit({...pool,id:randomUUID()}));
   assert.equal(transfer.result.scopeMatch,'changed');
   assert.equal(transfer.result.controlDirectionSource,'original_universe');

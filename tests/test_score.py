@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from rank_stats import daily_rank_terms
+from rank_stats import decision_terms
 from score import grouped_scores
 
 
@@ -20,12 +20,15 @@ class DecisionRanks(unittest.TestCase):
         frame = frame[(frame.ts != 3) | (frame.instrument < 4)]
         seen = []
 
-        def check(group, ranks):
-            seen.append(group.ts.iat[0])
-            expected = group[["a", "b", "target"]].rank()
+        def check(batch, ranks):
+            expected = batch.groupby("ts")[["a", "b", "target"]].rank()
             np.testing.assert_array_equal(ranks, expected.to_numpy())
-            _, terms = daily_rank_terms(group, ranks, True)
-            np.testing.assert_allclose(terms[0], expected.corr().target.iloc[:2], atol=1e-14)
+            _, rho, (_, terms) = decision_terms(batch, ranks)
+            for i, (ts, group) in enumerate(expected.groupby(batch.ts)):
+                seen.append(ts)
+                corr = group.corr()
+                np.testing.assert_allclose(terms[i], corr.target.iloc[:2], atol=1e-14)
+                self.assertAlmostEqual(rho[i, 0], corr.a.b)
 
         result = grouped_scores(frame, {}, "cross_sectional", ["a", "b"], on_group=check)
         self.assertEqual(seen, [1, 2, 4, 5, 6])
@@ -34,3 +37,20 @@ class DecisionRanks(unittest.TestCase):
         single = grouped_scores(frame, {}, "cross_sectional", ["a"])
         self.assertEqual(single["coverage"]["signalKind"], "binary")
         self.assertEqual(single["coverage"]["periods"], 6)
+
+    def test_unequal_widths_and_extreme_values_keep_scores_independent_of_batch_size(self):
+        rng = np.random.default_rng(923)
+        sizes = [32, 5, 32, 64, 16, 64, 20, 32, 16, 7]
+        frame = pd.DataFrame({"ts": np.repeat(np.arange(len(sizes)), sizes),
+                              "instrument": np.concatenate([np.arange(n) for n in sizes]),
+                              "a": rng.normal(size=sum(sizes)), "b": rng.integers(4, size=sum(sizes)),
+                              "target": rng.normal(size=sum(sizes))})
+        frame.loc[frame.ts == 2, "a"] *= 1e-300
+        frame.loc[frame.ts == 7, "a"] *= 1e300
+        frame.attrs["horizonNs"] = 2
+        together = grouped_scores(frame, {}, "cross_sectional", ["a", "b"])
+        with patch("score.BATCH_ROWS", 1):
+            separate = grouped_scores(frame, {}, "cross_sectional", ["a", "b"])
+        self.assertEqual(together, separate)
+        self.assertEqual(together["coverage"]["miPeriods"], 8)
+        self.assertEqual(together["coverage"]["independentBlocks"], 5)

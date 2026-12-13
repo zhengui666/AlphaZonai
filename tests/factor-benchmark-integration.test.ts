@@ -219,8 +219,8 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
       const parentPair=comparisons.find(pair=>pair.referenceId===selected.id);
       assert.ok(parentPair.delta.rank_ic>.15);
       assert.equal(parentPair.status,'better');
-      assert.equal(parentPair.candidate.coverage.scoredRows,parentPair.reference.coverage.scoredRows);
-      assert.ok(parentPair.candidate.coverage.scoredRows<=child.coverage.scoredRows);
+      assert.ok(parentPair.coverage.scoredRows>0&&parentPair.coverage.scoredRows<=child.coverage.scoredRows);
+      assert.ok(!('coverage' in parentPair.candidate)&&!('coverage' in parentPair.reference));
     }
     const exported=factorExport(run);
     assert.ok(exported.factors.some(factor=>factor.id===adapted.id&&factor.parentRevisionIds.includes(selected.id)));

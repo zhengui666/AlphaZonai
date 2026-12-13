@@ -115,14 +115,25 @@ class IsolatedEvaluationTests(unittest.TestCase):
         self.path = Path(tmp.name)
 
     def test_preflight_rejects_mode_and_missing_fields_before_execution(self):
-        fields = field_catalog(["ts", "instrument", "quote_mid", "price"], PANEL)
+        fields = field_catalog(["ts", "instrument", "quote_mid", "price", "event_signal_raw"], PANEL)
         source = ("def event_signal(events): return lag(events.price, 1)\n"
                   "def factor(df): return cs_rank(df['native.quote_mid'] - df.quote_mid + df.event_signal)")
         result = preflight(self.path, source, .3, PANEL, catalog=fields)
         self.assertEqual(result["plan"]["nativeFields"], ["price", "quote_mid"])
         self.assertEqual(result["plan"]["eventFields"], ["price"])
         self.assertIn("lag", result["plan"]["operators"])
+        named = ("def event_signal_price(e): return lag(e.price, 1)\n"
+                 "def event_signal_size(e): return e.event_signal_raw\n"
+                 "def factor(df): return cs_rank(df.event_signal_price) * df.event_signal_size")
+        plan = preflight(self.path, named, .3, PANEL, catalog=fields)["plan"]
+        self.assertEqual(plan["nativeFields"], ["event_signal_raw", "price"])
+        self.assertEqual(plan["eventFields"], plan["nativeFields"])
         for mode, code, detail in [
+                (SERIES, named, "cross-sectional"),
+                (PANEL, named.replace("df.event_signal_price", "df.event_signal_x"), "define event_signal_x"),
+                (PANEL, named.replace("event_signal_size", "event_signal_raw"), "Rename event_signal_raw"),
+                (PANEL, named.replace("lag(e.price, 1)", "cs_rank(e.price)"), "event_signal_price line 1"),
+                (PANEL, named.replace("e.event_signal_raw", "e.quote_ts"), "event_signal_size line 2"),
                 (SERIES, "def factor(df): return cs_rank(df.price)", "line 1"),
                 (PANEL, "def factor(df): return df.event_signal", "define event_signal"),
                 (PANEL, "def factor(df): return df.targetTs", "unavailable field"),
@@ -205,6 +216,16 @@ class IsolatedEvaluationTests(unittest.TestCase):
         retest = compare_snapshot(self.path, {**config, "dataClass": data, "benchmarkPhase": "evaluation",
                                                "directions": signs}, score_frame)
         self.assertEqual(retest["comparisons"], required)
+        frame.assign(close=100. + frame.index + x).to_parquet(self.path / "features.parquet", index=False)
+        frame.assign(source_row=frame.index, quote_mid=100. + frame.index, quote_bid_size=x,
+                     quote_ask_size=8-x).to_parquet(self.path / "decisions.parquet", index=False)
+        combined = compare_snapshot(self.path, {**config, "dataClass": "Bar", "factors": [
+            {"id": "c", "kind": "candidate", "code": "def factor(df): return df.quote_bid_size"}]}, score_frame)
+        gap, depth = combined["comparisons"][-2:]
+        self.assertEqual(gap["referenceId"], "control:price-mid-gap")
+        self.assertEqual(depth["referenceId"], "control:displayed-imbalance")
+        self.assertEqual(depth["status"], "recycled")
+        self.assertEqual(depth["coverage"]["factorIds"], ["c", "control:displayed-imbalance"])
 
     def test_evaluation_cannot_learn_a_direction(self):
         frame = pd.DataFrame({"ts": range(30), "instrument": "A", "price": np.arange(30.) + 1})

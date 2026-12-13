@@ -257,10 +257,13 @@ class ResearchCatalog(unittest.TestCase):
         self.assertAlmostEqual(result.loc["a", "target"], 0.5)
         self.assertAlmostEqual(result.loc["b", "target"], 0.2)
         self.assertTrue(np.isnan(result.loc["c", "target"]))
-        self.assertEqual((coverage["quoteRows"], coverage["decisionLabelRows"]), (0, 0))
+        self.assertEqual((coverage["quoteRows"], coverage["decisionLabelRows"]), (2, 1))
+        # Only the last trade received at the decision is the synchronized starting observation.
+        native_labels = pd.read_parquet(self.output / "labels.parquet")
+        np.testing.assert_allclose(native_labels.midpointTarget, [np.nan, .1, np.nan], equal_nan=True)
         ranked = score(self.output, "def factor(df):\n    return df.price", 0.3, "cross_sectional")
         self.assertEqual(ranked["failure"], "INSUFFICIENT_CROSS_SECTIONS")
-        self.assertEqual(ranked["coverage"]["quoteRows"], 0)
+        self.assertEqual(ranked["coverage"]["quoteRows"], 2)
 
     def test_irregular_stream_uses_the_last_update_by_the_horizon_and_requires_followup(self):
         self.catalog.write_data([tick(ASSET, 0, 100, "first"), tick(ASSET, 4, 110, "before"),
@@ -359,6 +362,8 @@ class ResearchCatalog(unittest.TestCase):
         row = first.iloc[0]
         self.assertEqual((row.quote_bid, row.quote_ask, row.quote_mid, row.quote_ts),
                          (99, 101, 100, START.value - 4_000_000_000))
+        self.assertEqual((row.quote_bid_size, row.quote_ask_size, row.quote_event_ts),
+                         (3, 3, START.value - 7_000_000_000))
         self.assertEqual(row.source_row, raw.index[raw.instrument == ASSET][-1])
         labels = pd.read_parquet(self.output / "decision_labels.parquet")
         self.assertAlmostEqual(labels.loc[labels.ts == START.value, "target"].item(), 0.10)

@@ -5,6 +5,8 @@ import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType as JsonValue} from 'zod';
 import type {Candidate,EvaluationMode,FrozenSelection} from './method.ts';
 import type {RunRecordData} from './run-state.ts';
+import {holdoutChecks} from './evolution.ts';
+import type {ModeBenchmark} from './factor-benchmark.ts';
 
 export type StrategyPlan={title:string;source:string;strategyClass:string;configClass:string;config:Record<string,JsonValue>};
 export type BacktestReceipt={
@@ -92,11 +94,11 @@ Subclass nautilus_trader.trading.strategy.Strategy and accept the config in __in
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
 Put those class names in strategyClass and configClass, and encode the config object as a JSON string in configJson. The receiver supplies the module paths.
 
-Implement the formulas on received market events. Multiply each signal by its discovery direction. The confirmation results describe out-of-sample evidence. Keep the recorded direction.`;
+Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.`;
 
 export type EvidenceSelector={evaluationMode?:EvaluationMode;signalKind?:'binary'|'continuous'};
 export type Omission={id:string;reason:'FORMULA_TOO_LONG'|'MISSING_REVISION'|'MISSING_EVIDENCE'};
-type EvidenceRun={generations:{selection:FrozenSelection;elites:string[];rows:Candidate[];exploratory:boolean}[]};
+type EvidenceRun={generations:{selection:FrozenSelection;elites:string[];rows:Candidate[];exploratory:boolean;benchmarks?:ModeBenchmark[]}[]};
 
 export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},skipped:Omission[]=[]){
   const generation=run.generations.findLast(g=>!g.exploratory);
@@ -107,7 +109,7 @@ export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},sk
     (!selector.signalKind||selector.signalKind===g.signalKind)&&g.elites.some(id=>eligible.has(id)));
   if(groups.length>1)throw Error('STRATEGY_GROUP_REQUIRED');
   if(!groups.length)return [];
-  const group=groups[0],rows=new Map(generation.rows.map(row=>[row.id,row]));
+  const group=groups[0],rows=new Map(run.generations.flatMap(g=>g.rows.map(row=>[row.id,row] as const)));
   const evidence=[];
   for(const [rank,id] of group.ordered.entries()){
     if(!eligible.has(id)||!group.elites.includes(id))continue;
@@ -119,7 +121,7 @@ export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},sk
     const {formula,revisionId,inputs,evaluationMode,name,code}=revision;
     if([...formula].length>1500){skipped.push({id,reason:'FORMULA_TOO_LONG'});continue;}
     evidence.push({id,revisionId,name,inputs,evaluationMode,signalKind:group.signalKind,rank:rank+1,
-      scores:row.scores,direction:row.direction,confirmation:row.confirmation,
+      scores:row.scores,direction:row.direction,confirmation:row.confirmation,holdoutChecks:holdoutChecks(run,id),
       ...(row.rawScores&&{rawScores:row.rawScores}),...(row.selectionScores&&{selectionScores:row.selectionScores}),
       ...(row.coverage&&{coverage:row.coverage}),formula,
       ...(code&&[...code].length<=12000?{source:code}:{omitted:['source']})});

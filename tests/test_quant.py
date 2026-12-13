@@ -254,10 +254,14 @@ class Metrics(unittest.TestCase):
         quotes = pd.DataFrame([(t + received, asset, t + exchange, mid - 1, mid + 1)
                                for asset, received, exchange, mid in ticks],
                               columns=["ts", "instrument", "ts_event", "bid_price", "ask_price"])
+        quotes["bid_size"] = quotes.index
+        quotes["ask_size"] = quotes.index + 10
         panel, labels = decision_frames(events, quotes, t, t + 61*s, 1, 60, 5)
         current = panel[panel.ts == t].set_index("instrument")
         self.assertEqual(current.index.tolist(), ["A", "B"])
         self.assertEqual(current.quote_mid.tolist(), [100, 200])
+        self.assertEqual(current.quote_bid_size.tolist(), [1, 4])
+        self.assertEqual(current.quote_ask_size.tolist(), [11, 14])
         self.assertEqual(current.loc["A", "source_row"], 4)
         self.assertNotIn("target", panel)
         returns = labels[labels.ts == t].set_index("instrument").target
@@ -528,7 +532,19 @@ class CandidateRunner(unittest.TestCase):
             values, _ = execute_plan(plan, features, decisions, eligible)
             np.testing.assert_equal(values[eligible], np.ones(4))
             self.assertTrue(np.isnan(values[~eligible]).all())
+            source = ("def event_signal_sum(e): return cumsum(e.amount)\n"
+                      "def event_signal_mean(e): return rolling_mean(e.amount, 2, 1)\n"
+                      "def factor(df): return cs_rank(df.event_signal_sum) * df.event_signal_mean")
+            plan = compile_factor(source)
+            np.testing.assert_equal(execute_plan(plan, features, decisions)[0], [6., 4.] * 4)
+            np.testing.assert_equal(execute_plan(plan, features, decisions, eligible)[0], [3., np.nan] * 4)
+            frame.assign(event_signal_sum=8.).to_parquet(features, index=False)
+            with self.assertRaisesRegex(FactorOutput, "event_signal_sum: EVENT_FIELD_CONFLICT"):
+                execute_plan(plan, features, decisions)
+            native = compile_factor("def factor(df): return df.event_signal_sum")
+            np.testing.assert_equal(execute_plan(native, features, decisions)[0], np.full(8, 8.))
             for expression in ("def event_signal(df): return df.amount.shift(-1)\ndef factor(df): return df.event_signal",
+                               source.replace("cumsum(e.amount)", "lag(e.amount, -1)"),
                                "def factor(df): return lag(df.amount, -1)"):
                 with self.assertRaisesRegex(FactorSyntax, "negative lag"):
                     compile_factor(expression)

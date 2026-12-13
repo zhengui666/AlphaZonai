@@ -261,12 +261,20 @@ process.stdin.on('data', data => { text += data; });
 process.stdin.on('end', () => {
   const cfg = JSON.parse(text), phase = process.argv.at(-2);
   const all = cfg.candidates?.map(x => x.code);
-  console.log(JSON.stringify(all ? {results: Object.fromEntries(cfg.candidates.map(x => [x.id, {phase, all}]))} : {phase}));
+  console.log(JSON.stringify(all ? {results: Object.fromEntries(cfg.candidates.map(x => [x.id, {phase, all}]))} : {phase, ...cfg}));
 });
 `, {mode: 0o755});
     const driver = nautilusDriver({stateDir: dir, nautilusSettings: async () => ({python: executable, targets: []})});
     const signal = new AbortController().signal;
     const base = {id: 'run', horizon: 1, rules: {nanLimit: 0.3}}, discovery = {...base, benchmarkPhase: 'discovery', snapshotId: 'd'};
+    const native = {...base, evaluationMode:'time_series'};
+    assert.equal((await driver.prepare(native, signal)).evaluationMode, 'time_series');
+    for (const benchmarkPhase of ['discovery', 'confirmation', 'evaluation']) {
+      const prepared = await driver.prepare({...native, benchmarkPhase, decisionIntervalSeconds:300, maxQuoteAgeSeconds:60}, signal);
+      assert.equal(prepared.evaluationMode, undefined);
+      assert.equal(prepared.decisionIntervalSeconds, 300);
+      assert.equal(prepared.maxQuoteAgeSeconds, 60);
+    }
     const scores = await Promise.all([
       driver.score('a', discovery, signal, 'time_series'), driver.score('b', discovery, signal, 'time_series'),
       driver.score('c', {...discovery, snapshotId: 'h', benchmarkPhase: 'confirmation'}, signal, 'time_series'),

@@ -6,7 +6,7 @@ export type {Connection};
 
 export type TurnResult={turnId:string;text:string;usage?:TokenUsageBreakdown;retryCount:number;
   firstTextMs?:number;firstEventMs?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty'};
-export type ThreadRequest={model:string;instructions:string;tools?:{name:string;description:string;inputSchema:object}[]};
+export type ThreadRequest={model:string;instructions:string;baseInstructions?:string;tools?:{name:string;description:string;inputSchema:object}[]};
 export type TurnRequest={threadId:string;attemptId:string;prompt:string;model:string;effort:string;
   serviceTier?:string|null;outputSchema?:object;onTurn:(turnId:string)=>void|Promise<void>;
   decode?:(answer:string)=>string;onRetry?:(error:TurnError)=>void;
@@ -77,10 +77,10 @@ export class Client extends Rpc {
     try{return {success:true,contentItems:[{type:'inputText',text:await result}]};}
     catch{return {success:false,contentItems:[{type:'inputText',text:'Search failed'}]};}
   }
-  async createThread({model,instructions,tools=[]}:ThreadRequest){
+  async createThread({model,instructions,baseInstructions,tools=[]}:ThreadRequest){
     if(tools.some(tool=>!allowedTools.has(tool.name)))throw new TurnError('Tool denied');
     const {thread}=await this.request<{thread:{id:string}}>('thread/start',{...restrictions,model,
-      developerInstructions:instructions,ephemeral:false,environments:[],historyMode:'paginated',
+      baseInstructions,developerInstructions:instructions,ephemeral:false,environments:[],historyMode:'paginated',
       dynamicTools:tools.map(tool=>({...tool,type:'function'}))});
     return thread.id;
   }

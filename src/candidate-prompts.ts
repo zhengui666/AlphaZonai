@@ -98,11 +98,11 @@ export async function designPrompt(input:CandidateInput,driver:Driver,key:string
     derived&&'The assigned parent is compared on common observations. Include change describing what differs from it.',
     modes.length>1&&'Choose mode from '+modes.join(' or ')+'.',
     researchPromptContext(config,modes.length===1?modes[0]:undefined),
-    JSON.stringify({branch:input.id,brief:input.brief,fixedReturnControlLag:config.fixedReturnControlLag,...(objection?{prior,objection}:{lens:role.name,guide:role.guide,variation:input.mode,tried}),
-      ...(parents.length&&{parents}),benchmarkParents,sources})].filter(Boolean).join('\n');
+    JSON.stringify({sources,branch:input.id,brief:input.brief,fixedReturnControlLag:config.fixedReturnControlLag,...(objection?{prior,objection}:{lens:role.name,guide:role.guide,variation:input.mode,tried}),
+      ...(parents.length&&{parents}),benchmarkParents})].filter(Boolean).join('\n');
 }
 
-const nativeInputs='inputs.fields names physical native columns only (values of fieldCatalog.aliases). Index and derived decision fields need no declaration. minHistory counts native observations, not decision rows.';
+const nativeInputs='inputs.fields names physical native columns only (values of fieldCatalog.aliases). Index and derived decision fields need no declaration. minHistory counts required native observations including the current one. Account for nested lags and full native windows. Decision-row history is separate.';
 export async function implementationPrompt(input:CandidateInput,driver:Driver,design:Design,objection?:Objection,previous?:Revision){
   const sparse=design.sparse||previous?.code.includes('abstain');
   return [driver.contract,
@@ -129,5 +129,9 @@ export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:Factor
 export function promotionPrompt(context:string,revision:Revision,prediction:unknown,increment:unknown){
   return ['Independently check the code against the formula and the claim against the measurements. Compare discovery and confirmation coverage. Check the raw association against expectedDirection. Exploratory direction is chosen once on discovery and cannot establish a prespecified prediction.',
     increment&&'Check every required control and parent on common observations. A diagnostic compares a simple market mechanism on its own paired rows. Matching it can replicate a known effect. Do not claim novelty or added value without beating it. Compare gains, UTC-day clustered standard errors and same-row current vs delayed Rank IC. A gain lost after one step cannot support persistence. If midpoint is present, compare native and quote-midpoint targets on identical clocks. Limit conclusions to the price basis supported. Treat adjustedGain as a discovery ranking heuristic. Reused dates and multiple trials weaken claims of independent replication. Reject claims exceeding the measurements.',
-    revision.code.includes('abstain')&&sparseReview,verdictFormat,context,JSON.stringify({revision,prediction,increment})].filter(Boolean).join('\n');
+    revision.code.includes('abstain')&&sparseReview,verdictFormat,context,JSON.stringify({revision,prediction,increment},function(key,value){
+      // Totals already describe the all-supported case. Keep per-name exceptions for review.
+      if(key==='instrumentSupport'&&this.supportedSeries===this.series)return;
+      return value;
+    })].filter(Boolean).join('\n');
 }

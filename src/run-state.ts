@@ -31,7 +31,7 @@ export type RunProgress={
   completed:number;total:number;startedAt:number;leadStartedAt?:number;
   timingsMs:{leadPlanning?:number;wall?:number};modelCalls?:Record<string,ResearchCall>;
   active?:Record<string,{stage:Exclude<keyof CandidateTimings,'queue'>;since:number;timingsMs:CandidateTimings}>;
-  promotionReserve?:number;unscored?:number;
+  promotionReserve?:number;priorContenders?:number;unscored?:number;
   promotion?:{completed:number;total:number};
 };
 export type Lead={briefs:Record<string,string>;sessionId?:string;sources?:{id:string;title:string;url?:string}[]};
@@ -172,27 +172,33 @@ type Phase='discovery'|'confirmation'|'evaluation';
 export type Exposure={window:Window;priorRuns:string[];history:'local';overlaps:{
   id:string;phase:Phase;query:'same'|'different'|'unknown';startNs:string;endExclusiveNs:string
 }[]};
-const Exposures=tableRecord<{windows:Record<string,Window & {queryDigest?:string;phase?:Phase;owner?:string}>}>({
-  table:'exposures',initial:()=>({windows:{}}),
-});
+type ExposureWindow=Window & {queryDigest?:string;phase?:Phase;owner?:string};
 
 // Store time intersections only. Never feed prior scores back into research.
 export async function registerWindow(tx:Tx,id:string,phase:Phase,window:Window,queryDigest?:string):Promise<Exposure>{
-  const {windows}=await tx.edit(Exposures);
+  const start=BigInt(window.startNs),end=BigInt(window.endExclusiveNs);
+  // Filter on inclusive bounds so the exclusive end can be one past the last int64 nanosecond.
+  const windows=tx.db.prepare(`SELECT id,data FROM exposures
+    WHERE CAST(data->>'$.startNs' AS INTEGER)<=CAST(? AS INTEGER)
+      AND CAST(data->>'$.endExclusiveNs' AS INTEGER)>=CAST(? AS INTEGER) ORDER BY rowid`)
+    .iterate(String(end-1n),String(start+1n));
   const overlaps:Exposure['overlaps']=[];
   const priorRuns:string[]=[];
-  for(const [key,other] of Object.entries(windows)){
-    const owner=other.owner??key;
+  for(const row of windows){
+    const other:ExposureWindow=JSON.parse(String(row.data));
+    const owner=other.owner??String(row.id);
     const previous=other.phase??'confirmation';
     if(owner===id&&(phase==='evaluation')===(previous==='evaluation'))continue;
-    const startNs=BigInt(other.startNs)>BigInt(window.startNs)?other.startNs:window.startNs;
-    const endExclusiveNs=BigInt(other.endExclusiveNs)<BigInt(window.endExclusiveNs)?other.endExclusiveNs:window.endExclusiveNs;
+    const startNs=BigInt(other.startNs)>start?other.startNs:window.startNs;
+    const endExclusiveNs=BigInt(other.endExclusiveNs)<end?other.endExclusiveNs:window.endExclusiveNs;
     if(BigInt(startNs)>=BigInt(endExclusiveNs))continue;
     const query=!queryDigest||!other.queryDigest?'unknown':queryDigest===other.queryDigest?'same':'different';
     overlaps.push({id:owner,phase:previous,query,startNs,endExclusiveNs});
     if(previous==='confirmation'&&query==='same')priorRuns.push(owner);
   }
-  windows[phase==='confirmation'?id:phase+':'+id]={...window,phase,owner:id,...(queryDigest&&{queryDigest})};
+  tx.db.prepare(`INSERT INTO exposures(id,data) VALUES (?,?)
+    ON CONFLICT(id) DO UPDATE SET data=excluded.data,revision=revision+1 WHERE data<>excluded.data`)
+    .run(phase==='confirmation'?id:phase+':'+id,JSON.stringify({...window,phase,owner:id,...(queryDigest&&{queryDigest})}));
   return {window,history:'local',overlaps,priorRuns};
 }
 export async function markExposure(tx:Tx,run:RunRecordData,window:Window){

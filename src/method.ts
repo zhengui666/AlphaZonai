@@ -30,6 +30,7 @@ export function quantile(xs:number[], q:number) {if(!xs.length)return null;const
 export type EvaluationMode = 'time_series'|'cross_sectional';
 export type Scores = Record<string,number|null>;
 export type SignalDirection = 1|-1;
+export type DiscoveryGain={trials:number;minGain:number;adjustedGain?:number};
 const seconds=z.number().positive().optional();
 export const factorInputs=z.strictObject({
   fields:z.array(z.string().min(1)).optional(),minHistory:z.int().positive().optional(),
@@ -50,7 +51,7 @@ export type Candidate = {
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   duplicateOf?:string;baselineId?:string;fixedControlRequired?:boolean;
-  discoveryBenchmark?:Candidate['benchmark'] & {quality?:{trials:number;minGain:number;adjustedGain?:number}};
+  discoveryBenchmark?:Candidate['benchmark'] & {quality?:DiscoveryGain};
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
   scores?:Scores; rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores; direction?:SignalDirection;
   confirmation?:{status:'passed'|'failed'|'unconfirmed';scores?:Scores;rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores;direction?:SignalDirection;coverage?:Record<string,JsonValue>;detail?:string};
@@ -95,7 +96,7 @@ type SelectionGroup={
   ordered:string[];parents:string[];elites:string[];
   qualified:Band;elite:Band;quantileApplied:boolean;rankingMetric?:'pairedGain';
 };
-export type FrozenSelection={groups:SelectionGroup[];reasons:Record<string,string>};
+export type FrozenSelection={groups:SelectionGroup[];reasons:Record<string,string>;controlGains?:Record<string,DiscoveryGain>};
 
 function discoveryPools(rows:Candidate[],config:typeof paper,keys:readonly string[],exploratory:boolean):FrozenSelection {
   const pools=new Map<string,{mode:EvaluationMode;signalKind:SelectionGroup['signalKind'];rows:Candidate[]}>();

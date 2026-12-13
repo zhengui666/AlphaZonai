@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {researchDirection,researchPromptContext,runAdmission,sameRunAdmission} from '../src/research-context.ts';
+import {availableModes} from '../src/design-feasibility.ts';
 
 const base={id:'10000000-0000-4000-8000-000000000001',start:'2026-10-01',end:'2026-10-08',maxCandidates:12,maxModelCalls:50};
 const admit=(input:Record<string,unknown>={})=>runAdmission({...base,...input});
@@ -26,13 +27,22 @@ test('field errors precede model and catalog lookup, including defaults that wou
     ['decisionIntervalSeconds',0],['maxQuoteAgeSeconds',1.5],['maxLabelAgeSeconds',-1],
     ['fixedReturnControlLag',1],['fixedReturnControlLag','3'],['fixedReturnControlLag',257],
     ['connection','api-key'],['parallel',1,{preset:'paper'}],['plateauWindow',1,{preset:'paper'}],
-    ['targetField','price',{evaluationMode:'cross_sectional'}],['maxQuoteAgeSeconds',2,{evaluationMode:'time_series'}],
+    ['targetField','price',{evaluationMode:'cross_sectional'}],
     ['maxLabelAgeSeconds',0,{evaluationMode:'cross_sectional'}],
     ['walkForwardFolds',0],['seedOnly',false],['unknown',42],
   ] as [string,unknown,Record<string,unknown>?][])assert.throws(()=>admit({...extra,[field]:value}),{field});
   assert.equal(admit({preset:'paper',generations:2}).generations,2);
   assert.equal(admit({decisionIntervalSeconds:30}).maxQuoteAgeSeconds,30);
   assert.equal(admit({fixedReturnControlLag:256}).fixedReturnControlLag,256);
+});
+
+test('time-series midpoint diagnostics require an explicit clock and never enable panel proposals',()=>{
+  const native={evaluationMode:'time_series'};
+  assert.equal(admit(native).decisionIntervalSeconds,undefined);
+  assert.equal(admit({...native,decisionIntervalSeconds:300}).maxQuoteAgeSeconds,300);
+  const joint=admit({...native,maxQuoteAgeSeconds:30});
+  assert.equal(joint.decisionIntervalSeconds,60);
+  assert.deepEqual(availableModes({...joint,labelRows:100,decisionLabelRows:100}),['time_series']);
 });
 
 test('catalog scope, order and units belong to the immutable request',()=>{
@@ -49,7 +59,7 @@ test('catalog scope, order and units belong to the immutable request',()=>{
 test('each role gets the selected clock and documented units only',()=>{
   const input={...admit({direction:'untrusted',fieldUnits:{volume:'base',size:'contracts'},targetField:'last'}),featureColumns:['volume']};
   const prompt=researchPromptContext(input,'cross_sectional',false);
-  assert.match(prompt,/quote_ts \(quote receipt time in UTC nanoseconds\)/);
+  assert.match(prompt,/quote_ts is availability and quote_event_ts is event time/);
   assert.match(prompt,/one signal vector/);
   assert.match(prompt,/factor is the sole signal, abstain is a Boolean exclusion mask/);
   assert.match(prompt,/"fieldUnits":\{"volume":"base"\}/);
@@ -61,10 +71,10 @@ test('each role gets the selected clock and documented units only',()=>{
 });
 
 test('a single available mode exposes its aliases without moving native units to derived quote fields',()=>{
-  const prompt=researchPromptContext({labelRows:0,decisionLabelRows:10,fieldUnits:{quote_mid:'contracts'},fieldCatalog:{
+  const prompt=researchPromptContext({labelRows:0,decisionLabelRows:10,fieldUnits:{quote_mid:'contracts',quote_bid_size:'shares'},fieldCatalog:{
     time_series:{index:['ts'],native:['quote_mid'],aliases:{quote_mid:'quote_mid'},derived:[]},
-    cross_sectional:{index:['ts'],native:['native.quote_mid'],aliases:{'native.quote_mid':'quote_mid'},derived:['quote_mid']},
+    cross_sectional:{index:['ts'],native:['native.quote_mid'],aliases:{'native.quote_mid':'quote_mid'},derived:['quote_mid','quote_bid_size']},
   }});
-  assert.match(prompt,/"fieldUnits":\{"native.quote_mid":"contracts"\}/);
+  assert.match(prompt,/"fieldUnits":\{"native.quote_mid":"contracts","quote_bid_size":"shares"\}/);
   assert.doesNotMatch(prompt,/time_series/);
 });

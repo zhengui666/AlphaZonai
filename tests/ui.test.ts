@@ -242,6 +242,8 @@ test('rank comparisons show only measured days and keep delayed values paired wi
     assert.equal(confirmationNotes([{diagnostic:true,status:'recycled',stability:{midpoint:delayed}}],t),
       [labels.knownRanks,labels.midpointReversal].join(' · '));
     assert.equal(confirmationNotes([{stability:{delayed:{...delayed,currentCandidate:-0.02}}}],t),'');
+    assert.equal(confirmationNotes([{diagnostic:true,status:'no_gain'}],t),labels.diagnosticNoGain);
+    assert.equal(confirmationNotes([{diagnostic:true,status:'unavailable'}],t),'');
     const rows=stabilityRows({...day,days:3,standardError:0,delayed},t,String);
     assert.deepEqual(rows.slice(2).map(([,v])=>v),['0','0.5','9','0.02 → -0.01','0 → 0.01']);
     assert.deepEqual(stabilityRows({...day,midpoint:delayed},t,String).slice(2).map(([,v])=>v),['9','0.02 → -0.01','0 → 0.01']);

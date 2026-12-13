@@ -198,6 +198,10 @@ def accepted_import(node):
                                                 for x in node.names)
 
 
+def is_event_signal(name):
+    return name == "event_signal" or (name.startswith("event_signal_") and name != "event_signal_" and name.isidentifier())
+
+
 def compile_factor(source):
     try:
         tree = ast.parse(source)
@@ -210,11 +214,11 @@ def compile_factor(source):
         raise FactorSyntax("FACTOR_ENTRY", "Define a top-level Python function named factor(df).")
     plan = {}
     for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in ("factor", "event_signal") and node.name not in plan:
+        if isinstance(node, ast.FunctionDef) and node.name not in plan and (node.name == "factor" or is_event_signal(node.name)):
             plan[node.name] = compile_entry(node)
         elif not (accepted_import(node) or isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
                   and isinstance(node.value.value, str)):
-            reject(node, "Only factor(df), event_signal(df) and numpy/pandas aliases are supported.")
+            reject(node, "Use one factor(df), optional event_signal or event_signal_<name> functions and numpy/pandas aliases.")
     return plan
 
 

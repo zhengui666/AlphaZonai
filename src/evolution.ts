@@ -1,5 +1,5 @@
 import {readFile} from 'node:fs/promises';
-import type {Candidate,FactorOperator} from './method.ts';
+import type {Candidate,FactorOperator,FrozenSelection} from './method.ts';
 import type {FactorLibrary} from './factor-discovery.ts';
 import type {ResearchSearch,WebSearch} from './public-research.ts';
 import type {ModeBenchmark,Window} from './factor-benchmark.ts';
@@ -50,11 +50,18 @@ type FactorRun = {
   researchSearches?:ResearchSearch[];
   benchmarkWindows?:{discovery?:Window;confirmation?:Window;confirmationFailure?:string};
   confirmationShortlist?:{id:string;revisionId:string;direction?:1|-1}[];
-  generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[];exploratory?:boolean;confirmationShortlist?:FactorRun['confirmationShortlist']}[];
+  generations:{index?:number;elites:string[];rows:Candidate[];benchmarks?:ModeBenchmark[];exploratory?:boolean;
+    selection?:FrozenSelection;confirmationShortlist?:FactorRun['confirmationShortlist']}[];
 };
 export function eliteCandidates(run:FactorRun):Candidate[] {
   const rows=new Map(run.generations.flatMap(g=>g.rows.map(row=>[row.id,row] as const)));
   return [...new Set(run.generations.flatMap(g=>g.elites))].map(id=>rows.get(id)).filter(row=>row!==undefined);
+}
+export function holdoutChecks(run:{generations:{benchmarks?:ModeBenchmark[]}[]},id:string){
+  const pairs=run.generations.flatMap(g=>g.benchmarks?.flatMap(b=>b.confirmation?.comparisons.filter(p=>p.candidateId===id)??[])??[]);
+  if(!pairs.length)return;
+  return pairs.map(({referenceId,diagnostic,status,delta,stability})=>
+    ({referenceId,diagnostic,status,rankGain:delta?.rank_ic,stability}));
 }
 export function factorExport(run:FactorRun & {id:string}) {
   const rows=run.generations.flatMap(g=>g.rows);
@@ -65,7 +72,7 @@ export function factorExport(run:FactorRun & {id:string}) {
     return {...revision,origin:'local' as const,runId:run.id,libraryId,parentLibraryIds,
       ...(row.parentFallback&&{parentFallback:row.parentFallback})};
   }
-  const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,...recordedScores(row),
+  const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,...recordedScores(row),holdoutChecks:holdoutChecks(run,row.id),
     ...(row.confirmation&&{confirmation:row.confirmation}),...(row.discoveryBenchmark&&{discoveryBenchmark:row.discoveryBenchmark}),
     ...(row.fixedControlRequired&&{fixedControlRequired:true}),...(row.baselineId&&{baselineId:row.baselineId}),...(row.benchmark&&{benchmark:row.benchmark}),
     ...(row.coverage&&{coverage:row.coverage}),...(row.revisions.length?linked(row,row.revisions.length-1):{})}));
@@ -86,6 +93,7 @@ export function factorExport(run:FactorRun & {id:string}) {
         ...(row.failure&&{failure:row.failure,detail:row.detail})};
     });
     return [{generation:g.index??index,candidates,evaluations:g.benchmarks??[],...(g.exploratory&&{exploratory:true}),
+      ...(g.selection?.controlGains&&{selection:g.selection}),
       ...(g.confirmationShortlist&&{confirmationShortlist:g.confirmationShortlist})}];
   });
   return {factors,lineage,...(run.factorLibrary&&{factorLibrary:run.factorLibrary}),...(run.webSearches&&{webSearches:run.webSearches}),

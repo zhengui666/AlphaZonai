@@ -317,22 +317,25 @@ test('web and configured archive imports preserve the same confirmation exclusio
 test('a more relevant manifest with identical syntax cannot replace an eligible parent or create a second mutation',async()=>{
   const finding:PublicFinding={status:'source',url:'https://example.org/released',citation:'released',version:'v1',
     name:'Slope and reversal',reason:'Reversal.',definition:{...original,hypothesis:'Slope and reversal.',evaluationMode:'time_series'}};
-  const library=await discoverFactors({...context,direction:'slope reversal',localEntries:[prior],findings:[finding]});
+  const measured={...prior,evaluation:{runId:prior.runId,scope:{},direction:-1 as const}};
+  const library=await discoverFactors({...context,direction:'slope reversal',localEntries:[measured],findings:[finding]});
   assert.equal(library.selected.length,1);
   const [chosen]=library.selected;
   assert.equal(chosen.libraryId,prior.id);
+  assert.equal(chosen.direction,-1);
   assert.equal(chosen.canDerive,true);
   assert.equal(chosen.provenance.length,2);
   // In a run the local inventory is usually scanned before Lead searches GitHub.
-  const previous=await discoverFactors({...context,direction:'slope reversal',localEntries:[prior]});
+  const previous=await discoverFactors({...context,direction:'slope reversal',localEntries:[measured]});
   assert.deepEqual(previous.selected,[]);
   const followup=await discoverFactors({...context,direction:'slope reversal',previous,findings:[finding],
-    readRevision:async id=>id===prior.id?prior:undefined});
+    readRevision:async id=>id===prior.id?measured:undefined});
   assert.deepEqual(followup.selected,[chosen]);
   assert.deepEqual(followup.skipped,[]);
   const failed={...prior,validation:'evaluated' as const};
   const control=await discoverFactors({...context,localEntries:[failed],findings:[finding]});
   assert.equal(control.selected[0].canDerive,false);
+  assert.equal(control.selected[0].direction,undefined);
   assert.deepEqual((await discoverFactors({...context,localEntries:[failed]})).selected,[]);
 });
 

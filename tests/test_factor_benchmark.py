@@ -148,6 +148,35 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(scores["parent"]["rank_ic"], 1)
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], -1)
 
+    def test_duplicate_panel_rows_keep_the_same_asset_vote_in_delayed_comparisons(self):
+        rows = pd.DataFrame([(t * MINUTE, i, float(i), float(i), float(-i))
+                             for t in range(7) for i in range(6)],
+                            columns=["ts", "instrument", "target", "signal", "reference"])
+        rows.loc[rows.ts == 0, "signal"] = 1.
+        repeated = pd.concat([rows, rows[rows.instrument == 2]], ignore_index=True)
+        repeated.index += 100
+        repeated.loc[repeated.instrument == 2, "signal"] += [1.] * 7 + [-1.] * 7
+        repeated.loc[repeated.instrument == 2, "target"] += [4.] * 7 + [-4.] * 7
+
+        def measure(frame):
+            delay = delayed_target(frame, {"evaluationMode": "cross_sectional"})
+            return self.stability(frame, "cross_sectional", {"c": 1, "r": -1}, delay)
+
+        self.assertEqual(measure(repeated), measure(rows))
+        self.assertEqual(measure(repeated.iloc[::-1]), measure(rows))
+
+    def test_panel_overlap_counts_distinct_votes_even_outside_paired_rows(self):
+        labels = pd.DataFrame([(t, i, float(i)) for t in range(6) for i in range(8)],
+                              columns=["ts", "instrument", "target"])
+        repeated = pd.concat([labels, labels])
+        x = repeated.target.to_numpy()
+        for available in (np.ones(len(x), dtype=bool), np.arange(len(x)) >= len(labels)):
+            coverage, _, _, _ = common_scores(repeated, {"c": x, "r": -x}, "cross_sectional",
+                                               len(x), eligibility={"c": available})
+            self.assertEqual(coverage["scoredRows"], len(labels))
+            self.assertEqual(coverage["similarity"]["r"]["overlap"], 1.)
+            self.assertTrue(coverage["similarity"]["r"]["highSimilarity"])
+
     def test_ir_uses_the_same_chronological_blocks_and_instruments(self):
         rng = np.random.default_rng(12)
         labels = pd.DataFrame({"ts": np.tile(np.arange(50), 2), "instrument": np.repeat(["A", "B"], 50),

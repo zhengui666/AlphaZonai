@@ -199,7 +199,8 @@ test('a definite connection failure resumes only the missing stage and counts re
 test('a research cycle isolates the promotion reviewer and only enables tools for Lead and Research',async t=>{
   const roles=new Map<string,string>();
   const ask=createAgent(async()=>({
-    async createThread({instructions,tools}){
+    async createThread({instructions,baseInstructions,tools}){
+      assert.match(baseInstructions,/factor research agent/);
       const role=instructions.split('\n')[0],id=crypto.randomUUID();
       assert.deepEqual(tools?.map(t=>t.name),['Lead','Research'].includes(role)?['search_local_factors']:[]);
       roles.set(id,role);

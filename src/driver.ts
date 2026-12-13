@@ -134,8 +134,10 @@ export function nautilusDriver(workers:Workers):Driver {
     describe:async(c,s)=>python<Coverage>((await workers.nautilusSettings()).python,'describe',snapshotDir(c),
       {start:c.start,end:c.end,data:c.data},s),
     prepare:async(c,s)=>prepareSlot.run(1,s,async()=>{
-      const {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,evaluationMode,
+      const {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,
         decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,benchmarkPhase,benchmarkWindow,fixedReturnControlLag}=c;
+      // An explicit quote clock adds midpoint diagnostics only during preparation.
+      const evaluationMode=c.evaluationMode==='time_series'&&decisionIntervalSeconds?undefined:c.evaluationMode;
       const query=data as {identifiers?:string[];data_cls?:string}|undefined;
       const streams=Array.isArray(query?.identifiers)?query.identifiers.length:undefined;
       const panel=evaluationMode!=='time_series';

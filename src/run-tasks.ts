@@ -14,7 +14,7 @@ import {researchPromptContext} from './research-context.ts';
 import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
 import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,registerWindow,
   type RunConfig,type DiscoveryControl,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
-import {failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,searchTrials,saveResults,validateShortlist} from './run-results.ts';
+import {contenders,failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,saveResults,validateShortlist} from './run-results.ts';
 
 type GenInput={config:CandidateInput['config'];plan:Omit<CandidateInput,'config'|'feedback'|'sources'>[];
   feedback:Feedback|null;sources?:Lead['sources'];queuedAt:number};
@@ -223,7 +223,9 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           // Each full design costs at least one Research, Coder and Reviewer request.
           // Leave one final review per affordable branch, up to the selection cap.
           const available=c.rules.maxModelCalls-run.modelSubmissions;
-          run.progress!.promotionReserve=Math.min(branches.length,c.rules.parents,Math.floor(available/4));
+          const prior=st.g?Math.min(available,c.rules.parents,contenders(run.generations).length):0;
+          if(prior)run.progress!.priorContenders=prior;
+          run.progress!.promotionReserve=Math.min(prior+Math.min(branches.length,Math.floor((available-prior)/4)),c.rules.parents);
         }
         const child=await tx.enqueue(Gen,{config:candidateConfig(c),plan:branches,feedback:st.feedback,
           ...(lead.sources&&{sources:lead.sources}),queuedAt:api.now()},api.taskId);
@@ -280,8 +282,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           return child.state.outcome?.status==='completed'?child.state.outcome.result:
             {...initialCandidate(child.input as CandidateInput),failure:'CANDIDATE_INTERRUPTED'};
         })));
-        const frozen=await freezeSelection(driver,c,rows,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal,
-          run.generations.reduce((n,g)=>n+searchTrials(g.rows),0));
+        const frozen=await freezeSelection(driver,c,rows,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal,run.generations);
         return api.commit(async tx=>{
           const measured={...st,...frozen};
           if(!st.terminal||failures(frozen.rows).fatal)return next({...measured,phase:'settle'});
@@ -315,9 +316,24 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const config:RunConfig={...c,...preparedContext(c,run.confirmationCoverage??{}),benchmarkPhase:'confirmation'};
         const readParallel=async()=>runParallel((await api.snapshot(RunRecord,c.id,ctx,true))!,c.rules.parallel);
-        const result=await validateShortlist(driver,config,st.rows,run.factorLibrary?.selected??[],parentsOf(st),
-          run.benchmarkWindows??{},api.signal,st.benchmarks,st.shortlist,readParallel);
-        return api.commit(()=>next({...st,...result,phase:'promote',pending:{},reviews:{}}),ctx);
+        const rows:Candidate[]=[],benchmarks:ModeBenchmark[]=[];
+        const left=new Map(st.rows.map(row=>[row.id,row]));
+        const validate=async(batch:Candidate[],groups:ModeBenchmark[],parents:ParentSource[])=>{
+          const result=await validateShortlist(driver,config,batch,run.factorLibrary?.selected??[],parents,
+            run.benchmarkWindows??{},api.signal,groups,st.shortlist,readParallel);
+          rows.push(...result.rows);
+          benchmarks.push(...result.benchmarks);
+        };
+        // A finalist can also be a later candidate's baseline. Keep the original comparison sets separate.
+        for(const g of run.generations){
+          const batch=g.rows.flatMap(r=>left.has(r.id)?[left.get(r.id)!]:[]);
+          if(!batch.length)continue;
+          const parents=new Set(batch.flatMap(row=>row.parents));
+          await validate(batch,g.benchmarks??[],[...st.library,...run.generations.flatMap(p=>p.rows.filter(r=>parents.has(r.id)))]);
+          for(const row of batch)left.delete(row.id);
+        }
+        await validate([...left.values()],st.benchmarks,parentsOf(st));
+        return api.commit(()=>next({...st,rows,benchmarks,phase:'promote',pending:{},reviews:{}}),ctx);
       },
       promote:(task,api,ctx)=>api.commit(async tx=>{
         const {pending:before,reviews:completed,...st}=task.state.checkpoint;
@@ -342,9 +358,10 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           const {id,revisions,direction,rawScores,scores,selectionScores,coverage,confirmation}=row;
           const revision=revisions.at(-1)!;
           const ids=benchmarkParents(row,baselines);
-          const group=st.benchmarks.find(b=>b.evaluationMode===revision.evaluationMode);
+          const group=st.benchmarks.find(b=>b.required?.[id]);
           const definitions=ids.map(id=>{
-            const def=baselines.find(b=>b.id===id)??parents.find(p=>p.id===id)?.revisions.at(-1)??row.revisions.find(r=>r.revisionId===id);
+            const def=baselines.find(b=>b.id===id)??parents.find(p=>p.id===id)?.revisions.at(-1)??row.revisions.find(r=>r.revisionId===id)
+              ??run.generations.flatMap(g=>g.rows).find(r=>r.id===id)?.revisions.at(-1);
             return def&&{id,name:def.name,formula:def.formula,code:def.code,inputs:def.inputs,evaluationMode:def.evaluationMode};
           });
           const increment=group&&row.benchmark&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,
@@ -377,6 +394,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           ...(st.benchmarks.length&&{benchmarks:st.benchmarks}),...(st.terminal&&{confirmationShortlist:st.shortlist})});
         delete run.progress!.modelCalls;
         delete run.progress!.promotionReserve;
+        delete run.progress!.priorContenders;
         if(fatal)return fail(fatal);
         if((!st.terminal&&run.modelSubmissions>=c.rules.maxModelCalls)||st.rows.some(row=>
           row.failure==='MODEL_BUDGET_EXHAUSTED'||row.promotion?.detail==='MODEL_BUDGET_EXHAUSTED'))return finish('MODEL_BUDGET_EXHAUSTED');

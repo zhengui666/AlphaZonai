@@ -6,6 +6,8 @@ import {benchmarkGeneration,improvementVerdict,researchExamples,splitBenchmarkWi
 import type {Driver,DriverConfig} from '../src/driver.ts';
 import type {DiscoveredFactor} from '../src/factor-discovery.ts';
 import {FactorRecord} from '../src/factor-library.ts';
+import {factorExport} from '../src/evolution.ts';
+import {strategyEvidence} from '../src/strategy.ts';
 import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
 import type {Candidate} from '../src/method.ts';
 import {setRunParallel} from '../src/run-state.ts';
@@ -36,6 +38,20 @@ test('a crossover compares both direct parents and only adds unrelated reference
   assert.ok(missing[0].required?.child.includes('old-b'));
   assert.deepEqual(batches.pop(),['old-a','child']);
   assert.deepEqual(batches,[['old-a','old-b','child'],['old-a','old-b','unused','child']]);
+});
+
+test('benchmark discovery uses the recorded signs of both library and in-run parents',async()=>{
+  const revision={...parent,stage:'generation'};
+  const seed={id:'seed',revisions:[revision],direction:1 as const};
+  const library={...parent,requestedParentIds:['saved'],direction:-1 as const,canDerive:true,reason:'',provenance:[]};
+  const row={id:'child',parents:['saved',seed.id],revisions:[revision],direction:-1} as Candidate;
+  const signs=new Map();
+  const driver={compare:async factors=>{
+    for(const f of factors)signs.set(f.id,f.direction);
+    return {scope:{},standalone:[],comparisons:[]};
+  }} as Driver;
+  await benchmarkGeneration(driver,runConfig(),[row],[library],[seed],'discovery',windows,new AbortController().signal);
+  assert.deepEqual(Object.fromEntries(signs),{[library.id]:-1,seed:1,child:-1});
 });
 
 test('the Lead sees compatible text-only inspiration and frozen definitions with independent source dates',()=>{
@@ -386,4 +402,53 @@ test('a mutation must also beat its scored crossover, including on holdout',asyn
   assert.equal(g.rows[2].discoveryBenchmark?.quality?.trials,12);
   assert.match(g.rows[2].benchmark!.detail,/1\.2@1 · RECYCLED/);
   assert.ok(!g.elites.includes('1.2'));
+});
+
+test('a discovery winner remains eligible across generations without a second submission or a new direction',async t=>{
+  const measured:string[]=[];
+  const app=await workflow(t,{describe,prepare,compare:async(...args)=>{
+    const result=await compare(...args);
+    if(args[1].benchmarkPhase==='confirmation')measured.push(...args[0].filter(f=>f.kind==='candidate').map(f=>f.id));
+    for(const p of result.comparisons)p.stability={days:10,meanGain:.125,standardError:p.candidateId==='0.0'?.01:.04};
+    return result;
+  }});
+  const c=runConfig();
+  Object.assign(c.rules,{generations:2,parents:1});
+  await app.wait(await app.start(c));
+  await app.restart();
+  const run=await app.read(),[first,last]=run.generations;
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(measured,['0.0']);
+  assert.equal(run.candidateSubmissions,2);
+  assert.deepEqual(run.measurements,{distinctImplementations:2,passed:1,admitted:1});
+  assert.deepEqual(run.generations.flatMap(g=>g.rows.map(r=>r.id)),['0.0','1.0']);
+  assert.deepEqual(last.elites,['0.0']);
+  assert.equal(first.rows[0].promotion?.status,'confirmed');
+  assert.equal(first.rows[0].discoveryBenchmark?.quality?.trials,4);
+  assert.equal(last.selection.controlGains?.['0.0'].trials,4);
+  const exported=factorExport(run);
+  assert.deepEqual(exported.factors.map(f=>f.id),['0.0']);
+  assert.deepEqual(exported.factors[0].holdoutChecks?.map(p=>p.referenceId),controls);
+  assert.deepEqual(strategyEvidence(run)[0].holdoutChecks,exported.factors[0].holdoutChecks);
+  assert.deepEqual(exported.benchmarks.at(-1)?.selection,last.selection);
+  assert.deepEqual(strategyEvidence(run).map(f=>[f.id,f.rank]),[['0.0',1]]);
+  assert.equal(first.benchmarks?.[0].confirmation?.comparisons[0].candidateId,'0.0');
+  assert.equal(last.benchmarks?.[0].confirmation,undefined);
+  const entry=await app.h.snapshot(FactorRecord,first.rows[0].revisions.at(-1)!.libraryId!,ctx);
+  assert.equal(entry?.validation,'eligible');
+  assert.equal(entry?.benchmark?.status,'supported');
+});
+
+test('a finalist and its parent keep separate comparisons when both reach the holdout',async t=>{
+  const app=await workflow(t,{describe,prepare,compare});
+  const c=runConfig();
+  Object.assign(c.rules,{generations:2,parents:2,qualified:0,elite:0});
+  await app.wait(await app.start(c));
+  const run=await app.read();
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(run.measurements,{distinctImplementations:2,passed:2,admitted:2});
+  const {factors}=factorExport(run);
+  assert.deepEqual(factors.map(f=>f.id),['0.0','1.0']);
+  assert.deepEqual(factors[0].holdoutChecks?.map(c=>c.referenceId),controls);
+  assert.deepEqual(factors[1].holdoutChecks?.map(c=>c.referenceId),['0.0',...controls]);
 });

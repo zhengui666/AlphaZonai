@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 
 from bridge import compile_isolated, evaluator_deadline, factor_failure
 from batch_workers import Workers
-from factor import evaluate_entry, fields
+from factor import FactorOutput, evaluate_entry, fields, time_series_factor
 from factor_plan import FACTOR_RUNTIME_VERSION
 from score import TimeSeriesScore
 from score_cache import cache_path, locked_entry, read_entry, save_aligned_entry
@@ -129,7 +129,9 @@ class Candidate:
             if process.returncode:
                 self.failure = factor_failure(process, source)
             else:
-                self.steps = json.loads(process.stdout)["factor"]
+                self.steps = time_series_factor(json.loads(process.stdout))
+        except FactorOutput as exc:
+            self.failure = kernel_error(self, str(exc))
         except subprocess.TimeoutExpired:
             self.failure = timeout_result(deadline)
         except UnicodeEncodeError:
