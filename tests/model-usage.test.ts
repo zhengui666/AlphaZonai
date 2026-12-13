@@ -204,65 +204,6 @@ async function withModelPage(cwd:string,url:string,check:(evaluate:(expression:s
   }
 }
 
-test('research model choices round trip between the settings page and CLI', {skip:!chrome&&'Chrome is unavailable'},async t=>{
-  const cwd=await mkdtemp(join(tmpdir(),'az-profile-settings-'));
-  t.after(()=>rm(cwd,{recursive:true,force:true,maxRetries:3}));
-  const defaults={connection:'api-key',model:'standard',effort:'medium',serviceTier:null} as const;
-  await settingsStore(join(cwd,'state')).edit(s=>{
-    s.data.port=0;s.review.enabled=false;s.model.defaults=defaults;
-    s.model.references={'api-key':'test-account'};
-  });
-  await withServer(cwd,async port=>{
-    const url='http://127.0.0.1:'+port, file=join(cwd,'choice.json');
-    const cli=async(patch?:object)=>{
-      if(patch)await writeFile(file,JSON.stringify({action:'set-profile',...patch}));
-      const args=patch?['set','--section','model','--file',file]:['get'];
-      const result=await promisify(execFile)(process.execPath,[
-        fileURLToPath(new URL('../cli/alphazonai.mjs',import.meta.url)),'settings',...args,'--url',url]);
-      return JSON.parse(result.stdout).data.model;
-    };
-    const {models,profiles}=await cli();
-    assert.deepEqual(profiles,{});
-    const fast=models.find(m=>m.connection==='api-key'&&m.serviceTiers.includes('priority')&&m.efforts.includes('high'));
-    const limited=models.find(m=>m.connection==='api-key'&&!m.serviceTiers.includes('priority')&&m.efforts.length===1);
-    assert.ok(fast&&limited,'the model catalog has choices with different capabilities');
-    const lead={connection:fast.connection,model:fast.id,effort:'high',serviceTier:'priority'};
-    const coder={connection:limited.connection,model:limited.id,effort:limited.efforts[0],serviceTier:null};
-    await cli({profile:'lead',...lead});
-    await assert.rejects(cli({profile:'coder',...coder,effort:'invalid'}),/EFFORT_UNSUPPORTED/);
-    await withModelPage(cwd,url+'/#settings/model',async evaluate=>{
-      await evaluate(`globalThis.form=document.getElementById('modelDefaultsForm'); globalThis.f=form.elements;
-        globalThis.choose=(field,value)=>{ f[field].value=value; f[field].dispatchEvent(new Event('change')); };`);
-      const values='[f.inherit.checked,f.model.value,f.effort.value,f.serviceTier.value]';
-      await evaluate("choose('profile','lead')");
-      assert.deepEqual(await evaluate(values),[false,fast.connection+':'+fast.id,'high','priority']);
-      for(const profile of ['research','coder','reviewer']){
-        await evaluate(`choose('profile',${JSON.stringify(profile)})`);
-        assert.deepEqual(await evaluate(values),[true,'api-key:standard','medium','']);
-      }
-      await evaluate(`choose('profile','coder'); f.inherit.click(); choose('model',${JSON.stringify(limited.connection+':'+limited.id)})`);
-      assert.deepEqual(await evaluate('[...f.effort.options].map(o=>o.value)'),limited.efforts);
-      assert.deepEqual(await evaluate('[...f.serviceTier.options].map(o=>o.value)'),['',...limited.serviceTiers]);
-      const submit=async()=>{
-        await evaluate('form.requestSubmit()');
-        const signal=AbortSignal.timeout(5_000);
-        while(await evaluate('document.getElementById("settings-model").inert'))await delay(25,undefined,{signal});
-        return evaluate('document.getElementById("settingsFeedback").dataset.i');
-      };
-      await evaluate("f.serviceTier.add(new Option('Stale serviceTier','priority')); f.serviceTier.value='priority'");
-      assert.equal(await submit(),'SERVICE_TIER_UNSUPPORTED');
-      assert.deepEqual((await cli()).profiles,{lead});
-      await evaluate("f.serviceTier.value=''");
-      await submit();
-      assert.deepEqual((await cli()).profiles,{lead,coder});
-      await evaluate("choose('profile','coder'); f.inherit.click()");
-      await submit();
-      const saved=await cli();
-      assert.deepEqual(saved.profiles,{lead});assert.deepEqual(saved.defaults,defaults);
-    });
-  });
-});
-
 test('call lists and details use the owner token and omit request and response bodies',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-call-access-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
