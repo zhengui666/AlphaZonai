@@ -176,6 +176,25 @@ class CashAuditTest(unittest.TestCase):
                     self.assertIsNone(metrics["cashAudit"]["daily"]["sampleStdDev"])
                     self.assertIsNone(metrics["cashAudit"]["daily"]["annualizedSharpe"])
 
+            # Cross midnight, an empty day and a final day with only a timer.
+            midnight = (T // DAY + 1) * DAY
+            catalog.write_data([TestDataStubs.quote_tick(INST, ts_event=t, ts_init=t)
+                                for t in (midnight - 1, midnight, midnight + 2 * DAY, midnight + 4 * DAY)])
+            payload["end"] = datetime.fromtimestamp((midnight + 4 * DAY) // S, timezone.utc).isoformat()
+            payload["cash_audit_checkpoints"].extend(str(midnight + i * DAY + S) for i in range(4))
+            payload["run"]["chunk_size"] = 3
+            payload["run"]["data"][0]["optimize_file_loading"] = True
+            results = []
+            for by_day in (False, True):
+                with patch.object(strategy_backtest, "BacktestRunConfig", SimpleNamespace(parse=parse)), \
+                        patch("sys.stdin", StringIO(json.dumps(dict(payload, stream_by_day=by_day)))):
+                    result = strategy_backtest.main()
+                self.assertEqual(result["iterations"], 9)
+                self.assertEqual(result["filledOrders"], 2)
+                results.append(result["cashAudit"])
+            self.assertEqual(*results)
+            self.assertEqual(len(results[1]["daily"]["samples"]), 5)
+
     def test_receiver_rejects_missing_required_audit(self):
         source = "class Strategy: pass\nclass Config: pass\n"
         with TemporaryDirectory() as tmp:
@@ -191,7 +210,9 @@ class CashAuditTest(unittest.TestCase):
                 worker.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "did not reconcile"):
                     strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"],
-                                                    "cash_audit_daily_closes": True}, request)
+                                                    "cash_audit_daily_closes": True, "stream_by_day": True,
+                                                    "run": {"chunk_size": 1000}}, request)
+                self.assertTrue(json.loads(worker.call_args.args[1])["stream_by_day"])
                 self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_checkpoints"], ["1", "2"])
                 self.assertTrue(json.loads(worker.call_args.args[1])["cash_audit_daily_closes"])
 

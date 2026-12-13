@@ -205,6 +205,10 @@ def run_backtest(profile, request, *, deadline=None):
         try:
             payload = {"run": profile["run"], "strategy": native,
                        "start": start.isoformat(), "end": end.isoformat()}
+            if profile.get("stream_by_day") is True:
+                if not profile["run"].get("chunk_size"):
+                    raise ValueError("Daily streaming requires run.chunk_size")
+                payload["stream_by_day"] = True
             if terminal:
                 payload["include_terminal_receipt"] = True
             if allow_zero_fills:

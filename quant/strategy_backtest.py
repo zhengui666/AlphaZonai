@@ -3,9 +3,40 @@ import json
 import contextlib
 import sys
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
+from msgspec.structs import replace
 from nautilus_trader.backtest.config import BacktestRunConfig
-from nautilus_trader.backtest.node import BacktestNode
+from nautilus_trader.backtest.node import BacktestNode, is_backtest_force_stop
+from nautilus_trader.core.datetime import time_object_to_dt
+
+
+class DailyCatalogNode(BacktestNode):
+    """Bound native catalog prefetch without restarting the engine or its clock."""
+
+    def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
+        # Nautilus finalizes the engine after each query. Defer that call until all days are read.
+        stream = SimpleNamespace(add_data=engine.add_data, run=engine.run,
+                                 clear_data=engine.clear_data, end=lambda: None)
+        day = 86_400_000_000_000
+        lo, last = time_object_to_dt(start).value, time_object_to_dt(end).value
+        while lo <= last:
+            hi = min(last, (lo // day + 1) * day - 1)
+            inputs = []
+            for config in data_configs:
+                first = max(config.start_time_nanos, lo)
+                final = min(config.end_time_nanos, hi)
+                if first <= final:
+                    # Directory loading registers every partition, even after file filtering.
+                    inputs.append(replace(config, start_time=first, end_time=final, optimize_file_loading=False))
+            if inputs:
+                super()._run_streaming(run_config_id, stream, inputs, chunk_size, start, end)
+                if is_backtest_force_stop():
+                    return
+            lo = hi + 1
+        if not engine.iteration:
+            raise ValueError("No data in the requested interval")
+        engine.end()
 
 
 def main():
@@ -44,7 +75,8 @@ def main():
         rows, digest = validate(policy, request["settlement_audit_sha256"], ns(start), end_ns + 1)
         settlement = (policy, rows, digest)
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
-    node = BacktestNode([config])
+    node_type = DailyCatalogNode if request.get("stream_by_day") else BacktestNode
+    node = node_type([config])
     try:
         audit = None
         if "cash_audit_checkpoints" in request:
