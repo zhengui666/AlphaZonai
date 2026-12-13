@@ -96,7 +96,7 @@ const commands={
     seed:integer('Random seed (default 42).',Number.MIN_SAFE_INTEGER),direction:arg('string','Research question, up to 4000 characters.'),
     'direction-file':file,connection:pick('Connection for --model.',['chatgpt','api-key']),model:arg('string','Model ID. Omit to use saved defaults.'),
     effort:arg('string','Reasoning effort from models list.'),'service-tier':arg('string','Service tier from models list, or auto to clear the preference.'),
-    parallel:integer('Optional concurrent candidate limit.'),generations:integer('Maximum generations including the first (default 1).'),
+    parallel:integer('Optional concurrent candidate limit.'),generations:integer('Maximum generations including the first (default 3).'),
     'plateau-window':integer('Stop after this many generations without progress. Zero disables.',0),
   }},
   'runs get':{description:'Read the full run report.',method:'GET',path:'/api/runs/:id',options:{id}},
@@ -269,7 +269,7 @@ async function requestPlan(name,spec,raw){
         throw usage('Cross-sectional returns use quote midpoints and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
       const direction=raw.direction??await readText(raw,'direction-file');
       if(direction!==undefined&&direction.length>4000)throw usage('Research direction cannot exceed 4000 characters.','direction','INVALID_TEXT');
-      Object.assign(body,{preset:'minute',seed:raw.seed??42,generations:raw.generations??1,direction:direction?.trim(),
+      Object.assign(body,{preset:'minute',seed:raw.seed??42,generations:raw.generations??3,direction:direction?.trim(),
         maxCandidates:raw['max-candidates'],maxModelCalls:raw['max-model-calls'],
         webResearch:!!raw['web-research'],localFactorSearch:!!raw['local-factor-search']});
       if(raw['parent-revisions']!==undefined)body.parentRevisionIds=revisions(raw,'parent-revisions');

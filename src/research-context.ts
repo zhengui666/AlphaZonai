@@ -71,7 +71,7 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
 export function runAdmission(raw:Record<string,unknown>){
   if(!raw||typeof raw!=='object'||Array.isArray(raw))invalid('request','OBJECT_REQUIRED');
   for(const key of Object.keys(raw))if(!runFields.has(key))invalid(key,'UNKNOWN_FIELD');
-  const {id,preset='minute',seed=42,generations=1,evaluationMode,benchmarkComparisons,parentRevisionIds:ids=[]}=raw;
+  const {id,preset='minute',seed=42,generations=3,evaluationMode,benchmarkComparisons,parentRevisionIds:ids=[]}=raw;
   if(typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id))invalid('id','INVALID_UUID');
   if(preset!=='paper'&&preset!=='minute')invalid('preset','UNKNOWN_PRESET');
   if(preset==='paper'){

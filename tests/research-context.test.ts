@@ -10,7 +10,7 @@ test('explicit defaults and equivalent direction produce the same admitted reque
   const direction='成交量放大后的反转';
   assert.equal(researchDirection(undefined),'');
   const a=admit({direction:'  '+direction+' '});
-  const b=admit({direction,horizon:5,seed:42,preset:'minute',generations:1,webResearch:false,localFactorSearch:false,
+  const b=admit({direction,horizon:5,seed:42,preset:'minute',generations:3,webResearch:false,localFactorSearch:false,
     decisionIntervalSeconds:60,maxQuoteAgeSeconds:60,data:{data_cls:'nautilus_trader.model.data:Bar'},parentRevisionIds:[]});
   assert.ok(sameRunAdmission(a,b));
   assert.ok(!sameRunAdmission(undefined,b));

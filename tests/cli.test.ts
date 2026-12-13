@@ -16,7 +16,7 @@ const cli=fileURLToPath(new URL('../cli/alphazonai.mjs',import.meta.url));
 const run='10000000-0000-4000-8000-000000000001';
 const strategy='20000000-0000-4000-8000-000000000002';
 const limits=['--max-candidates','24','--max-model-calls','80'];
-const budget={maxCandidates:24,maxModelCalls:80,generations:1,webResearch:false,localFactorSearch:false};
+const budget={maxCandidates:24,maxModelCalls:80,generations:3,webResearch:false,localFactorSearch:false};
 const dates=['--start','2026-10-01','--end','2026-10-08'];
 function invoke(args:string[],stdin='',env?:Record<string,string>){
   return new Promise<{code:number;out:string;err:string}>((resolve,reject)=>{
@@ -564,7 +564,7 @@ test('native service remains available without Codex credentials and rejects mod
     const response=await post({...prior,id:strategy});
     assert.equal(response.status,400);
     assert.equal((await response.json()).code,'MODEL_CREDENTIAL');
-    assert.equal((await post({...prior,seed:42,horizon:5,generations:1,decisionIntervalSeconds:60})).status,202);
+    assert.equal((await post({...prior,seed:42,horizon:5,generations:3,decisionIntervalSeconds:60})).status,202);
     const conflict=await post({...prior,maxCandidates:2});
     assert.equal(conflict.status,409);
     assert.equal((await conflict.json()).code,'RUN_ID_CONFLICT');
