@@ -229,7 +229,12 @@ const backtest=z.looseObject({
     orders:count,filledOrders:count,positions:count,iterations:count,first:text,endExclusive:text,replayMs:z.number().nonnegative().optional(),
     disposition:z.literal('completed_no_fills').optional(),terminalReceipt:terminal.optional(),statistics:statistic.optional(),
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
-      openingCash:text,closingCash:text,chargedCommission:text}).optional(),
+      openingCash:text,closingCash:text,chargedCommission:text,
+      daily:z.strictObject({
+        samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number()})).min(1).max(255),
+        mean:z.number(),sampleStdDev:z.number().nonnegative().nullable(),annualizedSharpe:z.number().nullable(),
+        periodsPerYear:z.literal(252),riskFreeRate:z.literal(0),
+      }).optional()}).optional(),
     sessionAudit:z.strictObject({...audit,calendar:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/),
       policySha256:hash,coverageSha256:hash,sessions:z.int().min(1).max(256),fills:count}).optional(),
   }),
@@ -253,6 +258,7 @@ export function validateReceipt(value:unknown,operation:Operation,id:string,
   if(filledOrders===0?(!allowZeroFills||!metrics.disposition||!metrics.iterations):!!metrics.disposition)throw invalid();
   if((requireCashAudit&&!cashAudit)||(requireSessionAudit&&!sessionAudit))throw invalid();
   if((cashAudit&&cashAudit.fills<filledOrders)||(sessionAudit&&sessionAudit.fills<filledOrders))throw invalid();
+  if(cashAudit?.daily&&cashAudit.daily.samples.length!==cashAudit.checkpoints-1)throw invalid();
   if(!includeTerminalReceipt){
     if(r||!statistics)throw invalid();
     for(const account of statistics.accounts)for(const c of account.currencies){

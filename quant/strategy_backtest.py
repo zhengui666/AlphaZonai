@@ -52,7 +52,8 @@ def main():
 
             if len(config.venues) != 1:
                 raise ValueError("Cash audit requires one venue")
-            audit = CashAudit(request["cash_audit_checkpoints"], ns(start), end_ns)
+            audit = CashAudit(request["cash_audit_checkpoints"], ns(start), end_ns,
+                              daily_closes=request.get("cash_audit_daily_closes", False))
             node.build()
             node.get_engine(config.id).add_actor(audit)
         if session_audit is not None:

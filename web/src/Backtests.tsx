@@ -175,6 +175,7 @@ function Strategy({run, id}: {run: string; id: string}) {
 function Results({metrics: m}: {metrics: BacktestMetrics}) {
   const {t} = useLang()
   const {statistics: stats, cashAudit: cash, sessionAudit: session, terminalReceipt: terminal} = m
+  const daily = cash?.daily
   return <>
     <section className="bt-summary">
       <Metrics items={[
@@ -219,6 +220,22 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
           </div>)}
         </section>)}
       </div>)}
+    </section>}
+    {daily && <section>
+      <h2>{t('账户每日净收益','Daily net account returns')}</h2>
+      <Metrics items={[
+        [t('交易日','Sessions'), fmt(daily.samples.length)],
+        [t('日均收益','Mean daily return'), pct(daily.mean,4)],
+        [t('日收益标准差','Daily standard deviation'), pct(daily.sampleStdDev,4)],
+        [t('年化夏普','Annualized Sharpe'), fmt(daily.annualizedSharpe,2)]
+      ]}/>
+      <p className="muted small">{t('按空仓时的现金余额计算，年化按 252 日，无风险利率为零。','Based on flat cash balances, 252 sessions per year and a zero risk-free rate.')}</p>
+      <Details title={t('每日收盘明细','Daily closing balances') + ' · UTC · ' + cash.currency}>
+        {daily.samples.map(row => <div className="row bt-line" key={row.atNs}>
+          <time>{new Date(Number(BigInt(row.atNs)/1000000n)).toISOString().slice(0,10)}</time>
+          <span>{row.closingCash}</span><strong>{pct(row.netReturn,4)}</strong>
+        </div>)}
+      </Details>
     </section>}
     {cash && <Details title={t('现金核对通过','Cash reconciled') + ' · ' + cash.currency}>
       <Metrics items={[

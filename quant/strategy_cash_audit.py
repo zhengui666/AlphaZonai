@@ -1,6 +1,8 @@
 """Opt-in audit of native fill cash, scoped to one simulated equity cash account."""
 from collections import defaultdict
 from decimal import Decimal
+from math import sqrt
+from statistics import fmean, stdev
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.common.actor import Actor
@@ -10,7 +12,7 @@ from nautilus_trader.model.instruments import Equity
 
 
 class CashAudit(Actor):
-    def __init__(self, checkpoints, start_ns, end_ns):
+    def __init__(self, checkpoints, start_ns, end_ns, daily_closes=False):
         super().__init__()
         if (not isinstance(checkpoints, list) or not 2 <= len(checkpoints) <= 256
                 or any(not isinstance(x, str) or not x.isascii() or not x.isdecimal()
@@ -20,6 +22,10 @@ class CashAudit(Actor):
         if (self.checkpoints != sorted(set(self.checkpoints))
                 or self.checkpoints[0] < start_ns or self.checkpoints[-1] > end_ns):
             raise ValueError("Cash audit checkpoints must be unique, ordered and inside the replay window")
+        # Only the profile can designate the checkpoints after opening as daily closes.
+        self.report_daily = daily_closes is True
+        if self.report_daily and len({t // 86_400_000_000_000 for t in self.checkpoints[1:]}) != len(checkpoints) - 1:
+            raise ValueError("Expected one cash close per UTC day")
         self.samples = {}
 
     def on_start(self):
@@ -36,6 +42,8 @@ class CashAudit(Actor):
             raise ValueError("Cash audit requires one cash currency")
         ccy = next(iter(balances))
         b = account.balance(ccy)
+        if self.report_daily and self.cache.positions_open():
+            self.report_daily = False
         self.samples[event.ts_event] = (account.id, ccy, b.total.as_decimal(),
                                         b.free.as_decimal(), b.locked.as_decimal())
 
@@ -74,15 +82,28 @@ class CashAudit(Actor):
         amounts = iter(sorted(deltas.items()))
         pending = next(amounts, None)
         value = opening
+        daily = []
         for t in self.checkpoints:
+            previous = value
             while pending and pending[0] < t:
                 value += pending[1]
                 pending = next(amounts, None)
             aid, ccy, total, free, locked = self.samples[t]
             if aid != account or ccy != currency or value != total or total != free + locked:
                 raise ValueError("Cash audit snapshot does not reconcile")
+            if self.report_daily and t != self.checkpoints[0] and previous > 0:
+                daily.append({"atNs": str(t), "closingCash": str(value),
+                              "netReturn": float((value - previous) / previous)})
         if settlement is not None:
             self.settlement_receipt = reconcile(settlement, opening, settled_fills)
-        return {"version": 1, "status": "reconciled", "scope": "simulated_equity_cash",
-                "currency": str(currency), "checkpoints": len(self.checkpoints), "fills": fill_count,
-                "openingCash": str(opening), "closingCash": str(value), "chargedCommission": str(fees)}
+        report = {"version": 1, "status": "reconciled", "scope": "simulated_equity_cash",
+                  "currency": str(currency), "checkpoints": len(self.checkpoints), "fills": fill_count,
+                  "openingCash": str(opening), "closingCash": str(value), "chargedCommission": str(fees)}
+        if len(daily) == len(self.checkpoints) - 1:
+            returns = [row["netReturn"] for row in daily]
+            mean = fmean(returns)
+            deviation = stdev(returns) if len(returns) > 1 else None
+            report["daily"] = {"samples": daily, "mean": mean, "sampleStdDev": deviation,
+                               "periodsPerYear": 252, "riskFreeRate": 0,
+                               "annualizedSharpe": mean * sqrt(252) / deviation if deviation else None}
+        return report

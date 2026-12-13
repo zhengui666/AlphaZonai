@@ -211,6 +211,8 @@ def run_backtest(profile, request, *, deadline=None):
                 payload["allow_zero_fills"] = True
             if audit:
                 payload["cash_audit_checkpoints"] = profile["cash_audit_checkpoints"]
+                if profile.get("cash_audit_daily_closes") is True and not (terminal or settlement):
+                    payload["cash_audit_daily_closes"] = True
             if settlement:
                 payload["settlement_audit"] = settlement_policy
                 payload["settlement_audit_sha256"] = settlement_digest

@@ -30,6 +30,7 @@ from strategy_cash_audit import CashAudit
 
 S = 1_000_000_000
 T = 1_700_000_000 * S
+DAY = 86_400 * S
 INST = TestInstrumentProvider.equity(symbol="ZZTEST", venue="XSIM")
 
 
@@ -51,17 +52,19 @@ def quotes():
 
 
 class CashAuditTest(unittest.TestCase):
-    def exercise(self, offsets):
+    def exercise(self, offsets, daily_closes=False, trade=True):
         e = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(e.dispose)
         e.add_venue(INST.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
                     fee_model=FixedFeeModel(Money.from_str("0.12 USD")))
         e.add_instrument(INST)
         e.add_data(quotes())
-        audit = CashAudit([str(T + x) for x in offsets], T, T + 6 * S)
+        end = T + max(5 * S, offsets[-1] + S)
+        audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes)
         e.add_actor(audit)
-        e.add_strategy(Fixture())
-        e.run(start=T, end=T + 5 * S)
+        if trade:
+            e.add_strategy(Fixture())
+        e.run(start=T, end=end)
         return audit, e.cache
 
     def test_native_account_and_fill_commissions_reconcile(self):
@@ -74,6 +77,23 @@ class CashAuditTest(unittest.TestCase):
         del audit.samples[T + 2 * S]
         with self.assertRaisesRegex(ValueError, "missing checkpoint"):
             audit.reconcile(cache)
+
+    def test_daily_closes_include_fees_and_idle_days_only_when_flat(self):
+        offsets = [S // 2, 4 * S, DAY + 4 * S]
+        audit, cache = self.exercise(offsets, daily_closes=True)
+        daily = audit.reconcile(cache)["daily"]
+        self.assertEqual(daily["samples"], [
+            {"atNs": str(T + 4 * S), "closingCash": "999.66", "netReturn": -0.00034},
+            {"atNs": str(T + DAY + 4 * S), "closingCash": "999.66", "netReturn": 0}])
+        self.assertAlmostEqual(daily["mean"], -0.00017)
+        self.assertAlmostEqual(daily["sampleStdDev"], 0.00034 / 2**0.5)
+        self.assertAlmostEqual(daily["annualizedSharpe"], -(126**0.5))
+        audit, cache = self.exercise(offsets, daily_closes=True, trade=False)
+        self.assertIsNone(audit.reconcile(cache)["daily"]["annualizedSharpe"])
+        audit, cache = self.exercise([S // 2, 2 * S, DAY + 4 * S], daily_closes=True)
+        self.assertNotIn("daily", audit.reconcile(cache))
+        with self.assertRaisesRegex(ValueError, "one cash close"):
+            CashAudit(["1", "2", "3"], 0, 4, daily_closes=True)
 
     def test_terminal_receipt_rejects_duplicate_real_fill_identity(self):
         from nautilus_trader.model.events import OrderFilled
@@ -132,6 +152,7 @@ class CashAuditTest(unittest.TestCase):
                 payload = dict(request)
                 if checkpoints is not None:
                     payload["cash_audit_checkpoints"] = checkpoints
+                    payload["cash_audit_daily_closes"] = True
                 with patch.object(strategy_backtest, "BacktestRunConfig", SimpleNamespace(parse=parse)), \
                         patch("sys.stdin", StringIO(json.dumps(payload))):
                     metrics = strategy_backtest.main()
@@ -140,6 +161,8 @@ class CashAuditTest(unittest.TestCase):
                     self.assertNotIn("cashAudit", metrics)
                 else:
                     self.assertEqual(metrics["cashAudit"]["status"], "reconciled")
+                    self.assertIsNone(metrics["cashAudit"]["daily"]["sampleStdDev"])
+                    self.assertIsNone(metrics["cashAudit"]["daily"]["annualizedSharpe"])
 
     def test_receiver_rejects_missing_required_audit(self):
         source = "class Strategy: pass\nclass Config: pass\n"
@@ -155,8 +178,10 @@ class CashAuditTest(unittest.TestCase):
                     strategy_receiver.run_backtest(profile, request)
                 worker.assert_not_called()
                 with self.assertRaisesRegex(ValueError, "did not reconcile"):
-                    strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"]}, request)
+                    strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"],
+                                                    "cash_audit_daily_closes": True}, request)
                 self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_checkpoints"], ["1", "2"])
+                self.assertTrue(json.loads(worker.call_args.args[1])["cash_audit_daily_closes"])
 
     @unittest.skipUnless(os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
     def test_required_audit_through_receiver_sandbox(self):
