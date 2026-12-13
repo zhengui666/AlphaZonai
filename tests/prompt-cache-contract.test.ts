@@ -18,7 +18,7 @@ import {observations, reply} from './fixtures/candidate-generation.mjs';
 const modelId = 'gpt-6.2-astra';
 const model = {id:modelId, provider:'openai-codex', api:'openai-codex-responses'};
 
-test('only the intended provider, research family and public invariant prefix participate in routing', () => {
+test('only supported workflows and their fixed instructions participate in cache routing', () => {
   const payload = {prompt_cache_key:'private-session-id', input:[
     {role:'developer', content:'Version one'}, {role:'user', content:'Private hypothesis'},
     {role:'assistant', content:'Private answer'}, {role:'developer', content:'Late instruction'},
@@ -34,7 +34,7 @@ test('only the intended provider, research family and public invariant prefix pa
   assert.notEqual(route(payload.input, 'another-model')!.prompt_cache_key, shared.prompt_cache_key);
   assert.equal(route(payload.input.slice(1)), undefined);
   for (const arm of ['family','omit'] as const) {
-    for (const family of ['lead',undefined] as const) assert.equal(routePromptCache(arm, family, {model,payload}), undefined);
+    assert.equal(routePromptCache(arm, undefined, {model,payload}), undefined);
     for (const unused of [{provider:'openai'}, {api:'openai-responses'}]) {
       assert.equal(routePromptCache(arm, 'miner', {model:{...model, ...unused}, payload}), undefined);
     }
@@ -73,7 +73,7 @@ async function exercise(arm:CacheArm) {
     const {prompt_cache_key:key, ...rendered} = body;
     const {prompt_cache_key:baseline, ...expected} = full.body;
     assert.equal(baseline, full.session);
-    if (arm === 'session' || full.family === 'lead') assert.equal(key, baseline);
+    if (arm === 'session') assert.equal(key, baseline);
     else if (arm === 'omit') assert.ok(!Object.hasOwn(body, 'prompt_cache_key'));
     else {
       assert.match(key, /^[a-f0-9]{64}$/);
@@ -196,6 +196,8 @@ async function exercise(arm:CacheArm) {
         assert.equal(role, 'reviewer');
         assert.equal(users.length, 1);
         assert.ok(body.input.every((item:any) => item.role !== 'assistant'));
+        const reviewed = [...active.values()].find(r => r.label === branch+'-reviewer')!;
+        assert.ok(prompt.startsWith(reviewed.prompt+'\nIndependently confirm'), 'Promotion reuses the reviewed input in a fresh conversation');
       }
       const label = family === 'lead' ? 'lead' : `${branch}-${family}`;
       for (const item of body.input.filter((item:any) => item.role === 'assistant')) {
@@ -255,7 +257,8 @@ async function exercise(arm:CacheArm) {
     const http = fallback.filter(frame => frame.transport === 'sse');
     assert.deepEqual(http, [http[0],http[0],http[0]], 'The fallback request, HTTP retry and reopened generation preserve identity and full input');
     if (arm === 'family') {
-      assert.deepEqual([...familyKeys.keys()].sort(), ['miner','promotion','reviewer']);
+      assert.deepEqual([...familyKeys.keys()].sort(), ['lead','miner','promotion','reviewer']);
+      assert.equal(familyKeys.get('promotion'), familyKeys.get('reviewer'));
       assert.equal(new Set(familyKeys.values()).size, 3);
     }
     return frames;

@@ -75,28 +75,30 @@ def input_eligibility(features, inputs, labels, decisions):
 
 def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
     import pandas as pd
-    from score import evaluate
+    from score import evaluate, input_coverage_detail
     from score_cache import cache_entry, label_file, read_entry, save_entry
 
     decisions = data / "decisions.parquet" if evaluation_mode == "cross_sectional" else None
-    with cache_entry(data, "inputs", evaluation_mode, inputs, max_nan) as path:
+    with cache_entry(data, "inputs", evaluation_mode, inputs) as path:
         if path.exists():
             (coverage, failure), cached = read_entry(path)
             labels = pd.read_parquet(data / label_file(evaluation_mode)) if with_labels else None
             if labels is not None and cached.schema_arrow.names:
                 labels["inputEligible"] = cached.read().column("inputEligible").to_numpy()
-            return labels, coverage, failure
-        labels = pd.read_parquet(data / label_file(evaluation_mode))
-        coverage = {"decisionRows": len(labels), "decisionLabelRows": int(labels.target.count()), **labels.attrs} if decisions else {}
-        columns = {}
-        if inputs and not labels.empty:
-            columns["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
-            labels["inputEligible"] = columns["inputEligible"]
-        estimate = evaluate(labels, max_nan=max_nan, evaluation_mode=evaluation_mode, inputs=inputs)
-        failure = estimate if "failure" in estimate else None
+        else:
+            labels = pd.read_parquet(data / label_file(evaluation_mode))
+            coverage = {"decisionRows": len(labels), "decisionLabelRows": int(labels.target.count()), **labels.attrs} if decisions else {}
+            columns = {}
+            if inputs and not labels.empty:
+                columns["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
+                labels["inputEligible"] = columns["inputEligible"]
+            estimate = evaluate(labels, evaluation_mode=evaluation_mode, inputs=inputs, explain_inputs=False)
+            failure = estimate if "failure" in estimate else None
+            save_entry(path, columns, [coverage, failure])
         if failure:
+            if failure["failure"] == "INSUFFICIENT_INPUT_COVERAGE":
+                failure["detail"] = input_coverage_detail(failure["coverage"], inputs, failure["detail"])
             failure["coverage"].update(coverage)
-        save_entry(path, columns, [coverage, failure])
         return labels if with_labels else None, coverage, failure
 
 

@@ -35,13 +35,13 @@
 .portfolio-picker { display: none }
 
 .portfolio-sheet {
-  display: grid; gap: 1rem; padding: clamp(1.15rem,2.5cqw,2.25rem);
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 1rem; padding: clamp(1.15rem,2.5cqw,2.25rem);
   border: 1px solid var(--line); border-radius: 11px; background: var(--card);
 }
 .portfolio-heading h2 { margin: .55rem 0 .2rem; font-size: clamp(1.5rem,2.8cqw,2.25rem); overflow-wrap: anywhere }
 .portfolio-sheet .properties { gap: .7rem 1.2rem; grid-template-columns: repeat(auto-fit,minmax(min(100%,9rem),1fr)) }
 .portfolio-heading .properties { grid-template-columns: minmax(0,1.6fr) minmax(0,1fr); margin-top: .9rem }
-.portfolio-results { display: grid; gap: 1rem; min-width: 0 }
+.portfolio-results { display: grid; grid-template-columns: minmax(0,1fr); gap: 1rem; min-width: 0 }
 .portfolio-outcomes {
   padding: clamp(.9rem,1.7cqw,1.45rem); background: var(--surface); border-radius: 8px;
 }
@@ -60,7 +60,8 @@
 .portfolio-sheet .disclosure + .disclosure, .portfolio-results:has(.disclosure) + .disclosure { margin-top: -1rem }
 .portfolio-source, .portfolio-empty a { display: inline-flex; justify-self: start; align-items: center; gap: .35rem; font-size: .86rem }
 .portfolio-source { max-width: 100% }
-.portfolio-source span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.portfolio-source span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.portfolio-source .icon { flex: none }
 .portfolio-empty { gap: .5rem; justify-items: start }
 .portfolio-empty > .icon { margin: 0 0 .3rem }
 .portfolio-empty p { margin: 0 }
@@ -73,7 +74,7 @@
   .portfolio-layout { grid-template-columns: minmax(0,1fr); gap: .9rem }
   .portfolio-list { display: none }
   .portfolio-picker { display: grid; gap: .3rem; max-width: 100%; color: var(--muted); font-size: .82rem }
-  .portfolio-picker select { width: 100%; color: var(--ink); text-overflow: ellipsis }
+  .portfolio-picker select { min-width: 0; width: 100%; color: var(--ink); text-overflow: ellipsis }
 }
 @container (max-width: 30rem) {
   .portfolio-heading .properties { grid-template-columns: minmax(0,1fr) }

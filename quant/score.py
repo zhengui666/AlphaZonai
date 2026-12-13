@@ -207,7 +207,11 @@ def _time_series(frame, coverage, columns, on_group):
     return {"scores": scores, "coverage": coverage, "supportedDirections": supported}
 
 
-def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=None, inputs=None):
+def input_coverage_detail(coverage, inputs, gap):
+    return f"{coverage['eligibleRows']} of {coverage['scoringRows']} scoring rows meet the declared inputs {inputs}. {gap}"
+
+
+def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=None, inputs=None, *, explain_inputs=True):
     """A frame without factor output measures the best coverage its native inputs allow."""
     if evaluation_mode not in (None, "time_series", "cross_sectional"):
         raise ValueError("Unknown factor evaluation mode")
@@ -226,7 +230,7 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, evaluation_mode=No
         if gap:
             if inputs:
                 return {"failure": "INSUFFICIENT_INPUT_COVERAGE",
-                        "detail": f"{available} of {total} scoring rows meet the declared inputs {inputs}. {gap}",
+                        "detail": input_coverage_detail(coverage, inputs, gap) if explain_inputs else gap,
                         "coverage": coverage}
             coverage.update({"instruments": 0, "series": 0, "samples": 0, "irWindows": 0}
                             if evaluation_mode == "time_series" else {"periods": 0, "miPeriods": 0, "samples": 0})

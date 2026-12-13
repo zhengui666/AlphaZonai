@@ -4,6 +4,7 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import type {Context} from '@earendil-works/pi-ai';
 import {createModels} from '@earendil-works/pi-ai/models';
+import {openaiProvider} from '@earendil-works/pi-ai/providers/openai';
 import {openaiCodexProvider} from '@earendil-works/pi-ai/providers/openai-codex';
 import {cleanupSessionResources} from '@earendil-works/pi-ai/session-resources';
 import {missingEvidence, observeSockets, requestBudget, runMeasuredCall} from './bench-prompt-cache.mjs';
@@ -46,6 +47,39 @@ async function fixture(maxRequests = 3, arm = 'family' as 'family'|'omit') {
     referenceBody, message, sessionId, stop, samples:[] as any[], budget:requestBudget(maxRequests, stop),
     beforeProviderRequest:(payload:any) => routePromptCache(arm, 'miner', {model, payload})?.payload};
 }
+
+test('OpenAI Responses shares a family key while preserving session headers, input and cache retention', async () => {
+  const api = openaiProvider();
+  const apiModel = api.getModels().find(m => m.id === 'gpt-6.2-astra')!;
+  const keys:(string|undefined)[] = [];
+  for (const cacheRetention of ['short', 'long', 'none'] as const) {
+    const sessionId = randomUUID();
+    const input = {messages:[{role:'system' as const, content:context.systemPrompt, timestamp:0},
+      {...context.messages[0], content:sessionId}]};
+    let original:Record<string,unknown>;
+    const result = await api.streamSimple(apiModel, input, {apiKey:'sk-local-test', sessionId, cacheRetention, maxRetries:0,
+      onPayload(payload) {
+        original = JSON.parse(JSON.stringify(payload));
+        return routePromptCache('family', 'lead', {model:apiModel, payload})?.payload;
+      },
+      fetch:async (url, init) => {
+        const request = new Request(url, init);
+        const {prompt_cache_key:key, ...body} = await request.json();
+        const {prompt_cache_key:sessionKey, ...expected} = original;
+        assert.equal(sessionKey, cacheRetention === 'none' ? undefined : sessionId);
+        assert.equal(request.headers.get('session-id'), sessionKey ?? null);
+        assert.equal(request.headers.get('x-client-request-id'), sessionKey ?? null);
+        assert.deepEqual(body, expected);
+        if (cacheRetention === 'long') assert.deepEqual(body.prompt_cache_options, {ttl:'30m'});
+        keys.push(key);
+        return response();
+      },
+    }).result();
+    assert.equal(result.stopReason, 'stop', result.errorMessage);
+  }
+  assert.ok(keys[0]);
+  assert.deepEqual(keys, [keys[0], keys[0], undefined]);
+});
 
 test('failed socket dial, HTTP retry and delivered tokens all count toward a measured call', async () => {
   const run = await fixture();

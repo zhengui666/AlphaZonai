@@ -5,19 +5,21 @@ import {publicResearchQuery,searchPublicResearch} from '../src/public-research.t
 const context={direction:'Order flow imbalance',featureColumns:['bid_size','ask_size','bid_price','ask_price'],
   dataSource:{data_cls:'nautilus_trader.model.data:QuoteTick',identifiers:['BTCUSDT.BINANCE']},
   evaluationMode:'time_series' as const,decisionIntervalSeconds:10,horizon:5};
-const ref='a5b0e7d',full='authors/pressure',pinned='https://github.com/'+full+'/blob/'+ref+'/';
+const ref='a5b0e7d'.padEnd(40,'1'),full='authors/pressure',pinned='https://github.com/'+full+'/blob/'+ref+'/';
 
-test('discovers a DOI, a source definition and a README equation from the public indexes without configured source URLs',async t=>{
+test('discovers public definitions and reuses files while their full Git revision is current',async t=>{
   const urls:URL[]=[],paper={DOI:'10.1234/OFI',title:['Quote imbalance in Nasdaq equities'],
     published:{'date-parts':[[2022]]},author:[{family:'Lee'}],
     abstract:'<jats:p>Order flow imbalance predicts short returns. Required inputs: bid_size, ask_size. Forecast horizon: 20 seconds.</jats:p>'};
   const code='def factor(df):\n    return df["bid_size"] - df["ask_size"]';
+  let revision=ref,manifestAvailable=true;
   t.mock.method(globalThis,'fetch',async (input:string)=>{
     const url=new URL(input);urls.push(url);
     if(url.hostname==='api.crossref.org')return Response.json({message:{items:[paper,{...paper,DOI:paper.DOI.toLowerCase()}]}});
     if(url.pathname==='/search/repositories')return Response.json({items:[{full_name:full,description:'Order flow imbalance for cryptocurrency exchanges.'}]});
-    if(url.pathname.endsWith('/commits'))return Response.json([{sha:ref}]);
+    if(url.pathname.endsWith('/commits'))return Response.json([{sha:revision}]);
     if(url.pathname.includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'README.md'},{type:'blob',path:'examples/factors.json'}]});
+    if(url.pathname.endsWith('factors.json')&&!manifestAvailable)return new Response('',{status:503});
     if(url.pathname.endsWith('factors.json'))return Response.json({run:'past',input:{horizon:5,data:{identifiers:['BTCUSDT.BINANCE']}},
       benchmarkWindows:{confirmation:{endExclusiveNs:'456'}},factors:[
       {id:'net',name:'Net orders',formula:'bid_size − ask_size',code,evaluationMode:'time_series',inputs:{fields:['bid_size','ask_size']},market:'crypto',horizon:'5 minutes'},
@@ -64,6 +66,29 @@ test('discovers a DOI, a source definition and a README equation from the public
   assert.match(adapted.adaptation!,/Transcribed/);
   assert.doesNotMatch(adapted.adaptation!,/decisions/);
   assert.equal(run.findings.filter(f=>f.definition).length,4);
+
+  urls.length=0;
+  const warm=await searchPublicResearch({...context,featureColumns:['bid_price','ask_price']});
+  assert.deepEqual(urls.map(u=>u.pathname).sort(),['/repos/'+full+'/commits','/search/repositories','/works']);
+  assert.ok(!warm.findings.some(f=>f.definition?.id==='depthImbalance'));
+
+  const fileReads=()=>urls.filter(u=>u.pathname.includes('/git/trees/')||u.hostname==='raw.githubusercontent.com').map(u=>u.pathname);
+  revision='b'.repeat(40);
+  manifestAvailable=false;
+  const update=await searchPublicResearch(context);
+  assert.ok(update.findings.some(f=>f.status==='unavailable'&&f.reason==='HTTP 503.'));
+  assert.equal(fileReads().length,3);
+  urls.length=0;
+  manifestAvailable=true;
+  const retry=await searchPublicResearch(context);
+  assert.deepEqual(fileReads(),['/'+full+'/'+revision+'/examples/factors.json']);
+  assert.equal(retry.findings.find(f=>f.definition?.id==='net')?.version,revision);
+
+  revision=ref.slice(0,7);
+  await searchPublicResearch(context);
+  urls.length=0;
+  await searchPublicResearch(context);
+  assert.equal(fileReads().length,3);
 });
 
 test('changes the search for a specific gap and keeps working sources when the other index fails',async t=>{

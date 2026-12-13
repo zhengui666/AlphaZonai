@@ -30,6 +30,12 @@ def cache_entry(data, kind, mode, inputs, *settings):
         except FileNotFoundError:
             files.append((name, None))  # Let the scorer diagnose incomplete snapshots.
     runtime = (FACTOR_RUNTIME_VERSION, sys.version_info[:3], np.__version__, pd.__version__, pa.__version__)
+    # An explicit empty field list still requests an eligibility mask.
+    fields = inputs.get("fields", []) if isinstance(inputs, dict) and inputs else None
+    if isinstance(fields, list) and all(isinstance(field, str) for field in fields):
+        inputs = {**inputs, "fields": sorted(set(fields))}
+        if inputs.get("minHistory") == 1:
+            del inputs["minHistory"]
     key = json.dumps([runtime, mode, files, inputs or {}, settings], sort_keys=True).encode()
     directory = data / "score-cache"
     directory.mkdir(exist_ok=True)

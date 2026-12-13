@@ -64,6 +64,7 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
   const scoring=new Set<string>();
   const interrupted=planned[0].at(-1)!;
   const failed=planned[1].at(-1)!;
+  const offspringPrompts=new Map<string,string>();
   const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
   const {extension,Run}=createCogAlpha(workers,{
     keys:['quality'],contract:'Return a factor.',
@@ -74,8 +75,9 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
       else await gates.get(code)!.promise;
       return code===failed?{failure:'INSUFFICIENT_INPUT_COVERAGE'}:{scores:{quality:Number(code.split('.')[1])}};
     }
-  },async(_api,_ctx,id)=>{
+  },async(_api,_ctx,id,prompt)=>{
     const [candidate,stage,action]=id.split(':');
+    if(candidate.startsWith('1.'))offspringPrompts.set(id,prompt);
     if(candidate==='feedback')return '{"summary":"Scoring finished"}';
     if(stage==='guidance')return '{"guidance":"Rank by price."}';
     if(action==='review'||stage==='promotion')return reviewReply();
@@ -124,6 +126,11 @@ test('Pi starts the entire seed and injected generations by default and keeps pl
     assert.deepEqual(offspring.filter(row=>row.failure).map(row=>[row.id,row.failure]),[[failed,'INSUFFICIENT_INPUT_COVERAGE']]);
     const crossed=offspring.find(row=>row.operation==='crossover_mutation');
     assert.deepEqual(crossed.revisions.map(r=>r.stage),['crossover','mutation']);
+    const drafts=offspring.map(row=>offspringPrompts.get(row.id+':'+row.revisions[0].stage)!);
+    const memory='\nPrevious generation: '+JSON.stringify(run.generations[0].feedback)+'\n';
+    const prefix=drafts[0].split(memory)[0]+memory;
+    assert.ok(drafts.every(prompt=>prompt.startsWith(prefix)),'Injected, crossed and mutated drafts share the prior generation before their operators');
+    assert.ok(!offspringPrompts.get(crossed.id+':mutation')!.includes(memory),'Post-crossover mutation only receives its new revision');
     assert.deepEqual(crossed.reviews.filter(r=>!r.stage.startsWith('promotion:')).map(r=>r.stage),
       ['crossover:code_quality:0','crossover:judge:0','final:code_quality:0','final:judge:0']);
   }finally{
@@ -796,6 +803,9 @@ test('Pi native conversations return generation, review, and repair responses',a
     assert.ok(lead[2].includes('Validation complete')&&lead[2].includes('The generated function is missing its body.'));
     const branchHistory=(stage:(prompt:string)=>boolean)=>histories.findLast(turns=>turns.at(-1)!.includes('Branch 0.0 ·')&&stage(turns.at(-1)!))!;
     const miner=branchHistory(isRepair), reviewer=branchHistory(isReview);
+    const nextReviews=histories.filter(turns=>turns.length===1&&isReview(turns[0])&&turns[0].includes('\nBranch 1.'));
+    assert.equal(nextReviews.length,second.rows.length);
+    assert.ok(nextReviews.every(([prompt])=>prompt.includes('\nPrevious generation: '+JSON.stringify(first.feedback)+'\nBranch 1.')));
     assert.ok(miner.some(p=>p.includes('name: factor-seed')));
     assert.equal(miner.filter(p=>p.includes('name: factor-repair')).length,2);
     assert.ok(miner.some(p=>p.includes('The generated function is missing its body.'))&&miner.at(-1)!.includes('Restore the last observation.'));

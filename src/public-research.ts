@@ -78,6 +78,19 @@ async function read(url:string,signal:AbortSignal){
   return Buffer.concat(chunks,length).toString('utf8');
 }
 const json=async(url:string,signal:AbortSignal)=>JSON.parse(await read(url,signal));
+const revisionBodies=new Map<string,string>();
+async function readRevision<T>(url:string,ref:string,signal:AbortSignal,parse:(body:string)=>T):Promise<T>{
+  signal.throwIfAborted();
+  const pinned=ref.length===40||ref.length===64;
+  const body=(pinned?revisionBodies.get(url):undefined)??await read(url,signal);
+  const result=parse(body);
+  if(pinned){
+    revisionBodies.delete(url);
+    revisionBodies.set(url,body);
+    if(revisionBodies.size>12)revisionBodies.delete(revisionBodies.keys().next().value!);
+  }
+  return result;
+}
 function plain(text:string){
   return text.replace(/&amp;/gi,'&').replace(/&lt;/gi,'<').replace(/&gt;/gi,'>').replace(/<[^>]+>/g,' ')
     .replace(/&(?:nbsp|#160);/gi,' ').replace(/&quot;/gi,'"').replace(/\[([^\]]+)\]\([^)]+\)/g,'$1');
@@ -210,8 +223,8 @@ async function repository(repo:any,c:PublicResearchContext,subject:string,query:
     const ref=commits[0]?.sha;
     if(typeof ref!=='string'||!/^[\da-f]{7,64}$/i.test(ref))throw Error('Repository has no published revision.');
     base.version=ref;base.citation=full+' @ '+ref;
-    const {tree}=await json(api+'/git/trees/'+ref+'?recursive=1',signal);
-    const files=tree.filter((entry:any)=>entry?.type==='blob'&&entry.mode!=='120000'&&typeof entry.path==='string');
+    const files=await readRevision(api+'/git/trees/'+ref+'?recursive=1',ref,signal,body=>
+      JSON.parse(body).tree.filter((entry:any)=>entry?.type==='blob'&&entry.mode!=='120000'&&typeof entry.path==='string'));
     const readme=files.find((f:any)=>/^readme(?:\.md|\.rst|\.txt)?$/i.test(f.path));
     const manifest=files.find((f:any)=>/(?:^|\/)(?:[\w-]*(?:factors?|alphas?)[\w-]*|manifest)\.json$/i.test(f.path));
     const selected=[manifest,readme].filter(Boolean);
@@ -220,14 +233,15 @@ async function repository(repo:any,c:PublicResearchContext,subject:string,query:
       const path=file.path.split('/').map(encodeURIComponent).join('/'),url=home+'/blob/'+ref+'/'+path;
       const source={...base,url,citation:base.citation+' · '+file.path};
       try{
-        const body=await read('https://raw.githubusercontent.com/'+full+'/'+ref+'/'+path,signal);
-        if(file===manifest){
-          const rows=manifestRows(JSON.parse(body),source,c);
-          return rows.length?rows:[unavailable(url,file.path,'No published factor definitions in this JSON file.')];
-        }
-        const passage=bestPassage(body,subject)??description;
-        const lead={...source,...(passage&&{mechanism:passage}),...sourceScope(passage??'')};
-        return [lead,...equations(body,lead,c)];
+        return await readRevision('https://raw.githubusercontent.com/'+full+'/'+ref+'/'+path,ref,signal,body=>{
+          if(file===manifest){
+            const rows=manifestRows(JSON.parse(body),source,c);
+            return rows.length?rows:[unavailable(url,file.path,'No published factor definitions in this JSON file.')];
+          }
+          const passage=bestPassage(body,subject)??description;
+          const lead={...source,...(passage&&{mechanism:passage}),...sourceScope(passage??'')};
+          return [lead,...equations(body,lead,c)];
+        });
       }catch(error){return [unavailable(url,file.path,errorMessage(error))];}
     }));
     return results.flat();

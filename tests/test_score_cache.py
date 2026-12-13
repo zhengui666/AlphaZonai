@@ -65,6 +65,26 @@ class SnapshotReuse(unittest.TestCase):
             self.assertFalse(mask(fields).iat[6])
             self.assertEqual(calculate.call_count, 5)
 
+            both = {"fields": ["ts_event", "price", "ts_event"], "minHistory": 1}
+            same = {"fields": ["price", "ts_event"]}
+            expected = mask(both)
+            actual, _, failure = preflight.scoring_inputs(data, .1, mode, same)
+            self.assertIsNone(failure)
+            pd.testing.assert_series_equal(expected, actual.inputEligible)
+            self.assertEqual(calculate.call_count, 6)
+
+            missing = {"fields": ["absent", "price"]}
+            reordered = {"fields": ["price", "absent", "price"], "minHistory": 1}
+            for declaration in (missing, reordered):
+                _, _, failure = preflight.scoring_inputs(data, .3, mode, declaration, with_labels=False)
+                self.assertEqual(failure["failure"], "INSUFFICIENT_INPUT_COVERAGE")
+                self.assertIn(str(declaration), failure["detail"])
+            self.assertEqual(calculate.call_count, 7)
+            undeclared, _, _ = preflight.scoring_inputs(data, .3, mode, {})
+            declared, _, _ = preflight.scoring_inputs(data, .3, mode, {"fields": []})
+            self.assertNotIn("inputEligible", undeclared)
+            self.assertIn("inputEligible", declared)
+
     def test_common_denominators_use_eligibility_abstention_and_output_in_order(self):
         n = 120
         labels = pd.DataFrame({"ts": np.repeat(np.arange(n // 2), 2), "instrument": "A", "target": np.arange(n)})
@@ -86,7 +106,7 @@ class SnapshotReuse(unittest.TestCase):
         n = 120
         feature = pd.DataFrame({"ts": np.repeat(np.arange(n // 2) * minute, 2), "instrument": "A",
                                 "close": 100 + rng.normal(size=n), "x": rng.normal(size=n), "y": rng.normal(size=n)})
-        inputs = {"fields": ["x"], "minHistory": 2}
+        inputs = {"fields": ["x", "close"], "minHistory": 2}
         candidate = {"id": "c1", "kind": "candidate", "code": "def factor(df): return -df.x", "inputs": inputs, "parentId": "p"}
         parent = {"id": "p", "kind": "baseline", "code": "def factor(df): return df.y", "inputs": {"fields": ["y"]}}
         unused = {"id": "unrelated", "kind": "baseline", "code": "def factor(df): return df.x + df.y"}
@@ -97,10 +117,10 @@ class SnapshotReuse(unittest.TestCase):
             feature.to_parquet(data / "features.parquet", index=False)
             labels = feature[["ts", "instrument"]].assign(target=feature.x + .1 * rng.normal(size=n))
             labels.to_parquet(data / "labels.parquet", index=False)
-            arguments = (data, candidate["code"], .3, "time_series", inputs)
-            preflight.preflight(*arguments)
-            cold, cold_rows = bridge.score_frame(*arguments, horizon=1)
-            warm, warm_rows = bridge.score_frame(*arguments, horizon=1)
+            arguments = (data, candidate["code"], .3, "time_series")
+            preflight.preflight(*arguments, inputs)
+            cold, cold_rows = bridge.score_frame(*arguments, inputs, horizon=1)
+            warm, warm_rows = bridge.score_frame(*arguments, {**inputs, "fields": ["close", "x", "close"]}, horizon=1)
             pd.testing.assert_frame_equal(cold_rows, warm_rows)
             self.assertEqual(cold, warm)
             self.assertEqual((run.call_count, calculate.call_count), (1, 1))

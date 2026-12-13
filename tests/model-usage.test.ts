@@ -43,6 +43,35 @@ function usage(units:number){
     cost:{input:units/8,output:units/4,cacheRead:units/16,cacheWrite:units/16,total:units/2}};
 }
 
+test('static assets revalidate cached content while API responses stay fresh',async t=>{
+  const cwd=await mkdtemp(join(tmpdir(),'az-static-cache-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  await settingsStore(join(cwd,'state')).edit(s=>{s.data.port=0;s.review.enabled=false;});
+  await withServer(cwd,async port=>{
+    const base='http://127.0.0.1:'+port;
+    for(const path of ['/','/assets/app.js']){
+      const first=await fetch(base+path);
+      assert.equal(first.status,200);
+      const etag=first.headers.get('etag'),content=await first.text();
+      assert.ok(etag&&content);
+      for(const tag of [etag,'"old", W/'+etag,'*']){
+        const hit=await fetch(base+path,{headers:{'If-None-Match':tag}});
+        assert.equal(hit.status,304);
+        assert.equal(await hit.text(),'');
+        assert.equal(hit.headers.get('etag'),etag);
+        assert.equal(hit.headers.get('cache-control'),'private, no-cache');
+        assert.equal(hit.headers.get('content-security-policy'),first.headers.get('content-security-policy'));
+      }
+      const changed=await fetch(base+path,{headers:{'If-None-Match':'"old"'}});
+      assert.equal(changed.status,200);
+      assert.equal(await changed.text(),content);
+    }
+    const api=await fetch(base+'/api/runs',{headers:{'If-None-Match':'*'}});
+    assert.equal(api.status,200);
+    assert.equal(api.headers.get('cache-control'),'no-store');
+  });
+});
+
 test('a run admitted with four explicit profiles keeps its choices on a repeated request',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-run-profiles-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));

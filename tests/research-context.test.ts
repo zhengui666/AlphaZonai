@@ -13,8 +13,10 @@ test('research direction is optional, immutable for retries, and not a holding-p
   assert.equal(sameRunAdmission(a,runAdmission({horizon:5,direction:'New goal'})),false);
   assert.equal(sameRunAdmission(undefined,b),true);
   const context=researchPromptContext({direction,horizon:5,barSpec:'1-MINUTE-LAST'});
+  const prefix=context.split('"predictionHorizonMinutes":5')[0];
+  assert.match(prefix,/entry and exit rules set its holding period/);
+  assert.ok(researchPromptContext({horizon:15,barSpec:'1-MINUTE-LAST'}).startsWith(prefix+'"predictionHorizonMinutes":15'));
   assert.match(context,/"predictionHorizonMinutes":5/);
-  assert.match(context,/entry and exit rules set its holding period/);
   assert.match(researchPromptContext({}),/"researchDirection":null/);
 });
 

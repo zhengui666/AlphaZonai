@@ -64,10 +64,11 @@ replay time from the engine's start and finish timestamps.
 The [fixed development workload](candidate-latency.md) compares candidate and
 generation wall time, model calls and review outcomes on the same inputs.
 
-For ChatGPT Codex research, candidates using the same model and fixed prompt
-prefix share a cache key within each role. Miners, candidate Reviewers and
-promotion Reviewers have separate keys. Pi keeps each conversation's history,
-transport session and response continuation independent. [Prompt-cache study](prompt-cache-study.md)
+OpenAI API and ChatGPT Codex requests share a prompt cache key when their
+role, model and fixed instructions match. Promotion uses the candidate
+Reviewer's cache key and starts a fresh conversation with the revision under
+review. Performance diagnosis and decision share the report prefix. Pi keeps
+each conversation's history and transport session independent. [Prompt-cache study](prompt-cache-study.md)
 
 The domain interface supplies the artifact contract, data preparation, metric
 keys and scoring. Its test implementation uses a non-financial candidate and

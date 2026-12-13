@@ -119,7 +119,7 @@ export function runMeasuredCall({models, model, entry, sessionId, beforeProvider
           // Compare wire JSON (undefined properties do not go on the wire); never log the prompt or history.
           const body = JSON.parse(JSON.stringify(rendered));
           if (payload.prompt_cache_key !== sessionId || body.prompt_cache_key !== expected.prompt_cache_key ||
-              (entry.family !== 'lead' && arm === 'family' && body.prompt_cache_key === sessionId) ||
+              (arm === 'family' && body.prompt_cache_key === sessionId) ||
               !isDeepStrictEqual(withoutKey(body), referenceBody)) failExperiment('RENDERED_REQUEST_MISMATCH');
           return rendered;
         },
@@ -142,7 +142,7 @@ export function runMeasuredCall({models, model, entry, sessionId, beforeProvider
       }
       finish(row.incomplete || result.stopReason === 'aborted' || result.stopReason === 'length' ? 'interrupted' : 'failed');
       const detail = result.errorMessage ?? '';
-      if (arm === 'omit' && entry.family !== 'lead' && /prompt.cache.key/i.test(detail) && /required|missing|must be (provided|specified)/i.test(detail)) {
+      if (arm === 'omit' && /prompt.cache.key/i.test(detail) && /required|missing|must be (provided|specified)/i.test(detail)) {
         failExperiment('OMIT_KEY_REJECTED');
       }
       if ([401,403].includes(row.httpStatus) || /unauthorized|invalid authentication|hit your ChatGPT usage limit|quota exceeded|insufficient_quota/i.test(detail)) {

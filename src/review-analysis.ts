@@ -167,17 +167,19 @@ When period is present, review [start,end). Daily currency totals, realized draw
 The examples include worst and typical closes and selected fills. Use the report totals when you need counts for the whole sample. Median means the lower empirical median. Instrument rows show all retained fills and positions in the displayed markets, chosen for trading activity or overlapping holdings. Window counts use the comparison interval. Check the timestamps of open long and short counts before calling exposures simultaneous. Position counts alone give no allocation weights. Keep quantities separate for each contract.
 
 Closed P&L may already include settlement-currency commissions. Count each fee once and keep other fee currencies separate unless an FX rate is available. Realized drawdown omits losses on open positions. Maker and taker counts describe how fills executed. Measuring spread paid or slippage requires a benchmark quote. Strategies may share account cash. Report portfolio return, Sharpe, risk contribution, diversification or optimal weights only with comparable capital, weights, cash flows and time-aligned marked returns. Use recorded values and times for measured results. One observed parameter setting alone cannot tell you how another would have performed.`;
+function reviewPromptContext({objective,language,...data}:ReviewContext){
+  return 'Review context\n'+JSON.stringify({...data,language,objective})+'\n';
+}
 export function diagnosisPrompt(context:ReviewContext){
-  return `Answer the operator's question. If none is given, start with the closes that account for the gain or loss, what the fills cost and which positions remained open. What else could explain the result? Which holdings or settings would you need to see to judge it? Report 1–5 findings. Put the measured result, amount and currency when available in observation. Put competing explanations or missing observations in uncertainty. If a snapshot is empty, cite its ref and name the records you need.
-Return {"findings":[{"observation":"...","refs":["..."],"uncertainty":"..."}]}.
-`+JSON.stringify(context);
+  return reviewPromptContext(context)+`Answer the operator's question. If none is given, start with the closes that account for the gain or loss, what the fills cost and which positions remained open. What else could explain the result? Which holdings or settings would you need to see to judge it? Report 1–5 findings. Put the measured result, amount and currency when available in observation. Put competing explanations or missing observations in uncertainty. If a snapshot is empty, cite its ref and name the records you need.
+Return {"findings":[{"observation":"...","refs":["..."],"uncertainty":"..."}]}.`;
 }
 export function decisionPrompt(context:ReviewContext,diagnosis:Diagnosis){
   const daily=context.period?'If the day’s fills show an execution problem, identify the affected fills. If you suspect the strategy has lost its edge, name the longer period you would compare before retuning.\n':'';
-  return daily+`Check the diagnosis against the cited records. Decide separately for the strategy rules, portfolio allocation and strategy parameters. Choose "keep" when you can explain why the current choice still fits and what to monitor. Choose "adjust" for one small change worth testing. Choose "insufficient" when a missing observation prevents a decision and say how to obtain it.
+  return reviewPromptContext(context)+daily+`Check the diagnosis against the cited records. Decide separately for the strategy rules, portfolio allocation and strategy parameters. Choose "keep" when you can explain why the current choice still fits and what to monitor. Choose "adjust" for one small change worth testing. Choose "insufficient" when a missing observation prevents a decision and say how to obtain it.
 For each nextStep, say what to compare, what result would support the decision and what would reverse it. For a parameter change, give the recorded name and current value when available, the value to test out of sample and when to revert. For an allocation change, give the allocation to test and the assumptions it depends on. Propose the test for the operator to review before making any change.
 Return JSON with keys strategy, portfolio and parameters. Each value is {"action":"keep|adjust|insufficient","reason":"...","refs":["..."],"uncertainty":"...","nextStep":"..."}.
-`+JSON.stringify({context,diagnosis});
+Diagnosis\n`+JSON.stringify(diagnosis);
 }
 
 const prose=str({pattern:'\\S'});

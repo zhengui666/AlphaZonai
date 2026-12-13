@@ -1,3 +1,4 @@
+import {hash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {mkdir, readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -151,7 +152,13 @@ const server=createServer(async (req,res)=>{
     const method=req.method;
     const local=localSettingsRequest(req.headers.host,req.socket,gateway);
     if(method==='GET'&&Object.hasOwn(assets,path)){
-      const name=assets[path];res.writeHead(200,{'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8','Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(await readFile(join(site,name)));return;
+      const name=assets[path],content=await readFile(join(site,name));
+      const etag='"'+hash('sha1',content,'base64url')+'"';
+      const tags=req.headers['if-none-match'];
+      const unchanged=tags==='*'||tags?.split(/\s*,\s*/).some(tag=>tag===etag||tag==='W/'+etag);
+      res.writeHead(unchanged?304:200,{ETag:etag,'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8',
+        'Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});
+      res.end(unchanged?undefined:content);return;
     }
     if(method==='POST'&&(path==='/api/runs'||path==='/api/performance'||/^\/api\/runs\/[0-9a-f-]{36}\/(actions|strategies)$/.test(path))){
       const isStrategy=path.endsWith('/strategies')||path==='/api/performance';

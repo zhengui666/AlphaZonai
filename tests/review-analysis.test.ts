@@ -43,7 +43,11 @@ test('requires grounded observations and a complete, actionable decision in each
   const refs=[context.reports[0].parameters[0].ref];
   const finding={observation:'One reported close',refs:[source.id],uncertainty:'One observation'};
   const diagnosis=validateDiagnosis({findings:[finding]},context);
-  assert.match(decisionPrompt(context,diagnosis),/One reported close/);
+  const [label,reportData]=diagnosisPrompt(context).split('\n');
+  const decisionText=decisionPrompt(context,diagnosis);
+  assert.deepEqual(JSON.parse(reportData),context);
+  assert.ok(decisionText.startsWith(label+'\n'+reportData+'\n'));
+  assert.match(decisionText,/One reported close/);
   const change={action:'adjust',refs,reason:'Test the reported stop',uncertainty:'One outcome',nextStep:'Compare an adjacent setting on held-out data'};
   const decisions={strategy:{...change,action:'keep'},portfolio:{...change,action:'insufficient'},parameters:change};
   assert.deepEqual(validateDecisions(decisions,context),decisions);
