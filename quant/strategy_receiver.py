@@ -94,7 +94,7 @@ def normalize_time(text):
     return value.astimezone(timezone.utc)
 
 
-def isolated_result(command, payload, seconds=900):
+def isolated_result(command, payload, seconds):
     # Use a bounded stdio protocol. The sandbox need not have any writable host mount.
     output = bytearray()
     payload = memoryview(payload)
@@ -218,7 +218,11 @@ def run_backtest(profile, request, *, deadline=None):
                 payload["settlement_audit_sha256"] = settlement_digest
             if session:
                 payload["session_audit"] = profile["session_audit"]
-            seconds = 900 if deadline is None else min(900, deadline - time.monotonic())
+            seconds = int(os.environ.get("ALPHA_BACKTEST_TIMEOUT_SECONDS", "900"))
+            if not 0 < seconds <= 2_147_478:
+                raise ValueError("Invalid receiver time limit")
+            if deadline is not None:
+                seconds = min(seconds, deadline - time.monotonic())
             if seconds <= 0:
                 raise subprocess.TimeoutExpired("backtest", 0)
             metrics = isolated_result(sandbox, json.dumps(payload).encode(), seconds=seconds)

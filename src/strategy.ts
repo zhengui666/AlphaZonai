@@ -173,7 +173,9 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,opera
   const role=operation==='backtest'?'backtest':'deploy';
   const target=settings.targets.find(x=>x.id===targetId&&x.roles.includes(role));
   if(!target)throw Error('STRATEGY_TARGET_MISSING');
-  const timeout=AbortSignal.timeout(operation==='backtest'?905_000:45_000);
+  const seconds=operation==='backtest'?Number(process.env.ALPHA_BACKTEST_TIMEOUT_SECONDS??900):40;
+  if(!Number.isSafeInteger(seconds)||seconds<=0||(seconds+5)*1000>2**31-1)throw Error('STRATEGY_TARGET_CONFIG');
+  const timeout=AbortSignal.timeout((seconds+5)*1000);
   const signal=AbortSignal.any([taskSignal,timeout]);
   const command=target.kind==='local'?settings.python:'ssh';
   const args=target.kind==='local'?[receiver,'--profile',target.profile!]:
@@ -188,7 +190,8 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,opera
     ...(requireSessionAudit&&{require_session_audit:true})};
   return await new Promise<BacktestReceipt|StageReceipt>((resolve,reject)=>{
     const p=spawn(command,args,{signal,stdio:['pipe','pipe','pipe'],
-      env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});
+      env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1',
+        ...(operation==='backtest'&&target.kind==='local'&&{ALPHA_BACKTEST_TIMEOUT_SECONDS:String(seconds)})}});
     const fail=(code:string)=>reject(Error(code)); const out:Buffer[]=[]; let n=0, stderr='';
     p.stdout.on('data',d=>{n+=d.length; if(n>2*1024*1024){p.kill();fail('STRATEGY_RECEIPT_INVALID');} else out.push(d);});
     p.stderr.on('data',d=>{stderr=(stderr+d.toString()).slice(-4096);});

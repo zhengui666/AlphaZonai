@@ -67,6 +67,16 @@ test('receiver settings accept local and SSH targets and restrict each target to
   assert.throws(()=>validateTargets([local,local]),/STRATEGY_TARGET_CONFIG/);
   assert.throws(()=>validateTargets([{...remote,sshConfig:'relative'}]),/STRATEGY_TARGET_CONFIG/);
   await assert.rejects(callTarget({python:'python3',targets},'history','stage',{},new AbortController().signal),/STRATEGY_TARGET_MISSING/);
+  const previous=process.env.ALPHA_BACKTEST_TIMEOUT_SECONDS;
+  try{
+    for(const seconds of ['0','1.5','2147479']){
+      process.env.ALPHA_BACKTEST_TIMEOUT_SECONDS=seconds;
+      await assert.rejects(callTarget({python:'python3',targets},'history','backtest',{},new AbortController().signal),/STRATEGY_TARGET_CONFIG/);
+    }
+  }finally{
+    if(previous===undefined)delete process.env.ALPHA_BACKTEST_TIMEOUT_SECONDS;
+    else process.env.ALPHA_BACKTEST_TIMEOUT_SECONDS=previous;
+  }
 });
 
 test('sender and receiver share the same UTF-8 and Unicode limits',()=>{
