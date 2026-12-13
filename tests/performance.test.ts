@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
+import {ctx} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import {importPerformance,performanceReport,PerformanceIndex,PerformanceReport} from '../src/performance.ts';
 
 test('performance imports keep distinct paper and live snapshots and reconcile concurrent retries',async()=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   const paper=performanceReport({
     id:randomUUID(),sessionId:randomUUID(),mode:'paper',accountId:'ACCOUNT-1',strategyId:'TREND-01',
     asOf:'2026-11-27T00:30:00.000123Z',currencies:[],balances:[],fills:[],positions:[],

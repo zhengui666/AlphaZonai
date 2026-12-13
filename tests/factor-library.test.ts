@@ -3,24 +3,23 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {createSession,MemoryStorage} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
+import {ctx} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import type {Candidate} from '../src/method.ts';
-import {backfillFactorLibrary,evaluationScope,FactorIndex,FactorRecord,localDefinition,relatedRevisions,
+import {evaluationScope,FactorIndex,FactorRecord,localDefinition,relatedRevisions,
   saveLibraryBenchmark,saveLibraryRevision,searchFactorLibrary,setLibraryEvaluation,type FactorEntry} from '../src/factor-library.ts';
 
 const seed:Candidate={
   id:'0.0',parents:[],operation:'seed',role:'Liquidity',mode:'Concrete',reviews:[],
-  revisions:[{stage:'generation',name:'Volume signal',hypothesis:'Volume persists.',formula:'volume',code:'def factor(df):\n    return df["volume"]',inputs:{fields:['volume']}}],
+  revisions:[{stage:'generation',revisionId:'0.0@1',operator:'factor-seed',libraryId:'local:run-a:0.0@1',parentLibraryIds:[],parentRevisionIds:[],evaluationMode:'time_series',name:'Volume signal',hypothesis:'Volume persists.',formula:'volume',code:'def factor(df):\n    return df["volume"]',inputs:{fields:['volume']}}],
 };
 
-test('Pi preserves independent, immutable factor revisions and source-scoped evidence after restart',async()=>{
+test('SQLite preserves independent, immutable factor revisions and source-scoped evidence after restart',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'az-factor-library-'));
-  const db=join(dir,'pi.sqlite');
-  let session=createSession(await openNodeSqliteStorage(db));
+  const db=join(dir,'alpha.sqlite');
+  let session=new Store(db,[]);
   try{
-    const a=localDefinition('run-a',seed,0),b=localDefinition('run-b',seed,0);
+    const a=localDefinition('run-a',seed,0),b=localDefinition('run-b',{...seed,revisions:[{...seed.revisions[0],libraryId:'local:run-b:0.0@1'}]},0);
     const save=(definition:typeof a)=>session.commit(tx=>saveLibraryRevision(tx,definition),ctx);
     await Promise.all([save(a),save(a),save(b)]);
     const evidence={runId:'run-a',scope:evaluationScope({start:'2023',end:'2024',horizon:1,catalog:'/tmp/catalog'},a),scores:{ic:0.08}};
@@ -31,7 +30,7 @@ test('Pi preserves independent, immutable factor revisions and source-scoped evi
     await assert.rejects(session.commit(tx=>setLibraryEvaluation(tx,a.id,'failed',{...evidence,runId:'run-b'}),ctx),/FACTOR_EVALUATION_SOURCE_MISMATCH/);
     await assert.rejects(session.commit(tx=>setLibraryEvaluation(tx,a.id,'failed',{...evidence,failure:'RETRY'}),ctx),/FACTOR_EVALUATION_CONFLICT/);
     await session.close(ctx);
-    session=createSession(await openNodeSqliteStorage(db));
+    session=new Store(db,[]);
     assert.deepEqual(await session.snapshot(FactorRecord,a.id,ctx),{...a,validation:'eligible',evaluation:evidence});
     assert.deepEqual(await session.snapshot(FactorRecord,b.id,ctx),{...b,validation:'draft'});
     const summary=(await session.snapshot(FactorIndex,ctx))!.entries[a.id];
@@ -39,62 +38,57 @@ test('Pi preserves independent, immutable factor revisions and source-scoped evi
     assert.equal('code' in summary,false);
     assert.equal('scores' in summary,false);
     assert.equal('evaluation' in summary,false);
-    assert.deepEqual(evidence.scope,{start:'2023',end:'2024',horizon:1});
-    assert.deepEqual(evaluationScope({barSpec:'1-MINUTE-LAST'}).featureColumns,['open','high','low','close','volume']);
+    assert.deepEqual(evidence.scope,{start:'2023',end:'2024',horizon:1,evaluationMode:'time_series'});
     const data={data_cls:'Bar',identifiers:['EXAMPLE'],files:Array.from({length:10_000},(_,i)=>`catalog/filter/${i}.parquet`)};
-    assert.deepEqual(evaluationScope({data}),{dataSource:{data_cls:'Bar',identifiers:['EXAMPLE']}});
+    assert.deepEqual(evaluationScope({data,provenance:{queryDigest:'full-query'}}),
+      {dataSource:{data_cls:'Bar',identifiers:['EXAMPLE']},queryDigest:'full-query'});
   }finally{await session.close(ctx);await rm(dir,{recursive:true,force:true});}
 });
 
-test('historical runs recover exact revision edges and score qualification without rewriting prior outcomes',async()=>{
-  const session=createSession(new MemoryStorage());
-  const row={...seed,revisions:[...seed.revisions,{...seed.revisions[0],stage:'final:code_repair:0'}],scores:{quality:0.8}};
-  const partial={...seed,id:'0.1',scores:{quality:null,ic:0.15},rawScores:{ic:-0.15},direction:-1 as const};
-  const generation={rows:[row,partial],keys:['quality'],parents:[row.id]};
-  const folds={discoveryEndNs:'1700080000000000000',folds:[{trainStartNs:'1700000000000000000'}]};
-  const run={input:{start:1700000000,end:1700100000},coverage:{columns:['price','volume'],targetField:'price',walkForward:folds},generations:[generation]};
-  try{
-    await session.commit(tx=>backfillFactorLibrary(tx,{source:run}),ctx);
-    const read=(id:string)=>session.snapshot(FactorRecord,'local:source:'+id,ctx);
-    assert.equal((await read('0.0@1'))?.validation,'draft');
-    assert.equal((await read('0.1@1'))?.validation,'evaluated');
-    const inverse=(await read('0.1@1'))?.evaluation;
-    assert.equal(inverse?.direction,-1);
-    assert.equal(inverse?.rawScores?.ic,-0.15);
-    assert.deepEqual((await read('0.0@2'))?.parentRevisionIds,['local:source:0.0@1']);
-    assert.equal((await read('0.0@2'))?.validation,'eligible');
-    assert.deepEqual((await read('0.0@2'))?.evaluation,{runId:'source',scope:{...run.input,featureColumns:run.coverage.columns,
-      targetField:'price',discoveryWindow:{startNs:folds.folds[0].trainStartNs,endExclusiveNs:folds.discoveryEndNs}},scores:row.scores});
-    const child={...seed,id:'1.0',operation:'mutation',parents:['0.0'],revisions:[{...seed.revisions[0],stage:'mutation'}],failure:'MISSING_VALUES'};
-    const nextGeneration={rows:[child],keys:['quality'],parents:[]};
-    await session.commit(tx=>backfillFactorLibrary(tx,{source:{...run,generations:[generation,nextGeneration]}}),ctx);
-    const revision=await read('1.0@1');
-    assert.equal(revision?.validation,'failed');
-    assert.equal(revision?.operator,'factor-mutate');
-    assert.deepEqual(revision?.parentRevisionIds,['local:source:0.0@2']);
-    assert.equal(revision?.evaluation?.failure,'MISSING_VALUES');
-    // A historical resume can encounter an evaluation written by the live candidate workflow.
-    const before=await read('0.0@2');
-    const original={...generation,rows:[{...row,scores:{quality:0.1}}]};
-    await session.commit(tx=>backfillFactorLibrary(tx,{source:{...run,generations:[original,nextGeneration]}}),ctx);
-    assert.deepEqual(await read('0.0@2'),before);
-    const window={startNs:'100',endExclusiveNs:'175'};
-    await session.commit(tx=>backfillFactorLibrary(tx,{split:{...run,benchmarkWindows:{discovery:window},discoveryCoverage:{columns:['price']},
-      generations:[{...generation,exploratory:true}]}}),ctx);
-    const exploratory=await session.snapshot(FactorRecord,'local:split:0.0@2',ctx);
-    assert.equal(exploratory?.validation,'evaluated');
-    assert.equal(exploratory?.evaluation?.scope.end,window.endExclusiveNs);
-  }finally{await session.close(ctx);}
+test('an exact revision stores its plan, adopted references and fixed comparison without a parent',async t=>{
+  const session=new Store(':memory:',[]);
+  t.after(()=>session.close(ctx));
+  const source={id:'ref:1',title:'Journal',url:'https://example.org'};
+  const evaluationPlan={mode:'cross_sectional' as const,clock:'decisions' as const,method:'predictive_association' as const,fields:['volume']};
+  const row={...seed,revisions:[{...seed.revisions[0],evaluationMode:evaluationPlan.mode,evaluationPlan,sourceIds:[source.id],sources:[source]}]};
+  const definition=localDefinition('run-a',row,0,'300');
+  const verdict={status:'supported' as const,detail:'Both windows.'};
+  const scope=evaluationScope({targetField:'trade_price',fieldUnits:{volume:'lot'},maxLabelAgeSeconds:8},definition);
+  await session.commit(async tx=>{
+    await saveLibraryRevision(tx,definition);
+    await setLibraryEvaluation(tx,definition.id,'evaluated',{runId:'run-a',scope,direction:-1,scores:{ic:0.1}});
+    await saveLibraryBenchmark(tx,definition.id,'run-a',undefined,verdict,{confirmation:[]});
+  },ctx);
+  const saved=(await session.snapshot(FactorRecord,definition.id,ctx))!;
+  assert.equal(saved.sourceEndNs,'300');
+  assert.deepEqual(saved.sources,[source]);
+  assert.equal(saved.evaluation!.direction,-1);
+  assert.deepEqual(saved.evaluation!.scope,{evaluationMode:'cross_sectional',targetField:'quote_mid',fieldUnits:{volume:'lot'}});
+  assert.deepEqual(saved.evaluationPlan,evaluationPlan);
+  assert.deepEqual(saved.benchmark,{...verdict,runId:'run-a',evidence:{confirmation:[]}});
 });
 
-test('library queries filter canonical ids, origins and statuses with bounded newest-first pages',()=>{
+test('library queries filter canonical ids, origins and statuses with bounded newest-first pages',t=>{
   const first:FactorEntry={...localDefinition('run-a',seed,0),validation:'draft'};
   const second:FactorEntry={...first,id:'local:run-a:0.0@2',revisionId:'0.0@2',validation:'eligible'};
   const publicPin:FactorEntry={...first,id:'public:alpha101:first',origin:'public',name:'Range',
     source:{name:'Appendix A',url:'https://example.com/1',version:'1'},validation:'eligible'};
   const nextPin={...publicPin,id:'public:alpha101:second',source:{...publicPin.source!,url:'https://example.com/2',version:'2'}};
   const entries=[first,second,publicPin,nextPin];
-  const query=(raw:string)=>searchFactorLibrary(entries,new URLSearchParams(raw));
+  const session=new Store(':memory:');
+  t.after(()=>session.close());
+  const insert=session.db.prepare('INSERT INTO factor_index(id,data) VALUES (?,?)');
+  for(const entry of entries)insert.run(entry.id,JSON.stringify(entry));
+  const query=(raw:string)=>{
+    const params=new URLSearchParams(raw);
+    const result=searchFactorLibrary(session.db,params);
+    assert.deepEqual(result,searchFactorLibrary(entries,params));
+    return result;
+  };
+  assert.deepEqual(query('limit=2&offset=1').entries,[publicPin,second]);
+  assert.deepEqual(query('offset=10').entries,[]);
+  assert.deepEqual(relatedRevisions(session.db,second),[first,second]);
+  assert.deepEqual(relatedRevisions(session.db,nextPin),[publicPin,nextPin]);
   assert.deepEqual(query('origin=public&q=ApPendIx&offset=1&limit=1'),{entries:[publicPin],total:2,limit:1,offset:1});
   assert.deepEqual(query('origin=local&validation=eligible&q=Run-A').entries,[second]);
   assert.equal(query('offset=5').total,4);
@@ -104,7 +98,7 @@ test('library queries filter canonical ids, origins and statuses with bounded ne
 });
 
 test('benchmark derivatives retain their change, canonical parents and source-scoped incremental evidence',async()=>{
-  const session=createSession(new MemoryStorage());
+  const session=new Store(':memory:',[]);
   const baselineId='baseline-comparison',parent='public:catalog:immutable';
   const row={...seed,baselineId,revisions:[{...seed.revisions[0],parentLibraryIds:[parent],change:'Smooth volume',
     rationale:'Averaging suppresses event noise.'}]};

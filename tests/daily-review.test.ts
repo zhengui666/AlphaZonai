@@ -5,10 +5,8 @@ import {mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {BACKGROUND_CONTEXT as ctx} from '@earendil-works/chord/context';
-import {Harness,createRegistry,defineExtension} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {createModels} from '@earendil-works/pi-ai/models';
+import {ctx} from '../src/store.ts';
+import {Store} from '../src/store.ts';
 import {createDailySchedule,DailyScheduleState,ensureDailySchedule} from '../src/daily-review.ts';
 import type {ReviewSettings} from '../src/settings.ts';
 import {importPerformance,performanceReport,PerformanceReport} from '../src/performance.ts';
@@ -21,17 +19,17 @@ test('daily schedule recovers missed days and retries late data and model setup 
   let now=due-60_000,ready=false,modelChecks=0;
   let prefs:ReviewSettings={enabled:true,time:'08:00',language:'zh-CN',objective:''};
   const task=createDailySchedule({
-    modelSettings:async()=>{modelChecks++;return ready?{provider:'openai',model:'test',speed:null,thinking:'off'}:null;},
-    startReview:async(tx,input,mode)=>{(await tx.doc(Reviews)).reviews[input.id]={...input,mode};},
+    modelSettings:async()=>{modelChecks++;return ready?{connection:'api-key',model:'test',serviceTier:null,effort:'none'}:null;},
+    startReview:async(tx,input,mode)=>{(await tx.edit(Reviews)).reviews[input.id]={...input,mode};},
   });
-  async function apply(h:Harness){
-    const old=await (await h.root(ctx)).commit(tx=>ensureDailySchedule(tx,task,now,prefs),ctx);
-    if(old)await h.abortTask(old,ctx);
+  async function apply(h:Store){
+    const old=await (h).commit(tx=>ensureDailySchedule(tx,task,now,prefs),ctx);
+    if(old)await h.abortJob(old,ctx);
     h.resume();
   }
   const start=async()=>{
-    const registry=createRegistry();registry.install(defineExtension({name:'daily-test',tasks:[task]}));
-    const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.sqlite')),{models:createModels(),registry,now:()=>now},ctx);
+
+    const h=new Store(join(dir,'alpha.sqlite'),[task],undefined,()=>now);
     await apply(h);return h;
   };
   let h=await start();
@@ -53,7 +51,7 @@ test('daily schedule recovers missed days and retries late data and model setup 
     const initial=await finished(due);
     assert.notEqual(initial.task,original.task);
     assert.equal(initial.lastDate,null);
-    await (await h.root(ctx)).commit(tx=>importPerformance(tx,performanceReport(empty)),ctx);
+    await (h).commit(tx=>importPerformance(tx,performanceReport(empty)),ctx);
     await advance(due);
     const first=await finished(due+halfHour);
     assert.equal(first.lastDate,'2026-11-26');
@@ -66,7 +64,7 @@ test('daily schedule recovers missed days and retries late data and model setup 
       time:'2026-11-26T15:59:59.999999999Z',tradeId:'T1',orderId:'O1',positionId:null,instrument:'A.SIM',
       side:'BUY',quantity:'1',price:'2',currency:'USD',commission:null,liquidity:'MAKER',
     }]});
-    for(const report of [early,paper,closing])await (await h.root(ctx)).commit(tx=>importPerformance(tx,report),ctx);
+    for(const report of [early,paper,closing])await (h).commit(tx=>importPerformance(tx,report),ctx);
     await advance(due+halfHour);
     assert.equal((await finished(due+2*halfHour)).modes.paper?.status,'model_unavailable');
     prefs={...prefs,language:'en',objective:'Review fills'};

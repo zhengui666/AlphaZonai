@@ -8,6 +8,8 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 import bridge
@@ -49,7 +51,7 @@ class SnapshotReuse(unittest.TestCase):
             native[["ts", "instrument"]].assign(target=np.arange(len(native))).to_parquet(data / "decision_labels.parquet", index=False)
             mode = "cross_sectional"
             fields = {"fields": ["price"]}
-            self.assertEqual(preflight.preflight(data, "def factor(df): return df.price", .3, mode, fields), {})
+            self.assertIn("plan", preflight.preflight(data, "def factor(df): return df.price", .3, mode, fields))
 
             def mask(inputs):
                 labels, _, failure = preflight.scoring_inputs(data, .3, mode, inputs)
@@ -65,25 +67,47 @@ class SnapshotReuse(unittest.TestCase):
             self.assertFalse(mask(fields).iat[6])
             self.assertEqual(calculate.call_count, 5)
 
-            both = {"fields": ["ts_event", "price", "ts_event"], "minHistory": 1}
-            same = {"fields": ["price", "ts_event"]}
-            expected = mask(both)
-            actual, _, failure = preflight.scoring_inputs(data, .1, mode, same)
-            self.assertIsNone(failure)
-            pd.testing.assert_series_equal(expected, actual.inputEligible)
-            self.assertEqual(calculate.call_count, 6)
+    def test_time_series_preflight_uses_complete_instruments_and_keeps_physical_mask(self):
+        from score import evaluate
 
-            missing = {"fields": ["absent", "price"]}
-            reordered = {"fields": ["price", "absent", "price"], "minHistory": 1}
-            for declaration in (missing, reordered):
-                _, _, failure = preflight.scoring_inputs(data, .3, mode, declaration, with_labels=False)
-                self.assertEqual(failure["failure"], "INSUFFICIENT_INPUT_COVERAGE")
-                self.assertIn(str(declaration), failure["detail"])
-            self.assertEqual(calculate.call_count, 7)
-            undeclared, _, _ = preflight.scoring_inputs(data, .3, mode, {})
-            declared, _, _ = preflight.scoring_inputs(data, .3, mode, {"fields": []})
-            self.assertNotIn("inputEligible", undeclared)
-            self.assertIn("inputEligible", declared)
+        # Two streams per instrument, interleaved keys and same-receipt ties.
+        second = 1_000_000_000
+        n = 96
+        rows = np.arange(n)
+        native = pd.DataFrame({"ts": (rows // 8) * second,
+                               "instrument": [*"ABABABAB"] * (n // 8),
+                               "bar_type": [*"xxxyyyxy"] * (n // 8),
+                               "ts_event": (rows // 8) * second - (rows % 6 == 1) * 2 * second,
+                               "price": np.where(rows % 9 == 0, np.nan, rows.astype(float)),
+                               "side": np.where(rows % 7 == 0, None, "buy")})
+        native.loc[24, "instrument"] = None
+        native.loc[12, "bar_type"] = None
+        labels = native[["ts", "instrument", "bar_type"]].assign(target=np.where(rows % 5 == 0, np.nan, rows % 11))
+        source = "def factor(df): return df.price"
+        mixed = {"fields": ["price", "side"], "minHistory": 3, "windowSeconds": 4, "maxAgeSeconds": 1}
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            pq.write_table(pa.Table.from_pandas(native, preserve_index=False), data / "features.parquet", row_group_size=7)
+            pq.write_table(pa.Table.from_pandas(labels, preserve_index=False), data / "labels.parquet", row_group_size=13)
+            for inputs in (mixed, {**mixed, "minHistory": 100}, {"fields": ["absent"]}, None):
+                with self.subTest(inputs=inputs):
+                    expected = labels.copy()
+                    if inputs:
+                        expected["inputEligible"] = preflight.input_eligibility(data / "features.parquet", inputs, expected, None)
+                    result = evaluate(expected, evaluation_mode="time_series", inputs=inputs)
+                    failure = result if "failure" in result else None
+                    with patch("snapshot_blocks.BATCH_ROWS", 5), patch("pandas.read_parquet", side_effect=AssertionError("Preflight loaded a full frame")):
+                        self.assertEqual(preflight.scoring_inputs(data, .3, "time_series", inputs, with_labels=False), (None, {}, failure))
+                        if inputs:
+                            result = preflight.preflight(data, source, .3, "time_series", inputs)
+                            if failure:
+                                self.assertEqual(result, failure)
+                            else:
+                                self.assertIn("plan", result)
+                    cached, coverage, warm_failure = preflight.scoring_inputs(data, .3, "time_series", inputs)
+                    self.assertEqual((coverage, warm_failure), ({}, failure))
+                    pd.testing.assert_frame_equal(cached, expected)
+            self.assertEqual(list((data / "score-cache").glob("preflight-*")), [])
 
     def test_common_denominators_use_eligibility_abstention_and_output_in_order(self):
         n = 120
@@ -106,21 +130,21 @@ class SnapshotReuse(unittest.TestCase):
         n = 120
         feature = pd.DataFrame({"ts": np.repeat(np.arange(n // 2) * minute, 2), "instrument": "A",
                                 "close": 100 + rng.normal(size=n), "x": rng.normal(size=n), "y": rng.normal(size=n)})
-        inputs = {"fields": ["x", "close"], "minHistory": 2}
+        inputs = {"fields": ["x"], "minHistory": 2}
         candidate = {"id": "c1", "kind": "candidate", "code": "def factor(df): return -df.x", "inputs": inputs, "parentId": "p"}
         parent = {"id": "p", "kind": "baseline", "code": "def factor(df): return df.y", "inputs": {"fields": ["y"]}}
         unused = {"id": "unrelated", "kind": "baseline", "code": "def factor(df): return df.x + df.y"}
         config = {"evaluationMode": "time_series", "nanLimit": .3, "targetField": "close", "horizon": 1}
         with TemporaryDirectory() as tmp, patch("bridge._run_factor", wraps=bridge._run_factor) as run, \
-             patch("preflight.input_eligibility", wraps=preflight.input_eligibility) as calculate:
+             patch("preflight.block_eligibility", wraps=preflight.block_eligibility) as calculate:
             data = Path(tmp)
             feature.to_parquet(data / "features.parquet", index=False)
             labels = feature[["ts", "instrument"]].assign(target=feature.x + .1 * rng.normal(size=n))
             labels.to_parquet(data / "labels.parquet", index=False)
-            arguments = (data, candidate["code"], .3, "time_series")
-            preflight.preflight(*arguments, inputs)
-            cold, cold_rows = bridge.score_frame(*arguments, inputs, horizon=1)
-            warm, warm_rows = bridge.score_frame(*arguments, {**inputs, "fields": ["close", "x", "close"]}, horizon=1)
+            arguments = (data, candidate["code"], .3, "time_series", inputs)
+            preflight.preflight(*arguments)
+            cold, cold_rows = bridge.score_frame(*arguments, horizon=1)
+            warm, warm_rows = bridge.score_frame(*arguments, horizon=1)
             pd.testing.assert_frame_equal(cold_rows, warm_rows)
             self.assertEqual(cold, warm)
             self.assertEqual((run.call_count, calculate.call_count), (1, 1))

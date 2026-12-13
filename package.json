@@ -1,24 +1,40 @@
 {
   "name": "alphazonai",
-  "version": "0.4.0",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=24"
   },
   "scripts": {
+    "dev:web": "vite web",
+    "build:web": "vite build web",
+    "prestart": "npm run build:web",
     "start": "node src/server.ts",
-    "test": "node --test tests/*.test.ts && python3 -m unittest discover -s tests -p test_*.py"
+    "test": "node --test tests/*.test.ts && python3 -m unittest discover -s tests -p test_*.py",
+    "typecheck": "tsc --noEmit && tsc -p web --noEmit",
+    "check:codex-protocol": "node tests/codex-protocol.mjs",
+    "test:codex": "node --test tests/codex*.test.ts",
+    "test:recovery": "node --test tests/store.test.ts tests/durable.test.ts tests/provider-timings.test.ts tests/model-usage.test.ts tests/daily-review.test.ts tests/strategy_delivery.test.ts"
   },
   "dependencies": {
-    "@earendil-works/chord": "1.6.0",
-    "@earendil-works/pi-ai": "1.6.0",
-    "@earendil-works/pi-durable": "1.6.0",
-    "@earendil-works/pi-schema": "1.6.0",
+    "@openai/codex": "0.177.3",
     "bignumber.js": "9.3.1",
-    "jose": "6.2.18"
+    "jose": "6.2.18",
+    "saxes": "6.0.0",
+    "zod": "4.6.7"
   },
   "bin": {
     "alphazonai": "cli/alphazonai.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "5.9.3",
+    "vite": "^8.4.2"
   }
 }

@@ -17,7 +17,7 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
-from quant.performance import _import_report, _next_capture, currency_summary, performance_report, publish_daily_performance
+from quant.performance import _deliver, _import_report, _next_capture, currency_summary, performance_report, publish_daily_performance
 
 
 class PerformanceTest(unittest.TestCase):
@@ -120,14 +120,10 @@ class DailyPublisherTest(unittest.IsolatedAsyncioTestCase):
         report = {"id": str(uuid4()), "asOf": "2026-11-27T16:01:00+00:00"}
         response = SimpleNamespace(returncode=0)
         origin = "https://research.example"
-        with patch("quant.performance.performance_report", return_value=report) as capture, \
-             patch("quant.performance.subprocess.run", side_effect=[OSError("offline"), response]) as send, \
-             patch("quant.performance.asyncio.sleep", side_effect=[None, asyncio.CancelledError]) as sleep:
-            with self.assertLogs("quant.performance"), self.assertRaises(asyncio.CancelledError):
-                await publish_daily_performance(object(), mode="paper", account_id="SIM-001", strategy_id="Trend-001",
-                                                token_file="strategy.token", url=origin, parameters=lambda: {"period": 9})
-        self.assertEqual(capture.call_count, 1)
-        self.assertEqual(capture.call_args.kwargs["parameters"], {"period": 9})
+        with patch("quant.performance.subprocess.run", side_effect=[OSError("offline"), response]) as send, \
+             patch("quant.performance.asyncio.sleep") as sleep:
+            with self.assertLogs("quant.performance"):
+                await _deliver(report, "strategy.token", origin)
         self.assertEqual(send.call_count, 2)
         self.assertEqual(send.call_args_list[0], send.call_args_list[1])
         self.assertEqual(json.loads(send.call_args.kwargs["input"]), report)
@@ -137,3 +133,45 @@ class DailyPublisherTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sleep.call_args_list[0].args, (300,))
         self.assertEqual(_next_capture(report["asOf"]).isoformat(), "2026-11-28T00:05:00+08:00")
         self.assertEqual(_next_capture("2026-11-27T16:05:00Z").isoformat(), "2026-11-29T00:05:00+08:00")
+
+    def test_timeout_looks_up_id_before_resubmitting_and_429_honors_retry_after(self):
+        report = {"id": str(uuid4())}
+        timeout = SimpleNamespace(returncode=4, stderr='{"error":{"code":"REQUEST_TIMEOUT"}}')
+        stored = SimpleNamespace(returncode=0, stdout=json.dumps({"data": report}))
+        throttled = SimpleNamespace(returncode=4, stderr='{"error":{"httpStatus":429,"retryAfterMs":7500}}')
+        with patch("quant.performance.subprocess.run", side_effect=[timeout, stored, throttled]) as run:
+            self.assertIsNone(_import_report(report, "token", None))
+            self.assertEqual(run.call_args.args[0], ["alphazonai", "performance", "show", "--id", report["id"]])
+            self.assertEqual(_import_report(report, "token", None), 7.5)
+
+    async def test_conflict_is_final_and_does_not_hold_tomorrows_capture(self):
+        reports = [{"id": str(uuid4())}, {"id": str(uuid4())}]
+        response = SimpleNamespace(returncode=4, stderr='{"error":{"httpStatus":409}}')
+        issued = []
+        delivered = asyncio.Event()
+
+        def reject(*args, **kwargs):
+            issued.append(json.loads(kwargs["input"])["id"])
+            return response
+
+        async def sleep(seconds):
+            self.assertGreater(seconds, 0)
+            await delivered.wait()
+            delivered.clear()
+            if len(issued) == 2:
+                raise asyncio.CancelledError
+
+        async def upload(fn, *args):
+            result = fn(*args)
+            delivered.set()
+            return result
+
+        with patch("quant.performance.performance_report", side_effect=reports) as capture, \
+             patch("quant.performance.subprocess.run", side_effect=reject), \
+             patch("quant.performance.asyncio.sleep", side_effect=sleep), \
+             patch("quant.performance.asyncio.to_thread", side_effect=upload):
+            with self.assertLogs("quant.performance"), self.assertRaises(asyncio.CancelledError):
+                await publish_daily_performance(object(), mode="paper", account_id="SIM-001", strategy_id="Trend-001",
+                                                token_file="strategy.token", parameters=lambda: {"period": 9})
+        self.assertEqual(issued, [r["id"] for r in reports])
+        self.assertEqual(capture.call_args.kwargs["parameters"], {"period": 9})

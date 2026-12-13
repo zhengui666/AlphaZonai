@@ -1,7 +1,6 @@
 ---
 name: factor-improve
-description: Revise the reasoning or formula behind an AlphaZonai factor after review.
+description: Revise a hypothesis or formula after a specific objection.
 ---
-Revisit the assumption or formula the Reviewer challenged. Explain why the
-revised factor should predict the stated return, then update its formula,
-code and input declaration to test that premise. Keep the evaluation mode.
+Address the stated objection. Explain what changed and how that affects
+the prediction. If a required condition cannot be tested, identify it.

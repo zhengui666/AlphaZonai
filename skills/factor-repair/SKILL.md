@@ -1,11 +1,9 @@
 ---
 name: factor-repair
-description: Fix an implementation defect reported by an AlphaZonai Reviewer or evaluator.
+description: Correct a factor implementation or its input declaration.
 ---
-Find the operation that caused the reported defect. Correct it and keep the
-parent's hypothesis, formula, declared fields, history and freshness limits,
-and abstention rule intact. If the corrected code needs an omitted input, add
-its name to the actual `inputs.fields` array. Do not relax the window to make
-the candidate pass.
-For a missing output, trace that row through the warm-up window, source
-fields and index alignment to locate the cause.
+Correct the failing expression and other inputs reaching that branch.
+Preserve the agreed formula and intended exclusions. Omit inputs to keep
+the existing declaration. To change it, supply the complete replacement.
+Explain changed limits or removed fields in inputsReason. A change in
+sample coverage alone does not justify changing a requirement.

@@ -8,12 +8,89 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from benchmark import common_scores, compare_snapshot
+from benchmark import common_scores, compare_snapshot, delayed_target, stability_metrics
 from bridge import prepare, sandbox_available, score_frame
+from rank_stats import DAY, MINUTE
 from score import evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def stability(self, frame, mode, signs, delay):
+        result = {}
+
+        def collect(rows, columns, scores, errors):
+            result.update(stability_metrics(rows, columns, signs, mode == "cross_sectional", delay, scores, errors))
+
+        labels = frame.drop(columns=["signal", "reference"])
+        signals = {"c": frame.signal.to_numpy(), "r": frame.reference.to_numpy()}
+        common_scores(labels, signals, mode, len(labels), on_common=collect)
+        return result
+
+    def test_daily_clusters_keep_decision_weights_and_directions_on_exact_delays(self):
+        step = MINUTE // 2
+        x = np.tile(np.arange(5.), 5)
+        frame = pd.DataFrame({"ts": np.repeat([0, step, 4 * step, 9 * step, DAY], 5), "instrument": x,
+                              "target": x * np.repeat([1, -1, 1, -1, 1], 5)})
+        frame["signal"] = -frame.target
+        frame["reference"] = frame.target.where(frame.ts == DAY, -frame.target)
+        delay = delayed_target(frame, {"evaluationMode": "cross_sectional", "decisionIntervalSeconds": 30})
+        matched = self.stability(frame, "cross_sectional", {"c": -1, "r": 1}, delay)
+        item = matched["r"]
+        self.assertEqual(item["days"], 2)
+        # Four decisions gain two each, one gains zero. The centered day totals are +/−0.32.
+        self.assertAlmostEqual(item["meanGain"], 1.6)
+        self.assertAlmostEqual(item["standardError"], .64)
+        self.assertEqual(item["delayed"], {"minutes": .5, "groups": 1, "currentCandidate": 1.,
+                                            "currentReference": -1., "candidate": -1., "reference": 1.})
+        frame.loc[frame.ts == 9 * step, "ts"] = DAY - step
+        frame["targetTs"] = frame.ts + MINUTE
+        matched = self.stability(frame, "cross_sectional", {"c": -1, "r": 1}, None)
+        self.assertTrue(matched["r"]["overlappingDays"])
+        self.assertNotIn("delayed", matched["r"])
+
+    def test_native_stability_weights_instruments_after_streams_and_preserves_subsecond_step(self):
+        t = np.tile(np.arange(20), 3)
+        frame = pd.DataFrame({"ts": t * 250_000_000, "instrument": np.repeat(list("AAB"), 20),
+                              "bar_type": np.repeat(list("xyz"), 20), "target": t, "reference": t})
+        frame["signal"] = frame.target.where(frame.instrument == "A", -frame.target)
+        delay = delayed_target(frame, {"evaluationMode": "time_series"})
+        frame["midpointTarget"] = (-frame.target).where(frame.bar_type != "y")
+        self.assertFalse(self.stability(frame, "time_series", {"c": 1}, delay))
+        item = self.stability(frame, "time_series", {"c": 1, "r": -1}, delay)["r"]
+        self.assertAlmostEqual(item["meanGain"], 1.)
+        self.assertNotIn("standardError", item)
+        self.assertEqual(item["midpoint"], {"groups": 2, "currentCandidate": 0., "currentReference": -1.,
+                                             "candidate": 0., "reference": 1.})
+        self.assertEqual(item["delayed"], {"minutes": 1 / 240, "groups": 3, "currentCandidate": 0.,
+                                           "currentReference": -1., "candidate": 0., "reference": -1.})
+
+    def test_daily_native_uncertainty_keeps_full_stream_ranks_and_short_days(self):
+        t = np.arange(30)
+        day = np.repeat([0, 1, 2], [20, 8, 2])
+        signal = np.r_[t[:20][::-1], t[20:28][::-1], t[28:][::-1]]
+        frame = pd.DataFrame({"ts": t * MINUTE + day * DAY, "instrument": "A", "target": t,
+                              "signal": signal, "reference": t})
+        item = self.stability(frame, "time_series", {"c": 1, "r": 1}, None)["r"]
+        # Within-day reranking would lose the last day and report a gap of -2.
+        gain = np.corrcoef(signal, t)[0, 1] - 1
+        terms = (signal - t) * (t - t.mean()) / np.sum((t - t.mean()) ** 2)
+        errors = np.bincount(day, weights=terms - gain / len(t))
+        self.assertEqual(item["days"], 3)
+        self.assertAlmostEqual(item["meanGain"], gain)
+        self.assertAlmostEqual(item["standardError"], np.sqrt(1.5 * errors.dot(errors)))
+
+    def test_reserved_and_duplicate_factor_ids_cannot_shadow_builtin_controls(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            pd.DataFrame(columns=["ts", "instrument", "target"]).to_parquet(
+                path / "decision_labels.parquet", index=False)
+            for ids in (["control:trailing-return:3"], ["child", "child"]):
+                config = {"evaluationMode": "cross_sectional", "nanLimit": 0.3,
+                          "fixedReturnControlLag": 3, "factors": [
+                              {"id": i, "kind": "candidate"} for i in ids]}
+                with self.assertRaisesRegex(ValueError, "Duplicate or reserved"):
+                    compare_snapshot(path, config, score_frame)
+
     def test_partition_uses_independent_snapshots_and_horizon_labels(self):
         from nautilus_trader.persistence.catalog import ParquetDataCatalog
         from test_research_catalog import bar, LAST, MINUTE, START
@@ -50,6 +127,8 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual((coverage["pairedRows"], coverage["scoredRows"], coverage["instruments"]), (60, 30, 1))
         self.assertTrue(copied["parent"])
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], -1)
+        self.assertEqual(coverage["similarity"]["parent"]["overlap"], .5)
+        self.assertFalse(coverage["similarity"]["parent"]["highSimilarity"])
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], scores["parent"]["rank_ic"])
 
     def test_matched_cross_sections_exclude_constant_decisions_and_detect_sign_recycling(self):
@@ -63,8 +142,40 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(coverage["periods"], 5)
         self.assertEqual(coverage["scoredRows"], 40)
         self.assertTrue(copied["parent"])
+        self.assertAlmostEqual(coverage["similarity"]["parent"]["rankCorrelation"], -1)
+        self.assertAlmostEqual(coverage["similarity"]["parent"]["overlap"], 5 / 6)
+        self.assertTrue(coverage["similarity"]["parent"]["highSimilarity"])
         self.assertAlmostEqual(scores["parent"]["rank_ic"], 1)
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], -1)
+
+    def test_duplicate_panel_rows_keep_the_same_asset_vote_in_delayed_comparisons(self):
+        rows = pd.DataFrame([(t * MINUTE, i, float(i), float(i), float(-i))
+                             for t in range(7) for i in range(6)],
+                            columns=["ts", "instrument", "target", "signal", "reference"])
+        rows.loc[rows.ts == 0, "signal"] = 1.
+        repeated = pd.concat([rows, rows[rows.instrument == 2]], ignore_index=True)
+        repeated.index += 100
+        repeated.loc[repeated.instrument == 2, "signal"] += [1.] * 7 + [-1.] * 7
+        repeated.loc[repeated.instrument == 2, "target"] += [4.] * 7 + [-4.] * 7
+
+        def measure(frame):
+            delay = delayed_target(frame, {"evaluationMode": "cross_sectional"})
+            return self.stability(frame, "cross_sectional", {"c": 1, "r": -1}, delay)
+
+        self.assertEqual(measure(repeated), measure(rows))
+        self.assertEqual(measure(repeated.iloc[::-1]), measure(rows))
+
+    def test_panel_overlap_counts_distinct_votes_even_outside_paired_rows(self):
+        labels = pd.DataFrame([(t, i, float(i)) for t in range(6) for i in range(8)],
+                              columns=["ts", "instrument", "target"])
+        repeated = pd.concat([labels, labels])
+        x = repeated.target.to_numpy()
+        for available in (np.ones(len(x), dtype=bool), np.arange(len(x)) >= len(labels)):
+            coverage, _, _, _ = common_scores(repeated, {"c": x, "r": -x}, "cross_sectional",
+                                               len(x), eligibility={"c": available})
+            self.assertEqual(coverage["scoredRows"], len(labels))
+            self.assertEqual(coverage["similarity"]["r"]["overlap"], 1.)
+            self.assertTrue(coverage["similarity"]["r"]["highSimilarity"])
 
     def test_ir_uses_the_same_chronological_blocks_and_instruments(self):
         rng = np.random.default_rng(12)
@@ -128,6 +239,16 @@ class CommonSupport(unittest.TestCase):
             feature[["ts", "instrument"]].assign(target=target).to_parquet(path / "labels.parquet", index=False)
             result = compare_snapshot(path, {"factors": definitions, "benchmarkComparisons": "all", "evaluationMode": "time_series", "horizon": 1,
                                               "targetField": "close", "nanLimit": 0.3}, score_frame)
+            directions = {"control:price-level": 1, "control:one-step-return": -1, "control:trailing-return:7": -1}
+            again = compare_snapshot(path, {"factors": [definitions[0], {"id": "c", "kind": "candidate", "direction": 1,
+                                      "code": "def factor(df): return df.edge"}], "evaluationMode": "time_series",
+                                      "horizon": 1, "targetField": "close", "nanLimit": .3, "benchmarkPhase": "evaluation",
+                                      "benchmarkComparisons": "all", "directions": {**directions, "parent": 1}}, score_frame)
+            baseline, *rest = again["comparisons"]
+            self.assertEqual(baseline["coverage"]["factorIds"], ["c", "parent"])
+            self.assertEqual(baseline["stability"]["delayed"]["groups"], 1)
+            self.assertEqual({r["referenceId"]: r["reference"]["direction"] for r in rest}, directions)
+            self.assertTrue(all("delta" in r for r in again["comparisons"]))
         json.dumps(result, allow_nan=False)
         rows = {row["id"]: row for row in result["standalone"]}
         self.assertEqual(rows["parent"]["coverage"]["scoredRows"], 100)
@@ -145,6 +266,7 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(copy["coverage"]["scoredRows"], 85)
         self.assertEqual(pairs["reverse", "parent"]["status"], "recycled")
         self.assertEqual(pairs["derived", "missing"]["status"], "unavailable")
+        self.assertNotIn("stability", pairs["derived", "partial"])
         self.assertEqual(pairs["unreviewed", "parent"]["status"], "unavailable")
         self.assertEqual(pairs["narrow", "partial"]["coverage"]["scoredRows"], 60)
         self.assertEqual(pairs["narrow", "partial"]["status"], "unavailable")
@@ -154,6 +276,8 @@ class CommonSupport(unittest.TestCase):
             self.assertEqual(pair["coverage"]["factorIds"], ["derived", *family])
             self.assertEqual(pair["coverage"]["scoredRows"], 99)
             self.assertEqual(pair["coverage"], pairs["derived", "parent"]["coverage"])
+            self.assertAlmostEqual(pair["stability"]["meanGain"], pair["delta"]["rank_ic"])
+            self.assertEqual(pair["stability"]["delayed"]["groups"], 1)
             self.assertEqual(pair["status"], "better", pair)
 
 

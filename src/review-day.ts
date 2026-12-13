@@ -1,20 +1,15 @@
 import BigNumber from 'bignumber.js';
+import {utc,observed,executions,money,scopeKey} from './review-money.ts';
 import type {Report} from './performance.ts';
 
 export type ReviewPeriod={start:string;end:string;date?:string};
 type Fill=Report['fills'][number];
 type Position=Report['positions'][number];
 
-export function utc(time:string){
-  const subsecond=time.match(/T\d\d:\d\d:\d\d\.(\d+)/i)?.[1]??'';
-  return new Date(time).toISOString().slice(0,-1)+subsecond.padEnd(9,'0').slice(3,9)+'Z';
-}
-
 function dayBounds(period:ReviewPeriod,capture:Report){
-  const start=Math.max(Date.parse(period.start),capture.coverageStart?Date.parse(capture.coverageStart):-Infinity);
-  const end=Date.parse(period.end),asOf=Date.parse(capture.asOf);
-  const inside=(t:string)=>{const ms=Date.parse(t);return start<=ms&&ms<end&&(ms<asOf||ms===asOf&&utc(t)<=utc(capture.asOf));};
-  const carried=(p:Position)=>asOf>=end&&Date.parse(p.opened)<end&&(!p.closed||Date.parse(p.closed)>=end);
+  const start=utc(period.start),end=utc(period.end);
+  const inside=(t:string)=>observed(capture,t)&&utc(t)>=start&&utc(t)<end;
+  const carried=(p:Position)=>observed(capture,end)&&utc(p.opened)<end&&(!p.closed||utc(p.closed)>=end);
   return {inside,carried};
 }
 
@@ -28,14 +23,15 @@ export function hasDailyActivity(report:Report,period:ReviewPeriod){
 // Sum native decimal amounts by currency and simultaneous close time before measuring drawdown.
 function dayCurrencies(positions:Position[],fills:Fill[]):Report['currencies']{
   const ledger=new Map<string,{wins:number;loss:BigNumber;gain:BigNumber;fees:BigNumber;closes:number;changes:Map<string,BigNumber>}>();
-  function money(value:string){
-    const split=value.lastIndexOf(' '),currency=value.slice(split+1),amount=new BigNumber(value.slice(0,split));
-    if(split<1||!currency||!amount.isFinite())return;
+  function entry(value:string){
+    const parsed=money(value);
+    if(parsed.status!=='known')return;
+    const {currency,amount}=parsed;
     if(!ledger.has(currency))ledger.set(currency,{wins:0,loss:new BigNumber(0),gain:new BigNumber(0),fees:new BigNumber(0),closes:0,changes:new Map()});
     return {amount,row:ledger.get(currency)!};
   }
   for(const position of positions){
-    const m=position.realizedPnl&&money(position.realizedPnl);
+    const m=position.realizedPnl&&entry(position.realizedPnl);
     if(!m)continue;
     const {row,amount}=m,time=utc(position.closed!);
     row.closes++;
@@ -44,7 +40,7 @@ function dayCurrencies(positions:Position[],fills:Fill[]):Report['currencies']{
     row.changes.set(time,(row.changes.get(time)??new BigNumber(0)).plus(amount));
   }
   for(const fill of fills){
-    const m=fill.commission&&money(fill.commission);
+    const m=fill.commission&&entry(fill.commission);
     if(m)m.row.fees=m.row.fees.plus(m.amount);
   }
   return [...ledger].map(([currency,row])=>{
@@ -61,20 +57,14 @@ function dayCurrencies(positions:Position[],fills:Fill[]):Report['currencies']{
 
 export function dailySources(reports:Report[],period:ReviewPeriod){
   const start=Date.parse(period.start),end=Date.parse(period.end);
-  const scopes=Map.groupBy(reports,r=>JSON.stringify([r.mode,r.accountId,r.strategyId]));
+  const scopes=Map.groupBy(reports,scopeKey);
   return [...scopes.values()].map(captures=>{
     captures.sort((a,b)=>utc(b.asOf).localeCompare(utc(a.asOf))||a.id.localeCompare(b.id));
     const primary=captures[0],owners=new Map<Fill|Position,string>();
-    const executions=new Map<string,Fill>(),cycles=new Set<string>(),closed:Position[]=[],atEnd:Position[]=[];
+    const {unique}=executions(captures,period),cycles=new Set<string>(),closed:Position[]=[],atEnd:Position[]=[];
     const contributors=new Set<string>();
     for(const capture of captures){
       const {inside,carried}=dayBounds(period,capture);
-      for(const f of capture.fills){
-        if(!inside(f.time))continue;
-        const key=JSON.stringify([f.instrument,f.orderId,f.tradeId]);
-        if(executions.has(key))continue;
-        executions.set(key,f);owners.set(f,capture.id);contributors.add(capture.id);
-      }
       for(const p of capture.positions){
         const closedToday=p.closed&&inside(p.closed);
         if(!closedToday&&!carried(p))continue;
@@ -85,15 +75,19 @@ export function dailySources(reports:Report[],period:ReviewPeriod){
         (closedToday?closed:atEnd).push(p);
       }
     }
-    const fills=[...executions.values()];
+    const fills=unique.map(({fill,owner,conflict})=>{
+      const row=conflict?{...fill,commission:null}:fill;
+      owners.set(row,owner);contributors.add(owner);
+      return row;
+    });
     const config=captures.find(r=>r.parameters&&Date.parse(r.asOf)>=start&&Date.parse(r.asOf)<end);
     if(config)contributors.add(config.id);
     contributors.add(primary.id);
     const partialOpen=Date.parse(primary.asOf)<end?primary.positions.filter(p=>!p.closed&&Date.parse(p.opened)<=Date.parse(primary.asOf)):[];
     const report:Report={...primary,parameters:config?.parameters,balances:[],fills,positions:closed,currencies:dayCurrencies(closed,fills)};
     return {report,atEnd,partialOpen,owners,parameterOwner:config?.id,parameterAsOf:config?.asOf,sourceReportIds:[...contributors],
-      endObserved:captures.some(r=>Date.parse(r.asOf)>=end),
-      hasDayCapture:captures.some(r=>r.coverageStart&&Date.parse(r.coverageStart)<=start&&Date.parse(r.asOf)>=end)};
+      endObserved:captures.some(r=>observed(r,period.end)),
+      hasDayCapture:captures.some(r=>r.coverageStart&&observed(r,period.start)&&observed(r,period.end))};
   });
 }
 export type DailySource=ReturnType<typeof dailySources>[number];

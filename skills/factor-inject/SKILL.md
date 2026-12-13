@@ -1,7 +1,6 @@
 ---
 name: factor-inject
-description: Add an independent factor to a later AlphaZonai generation.
+description: Add an independent hypothesis to a later generation.
 ---
-Compare the branch brief with the hypotheses tried so far. Look for a
-relationship they have missed or a market condition they leave untested.
-State which direction the return should move and write a factor to test it.
+Test an overlooked mechanism or market condition. Explain which result
+would distinguish it from the hypotheses already tried.

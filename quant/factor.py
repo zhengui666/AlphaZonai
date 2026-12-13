@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import signal
 import sys
+from typing import NamedTuple
 
 
 if __name__ == "__main__":
@@ -16,6 +17,10 @@ if __name__ == "__main__":
 import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
+
+if __name__ == "__main__" and sys.flags.isolated:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+from factor_plan import field_catalog
 
 
 class FactorOutput(ValueError):
@@ -40,7 +45,7 @@ def fields(steps, stream):
             columns.add(node[1])
         elif node[0] == "history":
             columns.update(["ts", "instrument"])
-            if stream and node[2] == "stream":
+            if stream:
                 columns.add("bar_type")
         elif node[0] == "cs_rank":
             columns.add("ts")
@@ -56,13 +61,63 @@ def read_columns(file, names):
     columns = [name for name in schema.names if name in names]
     grouped = [name for name in ("instrument", "bar_type") if name in columns]
     table = pq.read_table(file, columns=columns, read_dictionary=grouped)
-    frame = table.to_pandas()
-    packed = json.loads((schema.metadata or {}).get(b"alphazonai.msgpack", b"[]"))
+    return decode_native_fields(table.to_pandas(), schema.metadata)
+
+
+def decode_native_fields(frame, metadata):
+    packed = json.loads((metadata or {}).get(b"alphazonai.msgpack", b"[]"))
     if packed:
         import msgspec
-        for name in set(packed).intersection(columns):
+        for name in set(packed).intersection(frame):
             frame[name] = frame[name].map(msgspec.msgpack.decode)
     return frame
+
+
+class _Percentile(NamedTuple):
+    value: pd.Series
+    numerator: pd.Series
+    count: pd.Series
+    scale: float = 1.
+    offset: float = 0.
+
+
+def _rank_arithmetic(op, operands, result, ts):
+    """Keep average ranks in numerator units across affine operations on the same cohort."""
+    fn = ARITHMETIC[op]
+    if op in ("neg", "pos"):
+        rank, = operands
+        return rank._replace(value=result, scale=fn(rank.scale), offset=fn(rank.offset))
+    if op not in ("add", "sub", "mul", "div"):
+        return result
+    a, b = operands
+    if isinstance(a, _Percentile) and isinstance(b, _Percentile):
+        if op in ("mul", "div"):
+            return result
+        same = a.numerator.isna().eq(b.numerator.isna()).groupby(ts, sort=False).transform("all")
+        count = a.count.where(same & a.count.eq(b.count))
+        # Factor out a common weight before addition so even a non-binary weight
+        # leaves half-integer rank sums exact for the next comparison or rank.
+        if abs(a.scale) == abs(b.scale):
+            scale = a.scale
+            numerator = fn(a.numerator, b.numerator if a.scale == b.scale else -b.numerator)
+        else:
+            scale = 1.
+            numerator = fn(a.numerator * a.scale, b.numerator * b.scale)
+        offset = fn(a.offset, b.offset)
+        exact = (numerator * scale + count * offset) / count
+        value = exact.where(np.isfinite(exact) & np.isfinite(result), result)
+        return _Percentile(value, numerator, count, scale, offset)
+    rank, scalar = (a, b) if isinstance(a, _Percentile) else (b, a)
+    if not np.isscalar(scalar):
+        return result
+    if op in ("add", "sub"):
+        offset = fn(rank.offset, scalar) if a is rank else fn(scalar, rank.offset)
+        scale = -rank.scale if op == "sub" and b is rank else rank.scale
+    elif op == "div" and (b is rank or scalar == 0):
+        return result
+    else:
+        scale, offset = fn(rank.scale, scalar), fn(rank.offset, scalar)
+    return rank._replace(value=result, scale=scale, offset=offset)
 
 
 def evaluate_entry(steps, frame, panel, name):
@@ -70,6 +125,9 @@ def evaluate_entry(steps, frame, panel, name):
 
     def series(value):
         return value if isinstance(value, pd.Series) else pd.Series(value, index=frame.index)
+
+    def unpack(value):
+        return value.value if isinstance(value, _Percentile) else value
 
     def apply(node):
         op, *args = node
@@ -80,11 +138,11 @@ def evaluate_entry(steps, frame, panel, name):
         if op == "literal":
             return np.nan if args[0] is None else args[0]
         if op == "history":
-            method, group, child, options = args
+            method, child, options = args
             keys = [frame.instrument]
-            if not panel and group == "stream" and "bar_type" in frame:
+            if not panel and "bar_type" in frame:
                 keys.append(frame.bar_type)
-            by_stream = series(apply(child)).groupby(keys, observed=True, sort=False)
+            by_stream = series(unpack(apply(child))).groupby(keys, observed=True, sort=False)
             if method == "lag":
                 return by_stream.shift(options[0])
             if method == "diff":
@@ -99,24 +157,33 @@ def evaluate_entry(steps, frame, panel, name):
         if op == "cs_rank":
             if not panel:
                 raise FactorOutput("CROSS_SECTION_ONLY")
-            return series(apply(args[0])).groupby(frame.ts, sort=False).rank(**args[1])
+            grouped = series(unpack(apply(args[0]))).groupby(frame.ts, sort=False)
+            if args[1].get("pct"):
+                raw = grouped.rank(ascending=args[1].get("ascending", True))
+                counts = grouped.transform("count")
+                return _Percentile(raw / counts, raw, counts)
+            return grouped.rank(**args[1])
         if op == "cast":
-            return series(apply(args[0])).astype(args[1])
+            return series(unpack(apply(args[0]))).astype(args[1])
         if op in ("frame", "group"):
             raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
-        values = [apply(v) for v in args]
+        operands = [apply(v) for v in args]
+        values = [unpack(v) for v in operands] if panel else operands
         if op in ARITHMETIC:
             if any(not pd.api.types.is_numeric_dtype(v.dtype if isinstance(v, pd.Series) else type(v)) for v in values):
                 raise TypeError
             if op == "pow" and all(type(v) is int for v in values):
                 values[0] = np.float64(values[0])
-            return ARITHMETIC[op](*values)
+            result = ARITHMETIC[op](*values)
+            if panel and any(isinstance(v, _Percentile) for v in operands):
+                return _rank_arithmetic(op, operands, result, frame.ts)
+            return result
         if op in ELEMENTWISE:
             return ELEMENTWISE[op](*values)
         if op == "output":
             return tuple(map(series, values))
         if op == "copy":
-            return values[0]
+            return operands[0]
         if op in ("where", "mask"):
             return getattr(series(values[0]), op)(series(values[1]), *values[2:])
         if op == "fillna":
@@ -133,7 +200,7 @@ def evaluate_entry(steps, frame, panel, name):
     try:
         for line, expression in steps:
             saved.append(apply(expression))
-        values = saved[-1]
+        values = unpack(saved[-1])
         if isinstance(values, tuple):
             if name != "factor":
                 raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
@@ -158,33 +225,37 @@ def evaluate_entry(steps, frame, panel, name):
         raise FactorOutput(f"{name}: FACTOR_RUNTIME {type(exc).__name__} {line}") from None
 
 
+def time_series_factor(plan):
+    if len(plan) > 1:
+        raise FactorOutput("factor: CROSS_SECTION_ONLY")
+    return plan["factor"]
+
+
 def execute_plan(plan, features, decisions=None, eligible=None):
-    factor = plan["factor"]
-    requested = fields(factor, stream=decisions is None)
     if decisions is None:
-        native = read_columns(features, requested)
+        factor = time_series_factor(plan)
+        native = read_columns(features, fields(factor, stream=True))
         return evaluate_entry(factor, native, False, "factor")
 
-    event = plan.get("event_signal", [])
+    factor = plan["factor"]
+    requested = fields(factor, stream=False)
+    events = {name: steps for name, steps in plan.items() if name != "factor"}
     native_names = pq.read_schema(features).names
     decision_names = set(pq.read_schema(decisions).names) - {"source_row"}
-    derived = decision_names | ({"event_signal"} if event else set())
-    aliases = {name: name for name in native_names}
-    for name in derived & aliases.keys() - {"ts", "instrument"}:
-        alias = "native." + name
-        while alias in aliases:
-            alias = "native." + alias
-        aliases[alias] = aliases.pop(name)
-    needed = {name: aliases[name] for name in requested - derived if name in aliases}
-    native = read_columns(features, fields(event, stream=True) | set(needed.values())) if needed or event else None
+    aliases = field_catalog(native_names, "cross_sectional")["aliases"]
+    needed = {name: aliases[name] for name in requested if name in aliases}
+    columns = set(needed.values())
+    for steps in events.values():
+        columns.update(fields(steps, stream=True))
+    native = read_columns(features, columns) if needed or events else None
     panel = read_columns(decisions, {"source_row"} | (requested & decision_names))
     rows = panel.pop("source_row").to_numpy(dtype=int)
-    if needed:
-        for name, field in needed.items():
-            panel[name] = native[field].array.take(rows)
-    if event:
-        signal, _ = evaluate_entry(event, native, False, "event_signal")
-        panel["event_signal"] = signal[rows]
+    for name, field in needed.items():
+        panel[name] = native[field].array.take(rows)
+    for name, steps in events.items():
+        if name in aliases:
+            raise FactorOutput(f"{name}: EVENT_FIELD_CONFLICT")
+        panel[name] = evaluate_entry(steps, native, False, name)[0][rows]
     del native
     if eligible is None or np.all(eligible):
         return evaluate_entry(factor, panel, True, "factor")

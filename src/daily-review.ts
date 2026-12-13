@@ -1,5 +1,5 @@
 import {randomUUID} from 'node:crypto';
-import {defineDoc,defineTask,type TaskId,type Tx} from '@earendil-works/pi-durable';
+import {tableRecord,workflowJob,type JobId,type Tx} from './store.ts';
 import type {ModelChoice} from './model-settings.ts';
 import type {ReviewSettings} from './settings.ts';
 import {PerformanceIndex,PerformanceReport,type Report} from './performance.ts';
@@ -9,11 +9,11 @@ const hour=3_600_000,day=24*hour,shanghai=8*hour;
 const iso=(time:number)=>new Date(time).toISOString();
 const modes=['paper','live'] as const;
 type Mode=typeof modes[number];
-type Outcome={status:'queued'|'no_data'|'no_activity'|'model_unavailable'|'error';reviewId?:string};
-type State={task:TaskId|null;settings:ReviewSettings|null;nextAt:string|null;nextCheckAt:string|null;lastDate:string|null;modes:Partial<Record<Mode,Outcome>>};
-export const DailyScheduleState=defineDoc<State>({
-  kind:'alpha.performance.daily_schedule',version:1,scope:'session',
-  initial:()=>({task:null,settings:null,nextAt:null,nextCheckAt:null,lastDate:null,modes:{}}),checkpointWhen:()=>true,
+type Outcome={status:'queued'|'completed'|'failed'|'no_data'|'no_activity'|'model_unavailable'|'error';reviewId?:string};
+type State={availableCount?:number;task:JobId|null;settings:ReviewSettings|null;nextAt:string|null;nextCheckAt:string|null;lastDate:string|null;modes:Partial<Record<Mode,Outcome>>};
+export const DailyScheduleState=tableRecord<State>({
+  table:'daily_slots',
+  initial:()=>({task:null,settings:null,nextAt:null,nextCheckAt:null,lastDate:null,modes:{}}),
 });
 
 const localMidnight=(time:number)=>Math.floor((time+shanghai)/day)*day-shanghai;
@@ -21,7 +21,7 @@ function periodAt(due:number){
   const end=localMidnight(due),start=end-day;
   return {date:iso(start+shanghai).slice(0,10),start:iso(start),end:iso(end)};
 }
-type Input={id:string;trigger:'daily';reportIds:string[];objective:string;language:ReviewSettings['language'];period:ReturnType<typeof periodAt>};
+type Input={id:string;kind:'full';trigger:'daily';reportIds:string[];objective:string;language:ReviewSettings['language'];period:ReturnType<typeof periodAt>};
 type Dependencies={
   modelSettings:()=>Promise<ModelChoice|null>;
   startReview:(tx:Tx,input:Input,mode:Mode,model:ModelChoice)=>Promise<unknown>;
@@ -62,8 +62,8 @@ async function reportsForDay(mode:Mode,period:Input['period'],now:number,
 
 export function createDailySchedule({modelSettings,startReview}:Dependencies){
   const retired={status:'terminal',outcome:{status:'completed',result:null}} as const;
-  return defineTask<{due:number},{phase:'run';due:number},null>({
-    name:'alphazonai.daily_performance_review',version:1,initial:({due})=>({phase:'run',due}),
+  return workflowJob<{due:number},{phase:'run';due:number},null>({
+    name:'alphazonai.daily_performance_review',initial:({due})=>({phase:'run',due}),
     phases:{run:async(task,api,ctx)=>{
       const {due}=task.state.checkpoint,now=api.now(),tomorrow=due+day;
       const previous=await api.snapshot(DailyScheduleState,ctx);
@@ -73,9 +73,12 @@ export function createDailySchedule({modelSettings,startReview}:Dependencies){
       const outcomes=previous.lastDate===period.date?{...previous.modes}:{};
       const index=await api.snapshot(PerformanceIndex,ctx);
       const summaries=Object.values(index?.reports??{});
+      const availableCount=summaries.filter(r=>Date.parse(r.asOf)<=now).length;
+      const unchanged=previous.lastDate===period.date&&previous.availableCount===availableCount;
       let settings:Promise<ModelChoice|null>|undefined;
       for(const mode of modes){
-        if(outcomes[mode]?.status==='queued')continue;
+        if(outcomes[mode]?.reviewId)continue;
+        if(unchanged&&['no_data','no_activity'].includes(outcomes[mode]?.status??''))continue;
         try{
           const {reportIds,hasClosingSnapshot}=await reportsForDay(mode,period,now,summaries,id=>api.snapshot(PerformanceReport,id,ctx));
           if(!reportIds.length){
@@ -87,18 +90,18 @@ export function createDailySchedule({modelSettings,startReview}:Dependencies){
           if(!model){outcomes[mode]={status:'model_unavailable'};continue;}
           const id=randomUUID();
           // Store the review and its daily slot together so a restart cannot dispatch it twice.
-          await api.commit(async tx=>{
-            const state=await tx.doc(DailyScheduleState);
+          await api.commit(async (tx):Promise<undefined>=>{
+            const state=await tx.edit(DailyScheduleState);
             if(state.task!==api.taskId)return;
             if(state.lastDate!==period.date){state.lastDate=period.date;state.modes={};}
             const {language,objective}=state.settings!;
-            await startReview(tx,{id,trigger:'daily',reportIds,period,language,objective},mode,model);
+            await startReview(tx,{id,kind:'full',trigger:'daily',reportIds,period,language,objective},mode,model);
             state.modes[mode]={status:'queued',reviewId:id};
           },ctx);
           outcomes[mode]={status:'queued',reviewId:id};
         }catch(error){
           if(api.signal.aborted)throw error;
-          if(error instanceof Error&&['MODEL_REQUIRED','MODEL_CREDENTIAL','MODEL_UNKNOWN','SPEED_UNSUPPORTED','THINKING_UNSUPPORTED'].includes(error.message)){
+          if(error instanceof Error&&['MODEL_REQUIRED','MODEL_CREDENTIAL','MODEL_UNKNOWN','SERVICE_TIER_UNSUPPORTED','EFFORT_UNSUPPORTED'].includes(error.message)){
             outcomes[mode]={status:'model_unavailable'};
           }else{
             api.report(error);
@@ -106,13 +109,18 @@ export function createDailySchedule({modelSettings,startReview}:Dependencies){
           }
         }
       }
-      const retry=api.now()<tomorrow&&modes.some(mode=>outcomes[mode]?.status!=='queued');
+      const retry=api.now()<tomorrow&&modes.some(mode=>!outcomes[mode]?.reviewId);
       const until=retry?Math.min(api.now()+hour/2,tomorrow):tomorrow;
       return api.commit(async tx=>{
-        const state=await tx.doc(DailyScheduleState);
+        const state=await tx.edit(DailyScheduleState);
         if(state.task!==api.taskId)return retired;
+        // A review may finish while the other mode is still being scheduled.
+        if(state.lastDate===period.date)for(const mode of modes){
+          const latest=state.modes[mode];
+          if(latest?.reviewId)outcomes[mode]=latest;
+        }
         Object.assign(state,{
-          modes:outcomes,lastDate:period.date,nextAt:iso(tomorrow),nextCheckAt:iso(until),
+          availableCount,modes:outcomes,lastDate:period.date,nextAt:iso(tomorrow),nextCheckAt:iso(until),
         });
         return {status:'sleeping',until,checkpoint:{phase:'run',due:retry?due:tomorrow}};
       },ctx);
@@ -120,15 +128,16 @@ export function createDailySchedule({modelSettings,startReview}:Dependencies){
   });
 }
 
-export async function ensureDailySchedule(tx:Tx,task:ReturnType<typeof createDailySchedule>,now:number,settings:ReviewSettings){
-  const state=await tx.doc(DailyScheduleState);
+export async function ensureDailySchedule(tx:Tx,task:ReturnType<typeof createDailySchedule>,now:number,settings:ReviewSettings,changed=false){
+  const state=await tx.edit(DailyScheduleState);
   const previous=state.task,sameTime=state.settings?.time===settings.time;
   state.settings=settings;
   if(settings.enabled){
-    if(previous&&sameTime)return null;
+    const active=previous?await tx.job(previous):undefined;
+    if(active&&!active.abortRequested&&active.state.status!=='terminal'&&sameTime&&!changed)return null;
     const [hours,minutes]=settings.time.split(':').map(Number);
     const due=localMidnight(now)+hours*hour+minutes*60_000;
-    state.task=await tx.createTask(task,{due},{ownership:{kind:'conversation'},background:true});
+    state.task=await tx.enqueue(task,{due});
     state.nextAt=state.nextCheckAt=iso(due);
   }else{
     state.task=state.nextAt=state.nextCheckAt=null;

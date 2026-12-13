@@ -1,37 +1,162 @@
 """Factor comparisons on one immutable snapshot. Factor code runs only in score_frame's sandbox."""
+from hashlib import sha256
+import json
+
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from score import grouped_scores
+from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, decision_terms, equal_assets, groups,
+                        shifted_ns, streams, typical_step_ns)
+from score import _correlations, decision_rows, grouped_scores
 from score_cache import label_file
 
 
 MINIMUM_RANK_IC_GAIN = 1e-6
+DECISION_KEYS = ["ts", "instrument"]
 
 
-def controls(mode, target_field):
+def market_control(mode, source, units, target_field=None, *, panel_sizes=False):
+    """Compare against a simple observable mechanism on its own eligible rows."""
+    source = source.removeprefix("nautilus_trader.model.data:")
+    if source == "QuoteTick" or panel_sizes:
+        bid, ask = ("quote_bid_size", "quote_ask_size") if panel_sizes else ("bid_size", "ask_size")
+        if units.get(bid) != units.get(ask):
+            return
+        required = [bid, ask]
+        fields = [] if panel_sizes else required
+        key, name = "displayed-imbalance", "Displayed size imbalance"
+        formula = f"({bid} - {ask}) / ({bid} + {ask})"
+        code = (f"    total = df.{bid} + df.{ask}\n"
+                "    skip = total <= 0\n"
+                f"    value = (df.{bid} - df.{ask}) / total.where(~skip)\n"
+                "    return pd.DataFrame({'factor': value, 'abstain': skip})\n")
+    elif mode == "time_series" and source == "Bar" and target_field == "close":
+        fields = required = ["open", "close"]
+        key, name = "bar-return", "Open-to-close return"
+        formula = "close / open - 1"
+        code = "    return df.close / df['open'].where(df['open'] != 0) - 1\n"
+    elif mode == "cross_sectional" and source in ("Bar", "TradeTick"):
+        field = "close" if source == "Bar" else "price"
+        fields, required = [field], [field, "quote_mid"]
+        key, name = "price-mid-gap", "Native price relative to midpoint"
+        formula = f"{field} / quote_mid - 1"
+        code = f"    return df.{field} / df.quote_mid - 1\n"
+    else:
+        return
+    return {"kind": "control", "id": f"control:{key}", "name": name, "formula": formula,
+            "inputs": {"fields": fields}, "requiredData": required,
+            "version": "2", "code": "def factor(df):\n" + code, "diagnostic": True}
+
+
+def controls(mode, target_field, return_lag=None, diagnostics=()):
     field = "quote_mid" if mode == "cross_sectional" else target_field
     inputs = {"fields": [field]} if field and mode != "cross_sectional" else {}
-    common = {"kind": "control", "version": "1", "inputs": inputs, "requiredData": [field] if field else []}
+    common = {"kind": "control", "version": "2", "inputs": inputs, "requiredData": [field] if field else []}
     if not field:
         common["unavailable"] = "No native price field was selected for the return label."
     price = f"df[{field!r}]"
     level = {"id": "control:price-level", "name": "Current price", "formula": f"current {field}",
              "code": f"def factor(df):\n    return {price}\n", **common}
-    momentum = {"id": "control:one-step-return", "name": "One-step return",
-                "formula": f"{field} / previous {field} within the same series - 1",
+
+    def trailing(lag):
+        return {"id": "control:one-step-return" if lag == 1 else f"control:trailing-return:{lag}",
+                "name": "One-step return" if lag == 1 else "Fixed trailing return",
+                "formula": f"{field} / {field} lagged by {lag} observations - 1",
                 "code": f"def factor(df):\n    price = {price}\n"
-                        "    previous = lag(price, 1)\n"
-                        "    return price / previous.where(previous != 0) - 1\n", **common}
-    return [level, momentum]
+                        f"    previous = lag(price, {lag})\n"
+                        f"    warmup = cumsum(1) <= {lag}\n"
+                        "    value = (price / previous.where(previous != 0) - 1).where(~warmup)\n"
+                        "    return pd.DataFrame({'factor': value, 'abstain': warmup})\n", **common}
+
+    standard = [level, trailing(1)]
+    if return_lag is not None:
+        if type(return_lag) is not int or not 2 <= return_lag <= 256:
+            raise ValueError("fixedReturnControlLag must be an integer in [2, 256]")
+        standard.append(trailing(return_lag))
+    standard.extend(diagnostics)
+    for entry in standard:
+        entry["definitionDigest"] = sha256(entry["code"].encode()).hexdigest()
+    return standard
 
 
-def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None):
+def _panel_labels(labels):
+    # Delayed targets must still align after filtering one of several rows for a vote.
+    if not labels.index.is_unique:
+        labels = labels.reset_index(drop=True)
+    return labels, labels.duplicated(DECISION_KEYS).any()
+
+
+def delayed_target(labels, config):
+    """Move the start and end of the return by one exact observation interval."""
+    target = labels.target
+    if config["evaluationMode"] == "cross_sectional":
+        delay = config.get("decisionIntervalSeconds", 60) * 1_000_000_000
+        labels, repeated = _panel_labels(labels)
+        if repeated:
+            target = labels.groupby(DECISION_KEYS, sort=False).target.transform("mean")
+    else:
+        delay = labels.attrs.get("typicalStepNs") or typical_step_ns(labels)
+        if delay is None:
+            return None
+    return delay / MINUTE, shifted_ns(labels, target, delay)
+
+
+def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
+    """Compare all required references on the same supported observations."""
+    candidate, *references = columns
+    if not directions.get(candidate):
+        return {}
+    days = residuals.index
+    clock = frame.groupby(frame.ts // DAY)
+    end = clock.targetTs.max() if "targetTs" in frame else clock.ts.max() + frame.attrs.get("horizonNs", 0)
+    overlap = (end.loc[days[:-1]].to_numpy() > clock.ts.min().loc[days[1:]].to_numpy()).any()
+    alternatives = {}
+    if delayed is not None:
+        alternatives["delayed"] = delayed[1]
+    if "midpointTarget" in frame:
+        alternatives["midpoint"] = frame.midpointTarget
+    matched = {}
+    for name, target in alternatives.items():
+        values = frame[["target", *columns.values()]]
+        pairs = {col: (col, "target") for col in columns.values()}
+        paired = {**pairs, **{col + "_alt": (col, "alt") for col in columns.values()}}
+        stats = groups(values.assign(alt=target), frame.ts if panel else streams(frame), paired)
+        if len(stats):
+            matched[name] = (len(stats), stats.mean() if panel else equal_assets(stats))
+    result = {}
+    a, sign = columns[candidate], directions[candidate]
+    for reference in references:
+        if not directions.get(reference):
+            continue
+        b, other = columns[reference], directions[reference]
+        gain = sign * scores[candidate]["rank_ic"] - other * scores[reference]["rank_ic"]
+        item = {"days": len(days), "meanGain": float(gain)}
+        if len(days) > 1:
+            errors = sign * residuals[candidate] - other * residuals[reference]
+            item["standardError"] = float(np.sqrt(len(days) / (len(days) - 1) * errors.dot(errors)))
+        if overlap:
+            item["overlappingDays"] = True
+        for name, (count, ranks) in matched.items():
+            item[name] = {"groups": count,
+                          "currentCandidate": float(sign * ranks[a]), "currentReference": float(other * ranks[b]),
+                          "candidate": float(sign * ranks[a + "_alt"]), "reference": float(other * ranks[b + "_alt"])}
+            if name == "delayed":
+                item[name]["minutes"] = delayed[0]
+        result[reference] = item
+    return result
+
+
+def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None, *, on_common=None):
     """Retain native row positions, including repeated (ts, instrument) events."""
+    panel = mode == "cross_sectional"
+    repeated = False
+    if panel:
+        labels, repeated = _panel_labels(labels)
     ids = list(signals)
     columns = [f"signal_{i}" for i in range(len(ids))]
-    paired = (labels.instrument.notna() & labels.target.notna()).to_numpy(copy=True)
+    labeled_mask = (labels.instrument.notna() & labels.target.notna()).to_numpy()
+    paired = labeled_mask.copy()
     labeled = int(paired.sum())
     for key in ids:
         if eligibility and key in eligibility:
@@ -53,33 +178,132 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     same = np.ones(len(ids), dtype=bool)
     reversed_order = np.ones(len(ids), dtype=bool)
 
-    def check_ranks(group):
+    correlations = {}
+    supported = []
+    terms = {}
+    if repeated:
+        frame = decision_rows(frame, columns)
+
+    def check_ranks(group, ranked):
+        ranks = ranked[:, :-1]
         # Copies, scale/offset changes and monotone transforms keep ranks. A
         # pure sign change reverses all ranks, including average ranks at ties.
-        ranks = group[columns].rank().to_numpy()
         first = ranks[:, :1]
         same[:] &= (ranks == first).all(axis=0)
-        reversed_order[:] &= (ranks == len(group) + 1 - first).all(axis=0)
+        if panel:
+            size, rho, by_day = decision_terms(group, ranked)
+            correlations.setdefault(None, []).extend(rho)
+            unit = None
+        else:
+            size = len(group)
+            unit = group.instrument.iat[0]
+            correlations.setdefault(unit, []).append(_correlations(np.roll(ranks, -1, axis=1)))
+        reversed_order[:] &= (ranks == size + 1 - first).all(axis=0)
+        if on_common:
+            supported.append(group.index)
+            terms.setdefault(unit, []).append(by_day if panel else daily_rank_terms(group, ranked))
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
-    coverage["scoredRows"] = coverage["samples"]
+    coverage["scoredRows"] = coverage.get("supportedSamples", coverage["samples"]) if "selectionScores" in result else 0
     if "supportedDirections" in result:
         coverage["supportedDirections"] = {key: result["supportedDirections"][col] for key, col in zip(ids, columns)}
-    scores = {key: result["scores"][column] for key, column in zip(ids, columns)} if "scores" in result else {}
+    scores = {key: result["selectionScores"][column] for key, column in zip(ids, columns)} if "selectionScores" in result else {}
+    if scores and len(ids) > 1:
+        rho = np.mean([np.mean(rows, axis=0) for rows in correlations.values()], axis=0)
+
+        def emitted(key):
+            rows = labeled_mask & np.isfinite(signals[key])
+            if eligibility and key in eligibility:
+                rows &= eligibility[key]
+            if abstentions and key in abstentions:
+                rows &= ~abstentions[key]
+            return rows
+
+        candidate = emitted(ids[0])
+        similarity = {}
+        for key, correlation in zip(ids[1:], rho):
+            union = candidate | emitted(key)
+            count = len(labels.loc[union, DECISION_KEYS].drop_duplicates()) if repeated else int(union.sum())
+            overlap = coverage["scoredRows"] / count
+            similarity[key] = {"rankCorrelation": float(np.clip(correlation, -1, 1)), "overlap": overlap,
+                               "highSimilarity": bool(abs(correlation) >= .95 and overlap >= .8)}
+        coverage["similarity"] = similarity
+        if on_common:
+            if coverage["scoredRows"] != len(frame):
+                frame = frame.loc[np.concatenate(supported)]
+            totals = np.array([scores[key]["rank_ic"] for key in ids])
+            residuals = daily_residuals(terms, totals, panel).set_axis(ids, axis=1)
+            on_common(frame, dict(zip(ids, columns)), scores, residuals)
     copied = {key: bool(a or b) for key, a, b in zip(ids, same, reversed_order)} if scores else {}
     return coverage, scores, copied, result.get("failure")
 
 
-def compare_snapshot(data, config, score_frame):
-    mode = config.get("evaluationMode")
+def compare_snapshot(data, config, score_frame, score_batch=None):
+    mode = config["evaluationMode"]
     max_nan = config["nanLimit"]
+    directions = config.get("directions", {})
+
+    def parents(entry):
+        return entry.get("parentIds") or ([entry["parentId"]] if entry.get("parentId") else [])
+
+    factor_ids = [entry["id"] for entry in config["factors"]]
+    if len(factor_ids) != len(set(factor_ids)) or any(i.startswith("control:") for i in factor_ids):
+        raise ValueError("Duplicate or reserved benchmark factor identity")
+    candidates = [entry for entry in config["factors"] if entry["kind"] == "candidate"]
+    required = {parent for candidate in candidates for parent in parents(candidate)}
+    all_references = config.get("benchmarkComparisons") == "all"
+    references = [entry for entry in config["factors"] if entry["kind"] == "baseline" and (all_references or entry["id"] in required)]
+    lag = config.get("fixedReturnControlLag")
+    if config.get("benchmarkPhase") == "evaluation" and lag is None:
+        # An evaluation can inherit a configured trailing control from the source discovery.
+        lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
+    source, units = config.get("dataClass", ""), config.get("fieldUnits", {})
+    diagnostics = [market_control(mode, source, units, config.get("targetField"))]
+    if mode == "cross_sectional" and source.removeprefix("nautilus_trader.model.data:") in ("Bar", "TradeTick"):
+        diagnostics.append(market_control(mode, source, units, panel_sizes=True))
+    retest = config.get("benchmarkPhase") == "evaluation"
+    simple = controls(mode, config.get("targetField"), lag,
+                      [d for d in diagnostics if d and (not retest or d["id"] in directions)])
+    references.extend(simple)
+
+    # Score ready definitions before loading the full matched-support labels. In
+    # particular, the confirmation cache is empty on the first shortlisted group.
+    failures = {}
+    ready = []
+    for entry in [*references, *candidates]:
+        key = entry["id"]
+        if entry.get("unavailable"):
+            failures[key] = {"failure": entry.get("failure", "BASELINE_UNAVAILABLE"), "detail": entry["unavailable"]}
+            if "coverage" in entry:
+                failures[key]["coverage"] = entry["coverage"]
+        elif entry.get("evaluationMode") and entry["evaluationMode"] != mode:
+            failures[key] = {"failure": "EVALUATION_MODE_MISMATCH", "detail": "The original definition uses another scoring mode."}
+        elif config.get("benchmarkPhase") == "confirmation" and directions.get(key, entry.get("direction")) not in (1, -1):
+            failures[key] = {"failure": "MISSING_DISCOVERY_DIRECTION", "detail": "No signal direction was recorded on discovery."}
+        elif mode == "time_series" and score_batch is not None:
+            ready.append(entry)
+
+    for start in range(0, len(ready), 24):
+        group = ready[start:start + 24]
+        batch = [{"id": str(i), "code": entry.get("code"), "inputs": entry.get("inputs"),
+                  "evaluationMode": mode, "nanLimit": max_nan, "horizon": config.get("horizon")}
+                 for i, entry in enumerate(group)]
+        # The comparison bridge holds one CPU reservation. Aligned outputs go
+        # through the same cache consumed by the row-by-row comparison below.
+        results = score_batch(data, {"candidates": batch, "workers": 1})["results"]
+        for i, entry in enumerate(group):
+            result = results[str(i)]
+            if "failure" in result:
+                failures[entry["id"]] = result
+
     filename = label_file(mode)
     labels = pd.read_parquet(data / filename)
     if config.get("horizon"):
         labels.attrs.setdefault("horizonNs", config["horizon"] * 60_000_000_000)
     labeled = labels.loc[labels.instrument.notna() & labels.target.notna(), ["ts", "instrument"]]
-    scoring_rows = len(labels) if mode is None else len(labeled)
-    scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds", "maxQuoteAgeSeconds") if k in config}
+    scoring_rows = len(labeled)
+    scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
+                                    "maxQuoteAgeSeconds", "maxLabelAgeSeconds") if k in config}
     scope.update(evaluationMode=mode, targetField="quote_mid" if mode == "cross_sectional" else config.get("targetField"),
                  observations=len(labels), scoringRows=scoring_rows, labeledRows=len(labeled),
                  instruments=labeled.instrument.nunique(), firstTsNs=str(labeled.ts.min()) if len(labeled) else None,
@@ -95,25 +319,18 @@ def compare_snapshot(data, config, score_frame):
     signals = {}
     abstentions = {}
     eligibility = {}
-    directions = config.get("directions", {})
 
     def orient(raw, direction):
+        if direction not in (1, -1):
+            return {"rawScores": raw}
         return {"rawScores": raw, "scores": {k: v * direction if k != "mi" and v is not None else v
                                              for k, v in raw.items()}, "direction": direction}
 
     def measure(entry):
         key = entry["id"]
         direction = directions.get(key, entry.get("direction"))
-        if entry.get("unavailable"):
-            result = {"failure": entry.get("failure", "BASELINE_UNAVAILABLE"), "detail": entry["unavailable"]}
-            if "coverage" in entry:
-                result["coverage"] = entry["coverage"]
-            frame = None
-        elif entry.get("evaluationMode") and entry["evaluationMode"] != mode:
-            result = {"failure": "EVALUATION_MODE_MISMATCH", "detail": "The original definition uses another scoring mode."}
-            frame = None
-        elif config.get("benchmarkPhase") == "confirmation" and direction not in (1, -1):
-            result = {"failure": "MISSING_DISCOVERY_DIRECTION", "detail": "No signal direction was recorded on discovery."}
+        if key in failures:
+            result = failures[key]
             frame = None
         else:
             try:
@@ -128,38 +345,39 @@ def compare_snapshot(data, config, score_frame):
                 result = {"failure": "FACTOR_INPUT", "detail": f"{type(exc).__name__} processing this definition or its declared inputs."}
                 frame = None
         if "scores" in result:
-            raw = result["scores"]
-            if direction not in (1, -1):
-                direction = -1 if raw["rank_ic"] < 0 else 1
-            result = {**result, **orient(raw, direction)}
-        row = {k: entry[k] for k in ("id", "kind", "name", "parentId", "parentIds") if k in entry}
+            result = result.copy()
+            raw = result.pop("scores")
+            supported = result.pop("selectionScores", None)
+            if supported and direction not in (1, -1) and config.get("benchmarkPhase", "discovery") == "discovery":
+                direction = -1 if supported["rank_ic"] < 0 else 1
+            result.update(orient(raw, direction))
+            if supported:
+                result["rawSelectionScores"] = supported
+                if "direction" in result:
+                    result["selectionScores"] = orient(supported, direction)["scores"]
+        row = {k: entry[k] for k in ("id", "kind", "name", "parentId", "parentIds", "diagnostic") if k in entry}
         if entry["kind"] == "control":
-            row.update({k: entry[k] for k in ("formula", "code", "inputs", "requiredData", "version")})
+            row.update({k: entry[k] for k in ("formula", "code", "inputs", "requiredData", "version", "definitionDigest")})
+        elif isinstance(entry.get("code"), str):
+            definition = [mode, entry["code"], entry.get("inputs") or {}]
+            row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         standalone.append({**row, **result})
         results[key] = result
-        if frame is not None and "scores" in result:
+        if frame is not None and "rawSelectionScores" in result:
             if "inputEligible" in frame and not frame.inputEligible.all():
                 eligibility[key] = frame.inputEligible.to_numpy()
             if "abstain" in frame and frame.abstain.any():
                 abstentions[key] = frame.abstain.to_numpy()
             signals[key] = frame.factor.to_numpy(dtype=float)
 
-    def parents(entry):
-        return entry.get("parentIds") or ([entry["parentId"]] if entry.get("parentId") else [])
-
-    candidates = [entry for entry in config["factors"] if entry["kind"] == "candidate"]
-    required = {parent for candidate in candidates for parent in parents(candidate)}
-    all_references = config.get("benchmarkComparisons") == "all"
-    references = [entry for entry in config["factors"] if entry["kind"] == "baseline" and (all_references or entry["id"] in required)]
-    simple = controls(mode, config.get("targetField"))
-    references.extend(simple)
     for reference in references:
         measure(reference)
+    delayed = delayed_target(labels, config) if signals and candidates else None
     comparisons = []
     for candidate in candidates:
         measure(candidate)
         key = candidate["id"]
-        family = [*parents(candidate), *(control["id"] for control in simple)]
+        family = [*parents(candidate), *(control["id"] for control in simple if not control.get("diagnostic"))]
         for parent in parents(candidate):
             if parent in results:
                 continue
@@ -170,43 +388,61 @@ def compare_snapshot(data, config, score_frame):
         # All scoreable members of a derivative's family share one intersection.
         # Keep an unavailable member visible and compare unrelated baselines
         # pairwise so their data requirements cannot erase another comparison.
-        family_ids = [rid for rid in family if rid in signals and "scores" in results[rid]]
+        family_ids = [rid for rid in family if rid in signals]
         grouped = None
+        stability = {}
+
+        def diagnostics(frame, columns, scores, residuals):
+            signs = {i: results[i].get("direction") for i in columns}
+            stability.update(stability_metrics(frame, columns, signs, mode == "cross_sectional", delayed, scores, residuals))
+
         for reference in references:
             rid = reference["id"]
-            if not all_references and rid not in family:
+            if not all_references and rid not in family and not reference.get("diagnostic"):
                 continue
             comparison = {"candidateId": key, "referenceId": rid, "referenceKind": reference["kind"]}
+            if reference.get("diagnostic"):
+                comparison["diagnostic"] = True
+                comparison["referenceFormula"] = reference["formula"]
             problems = [f"{i}: {results[i]['failure']}. {results[i].get('detail', '')}".rstrip()
                         for i in (key, rid) if "failure" in results[i]]
             if key not in signals or rid not in signals:
-                comparison.update(status="unavailable", reason=" ".join(problems),
+                comparison.update(status="unavailable", reason=" ".join(problems) or "Insufficient independent time blocks.",
                                   coverage={"factorIds": [key, rid], "scoringRows": scoring_rows,
                                             "pairedRows": None, "scoredRows": None})
                 comparisons.append(comparison)
                 continue
             if rid in family_ids:
                 if grouped is None:
-                    grouped = common_scores(labels, {i: signals[i] for i in [key, *family_ids]}, mode, scoring_rows, abstentions, eligibility)
+                    grouped = common_scores(labels, {i: signals[i] for i in [key, *family_ids]}, mode, scoring_rows,
+                                            abstentions, eligibility, on_common=diagnostics)
                 coverage, scores, copied, failure = grouped
             else:
-                coverage, scores, copied, failure = common_scores(labels, {key: signals[key], rid: signals[rid]}, mode, scoring_rows, abstentions, eligibility)
+                report = reference.get("diagnostic") or config.get("benchmarkPhase") == "evaluation"
+                coverage, scores, copied, failure = common_scores(labels, {key: signals[key], rid: signals[rid]}, mode,
+                    scoring_rows, abstentions, eligibility, on_common=diagnostics if report else None)
+            if rid in stability:
+                comparison["stability"] = stability[rid]
             comparison["coverage"] = coverage
             if failure:
                 problems.append(f"{failure}: insufficient common statistical support.")
             if coverage.get("sufficientSupport") is False:
                 problems.append("Common signals have insufficient independent time blocks.")
-            if key in coverage.get("supportedDirections", {}) and coverage["supportedDirections"][key] != results[key]["direction"]:
+            if "direction" not in results[key] or "direction" not in results[rid]:
+                problems.append("A direction was not fixed before evaluation.")
+            elif key in coverage.get("supportedDirections", {}) and coverage["supportedDirections"][key] != results[key]["direction"]:
                 problems.append("The common observations do not support the candidate's discovery direction across time blocks.")
             if coverage["expectedRows"] and coverage["outputMissing"] / coverage["expectedRows"] > max_nan:
                 problems.append("Unexpected missing outputs on eligible, non-abstaining common rows exceed the run's limit.")
             if scores:
-                candidate_score = orient(scores[key], results[key]["direction"])
-                reference_score = orient(scores[rid], results[rid]["direction"])
-                a, b = candidate_score["scores"], reference_score["scores"]
-                delta = {metric: a[metric] - b[metric] if a[metric] is not None and b[metric] is not None else None for metric in a}
-                comparison.update(candidate={**candidate_score, "coverage": coverage}, reference={**reference_score, "coverage": coverage},
-                                  delta=delta, recycled=copied[rid])
+                candidate_score = orient(scores[key], results[key].get("direction"))
+                reference_score = orient(scores[rid], results[rid].get("direction"))
+                # Both scores use exactly the rows described by comparison.coverage.
+                comparison.update(candidate=candidate_score, reference=reference_score, recycled=copied[rid])
+                if "scores" in candidate_score and "scores" in reference_score:
+                    a, b = candidate_score["scores"], reference_score["scores"]
+                    delta = {metric: a[metric] - b[metric] if a[metric] is not None and b[metric] is not None else None for metric in a}
+                    comparison["delta"] = delta
             if problems:
                 comparison.update(status="unavailable", reason=" ".join(problems))
             elif copied[rid]:

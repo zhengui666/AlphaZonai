@@ -1,0 +1,28 @@
+.bt, .bt .row > * { overflow-wrap: anywhere; min-width: 0 }
+.bt-search { width: 100% }
+.bt .bt-group {
+  font-size: 12px; font-weight: 500; margin: 22px 10px 7px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.bt-item strong { display: block; margin-bottom: 6px; font-weight: 550 }
+.bt-item .row { gap: 6px }
+.bt-top button { margin-left: auto }
+.bt-title { margin: 12px 0 }
+.bt-title .button { margin-left: auto }
+.bt-brief { margin-top: 16px; white-space: pre-wrap }
+.bt-summary { border-block: 1px solid var(--line); padding: 18px 0 }
+.bt-none { margin-top: 8px; color: var(--amber) }
+.bt-detail h2 { margin: 6px 0 12px }
+.bt-account { margin: 14px 0 }
+.bt-currency { margin-top: 10px; background: var(--wash); border-radius: 8px; padding: 16px }
+.bt-currency h3 { color: var(--blue); margin-bottom: 14px }
+.bt-inventory { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line) }
+.bt-inventory .row { margin-bottom: 10px }
+.bt-line { justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line) }
+@media (max-width: 767px) {
+  .bt-title .button { margin-left: 0 }
+  .bt-currency { padding: 12px }
+  .bt-line a { display: inline-flex; align-items: center; min-height: 42px }
+  .bt-line { padding: 3px 0 }
+}
+.bt-detail .bt-title h2 { font-size: 22px; margin: 0 }

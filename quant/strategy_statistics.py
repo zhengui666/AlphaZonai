@@ -1,0 +1,83 @@
+"""Account-scoped measurements from a completed native replay."""
+from collections import defaultdict
+from decimal import Decimal
+from math import isfinite
+from statistics import fmean
+
+from nautilus_trader.model.identifiers import Venue
+from nautilus_trader.model.instruments import Equity
+
+
+def _mark(cache, position, end_ns):
+    instrument = cache.instrument(position.instrument_id)
+    quantity = position.signed_decimal_qty()
+    row = {"instrument": str(position.instrument_id), "quantity": str(quantity) if quantity else None}
+    if not quantity:
+        return {**row, "reason": "missing_quantity"}
+    if not isinstance(instrument, Equity) or instrument.quote_currency != position.settlement_currency:
+        return {**row, "reason": "unsupported_valuation"}
+    tick = cache.quote_tick(position.instrument_id)
+    if (tick is None or not 0 <= tick.ts_event <= tick.ts_init <= end_ns
+            or not 0 < tick.bid_price <= tick.ask_price):
+        return {**row, "reason": "missing_quote"}
+    price = tick.bid_price if quantity > 0 else tick.ask_price
+    return {**row, "value": str(quantity * price.as_decimal()), "atNs": str(tick.ts_event),
+            "price": str(price), "side": "bid" if quantity > 0 else "ask"}
+
+
+def _currency(cache, code, opening, closing, positions, end_ns):
+    realized, returns, inventory = Decimal(0), [], []
+    for p in positions:
+        if p.realized_pnl is None or p.realized_pnl.currency != code:
+            realized = None
+        elif realized is not None:
+            realized += p.realized_pnl.as_decimal()  # Includes native commission adjustments.
+        if not p.ts_closed:
+            inventory.append(_mark(cache, p, end_ns))
+        elif p.realized_return is not None and isfinite(p.realized_return):
+            returns.append(p.realized_return)
+    return {"currency": str(code),
+            "openingBalance": str(opening) if opening is not None else None,
+            "closingBalance": str(closing) if closing is not None else None,
+            "balanceChange": str(closing - opening) if opening is not None and closing is not None else None,
+            "realizedPnl": str(realized) if realized is not None else None,
+            "openPositions": len(inventory), "inventory": inventory,
+            "returns": {"source": "position.realized_return", "frequency": "closed_position",
+                        "samples": len(returns), "mean": fmean(returns) if returns else None, "annualization": None}}
+
+
+def statistics(cache, venues, enabled, end_ns):
+    # A replay has no verified funding ledger or common FX marks. Never derive equity from cash.
+    result = {"version": 1, "engine": "NautilusTrader/1.231.0", "status": "not_computed",
+              "accounts": [], "equityReturn": None, "aggregate": None}
+    if not enabled:
+        return result
+    mapped = defaultdict(list)
+    for venue in venues:
+        account = cache.account_for_venue(Venue(venue.name))
+        if account is not None:
+            mapped[account.id].append(venue.name)
+
+    positions, seen = defaultdict(list), set()
+    # NETTING snapshots append a UUID to the position ID on close/reopen.
+    for snapshot, rows in ((False, cache.positions()), (True, cache.position_snapshots())):
+        for p in rows:
+            if snapshot and not p.ts_closed:
+                continue
+            key = (p.account_id, str(p.id)[:-37] if snapshot else str(p.id), p.ts_opened, p.opening_order_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            positions[p.account_id].append(p)
+    for account in sorted(cache.accounts(), key=lambda a: str(a.id)):
+        opening = {k: v.as_decimal() for k, v in account.starting_balances().items()}
+        closing = {k: v.as_decimal() for k, v in account.balances_total().items()}
+        groups = defaultdict(list)
+        for p in sorted(positions[account.id], key=lambda p: (p.ts_opened, str(p.id))):
+            groups[p.settlement_currency].append(p)
+        currencies = [_currency(cache, c, opening.get(c), closing.get(c), groups[c], end_ns)
+                      for c in sorted(opening.keys() | closing.keys() | groups.keys(), key=str)]
+        result["accounts"].append({"account": str(account.id), "venues": sorted(mapped[account.id]),
+                                   "currencies": currencies})
+    result["status"] = "computed" if result["accounts"] else "unavailable"
+    return result

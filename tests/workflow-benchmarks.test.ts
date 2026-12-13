@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {BACKGROUND_CONTEXT as ctx,withAbortSignal} from '@earendil-works/chord/context';
-import {createModels} from '@earendil-works/pi-ai/models';
-import {Harness,createRegistry} from '@earendil-works/pi-durable';
-import {openNodeSqliteStorage} from '@earendil-works/pi-durable/storage/sqlite/node';
-import {benchmarkGeneration,improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult} from '../src/factor-benchmark.ts';
-import {createCogAlpha,Resume,Runs,type Driver} from '../src/extension.ts';
+import {ctx} from '../src/store.ts';
+import {benchmarkGeneration,improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult,type BenchmarkReceipt,type Window} from '../src/factor-benchmark.ts';
+import type {Driver,DriverConfig} from '../src/driver.ts';
 import type {DiscoveredFactor} from '../src/factor-discovery.ts';
 import {FactorRecord} from '../src/factor-library.ts';
+import {factorExport} from '../src/evolution.ts';
+import {strategyEvidence} from '../src/strategy.ts';
 import {installPublicFactors,publicFactorPins} from '../src/factor-parents.ts';
-import {minute,roles,type Candidate} from '../src/method.ts';
-import type {PublicFinding} from '../src/public-research.ts';
+import type {Candidate} from '../src/method.ts';
+import {setRunParallel} from '../src/run-state.ts';
+import {config as runConfig,prepared,scores,success,until,workflow} from './workflow-fixture.ts';
 
 const parent={id:'change-parent',name:'Price change',formula:'price',hypothesis:'Price change predicts returns.',
   code:'def factor(df):\n    return df.price',evaluationMode:'time_series' as const,inputs:{fields:['price']}};
@@ -35,34 +33,30 @@ test('a crossover compares both direct parents and only adds unrelated reference
     return {scope:{},standalone:[],comparisons:[]};
   }} as Driver;
   for(const config of [{},{benchmarkComparisons:'all'}])
-    await benchmarkGeneration(driver,config,[row],[],parents,'discovery',windows,new AbortController().signal);
+    await benchmarkGeneration(driver,{...runConfig(),...config},[row],[],parents,'discovery',windows,new AbortController().signal);
+  const missing=await benchmarkGeneration(driver,runConfig(),[row],[],parents.slice(0,1),'discovery',windows,new AbortController().signal);
+  assert.ok(missing[0].required?.child.includes('old-b'));
+  assert.deepEqual(batches.pop(),['old-a','child']);
   assert.deepEqual(batches,[['old-a','old-b','child'],['old-a','old-b','unused','child']]);
 });
 
-test('the holdout gate requires independent provenance and evidence for every reference',()=>{
-  assert.equal(windows.confirmation.startNs,'1000000000000003001');
-  const baseline:DiscoveredFactor={...parent,reason:'Matching hypothesis.',provenance:[{kind:'public',location:'library'}]};
-  const row={id:'0.3',baselineId:parent.id} as Candidate;
-  const result:BenchmarkResult={scope:{},standalone:controls.map(id=>({kind:'control',id})),
-    comparisons:[parent.id,...controls].map(id=>({candidateId:row.id,referenceId:id,referenceKind:id===parent.id?'baseline':'control',status:'better'}))};
-  const group={evaluationMode:'time_series' as const,discovery:result,confirmation:result};
-  const verdict=()=>improvementVerdict(row,baseline,group,windows);
-  assert.equal(verdict().status,'supported');
-  baseline.provenance.push({kind:'run',location:'prior',endExclusiveNs:span.endExclusiveNs});
-  assert.equal(verdict().status,'unconfirmed');
-  baseline.provenance[1].endExclusiveNs='unreadable';
-  assert.equal(verdict().status,'unconfirmed');
-  baseline.provenance[1].endExclusiveNs=windows.discovery.endExclusiveNs;
-  result.comparisons[1].status='recycled';
-  assert.equal(verdict().status,'unsupported');
-  result.comparisons.pop();
-  result.comparisons[1].status='better';
-  assert.equal(verdict().status,'unconfirmed');
+test('benchmark discovery uses the recorded signs of both library and in-run parents',async()=>{
+  const revision={...parent,stage:'generation'};
+  const seed={id:'seed',revisions:[revision],direction:1 as const};
+  const library={...parent,requestedParentIds:['saved'],direction:-1 as const,canDerive:true,reason:'',provenance:[]};
+  const row={id:'child',parents:['saved',seed.id],revisions:[revision],direction:-1} as Candidate;
+  const signs=new Map();
+  const driver={compare:async factors=>{
+    for(const f of factors)signs.set(f.id,f.direction);
+    return {scope:{},standalone:[],comparisons:[]};
+  }} as Driver;
+  await benchmarkGeneration(driver,runConfig(),[row],[library],[seed],'discovery',windows,new AbortController().signal);
+  assert.deepEqual(Object.fromEntries(signs),{[library.id]:-1,seed:1,child:-1});
 });
 
 test('the Lead sees compatible text-only inspiration and frozen definitions with independent source dates',()=>{
   const publicSource={kind:'public' as const,location:'https://example.com/factors'};
-  const baseline:DiscoveredFactor={...parent,reason:'Matching hypothesis.',provenance:[publicSource]};
+  const baseline:DiscoveredFactor={...parent,canDerive:false,reason:'Matching hypothesis.',provenance:[publicSource]};
   const source={id:'note',name:'Paper reference',status:'inspiration' as const,reason:'No code',hypothesis:'Opening prices matter.',provenance:[publicSource]};
   const library={selected:[baseline],skipped:[source,{...source,id:'future-run',provenance:[{kind:'run' as const,location:'run',endExclusiveNs:span.endExclusiveNs}]},
     {...source,id:'missing-field',inputs:{fields:['volume']}}]};
@@ -75,333 +69,386 @@ test('the Lead sees compatible text-only inspiration and frozen definitions with
     [target.provenance[0].location])[0].id,target.id);
 });
 
-test('resuming a run uses frozen sources, withholds later observations until drafting ends and rejects a discovery-only gain',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-factor-holdout-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const manifest=join(dir,'library.json');
-  await writeFile(manifest,JSON.stringify({version:'one',factors:[parent]}));
-  const events:string[]=[];
-  const driver:Driver={keys:['quality'],contract:'Return a Python factor.',describe,
+const hash=(value:string)=>createHash('sha256').update(value).digest('hex');
+const fixedId='control:trailing-return:5';
+function receipt(phase:string,window:Window,fixedReturnControlLag?:number):BenchmarkReceipt{
+  return {schema:1,modes:['time_series'],spec:{benchmarkPhase:phase,benchmarkWindow:window,horizon:1,
+    ...(fixedReturnControlLag&&{fixedReturnControlLag})},digest:hash(phase)};
+}
+async function prepare(c:DriverConfig){
+  return {...prepared,...c.benchmarkWindow,snapshotId:c.benchmarkPhase,
+    preparedBenchmarkReceipt:receipt(c.benchmarkPhase!,c.benchmarkWindow!,c.fixedReturnControlLag)};
+}
+// Fixture responses follow the same directional and receipt checks as the trusted driver.
+const compare:NonNullable<Driver['compare']>=async(factors,c,_signal,evaluationMode)=>{
+  const fixed=c.fixedReturnControlLag?[fixedId]:[];
+  const candidates=factors.filter(f=>f.kind==='candidate');
+  const refs=factors.filter(f=>f.kind==='baseline');
+  const references=[...refs,...[...controls,...fixed].map(id=>({kind:'control' as const,id,code:id}))];
+  return {scope:{evaluationMode,benchmarkWindow:c.benchmarkWindow!,horizon:1,verifiedBenchmarkReceipt:c.preparedBenchmarkReceipt!},
+    standalone:[...references,...candidates].map(f=>({...f,version:'2',direction:1,definitionDigest:hash(f.code),
+      rawScores:scores(),scores:scores(),coverage:{sufficientSupport:true}})),
+    comparisons:candidates.flatMap(f=>references.map(ref=>({
+      candidateId:f.id,referenceId:ref.id,referenceKind:ref.kind,status:'better',
+      candidate:{direction:1,scores:scores(.25)},reference:{direction:1,scores:scores(.125)},delta:{rank_ic:.125},
+      coverage:{scoredRows:20,pairedRows:20,factorIds:[f.id,ref.id],sufficientSupport:true},
+    })))};
+};
+
+test('both windows must match their own receipts, reference set, directions and arithmetic',async()=>{
+  const baseline:DiscoveredFactor={...parent,canDerive:true,reason:'direct parent',provenance:[{kind:'public',location:'library'}]};
+  const row={id:'0.1',baselineId:parent.id,direction:1} as Candidate;
+  const prepared={discovery:receipt('discovery',windows.discovery,5),confirmation:receipt('confirmation',windows.confirmation,5)};
+  const fixture=async(phase:'discovery'|'confirmation')=>compare([
+    {...parent,kind:'baseline'},{id:row.id,kind:'candidate',code:'child',direction:1}],
+    {...runConfig(),fixedReturnControlLag:5,benchmarkWindow:windows[phase],preparedBenchmarkReceipt:prepared[phase]},
+    new AbortController().signal,'time_series');
+  const discovery=await fixture('discovery'),confirmation=await fixture('confirmation');
+  const check=(result:BenchmarkResult,onlyDiscovery=false)=>improvementVerdict(row,baseline,
+    {evaluationMode:'time_series',prepared,discovery,confirmation:result},windows,[parent.id],onlyDiscovery,5);
+  assert.equal(check(confirmation).status,'supported');
+  for(const mutate of [
+    (r:BenchmarkResult)=>{r.scope.verifiedBenchmarkReceipt=prepared.discovery;},
+    (r:BenchmarkResult)=>{r.standalone=r.standalone.filter(f=>f.id!==controls[0]);r.comparisons=r.comparisons.filter(p=>p.referenceId!==controls[0]);},
+    (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===fixedId)!.version='1';},
+    (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===controls[0])!.code='drift';},
+    (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===row.id)!.definitionDigest=hash('other');},
+    (r:BenchmarkResult)=>{r.standalone[0].direction=-1;},
+    (r:BenchmarkResult)=>{r.comparisons[0].candidate!.direction=-1;},
+    (r:BenchmarkResult)=>{r.comparisons.push(r.comparisons[0]);},
+    (r:BenchmarkResult)=>{r.comparisons[0].delta!.rank_ic=.95;},
+    (r:BenchmarkResult)=>{r.comparisons[0].coverage!.sufficientSupport=false;},
+    (r:BenchmarkResult)=>{r.comparisons[0].coverage!.factorIds=[row.id];},
+  ]){
+    const result=structuredClone(confirmation);
+    mutate(result);
+    assert.equal(check(result,true).status,'supported');
+    assert.equal(check(result).status,'unconfirmed',String(mutate));
+  }
+  baseline.provenance.push({kind:'run',location:'prior',endExclusiveNs:span.endExclusiveNs});
+  assert.equal(check(confirmation).status,'unconfirmed');
+  baseline.provenance[1].endExclusiveNs='unreadable';
+  assert.equal(check(confirmation).status,'unconfirmed');
+  baseline.provenance[1].endExclusiveNs=windows.discovery.endExclusiveNs;
+  const rejected=structuredClone(confirmation);
+  rejected.comparisons[1].status='recycled';
+  assert.equal(check(rejected).status,'unsupported');
+});
+
+test('a fixed control never promotes a discovery-only gain, and holdout is only read after the persisted shortlist',async t=>{
+  const measured:string[][]=[],requests:string[]=[];
+  const app=await workflow(t,{describe,
     prepare:async c=>{
-      events.push('prepare '+(c.benchmarkPhase??'full'));
-      // The catalog transforms the original native field "ts" into the frame column "native.ts".
-      assert.equal(c.targetField,'ts');
-      return {rows:100,labelRows:99,columns:['price','native.ts'],targetField:'native.ts',...(c.benchmarkWindow??span)};
-    },
-    score:async(code,c)=>{
-      assert.equal(c.benchmarkPhase,'discovery');
-      assert.deepEqual(c.discoveryWindow,windows.discovery);
-      assert.equal(c.factorSources,undefined);
-      return {scores:{quality:code.includes('derivative')?1:0.5}};
-    },
-    compare:async(factors,c)=>{
-      events.push('measure '+c.benchmarkPhase);
-      assert.equal(c.targetField,'native.ts');
-      const refs=factors.filter(f=>f.kind==='baseline');
-      assert.equal(refs.length,1);
-      assert.equal(refs[0].code,parent.code);
-      return {scope:{},standalone:controls.map(id=>({id,kind:'control'})),comparisons:factors.filter(f=>f.kind==='candidate').flatMap(f=>{
-        if(f.parentId)assert.equal(f.parentId,refs[0].id);
-        return [refs[0].id,...controls].map(referenceId=>({candidateId:f.id,referenceId,
-          referenceKind:referenceId===refs[0].id?'baseline':'control',
-          status:c.benchmarkPhase==='confirmation'&&referenceId===refs[0].id?'no_gain':'better'}));
-      })};
-    }};
-  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},driver,async(_api,_ctx,id,prompt)=>{
-    events.push('ask '+id);
-    if(id.startsWith('feedback:'))return '{"summary":"Observed discovery scores."}';
-    if(id.includes(':guidance'))return '{"guidance":"Compare price changes."}';
-    if(id.includes(':review:')||id.endsWith(':promotion'))return '{"logic":{"pass":true,"reason":"Aligned"},"codeQuality":{"pass":true,"reason":"Causal"}}';
-    const derived=prompt.includes('nonempty JSON strings change');
-    // A malformed first reply is retried against the same frozen parent.
-    if(derived&&!id.includes(':format:'))return JSON.stringify(parent);
-    return JSON.stringify({...parent,code:parent.code+(derived?' * 2 # derivative':''),...(derived&&{change:'Double price.',rationale:'Test its scale.'})});
-  });
-  const registry=createRegistry();registry.install(extension);
-  const open=()=>openNodeSqliteStorage(join(dir,'pi.db')).then(store=>Harness.open(store,{registry,models:createModels()},ctx));
-  let h=await open();
-  try{
-    const root=await h.root(ctx),id='bench';
-    const task=await root.commit(async tx=>{
-      (await tx.doc(Runs,root.id)).runs[id]={id,generations:[],status:'queued',pause:true};
-      return tx.createTask(Run,{id,seed:42,targetField:'ts',decisionIntervalSeconds:60,evaluationMode:'time_series',factorSources:{local:[manifest]},
-        rules:{...minute,generations:1,initial:1,children:1,repairs:1}},{ownership:{kind:'conversation'}});
-    },ctx);
-    h.resume();
-    const run=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
-    await t.waitFor(async()=>assert.equal((await run()).status,'paused'),{timeout:5000});
-    await h.close(ctx);
-    await rm(manifest);
-    h=await open();
-    const reopened=await h.root(ctx);
-    await reopened.commit(async tx=>{
-      (await tx.doc(Runs,reopened.id)).runs[id].pause=false;
-      await tx.signal(task,Resume,'generation:0',{action:'resume'});
-    },ctx);
-    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
-    const report=await run();
-    assert.equal(report.status,'completed');
-    assert.equal(report.factorLibrary.selected.length,1);
-    assert.deepEqual(events.filter(event=>event.startsWith('prepare')),['prepare discovery','prepare confirmation']);
-    assert.deepEqual(events.filter(event=>event.startsWith('measure')),['measure discovery','measure confirmation']);
-    const [generation,last]=report.generations;
-    assert.equal(generation.benchmarks,undefined);
-    const derived=last.rows.find(row=>row.baselineId);
-    assert.deepEqual(derived.revisions[0].parentRevisionIds,[report.factorLibrary.selected[0].id]);
-    assert.equal(derived.benchmark.status,'unsupported');
-    assert.equal(derived.promotion,undefined);
-    assert.ok(!last.elites.includes(derived.id));
-    assert.ok(events.indexOf('ask '+derived.id+':mutation:format:1')<events.indexOf('measure confirmation'));
-  }finally{await h.close(ctx);}
-});
-
-test('unusable discovery dates keep ordinary candidates on the full snapshot and prevent a holdout claim',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-factor-fallback-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const measured:string[]=[];
-  const {Run,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Python factor',describe,prepare:async c=>{
-      assert.notEqual(c.benchmarkPhase,'confirmation');
-      return {...span,labelRows:c.benchmarkPhase==='discovery'?0:40,rows:50,columns:['price'],targetField:'price'};
-    },
-    score:async (code,c)=>{assert.equal(c.benchmarkPhase,undefined);measured.push(code);return {scores:{quality:1}};},
-    compare:async(_factors,c)=>{assert.deepEqual(c.benchmarkWindow,span);return {scope:{},standalone:[],comparisons:[]};},
-  },async(_api,_ctx,id)=>{
-    if(id.includes(':guidance'))return '{"guidance":"Check changes."}';
-    if(id.includes(':review:'))return '{"logic":{"pass":true,"reason":"Measured"},"codeQuality":{"pass":true,"reason":"Current observations"}}';
-    if(id.startsWith('feedback:'))return '{"summary":"Full-window scores."}';
-    return JSON.stringify({...parent,change:'Double the price.',rationale:'Test its scale.'});
-  },async()=>({query:'Price predictors',findings:[{status:'unavailable',url:'https://api.crossref.org/works',
-    citation:'Crossref',name:'Crossref',reason:'Search HTTP 503'}]}));
-  const registry=createRegistry();registry.install(extension);
-  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
-  try{
-    const root=await h.root(ctx), id='partial-catalog';
-    const task=await root.commit(async tx=>{
-      const runs=(await tx.doc(Runs,root.id)).runs;
-      runs.prior={id:'prior',input:{end:'1990-01-01'},generations:[{rows:[{id:'0.0',revisions:[parent]}]}]};
-      runs[id]={id,generations:[],status:'queued'};
-      return tx.createTask(Run,{id,seed:42,decisionIntervalSeconds:60,evaluationMode:'time_series',factorSources:{},webResearch:true,
-        rules:{...minute,generations:0,initial:1}},{ownership:{kind:'conversation'}});
-    },ctx);
-    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
-    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
-    assert.equal(report.status,'completed');
-    assert.ok(report.factorLibrary.skipped.some(item=>item.status==='unavailable'&&item.reason.includes('503')));
-    assert.deepEqual(report.benchmarkWindows.discovery,span);
-    assert.match(report.benchmarkWindows.confirmationFailure,/NO_RESEARCH_LABELS/);
-    const [generation]=report.generations;
-    assert.equal(generation.benchmarks[0].confirmation,undefined);
-    assert.equal(generation.rows[1].benchmark.status,'unconfirmed');
-    assert.equal(generation.rows[0].scores.quality,1);
-    assert.equal(measured.length,2);
-  }finally{await h.close(ctx);}
-});
-
-test('the Lead searches once per distinct gap and later generations use the discovered public comparators',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-research-search-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const id='web-research',direction='What explains intraday price reversals?',gap='Bid-ask bounce as an alternative explanation for these reversals';
-  const data={data_cls:'TradeTick',identifiers:['BTCUSDT.BINANCE']};
-  const paper:PublicFinding={status:'source',url:'https://doi.org/10.1234/reversal',citation:'Intraday Reversals (2020)',
-    name:'Intraday reversals',reason:'The study examines short-horizon reversal in traded prices.',
-    mechanism:'Temporary liquidity shocks reverse.',requiredInputs:['price'],originalMarket:'US equities',originalHorizon:'Five minutes'};
-  const earlierLeads=Array.from({length:9},(_,i)=>({...paper,url:'https://example.org/handbook',name:'Handbook hypothesis '+i}));
-  const alternative={...paper,name:'Bid-ask bounce',url:'https://doi.org/10.1234/bounce'};
-  const comparator:PublicFinding={...paper,name:'Published bounce proxy',url:'https://github.com/lab/bounce/blob/v1/factors.json',
-    citation:'Bounce implementation, v1',version:'v1',reason:'Price changes can isolate the competing bounce explanation.',definition:parent};
-  const adapted:PublicFinding={...comparator,name:'One-tick bounce',url:'https://github.com/lab/tick-bounce/blob/v2/factors.json',
-    citation:'Tick bounce, v2',version:'v2',adaptation:'Evaluate the published close-to-close difference on native trade prices.',
-    definition:{...parent,id:'tick-bounce',formula:'price difference',code:'def factor(df):\n    return df.price.diff()'}};
-  const queries:(string|undefined)[]=[],plans=new Map<string,string>();
-  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Return a Python factor.',prepare:async()=>({...span,rows:100,labelRows:99,columns:['price'],targetField:'price'}),
-    score:async()=>({scores:{quality:1}}),
-    compare:async factors=>({scope:{},standalone:factors.map(({id,kind})=>({id,kind})),comparisons:[]}),
-  },async(_api,_ctx,key,prompt)=>{
-    if(key.startsWith('lead:')){
-      plans.set(key,prompt);
-      return JSON.stringify({briefs:Object.fromEntries(roles.map(role=>[role.name,'Test temporary liquidity shocks.'])),
-        ...(key!=='lead:0'&&{evidenceGap:key==='lead:2'?gap.toUpperCase()+'.':gap})});
-    }
-    if(key.includes(':guidance'))return '{"guidance":"Check reversals."}';
-    if(key.includes(':review:')||key.endsWith(':promotion'))return '{"logic":{"pass":true,"reason":"Causal"},"codeQuality":{"pass":true,"reason":"Aligned"}}';
-    if(key.startsWith('feedback:'))return '{"summary":"Reversals may also reflect bid-ask bounce."}';
-    return JSON.stringify({...parent,change:'Compare tick changes.',rationale:'Test temporary liquidity shocks.'});
-  },async(context,evidenceGap)=>{
-    queries.push(evidenceGap);
-    assert.equal(context.direction,direction);
-    assert.deepEqual(context.featureColumns,['price']);
-    assert.deepEqual(context.dataSource,data);
-    assert.equal(context.horizon,5);
-    return {query:evidenceGap??direction,findings:[paper,...earlierLeads,...(evidenceGap?[comparator,adapted,alternative]:[])]};
-  });
-  const registry=createRegistry();registry.install(extension);
-  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
-  try{
-    const root=await h.root(ctx);
-    const input={id,direction,data,horizon:5,decisionIntervalSeconds:60,evaluationMode:'time_series',seed:42,leadPlanning:true,webResearch:true,factorSources:{},
-      rules:{...minute,initial:1,children:1,generations:2,inject:0}};
-    const task=await root.commit(async tx=>{
-      (await tx.doc(Runs,root.id)).runs[id]={id,input,status:'queued',generations:[]};
-      return tx.createTask(Run,input,{ownership:{kind:'conversation'}});
-    },ctx);
-    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
-    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
-    assert.equal(report.status,'completed',report.error);
-    assert.deepEqual(queries,[undefined,gap]);
-    assert.deepEqual(report.webSearches.map(({generation,query})=>[generation,query]),[[0,direction],[1,gap]]);
-    assert.ok(plans.get('lead:0')?.includes(paper.url));
-    assert.ok(plans.get('lead:1:research')?.includes(comparator.url));
-    assert.ok(plans.get('lead:1:research')?.includes(alternative.url));
-    assert.ok(plans.get('lead:2')?.includes(adapted.url));
-    assert.equal(report.generations[0].benchmarks,undefined);
-    const {selected,skipped}=report.factorLibrary;
-    const inspirations=skipped.filter(item=>item.status==='inspiration'&&item.provenance[0].location===paper.url);
-    assert.deepEqual(inspirations.map(({provenance:[source]})=>[source.citation,source.fitReason,source.originalMarket,source.originalHorizon]),
-      [[paper.citation,paper.reason,paper.originalMarket,paper.originalHorizon]]);
-    assert.equal(selected.length,2);
-    for(const source of [comparator,adapted]){
-      const factor=selected.find(item=>item.provenance.some(p=>p.location===source.url));
-      assert.ok(factor);
-      const pin=await h.snapshot(FactorRecord,factor.libraryId,ctx);
-      assert.equal(pin?.source?.version,source.version);
-      assert.equal(pin?.code,source.definition!.code);
-      assert.equal(factor.adaptation,source.adaptation);
-    }
-    assert.equal(report.benchmarkWindows.confirmation,undefined);
-    assert.ok(report.benchmarkWindows.confirmationFailure);
-    const last=report.generations.at(-1);
-    assert.deepEqual(last.benchmarks[0].discovery.standalone.filter(item=>item.kind==='baseline').map(item=>item.id).sort(),
-      selected.map(item=>item.id).sort());
-    const derivatives=last.rows.filter(row=>row.baselineId);
-    assert.equal(derivatives.length,2);
-    assert.ok(derivatives.every(row=>row.benchmark.status==='unconfirmed'));
-  }finally{await h.close(ctx);}
-});
-
-test('an explicitly selected public translation stays a canonical parent through exploratory selection and frozen confirmation',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-manual-benchmark-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const pin=publicFactorPins[0], id='manual-benchmark';
-  const {Run,extension}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},{
-    keys:['quality'],contract:'Python factor',describe,prepare:async c=>({...c.benchmarkWindow??span,rows:50,labelRows:40,
-      columns:['open','high','low','close'],targetField:'close'}),
-    score:async(code)=>({scores:{quality:1+Number(code.split('#').at(-1))}}),
-    compare:async(factors,c,_signal,mode)=>{
-      assert.equal(mode,'time_series');
-      const original=factors.find(f=>f.kind==='baseline')!;
-      assert.equal(original.code,pin.code);
-      return {scope:{},standalone:controls.map(id=>({id,kind:'control'})),comparisons:factors.filter(f=>f.kind==='candidate')
-        .flatMap(f=>[original.id,...controls].map(referenceId=>({candidateId:f.id,referenceId,
-          referenceKind:referenceId===original.id?'baseline':'control',status:'better'})))};
-    },
-  },async(_api,_ctx,key)=>{
-    if(key.includes(':guidance'))return '{"guidance":"Check OHLC."}';
-    if(key.includes(':review:')||key.includes(':promotion'))return '{"logic":{"pass":true,"reason":"Measured"},"codeQuality":{"pass":true,"reason":"Current observations"}}';
-    if(key.startsWith('feedback:'))return '{"summary":"Discovery scores."}';
-    return JSON.stringify({name:'Adaptation',code:'def factor(df): return df.close #'+key.split(':')[0],formula:'close',
-      hypothesis:'The current close predicts returns.',inputs:{fields:['close']},evaluationMode:'time_series',
-      change:'Use the current close.',rationale:'Test variation in levels.'});
-  });
-  const registry=createRegistry();registry.install(extension);
-  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
-  try{
-    const root=await h.root(ctx);
-    const task=await root.commit(async tx=>{
-      await installPublicFactors(tx);
-      (await tx.doc(Runs,root.id)).runs[id]={id,generations:[],status:'queued'};
-      return tx.createTask(Run,{id,seed:42,horizon:5,decisionIntervalSeconds:60,evaluationMode:'time_series',factorSources:{},
-        parentRevisionIds:[pin.id],rules:{...minute,generations:1,initial:2,children:3,parents:1}},{ownership:{kind:'conversation'}});
-    },ctx);
-    h.resume();const settled=await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10_000),ctx));
-    const report=(await h.snapshot(Runs,root.id,ctx))!.runs[id];
-    assert.equal(report.status,'completed',report.error??JSON.stringify(settled.state));
-    const [baseline]=report.factorLibrary.selected, [first,last]=report.generations;
-    assert.equal(baseline.libraryId,pin.id);
-    assert.match(baseline.adaptation,/local translation/i);
-    assert.deepEqual(report.parentSelection.eligible,[pin.id]);
-    const earlier=first.rows[1];
-    assert.deepEqual(earlier.parents,[pin.id]);
-    assert.deepEqual(earlier.revisions[0].parentRevisionIds,[pin.id]);
-    assert.equal(earlier.baselineId,baseline.id);
-    assert.equal(earlier.benchmark.status,'unconfirmed');
-    assert.deepEqual(first.parents,[earlier.id]);
-    const recorded=await h.snapshot(FactorRecord,earlier.revisions[0].libraryId,ctx);
-    assert.equal(recorded?.validation,'eligible');
-    assert.equal(recorded?.qualification,'absolute_scores');
-    assert.equal(recorded?.benchmark?.status,'unconfirmed');
-    assert.deepEqual(last.rows[0].parents,[earlier.id]);
-    assert.equal(last.rows[1].operation,'crossover');
-    assert.equal(last.rows[1].parents.length,2);
-    assert.ok(last.rows[1].revisions[0].parentLibraryIds.includes(pin.id));
-    const terminal=last.rows.find(row=>row.baselineId===baseline.id);
-    assert.deepEqual(terminal.parents,[pin.id]);
-    assert.deepEqual(terminal.revisions[0].parentLibraryIds,[pin.id]);
-    assert.equal(terminal.benchmark.status,'supported');
-    assert.equal(terminal.promotion.status,'confirmed');
-    assert.equal((await h.snapshot(FactorRecord,terminal.revisions[0].libraryId,ctx))?.benchmark?.status,'supported');
-  }finally{await h.close(ctx);}
-});
-
-test('the persisted discovery shortlist controls all holdout reads, signs and independent reviews',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-signed-confirmation-'));
-  t.after(()=>rm(dir,{recursive:true,force:true}));
-  const prepared:string[]=[],heldOut:number[]=[],calls:string[]=[];
-  let report:()=>Promise<any>;
-  const coverage={rows:100,labelRows:99,columns:['price'],targetField:'price'};
-  const driver:Driver={keys:['ic','rank_ic','icir','rank_icir','mi'],contract:'Python factor',describe,
-    prepare:async c=>{
-      prepared.push(c.benchmarkPhase);
       if(c.benchmarkPhase==='confirmation'){
-        const r=await report();
-        assert.deepEqual(r.confirmationShortlist,[{id:'0.0',revisionId:'0.0@1',direction:-1},{id:'0.1',revisionId:'0.1@1',direction:-1}]);
+        const run=await app.read();
+        assert.deepEqual(run.confirmationShortlist?.map(item=>item.id),['0.2']);
+        assert.ok(requests.every(id=>!id.includes('promotion')));
       }
-      return coverage;
+      return prepare(c);
+    },
+    score:async code=>({scores:scores(.1+Number(code.split('.')[1])*.1)}),
+    compare:async(factors,c,signal,mode)=>{
+      measured.push(factors.filter(f=>f.kind==='candidate').map(f=>f.id));
+      return compare(factors,c,signal,mode);
+    }},async(...args)=>{requests.push(args[2]);return success(...args);});
+  const c=runConfig('test',{fixedReturnControlLag:5});
+  Object.assign(c.rules,{initial:3,parents:1});
+  const task=await app.start(c);
+  await app.wait(task);
+  const run=await app.read();
+  assert.deepEqual(app.reports,[]);
+  const [g]=run.generations;
+  assert.deepEqual(measured,[['0.0','0.1','0.2'],['0.2']]);
+  assert.deepEqual(g.elites,['0.2']);
+  assert.equal(g.rows[0].discoveryBenchmark?.status,'supported');
+  assert.equal(g.rows[0].benchmark?.status,'unconfirmed');
+  assert.equal(g.rows[0].confirmation?.status,'unconfirmed');
+  assert.equal(g.rows[2].benchmark?.status,'supported');
+  assert.equal(g.rows[2].confirmation?.status,'passed');
+  assert.deepEqual(requests.filter(id=>id.includes('promotion')),['0.2:promotion']);
+  assert.deepEqual(run.measurements,{admitted:1,passed:1,distinctImplementations:3});
+  for(const row of g.rows){
+    const record=await app.h.snapshot(FactorRecord,row.revisions.at(-1)!.libraryId!,ctx);
+    assert.equal(record?.benchmark?.status,row.benchmark?.status);
+    assert.deepEqual(record?.confirmation,row.confirmation);
+    assert.equal(record?.sourceEndNs,span.endExclusiveNs);
+  }
+});
+
+test('a strong discovery direction cannot flip on holdout, and vetoes cannot backfill discovery losers',async t=>{
+  const measured:string[]=[];
+  const app=await workflow(t,{describe,prepare,
+    score:async(code,c)=>{
+      const confirmation=c.benchmarkPhase==='confirmation';
+      if(confirmation)measured.push(code);
+      const rank=code==='0.2'?.8:code==='0.1'?.6:.4;
+      return {scores:scores(.2),selectionScores:scores(confirmation&&code==='0.2'?rank:-rank)};
+    }},async(...args)=>args[2]==='0.1:promotion'?
+      JSON.stringify({codeQuality:{pass:true},logic:{pass:false,reason:'Independent fixture veto.'}}):success(...args));
+  const c=runConfig();
+  Object.assign(c.rules,{initial:3,parents:2,qualified:.33,elite:.33});
+  await app.wait(await app.start(c));
+  const [g]=(await app.read()).generations;
+  assert.deepEqual(measured,['0.1','0.2']);
+  assert.deepEqual(g.selection.groups[0].ordered,['0.2','0.1','0.0']);
+  assert.deepEqual(g.selection.groups[0].parents,['0.2','0.1']);
+  assert.deepEqual(g.elites,[]);
+  assert.equal(g.rows[2].direction,-1);
+  assert.equal(g.rows[2].confirmation?.direction,-1);
+  assert.equal(g.rows[2].confirmation?.status,'failed');
+  assert.equal(g.rows[1].promotion?.status,'rejected');
+  assert.equal(g.rows[0].promotion,undefined);
+});
+
+test('explicit public parents stay immutable and carry library lineage into the first generation',async t=>{
+  const pin=publicFactorPins.find(p=>p.evaluationMode==='time_series'&&p.name==='Alpha #101')!;
+  const app=await workflow(t,{describe,prepare,compare});
+  await app.root.commit(tx=>installPublicFactors(tx),ctx);
+  const c=runConfig('test',{parentRevisionIds:[pin.id]});
+  await app.wait(await app.start(c));
+  const run=await app.read();
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(run.parentSelection?.eligible,[pin.id],JSON.stringify({parents:run.parentSelection,library:run.factorLibrary}));
+  assert.equal(run.factorLibrary?.selected[0].canDerive,true);
+  const [row]=run.generations[0].rows;
+  assert.equal(row.operation,'mutation');
+  assert.deepEqual(row.revisions[0].parentLibraryIds,[pin.id]);
+  assert.equal(row.benchmark?.status,'supported');
+  assert.equal((await app.h.snapshot(FactorRecord,pin.id,ctx))?.code,pin.code);
+});
+
+test('promotion accounting is stable across 8 to 2 to automatic admission, and confirmation respects the current cap',async t=>{
+  const starts:string[]=[];
+  const gates=Array.from({length:10},()=>Promise.withResolvers<void>());
+  let active=0,max=0;
+  const app=await workflow(t,{describe,
+    prepare:async c=>{
+      if(c.benchmarkPhase==='confirmation')await app.root.commit(tx=>setRunParallel(tx,'test',2),ctx);
+      return prepare(c);
     },
     score:async(code,c)=>{
-      const index=Number(code.split('#').at(-1));
-      if(index===3)return {failure:'EVALUATOR_TIMEOUT'};
-      const confirming=c.benchmarkPhase==='confirmation';
-      if(confirming)heldOut.push(index);
-      const slope=confirming?[-.5,.6,.2][index]:[-.9,-.8,.1][index];
-      return {scores:{ic:slope,rank_ic:slope,rank_icir:null,icir:null,mi:null},
-        coverage:{sufficientSupport:true,supportedDirection:Math.sign(slope)}};
-    },
-  };
-  const {extension,Run}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},driver,async(_api,_ctx,key)=>{
-    calls.push(key);
-    if(key.includes(':guidance'))return '{"guidance":"Use price."}';
-    if(key.includes(':review:')||key.includes(':promotion'))return '{"logic":{"pass":true,"reason":"Causal"},"codeQuality":{"pass":true,"reason":"Aligned"}}';
-    if(key.startsWith('feedback:'))return '{"summary":"Results."}';
-    return JSON.stringify({...parent,code:parent.code+' #'+key.split(':')[0].split('.')[1]});
-  });
-  const registry=createRegistry();registry.install(extension);
-  const h=await Harness.open(await openNodeSqliteStorage(join(dir,'pi.db')),{registry,models:createModels()},ctx);
-  try{
-    const root=await h.root(ctx),id='signed';
-    report=async()=>(await h.snapshot(Runs,root.id,ctx))!.runs[id];
-    const task=await root.commit(async tx=>{
-      (await tx.doc(Runs,root.id)).runs[id]={id,generations:[],status:'queued'};
-      return tx.createTask(Run,{id,seed:42,decisionIntervalSeconds:60,evaluationMode:'time_series',
-        rules:{...minute,qualified:.25,generations:0,initial:4}},{ownership:{kind:'conversation'}});
-    },ctx);
-    h.resume();await h.waitForTask(task,withAbortSignal(AbortSignal.timeout(10000),ctx));
-    const r=await report();
-    assert.equal(r.status,'completed',r.error);
-    const [generation]=r.generations,[inverse,flipped,other,timeout]=generation.rows;
-    assert.deepEqual(generation.confirmationShortlist,r.confirmationShortlist);
-    assert.deepEqual(prepared,['discovery','confirmation']);
-    assert.deepEqual(heldOut,[0,1]);
-    assert.deepEqual(generation.elites,[inverse.id]);
-    assert.equal(inverse.rawScores.rank_ic,-.9);
-    assert.equal(inverse.confirmation.scores.rank_ic,.5);
-    assert.equal(flipped.confirmation.scores.rank_ic,-.6);
-    assert.equal(flipped.confirmation.status,'failed');
-    assert.equal(other.confirmation.status,'unconfirmed');
-    assert.equal(timeout.failure,'EVALUATOR_TIMEOUT');
-    assert.equal(timeout.revisions.length,1);
-    assert.equal(calls.some(c=>c.includes('repair')),false);
-    assert.deepEqual(calls.filter(c=>c.endsWith(':promotion')),[inverse.id+':promotion']);
-  }finally{await h.close(ctx);}
+      if(c.benchmarkPhase==='confirmation'){
+        assert.equal(c.rules.parallel,2);
+        max=Math.max(++active,max);
+        await new Promise(resolve=>setTimeout(resolve,4));
+        active--;
+        if(code==='0.9')await app.root.commit(tx=>setRunParallel(tx,'test',8),ctx);
+      }
+      return {scores:scores(.1+.02*Number(code.split('.')[1]))};
+    }},async(...args)=>{
+      if(args[2].endsWith(':promotion')){
+        const i=starts.length;
+        starts.push(args[2]);
+        await gates[i].promise;
+      }
+      return success(...args);
+    });
+  const c=runConfig();Object.assign(c.rules,{initial:10,parents:10,qualified:0,elite:0,parallel:8});
+  const task=await app.start(c);
+  await until(()=>starts.length===8);
+  assert.equal(max,2);
+  await app.root.commit(tx=>setRunParallel(tx,'test',2),ctx);
+  gates[0].resolve();
+  await until(async()=>(await app.read()).progress?.promotion?.completed===1);
+  assert.deepEqual((await app.read()).progress?.promotion,{completed:1,total:10});
+  assert.equal(starts.length,8);
+  await app.root.commit(tx=>setRunParallel(tx,'test',null),ctx);
+  gates[1].resolve();
+  await until(()=>starts.length===10);
+  for(const gate of gates)gate.resolve();
+  await app.wait(task);
+  assert.equal((await app.read()).generations[0].elites.length,10);
+  assert.deepEqual((await app.read()).progress?.promotion,{completed:10,total:10});
+});
+
+test('discovery losses and missing controls retain their distinct reasons, even in earlier generations',async t=>{
+  const app=await workflow(t,{describe,prepare,
+    compare:async(...args)=>{
+      const result=await compare(...args);
+      result.comparisons=result.comparisons.filter(pair=>!(pair.candidateId.endsWith('.1')&&pair.referenceId===fixedId));
+      for(const pair of result.comparisons)if(pair.referenceId===fixedId)pair.status='recycled';
+      return result;
+    }});
+  const c=runConfig('test',{fixedReturnControlLag:5});
+  Object.assign(c.rules,{generations:2,initial:2,parents:2,qualified:0,elite:0});
+  await app.wait(await app.start(c));
+  const run=await app.read();
+  assert.equal(run.generations.length,2);
+  for(const g of run.generations){
+    assert.deepEqual(g.elites,[]);
+    assert.equal(g.rows[0].benchmark?.status,'unsupported');
+    assert.match(g.rows[0].benchmark!.detail,/RECYCLED/);
+    assert.equal(g.rows[1].benchmark?.status,'unconfirmed');
+    assert.match(g.rows[1].benchmark!.detail,/PAIR_MISSING_OR_DUPLICATE/);
+  }
+  assert.deepEqual(run.confirmationShortlist,[]);
+  assert.equal(run.confirmationCoverage,undefined);
+});
+
+test('open research sees discovery controls, compares seeds by default, and cannot promote a control loss',async t=>{
+  const prompts=new Map<string,string>();
+  const app=await workflow(t,{describe,prepare,
+    compare:async(...args)=>{
+      const [factors,c]=args;
+      const result=await compare(...args);
+      if(!factors.length){
+        assert.equal(c.benchmarkPhase,'discovery');
+        result.standalone[1].rawSelectionScores=scores(-.04);
+      }else{
+        const pair=result.comparisons[1];
+        pair.status='no_gain';
+        pair.candidate!.scores=scores(.1);
+        pair.delta!.rank_ic=-.025;
+      }
+      return result;
+    }},async(...args)=>{prompts.set(args[2],args[3]);return success(...args);});
+  const c=runConfig('test',{direction:''});
+  await app.wait(await app.start(c));
+  const run=await app.read(),[g]=run.generations;
+  assert.deepEqual(app.reports,[]);
+  assert.match(prompts.get('lead:0')!,/"rawRankIC":-0.04/);
+  assert.match(prompts.get('0.0:generation:research')!,/"rawRankIC":-0.04/);
+  assert.doesNotMatch(prompts.get('0.0:generation')!,/discoveryControls/);
+  assert.equal(g.reasons['0.0'],'DISCOVERY_COMPARISON');
+  assert.equal(g.feedback.sample.negative[0].discoveryBenchmark?.quality?.minGain,-.025);
+  assert.deepEqual(run.confirmationShortlist,[]);
+  assert.equal(run.confirmationCoverage,undefined);
+  assert.ok(!prompts.has('0.0:promotion'));
+});
+
+test('the weakest daily control gain ranks seeds across directions, and a holdout loss removes the winner',async t=>{
+  const app=await workflow(t,{describe,prepare,
+    score:async code=>({scores:scores(code==='0.0'?.3:.1)}),
+    compare:async(...args)=>{
+      const result=await compare(...args);
+      for(const pair of result.comparisons){
+        const volatile=pair.referenceId===controls[1]&&pair.candidateId==='0.0';
+        pair.stability={days:20,meanGain:.125,standardError:volatile?.12:.01};
+        if(args[1].benchmarkPhase==='confirmation'&&pair.referenceId===controls[0]){
+          pair.status='no_gain';
+          pair.reference!.scores=scores(.3);
+          pair.delta!.rank_ic=-.05;
+        }
+      }
+      return result;
+    }});
+  const c=runConfig('test',{benchmarkComparisons:'all'});
+  Object.assign(c.rules,{initial:2,parents:1});
+  await app.wait(await app.start(c));
+  const run=await app.read(),[g]=run.generations;
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(g.selection.groups[0].ordered,['0.1','0.0']);
+  assert.equal(g.selection.groups[0].rankingMetric,'pairedGain');
+  assert.deepEqual(g.rows[0].discoveryBenchmark?.quality,{trials:4,minGain:.125,adjustedGain:.125-.12*Math.sqrt(2*Math.log(4))});
+  assert.deepEqual(run.confirmationShortlist?.map(item=>item.id),['0.1']);
+  assert.equal(g.rows[1].confirmation?.status,'passed');
+  assert.equal(g.rows[1].benchmark?.status,'unsupported');
+  assert.equal(g.reasons['0.1'],'COMPARISON_UNCONFIRMED');
+  assert.deepEqual(g.elites,[]);
+});
+
+test('recycled and unmeasurable seeds cannot teach the next generation that they won',async t=>{
+  const app=await workflow(t,{describe,prepare,
+    compare:async(...args)=>{
+      const result=await compare(...args);
+      for(const p of result.comparisons){
+        if(p.candidateId==='0.0')p.status='recycled';
+        if(p.candidateId==='0.1'){p.status='unavailable';delete p.delta;}
+      }
+      return result;
+    }});
+  const c=runConfig();
+  Object.assign(c.rules,{generations:2,initial:2});
+  await app.wait(await app.start(c));
+  const [first,second]=(await app.read()).generations;
+  assert.deepEqual(first.parents,[]);
+  assert.deepEqual(first.feedback.sample.positive,[]);
+  assert.equal(first.feedback.sample.negative.length,2);
+  assert.ok(second.rows.every(row=>!row.parents.length));
+  assert.equal(second.rows[0].discoveryBenchmark?.quality?.trials,8);
+});
+
+test('a mutation must also beat its scored crossover, including on holdout',async t=>{
+  const phases:string[]=[];
+  const app=await workflow(t,{describe,prepare,
+    score:async code=>({scores:scores(code==='mutated'?.35:.2)}),
+    compare:async(...args)=>{
+      const [factors,c]=args;
+      const result=await compare(...args);
+      const child=factors.find(f=>f.code==='mutated');
+      if(child){
+        const draft=factors.find(f=>f.id==='1.2@1')!;
+        assert.equal(draft.code,'1.2');
+        assert.equal(draft.direction,1);
+        assert.equal(child.parentIds?.length,3);
+        assert.ok(child.parentIds?.includes(draft.id));
+        phases.push(c.benchmarkPhase!);
+        if(c.benchmarkPhase==='confirmation')
+          result.comparisons.find(p=>p.candidateId===child.id&&p.referenceId===draft.id)!.status='recycled';
+      }
+      return result;
+    }},async(...args)=>{
+      const reply=JSON.parse(await success(...args));
+      if(args[2]==='1.2:mutation:research')reply.formula='price + lag(price, 2)';
+      if(args[2]==='1.2:mutation')reply.code='mutated';
+      return JSON.stringify(reply);
+    });
+  const c=runConfig();
+  Object.assign(c.rules,{initial:2,children:3,generations:2,qualified:0,elite:0,parents:2});
+  await app.wait(await app.start(c));
+  const g=(await app.read()).generations[1];
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(phases,['discovery','confirmation']);
+  assert.equal(g.rows[2].discoveryBenchmark?.quality?.trials,12);
+  assert.match(g.rows[2].benchmark!.detail,/1\.2@1 · RECYCLED/);
+  assert.ok(!g.elites.includes('1.2'));
+});
+
+test('a discovery winner remains eligible across generations without a second submission or a new direction',async t=>{
+  const measured:string[]=[];
+  const app=await workflow(t,{describe,prepare,compare:async(...args)=>{
+    const result=await compare(...args);
+    if(args[1].benchmarkPhase==='confirmation')measured.push(...args[0].filter(f=>f.kind==='candidate').map(f=>f.id));
+    for(const p of result.comparisons)p.stability={days:10,meanGain:.125,standardError:p.candidateId==='0.0'?.01:.04};
+    return result;
+  }});
+  const c=runConfig();
+  Object.assign(c.rules,{generations:2,parents:1});
+  await app.wait(await app.start(c));
+  await app.restart();
+  const run=await app.read(),[first,last]=run.generations;
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(measured,['0.0']);
+  assert.equal(run.candidateSubmissions,2);
+  assert.deepEqual(run.measurements,{distinctImplementations:2,passed:1,admitted:1});
+  assert.deepEqual(run.generations.flatMap(g=>g.rows.map(r=>r.id)),['0.0','1.0']);
+  assert.deepEqual(last.elites,['0.0']);
+  assert.equal(first.rows[0].promotion?.status,'confirmed');
+  assert.equal(first.rows[0].discoveryBenchmark?.quality?.trials,4);
+  assert.equal(last.selection.controlGains?.['0.0'].trials,4);
+  const exported=factorExport(run);
+  assert.deepEqual(exported.factors.map(f=>f.id),['0.0']);
+  assert.deepEqual(exported.factors[0].holdoutChecks?.map(p=>p.referenceId),controls);
+  assert.deepEqual(strategyEvidence(run)[0].holdoutChecks,exported.factors[0].holdoutChecks);
+  assert.deepEqual(exported.benchmarks.at(-1)?.selection,last.selection);
+  assert.deepEqual(strategyEvidence(run).map(f=>[f.id,f.rank]),[['0.0',1]]);
+  assert.equal(first.benchmarks?.[0].confirmation?.comparisons[0].candidateId,'0.0');
+  assert.equal(last.benchmarks?.[0].confirmation,undefined);
+  const entry=await app.h.snapshot(FactorRecord,first.rows[0].revisions.at(-1)!.libraryId!,ctx);
+  assert.equal(entry?.validation,'eligible');
+  assert.equal(entry?.benchmark?.status,'supported');
+});
+
+test('a finalist and its parent keep separate comparisons when both reach the holdout',async t=>{
+  const app=await workflow(t,{describe,prepare,compare});
+  const c=runConfig();
+  Object.assign(c.rules,{generations:2,parents:2,qualified:0,elite:0});
+  await app.wait(await app.start(c));
+  const run=await app.read();
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(run.measurements,{distinctImplementations:2,passed:2,admitted:2});
+  const {factors}=factorExport(run);
+  assert.deepEqual(factors.map(f=>f.id),['0.0','1.0']);
+  assert.deepEqual(factors[0].holdoutChecks?.map(c=>c.referenceId),controls);
+  assert.deepEqual(factors[1].holdoutChecks?.map(c=>c.referenceId),['0.0',...controls]);
 });

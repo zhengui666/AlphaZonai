@@ -4,6 +4,7 @@ import getpass
 import json
 import shlex
 import socket
+import shutil
 import subprocess
 import sys
 
@@ -14,7 +15,8 @@ def exercise_ssh(root, backtest, deployment, request, expected_source):
     sshd = Path("/usr/sbin/sshd")
     if not sshd.is_file():
         raise RuntimeError("The OpenSSH round trip requires sshd")
-    files = root / "ssh-compatibility"
+    elevate = ["sudo", "-n"] if shutil.which("sudo") else []
+    files = root / "ssh-receivers"
     files.mkdir(mode=0o700)
     stage = files / "stage"
     stage.mkdir()
@@ -58,16 +60,17 @@ PubkeyAuthentication yes
 AuthenticationMethods publickey
 PasswordAuthentication no
 KbdInteractiveAuthentication no
-UsePAM yes
+UsePAM {'yes' if elevate else 'no'}
 StrictModes no
 PermitTTY no
 DisableForwarding yes
 PermitUserEnvironment no
 LogLevel ERROR
 """)
-    subprocess.run(["sudo", "-n", "install", "-d", "-m", "0755", "/run/sshd"], check=True)
+    if elevate and not Path("/run/sshd").exists():
+        subprocess.run([*elevate, "install", "-d", "-m", "0755", "/run/sshd"], check=True)
     (files / "daemon.log").touch(mode=0o600)
-    subprocess.run(["sudo", "-n", str(sshd), "-f", str(sshd_conf), "-E", str(files / "daemon.log")], check=True)
+    subprocess.run([*elevate, str(sshd), "-f", str(sshd_conf), "-E", str(files / "daemon.log")], check=True)
     try:
         js = """
         import {callTarget} from './src/strategy.ts';
@@ -76,7 +79,7 @@ LogLevel ERROR
         const signal=new AbortController().signal;
         const report=await callTarget(settings,'alpha-history','backtest',request,signal);
         if(report.metrics.filledOrders<2||report.source!==expectedSource)throw new Error('Unexpected backtest evidence');
-        const bundle={schema:2,id:request.id,nautilus:report.nautilus,plan:request.plan,strategy:report.strategy,backtest:report};
+        const bundle={schema:3,id:request.id,nautilus:report.nautilus,plan:request.plan,strategy:report.strategy,backtest:report};
         const stage=await callTarget(settings,'alpha-stage','stage',{id:request.id,bundle},signal);
         if(stage.instance!=='separate-runtime'||stage.activated!==false)throw new Error('Incorrect stage receipt');
         console.log(JSON.stringify(stage));
@@ -91,4 +94,4 @@ LogLevel ERROR
             raise RuntimeError("Receiver did not stage the tested source")
     finally:
         if pid.exists():
-            subprocess.run(["sudo", "-n", "kill", "-TERM", pid.read_text().strip()], check=True)
+            subprocess.run([*elevate, "kill", "-TERM", pid.read_text().strip()], check=True)
