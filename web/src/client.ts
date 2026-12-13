@@ -44,6 +44,7 @@ const errors: Record<string, [string,string]> = {
   MODEL_KEY_INVALID:['API 密钥无效','Invalid API key'],
   MODEL_CONNECTION_REQUIRED:['请先连接模型账户','Connect a model account first'],
   MODEL_CONNECTION_FAILED:['模型连接失败','Could not connect to the model'],
+  SANDBOX_UNAVAILABLE:['隔离环境无法启动，请检查 Bubblewrap 和用户命名空间权限','Sandbox unavailable. Check Bubblewrap and user namespace permissions'],
   MODEL_CREDENTIAL:['请在设置中重新连接模型','Reconnect the model in Settings'],
   MODEL_LIST_FORBIDDEN:['当前账户无法获取模型列表','This account cannot list models'],
   MODEL_UNKNOWN:['当前连接不支持该模型','Model unavailable for this connection'],

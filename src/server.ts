@@ -283,7 +283,7 @@ const server=createServer(async (req,res)=>{
     if(path==='/api/runtime'&&method==='GET'){
       const queue=await root.commit(({db})=>Object.fromEntries(db.prepare(
         'SELECT status,count(*) n FROM jobs WHERE finished_at IS NULL GROUP BY status').all().map(r=>[r.status,r.n])),ctx);
-      return send(res,200,{...runtime,queue,connections:await models.status()});
+      return send(res,200,{...runtime,queue,...await models.status()});
     }
     const calls=path.match(/^\/api\/model-calls(?:\/([\w-]+)(\/resolve)?)?$/);
     if(calls&&method===(calls[2]?'POST':'GET')){
@@ -440,7 +440,7 @@ const server=createServer(async (req,res)=>{
     const invalid=['BAD_REQUEST','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','MODEL_CONNECTION_REQUIRED','MODEL_LIST_FORBIDDEN','EFFORT_UNSUPPORTED',
       'SERVICE_TIER_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
       'INVALID_RESEARCH_DIRECTION','INVALID_PERFORMANCE_REPORT'];
-    const status=invalid.includes(message)?400:message==='FACTOR_REVISION_MISSING'?404:
+    const status=message==='SANDBOX_UNAVAILABLE'?503:invalid.includes(message)?400:message==='FACTOR_REVISION_MISSING'?404:
       ['MODEL_CALL_INACTIVE','RUN_ID_CONFLICT','EVALUATION_ID_CONFLICT','TARGETS_CHANGED'].includes(message)?409:
       ['PERFORMANCE_REPORT_TOO_LARGE','RESEARCH_REQUEST_TOO_LARGE'].includes(message)?413:500;
     if(status===500)console.error(error);

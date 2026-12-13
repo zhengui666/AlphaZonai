@@ -39,7 +39,10 @@ ${disabled.map(key=>key+' = false').join('\n')}
     '--dir','/workspace','--chdir','/workspace','--clearenv','--setenv','PATH','/bin','--setenv','HOME','/codex',
     '--setenv','CODEX_HOME','/codex','--setenv','SSL_CERT_FILE','/etc/ssl/certs/ca-certificates.crt'];
   for(const path of ['/etc/ssl/certs/ca-certificates.crt','/etc/resolv.conf','/etc/hosts'])args.push('--ro-bind',path,path);
-  const version=execFileSync('bwrap',[...args,'/bin/codex','--version'],{encoding:'utf8',timeout:10000}).trim();
+  let version:string;
+  try{
+    version=execFileSync('bwrap',[...args,'/bin/codex','--version'],{encoding:'utf8',timeout:10000,stdio:'pipe'}).trim();
+  }catch{throw Error('SANDBOX_UNAVAILABLE');}
   if(version!=='codex-cli '+pkg.dependencies['@openai/codex'])throw new Error('Codex binary version mismatch');
   return [...args,'/bin/codex','app-server','--listen','stdio://','--strict-config'];
 }

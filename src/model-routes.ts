@@ -61,20 +61,27 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
       const rpc=await connect(connection);
       const {account}=await rpc.request<{account:{type:string}|null}>('account/read',{refreshToken:false});
       return account?.type===(connection==='chatgpt'?'chatgpt':'apiKey');
-    }catch{return false;}
+    }catch(error){
+      if(error instanceof Error&&error.message==='SANDBOX_UNAVAILABLE')throw error;
+      return false;
+    }
   }
   async function status(){
-    const [chatgpt,apiKey]=await Promise.all([checkAuth('chatgpt'),checkAuth('api-key')]);
-    return {chatgpt,'api-key':apiKey};
+    let error:string|undefined;
+    const unavailable=()=>{error='SANDBOX_UNAVAILABLE';return false;};
+    const [chatgpt,apiKey]=await Promise.all([checkAuth('chatgpt').catch(unavailable),checkAuth('api-key').catch(unavailable)]);
+    return {connections:{chatgpt,'api-key':apiKey},error};
   }
-  async function availableModels(connected?:Record<Connection,boolean>){
-    const accounts=connected??await status();
+  async function availableModels(known?:Awaited<ReturnType<typeof status>>){
+    const {connections,error}=known??await status();
     const catalogs=await Promise.all((['chatgpt','api-key'] as const).map(async connection=>{
-      if(!accounts[connection])return [];
+      if(!connections[connection])return [];
       try{return await listModels(connection,await connect(connection));}
       catch{return [];}
     }));
-    return catalogs.flat();
+    const models=catalogs.flat();
+    if(!known&&error&&!models.length)throw Error(error);
+    return models;
   }
 
   let device:DeviceView={status:'idle'};
@@ -102,7 +109,7 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
     const timer=setTimeout(()=>finish('failed'),timeout).unref();
     const off=rpc.on('account/login/completed',async({loginId,success})=>{
       if(loginId!==login.loginId)return;
-      const connected=success&&await checkAuth('chatgpt');
+      const connected=success&&await checkAuth('chatgpt').catch(()=>false);
       if(pending?.id===loginId)finish(connected?'connected':'failed');
     });
     const closed=rpc.on('closed',()=>finish('failed'));
@@ -136,11 +143,14 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
           await rotate('chatgpt',false);
           finish('idle');
       }
-    }catch{throw Error('MODEL_CONNECTION_FAILED');}
+    }catch(error){
+      if(error instanceof Error&&error.message==='SANDBOX_UNAVAILABLE')throw error;
+      throw Error('MODEL_CONNECTION_FAILED');
+    }
   }
   async function settings(model:ModelState){
     const accounts=await status();
-    return {connected:accounts['api-key'],chatGPTConnected:accounts.chatgpt,chatGPT:device,
+    return {connected:accounts.connections['api-key'],chatGPTConnected:accounts.connections.chatgpt,chatGPT:device,error:accounts.error,
       defaults:model.defaults??null,profiles:model.profiles??{},models:await availableModels(accounts)};
   }
   let updates=Promise.resolve();

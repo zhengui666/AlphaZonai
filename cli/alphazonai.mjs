@@ -337,6 +337,7 @@ function apiFailure(data,status){
     MODEL_REQUIRED:'Choose a model or save a default in Settings.',
     MODEL_KEY_INVALID:'The service rejected the API key.',
     MODEL_CONNECTION_FAILED:'Could not reach Codex.',
+    SANDBOX_UNAVAILABLE:'Could not start the sandbox. Check Bubblewrap and user namespace permissions.',
     TARGETS_CHANGED:'The target list changed. Read settings again and merge your edits before saving.',
     STRATEGY_GROUP_REQUIRED:'Select one source group with --evaluation-mode and --signal-kind.',
     DUPLICATE_REPORT:'Choose each report only once.',

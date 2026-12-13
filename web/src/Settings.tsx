@@ -100,6 +100,7 @@ function Models({initial}:{initial:ModelPrefs}) {
     finally {setBusy(false)}
   }
   return <fieldset className="settings-group stack" disabled={busy}>
+    {model.error && <Notice error={errorText(model.error,lang)}/>}
     <div className="settings-providers">
       <div className="settings-provider">
         <div className="settings-line"><strong>ChatGPT</strong><Connected value={model.chatGPTConnected}/></div>
@@ -373,15 +374,16 @@ function Targets({targets,update}:{targets:Target[];update:(targets:Target[])=>v
   </div>
 }
 
-type RuntimeState={engine:string;version:string;connections:Record<Connection,boolean>;queue:Record<string,number>}
+type RuntimeState={engine:string;version:string;connections:Record<Connection,boolean>;queue:Record<string,number>;error?:string}
 function Runtime({usage}:{usage:boolean}) {
-  const {t}=useLang()
+  const {t,lang}=useLang()
   const runtime=useApi<RuntimeState>('/api/runtime')
   const calls=useApi<ReturnType<typeof modelUsage>>(usage?'/api/settings/model/usage':null)
   const state=runtime.data
   const models=Object.entries(calls.data?.models??{})
   return <div className="stack">
     {runtime.error?<Notice error={runtime.error} retry={runtime.reload}/>:!state?<Notice loading/>:<>
+      {state.error && <Notice error={errorText(state.error,lang)}/>}
       <div className="settings-line">
         <strong>{t('引擎','Engine')} · {state.engine} {state.version}</strong>
         <button onClick={()=>{runtime.reload();calls.reload()}}><Icon name="refresh" size={16}/>{t('刷新','Refresh')}</button>

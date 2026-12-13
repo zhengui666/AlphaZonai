@@ -101,11 +101,21 @@ test('catalog pages and device login are independent of API-key credentials',asy
   assert.doesNotMatch(await readFile(file,'utf8'),/offline-secret|device-code|private@/);
   await routes.apply({action:'disconnect-api-key'});
   assert.equal(await db.commit(tx=>authReady(tx,request)),false);
-  assert.deepEqual(await routes.status(),{chatgpt:true,'api-key':false});
+  assert.deepEqual((await routes.status()).connections,{chatgpt:true,'api-key':false});
   await routes.apply({action:'clear-profile',profile:'coder'});
   assert.deepEqual((await store.read()).model.profiles,{});
   await routes.apply({action:'disconnect-chatgpt'});
   assert.deepEqual(await routes.availableModels(),[]);
+});
+
+test('sandbox startup failures keep settings readable and do not request a new credential',async()=>{
+  const model={references:{chatgpt:'saved'}};
+  const routes=modelRoutes(settingsStore('.'),model,async()=>{throw Error('SANDBOX_UNAVAILABLE');});
+  assert.equal((await routes.status()).error,'SANDBOX_UNAVAILABLE');
+  assert.equal((await routes.settings(model)).error,'SANDBOX_UNAVAILABLE');
+  await assert.rejects(routes.availableModels(),/SANDBOX_UNAVAILABLE/);
+  await assert.rejects(routes.checkAuth('chatgpt'),/SANDBOX_UNAVAILABLE/);
+  assert.equal(await routes.checkAuth('api-key'),false);
 });
 
 test('key validation distinguishes invalid credentials, insufficient scope and outages',async t=>{
