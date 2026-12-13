@@ -48,9 +48,9 @@ Separate discovery, holdout prediction, paired improvement and review. List the 
 
 ## Settings, strategies and performance
 
-- `settings get` reads dashboard settings. `settings set` updates one section from JSON. [Fields and sign-in](cli/WORKFLOWS.md#settings)
-- `strategies build` generates and backtests a strategy. Use a completed run with elite factors, a separate build UUID, a backtest target from `strategies targets` and a later window in UTC dates. `strategies push` stages a validated package inactive on the deployment target the user requested. [Strategy commands](cli/WORKFLOWS.md#strategy-build-and-staging)
-- Use `performance import` for an existing node snapshot, `performance show` for trades, and `performance review --kind fees` for exact fee arithmetic. Use `--kind question` for one answer or `--kind full` for a detailed review. Find scheduled and manual review IDs with `performance review-list`, then read their findings with `performance review-show`. [Performance examples](cli/WORKFLOWS.md#paper-and-live-performance)
+- `settings get` reads dashboard settings. `settings set` updates one section from JSON.
+- `strategies build` generates and backtests a strategy. Use a completed run with elite factors, a separate build UUID, a backtest target from `strategies targets` and a later window in UTC dates. `strategies push` stages a validated package inactive on the deployment target the user requested.
+- Use `performance import` for an existing node snapshot, `performance show` for trades, and `performance review --kind fees` for exact fee arithmetic. Use `--kind question` for one answer or `--kind full` for a detailed review. Find scheduled and manual review IDs with `performance review-list`, then read their findings with `performance review-show`.
 
 ## Access and retries
 
@@ -58,4 +58,4 @@ The CLI defaults to `http://127.0.0.1:8787`. Use an HTTPS origin with `--url` fo
 
 Read success JSON from stdout and error JSON from stderr. HTTP 202 acknowledges submission. Check the resource’s status for completion. A wait timeout ends local polling. For a write with an unknown outcome, reconcile against the original service with the returned `origin` as `--url`. Retry a run, strategy build or manual review with its original UUID and inputs. Check the current state before repeating a control or staging action.
 
-If a run, strategy or review wait reports `blocked`, read `error.reconcile` and inspect the call with `calls list` and `calls show --id "$CALL_ID"`. Filter research calls with `--run "$RUN_ID"`. For a strategy or performance review use `--auth strategy` and its token. A second unknown result stops automatic resends. Only resolve a call with the user's chosen action. `retry` authorizes another attempt and may incur duplicate charges. [Blocked model calls](cli/WORKFLOWS.md#blocked-model-calls)
+If a run, strategy or review wait reports `blocked`, read `error.reconcile` and inspect the call with `calls list` and `calls show --id "$CALL_ID"`. Filter research calls with `--run "$RUN_ID"`. For a strategy or performance review use `--auth strategy` and its token. A second unknown result stops automatic resends. Only resolve a call with the user's chosen action. `retry` authorizes another attempt and may incur duplicate charges.
