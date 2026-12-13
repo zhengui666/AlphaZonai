@@ -323,12 +323,16 @@ class ResearchCatalog(unittest.TestCase):
 
     def test_quote_labels_use_the_observed_bid_and_ask(self):
         self.catalog.write_data([quote(ASSET, 0, "99", "101"), quote(ASSET, 60, "106", "114")])
-        coverage = self.prepare({"data_cls": "nautilus_trader.model.data:QuoteTick"}, 1, 2)
+        data = {"data_cls": "nautilus_trader.model.data:QuoteTick"}
+        coverage = self.prepare(data, 1, 2, field_units={"bid_price": "USD", "ask_price": "USD"})
+        self.assertEqual(coverage["fieldUnits"]["mid"], "USD")
         self.assertEqual((coverage["quoteRows"], coverage["decisionLabelRows"]), (2, 1))
         result = self.snapshot()
         self.assertEqual(result.bid_price.tolist(), [99, 106])
         self.assertEqual(result.ask_price.tolist(), [101, 114])
         self.assertAlmostEqual(result.target.iloc[0], 0.10)
+        mixed = self.prepare(data, 1, 2, field_units={"bid_price": "USD", "ask_price": "cents"})
+        self.assertNotIn("mid", mixed["fieldUnits"])
 
     def test_cross_section_uses_selected_instruments_received_quotes_and_keeps_raw_events(self):
         self.catalog.write_data([

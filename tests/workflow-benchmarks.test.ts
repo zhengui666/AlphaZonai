@@ -268,3 +268,122 @@ test('discovery losses and missing controls retain their distinct reasons, even 
   assert.deepEqual(run.confirmationShortlist,[]);
   assert.equal(run.confirmationCoverage,undefined);
 });
+
+test('open research sees discovery controls, compares seeds by default, and cannot promote a control loss',async t=>{
+  const prompts=new Map<string,string>();
+  const app=await workflow(t,{describe,prepare,
+    compare:async(...args)=>{
+      const [factors,c]=args;
+      const result=await compare(...args);
+      if(!factors.length){
+        assert.equal(c.benchmarkPhase,'discovery');
+        result.standalone[1].rawSelectionScores=scores(-.04);
+      }else{
+        const pair=result.comparisons[1];
+        pair.status='no_gain';
+        pair.candidate!.scores=scores(.1);
+        pair.delta!.rank_ic=-.025;
+      }
+      return result;
+    }},async(...args)=>{prompts.set(args[2],args[3]);return success(...args);});
+  const c=runConfig('test',{direction:''});
+  await app.wait(await app.start(c));
+  const run=await app.read(),[g]=run.generations;
+  assert.deepEqual(app.reports,[]);
+  assert.match(prompts.get('lead:0')!,/"rawRankIC":-0.04/);
+  assert.match(prompts.get('0.0:generation:research')!,/"rawRankIC":-0.04/);
+  assert.doesNotMatch(prompts.get('0.0:generation')!,/discoveryControls/);
+  assert.equal(g.reasons['0.0'],'DISCOVERY_COMPARISON');
+  assert.equal(g.feedback.sample.negative[0].discoveryBenchmark?.quality?.minGain,-.025);
+  assert.deepEqual(run.confirmationShortlist,[]);
+  assert.equal(run.confirmationCoverage,undefined);
+  assert.ok(!prompts.has('0.0:promotion'));
+});
+
+test('the weakest daily control gain ranks seeds across directions, and a holdout loss removes the winner',async t=>{
+  const app=await workflow(t,{describe,prepare,
+    score:async code=>({scores:scores(code==='0.0'?.3:.1)}),
+    compare:async(...args)=>{
+      const result=await compare(...args);
+      for(const pair of result.comparisons){
+        const volatile=pair.referenceId===controls[1]&&pair.candidateId==='0.0';
+        pair.stability={days:20,meanGain:.125,standardError:volatile?.12:.01};
+        if(args[1].benchmarkPhase==='confirmation'&&pair.referenceId===controls[0]){
+          pair.status='no_gain';
+          pair.reference!.scores=scores(.3);
+          pair.delta!.rank_ic=-.05;
+        }
+      }
+      return result;
+    }});
+  const c=runConfig('test',{benchmarkComparisons:'all'});
+  Object.assign(c.rules,{initial:2,parents:1});
+  await app.wait(await app.start(c));
+  const run=await app.read(),[g]=run.generations;
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(g.selection.groups[0].ordered,['0.1','0.0']);
+  assert.equal(g.selection.groups[0].rankingMetric,'pairedGain');
+  assert.deepEqual(g.rows[0].discoveryBenchmark?.quality,{trials:4,minGain:.125,adjustedGain:.125-.12*Math.sqrt(2*Math.log(4))});
+  assert.deepEqual(run.confirmationShortlist?.map(item=>item.id),['0.1']);
+  assert.equal(g.rows[1].confirmation?.status,'passed');
+  assert.equal(g.rows[1].benchmark?.status,'unsupported');
+  assert.equal(g.reasons['0.1'],'COMPARISON_UNCONFIRMED');
+  assert.deepEqual(g.elites,[]);
+});
+
+test('recycled and unmeasurable seeds cannot teach the next generation that they won',async t=>{
+  const app=await workflow(t,{describe,prepare,
+    compare:async(...args)=>{
+      const result=await compare(...args);
+      for(const p of result.comparisons){
+        if(p.candidateId==='0.0')p.status='recycled';
+        if(p.candidateId==='0.1'){p.status='unavailable';delete p.delta;}
+      }
+      return result;
+    }});
+  const c=runConfig();
+  Object.assign(c.rules,{generations:2,initial:2});
+  await app.wait(await app.start(c));
+  const [first,second]=(await app.read()).generations;
+  assert.deepEqual(first.parents,[]);
+  assert.deepEqual(first.feedback.sample.positive,[]);
+  assert.equal(first.feedback.sample.negative.length,2);
+  assert.ok(second.rows.every(row=>!row.parents.length));
+  assert.equal(second.rows[0].discoveryBenchmark?.quality?.trials,8);
+});
+
+test('a mutation must also beat its scored crossover, including on holdout',async t=>{
+  const phases:string[]=[];
+  const app=await workflow(t,{describe,prepare,
+    score:async code=>({scores:scores(code==='mutated'?.35:.2)}),
+    compare:async(...args)=>{
+      const [factors,c]=args;
+      const result=await compare(...args);
+      const child=factors.find(f=>f.code==='mutated');
+      if(child){
+        const draft=factors.find(f=>f.id==='1.2@1')!;
+        assert.equal(draft.code,'1.2');
+        assert.equal(draft.direction,1);
+        assert.equal(child.parentIds?.length,3);
+        assert.ok(child.parentIds?.includes(draft.id));
+        phases.push(c.benchmarkPhase!);
+        if(c.benchmarkPhase==='confirmation')
+          result.comparisons.find(p=>p.candidateId===child.id&&p.referenceId===draft.id)!.status='recycled';
+      }
+      return result;
+    }},async(...args)=>{
+      const reply=JSON.parse(await success(...args));
+      if(args[2]==='1.2:mutation:research')reply.formula='price + lag(price, 2)';
+      if(args[2]==='1.2:mutation')reply.code='mutated';
+      return JSON.stringify(reply);
+    });
+  const c=runConfig();
+  Object.assign(c.rules,{initial:2,children:3,generations:2,qualified:0,elite:0,parents:2});
+  await app.wait(await app.start(c));
+  const g=(await app.read()).generations[1];
+  assert.deepEqual(app.reports,[]);
+  assert.deepEqual(phases,['discovery','confirmation']);
+  assert.equal(g.rows[2].discoveryBenchmark?.quality?.trials,12);
+  assert.match(g.rows[2].benchmark!.detail,/1\.2@1 · RECYCLED/);
+  assert.ok(!g.elites.includes('1.2'));
+});

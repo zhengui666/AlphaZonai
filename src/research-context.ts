@@ -2,6 +2,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {JSONType as JsonValue} from 'zod';
 import type {EvaluationMode} from './method.ts';
 import type {Coverage} from './driver.ts';
+import type {DiscoveryControl} from './run-state.ts';
 import {availableModes} from './design-feasibility.ts';
 
 export const MAX_DIRECTION_LENGTH=4000;
@@ -121,7 +122,7 @@ export function researchDataSource(data:CatalogSelection){
 }
 type PromptInputs={
   direction?:unknown;horizon?:unknown;data?:CatalogSelection;dataSource?:ReturnType<typeof researchDataSource>;
-  preflightFacts?:Coverage['preflightFacts'];
+  medianPositiveNativeGapSeconds?:number|null;discoveryControls?:DiscoveryControl[];preflightFacts?:Coverage['preflightFacts'];
   featureColumns?:string[];fieldUnits?:Record<string,string>;fieldCatalog?:Coverage['fieldCatalog'];instrumentField?:unknown;targetField?:unknown;
   evaluationMode?:EvaluationMode;decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;
   instruments?:number;labelRows?:number;decisionLabelRows?:number;discoveryWindow?:{startNs:string;endExclusiveNs:string};
@@ -146,15 +147,19 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     ...(includeDirection&&{researchDirection:researchDirection(input.direction)||null}),
     evaluationMode:mode,predictionHorizonMinutes:input.horizon,discoveryWindow:input.discoveryWindow,
     catalogQuery:input.dataSource??(input.data&&researchDataSource(input.data)),
-    instruments:input.instruments,...(catalog?{fieldCatalog:catalog}:{featureColumns:fields}),instrumentField:input.instrumentField,
+    instruments:input.instruments,medianPositiveNativeGapSeconds:input.medianPositiveNativeGapSeconds,...(catalog?{fieldCatalog:catalog}:{featureColumns:fields}),instrumentField:input.instrumentField,
     fieldUnits,
     ...(series&&{labelRows:input.labelRows,targetField:input.targetField,maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
     ...(panel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds,
       decisionLabelRows:input.decisionLabelRows}),
   };
   const lines=[researchInputs,JSON.stringify(context)];
+  const controls=includeDirection&&input.discoveryControls?.filter(c=>!mode||c.mode===mode);
+  if(controls&&controls.length)lines.push(
+    'Discovery-only controls with raw signs. Explain a distinct source of information beyond these controls. A first-step return can reflect price bounce. Do not copy, flip or tune a control to these scores.',
+    JSON.stringify({discoveryControls:controls}));
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
   if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and quote_bid, quote_ask, quote_mid, quote_ts (quote receipt time in UTC nanoseconds). Quote freshness does not imply native feature freshness. Returns use fresh midpoints. event_signal(events) can supply the latest per-event value.');
-  lines.push('Use only observations available then. Lags count available rows. Gaps can span sessions. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
+  lines.push('Use only observations available then. Lags count available rows. A typical positive native gap is descriptive. Tied timestamps and session gaps preclude exact conversions to elapsed time. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
   return lines.join('\n');
 }

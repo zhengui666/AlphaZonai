@@ -9,41 +9,18 @@ import pandas as pd
 
 from bridge import score_frame
 from factor_plan import MODES
-from score import MIN_PAIRS
+from rank_stats import DAY, MINUTE, equal_assets, groups, native_days, shifted_ns, streams
 from score_cache import label_file
 
-MINUTE = 60_000_000_000
-DAY = 1440 * MINUTE
 DRAWS = 10_000
-
-
-def groups(frame, keys, pairs):
-    """Common rows and varying groups for every pair, including delayed labels."""
-    frame = frame.replace([np.inf, -np.inf], np.nan).dropna()
-    grouped = frame.groupby(keys, sort=False, observed=True)
-    ranks = grouped.rank()
-    z = ranks - ranks.groupby(keys, sort=False, observed=True).transform("mean")
-    ss = (z * z).groupby(keys, sort=False, observed=True).sum()
-    result = {}
-    for name, (a, b) in pairs.items():
-        cross = (z[a] * z[b]).groupby(keys, sort=False, observed=True).sum()
-        result[name] = cross / np.sqrt(ss[a] * ss[b])
-    return pd.DataFrame(result).loc[grouped.size() >= MIN_PAIRS].dropna()
-
-
-def equal_assets(stats):
-    return stats.groupby(level="instrument").mean().mean()
 
 
 def daily_stats(frame, labels, panel, pairs):
     if panel:
         stats = groups(frame, labels.ts, pairs)
         return stats, stats.groupby(stats.index // DAY)
-    keys = [labels[k] for k in ("instrument", "bar_type") if k in labels]
-    stats = groups(frame, keys, pairs)
-    day = (labels.ts // DAY).rename("day")
-    by_day = groups(frame, [day, *keys], pairs)
-    daily = by_day.groupby(level=["day", "instrument"]).mean().groupby(level="day").mean()
+    stats = groups(frame, streams(labels), pairs)
+    daily = native_days(frame, labels, pairs)
     return stats, daily.groupby(level="day")
 
 
@@ -90,12 +67,7 @@ def family_test(daily):
 
 
 def shifted(labels, values, minutes):
-    """Match an exact receipt/decision time inside a native stream. Last receipt wins ties."""
-    keys = [labels[k] for k in ("instrument", "bar_type") if k in labels]
-    index = pd.MultiIndex.from_arrays([*keys, labels.ts])
-    at = pd.MultiIndex.from_arrays([*keys, labels.ts + minutes * MINUTE])
-    source = pd.Series(values.to_numpy(), index=index)
-    return pd.Series(source[~index.duplicated(keep="last")].reindex(at).to_numpy(), index=labels.index)
+    return shifted_ns(labels, values, minutes * MINUTE)
 
 
 def clocks(labels, source, current, lag, metadata):
@@ -103,7 +75,7 @@ def clocks(labels, source, current, lag, metadata):
     ts = labels.ts
     duration = labels.targetTs - ts
     horizon = labels.attrs["horizonNs"]
-    keys = [labels[k] for k in ("instrument", "bar_type") if k in labels]
+    keys = streams(labels)
     past = ts.astype("Int64").groupby(keys, sort=False).shift(lag)
 
     def count(mask):
@@ -185,7 +157,7 @@ def diagnose(signal, labels, panel, delayed, baselines):
 
 
 def near_duplicates(signals, labels, panel):
-    keys = labels.ts if panel else [labels[k] for k in ("instrument", "bar_type") if k in labels]
+    keys = labels.ts if panel else streams(labels)
     for (left, x), (right, y) in itertools.combinations(signals.items(), 2):
         common = (x.notna() & y.notna()).sum()
         union = (x.notna() | y.notna()).sum()

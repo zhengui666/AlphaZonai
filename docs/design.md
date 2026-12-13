@@ -265,9 +265,11 @@ imports may enter as drafts after checks. A prior research source ending
 after confirmation starts, or with unknown end, cannot provide independent
 parent evidence. The report distinguishes adaptations from unchanged sources.
 
-Matched comparisons use the current price, the one-observation return,
+Every predictive candidate, including a seed with no parent, is compared
+with the current price, the one-observation return,
 any requested fixed trailing return (2 to 256 observations) and direct
-parents. The return controls mark exactly their first n rows per stream
+parents. A mutation of an already scored crossover also competes with
+the intermediate formula at its original direction. The return controls mark exactly their first n rows per stream
 or instrument's decision history as warm-up and restart in each window.
 A later missing price receives no warm-up exemption. Controls record their
 source, version and SHA-256 definition digest.
@@ -288,6 +290,24 @@ support for the candidate direction and a Rank IC gain strictly above
 without frozen directions can report raw measurements but cannot establish
 a directional gain.
 
+The UTC-day error estimate uses the same weights and ranks as the
+paired Rank IC. For native streams partition the normalized rank dot
+product by day, subtract each day's row fraction times the stream
+correlation, then average streams within instruments and instruments
+equally. For panels center each decision at the pooled mean and divide
+by the total decision count. Sum the signed candidate-minus-reference
+residuals within each day. For D days with daily residuals r, the error estimate is
+`sqrt(D/(D−1) × sum(r²))`. It treats the observed ranks as given. Serial dependence
+can make it optimistic. A flag records labels extending past the next
+observed day's first origin.
+
+For timing sensitivity, shift the entire return interval forward by one
+decision interval or the median positive native spacing across streams.
+Use only exact timestamps in the same stream, taking the final observation
+at ties. Recompute the ordinary and delayed correlations on the same rows
+and varying groups. The reviewer sees the change in both candidate and
+reference. This check cannot estimate fills or execution costs.
+
 ## Discovery, confirmation and stopping
 
 Exploration starts with a split at three quarters of the effective query
@@ -305,6 +325,16 @@ quarter to compensate for a short sample.
 | Coder | Implement the accepted hypothesis, declare the inputs and explain proposed changes to sample selection. |
 | Reviewer | Return separate judgments on implementation and logic. Identify erroneous requirements, missing units or a counterexample. |
 | Evaluator and selection code | Measure support, score, rank, freeze revision IDs and signs, and check independent results. |
+
+For open searches Lead and Research see signed price and return controls
+measured on discovery only. These adaptive proposals share the discovery
+sample. The proposal process starts with one simple mechanism and varies
+the transformation across branches. An enabled public search starts with
+the literature. Selected excerpts and input requirements reach the
+Research branch. Code and review retain only citations. Known publication and revision dates must precede
+confirmation, including when reading cached material. For dates specified
+only to year, month or day, that UTC period must have ended. Missing source
+dates and knowledge learned during model training remain limitations.
 
 Both review judgments must pass. A declaration correction can go straight
 to preflight. A change of code or input requirements is reviewed on the
@@ -327,10 +357,25 @@ generation boundary and each pause has its own resume signal.
 Selection first removes failures and candidates missing support or the
 required direction. Oriented IC must be positive. Oriented Rank IC must
 meet the preset floor with a matching direction vote. Apply required
-discovery comparisons before freezing the terminal shortlist. Separate
-pools by mode and signal kind. Within each pool order by Rank IC, IC,
-then stable ID, and keep the first distinct rank pattern including its
-sign reversal. Only those unique, eligible rows set the percentiles.
+discovery comparisons in every generation, including when choosing parents.
+Keep failures out of positive feedback. Separate pools by mode and signal
+kind. Retain one representative per distinct rank pattern including sign reversal.
+
+Within each pool, let K count all scored final and intermediate crossover
+directions through the current generation across the run. Count exploratory
+signs twice. For each required reference, subtract the UTC-day error
+estimate times `sqrt(2 log K)` from the paired signed Rank IC gain.
+Order by the smallest such margin across required references. Fewer than
+two measured days or horizons of a day or more leave the daily adjustment
+unavailable. Order those cases by the smallest pooled gain after adjusted
+cases. Break ties using oriented Rank IC, IC and stable ID. Drivers without
+paired measurements use that tie order directly.
+
+This ordering rewards consistent gains when searching many possibilities.
+It estimates neither a probability of false discovery nor a simultaneous
+confidence interval. It omits unscored implementations, earlier runs and
+manual experiments. A singleton can still have a negative adjusted margin.
+The signed floors and two-window comparison requirements remain unchanged.
 
 | Preset | Parent Rank IC floor | Elite Rank IC floor | Parent capacity |
 | --- | ---: | ---: | ---: |
@@ -339,8 +384,9 @@ sign reversal. Only those unique, eligible rows set the percentiles.
 
 Divide capacity evenly across nonempty pools with any remainder in sorted
 pool order. Parent and elite cutoffs use the 65th and 80th percentiles,
-respectively, with linear interpolation. A singleton only faces the
-absolute tests. At a tie, use the sorted order and cap places at the
+respectively, on the discovery ordering. The per-metric bands remain
+descriptive for groups ranked by paired gain. A singleton still faces the
+absolute tests and required comparisons. At a tie, use the sorted order and cap places at the
 smaller of pool capacity and the rounded-up upper-tail count.
 
 Save the terminal shortlist, cutoffs and directions before opening

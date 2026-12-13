@@ -21,6 +21,7 @@ from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_iso
 from preflight import scoring_inputs, snapshot_facts
 from score import ambiguous_streams, decision_frames, evaluate
 from benchmark import compare_snapshot
+from rank_stats import typical_step_ns
 from score_cache import cache_entry, label_file, read_entry, save_entry
 
 HERE = Path(__file__).resolve().parent
@@ -433,7 +434,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     batches = catalog_batches(catalog, data_cls, **query) if lo <= hi else ()
     first_ns, last_ns = lo.value, hi.value
     frame = research_features(batches, instrument_field, first_ns, last_ns, data_cls)
-    if issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame:
+    derived_mid = issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame
+    if derived_mid:
         frame["mid"] = (frame.bid_price + frame.ask_price) / 2
     target_field = native_field(target_field)
     if target_field is None:
@@ -447,6 +449,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         if values.notna().equals(frame[target_field].notna()):
             frame[target_field] = values
     labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar), max_label_age_seconds)
+    step = typical_step_ns(labels) if len(labels) else None
+    labels.attrs["typicalStepNs"] = step
     snapshots = [("features",frame), ("labels",labels)]
     mode_labels = [] if evaluation_mode == "cross_sectional" else [("time_series", labels)]
     decision_coverage = {}
@@ -483,6 +487,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
                        }.items()
                        if field in frame and pd.api.types.is_integer_dtype(frame[field].dtype)}
     clock_units.update(field_units or {})
+    if derived_mid and clock_units.get("bid_price") and clock_units["bid_price"] == clock_units.get("ask_price"):
+        clock_units.setdefault("mid", clock_units["bid_price"])
     facts = snapshot_facts(frame, mode_labels)
     if conflict:
         facts["modes"]["cross_sectional"] = {"status": "insufficient", "detail": conflict}
@@ -496,7 +502,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     # A narrower catalog selection still reserves the whole research interval for discovery.
     instruments = frame.instrument.dropna().unique()
     sizes = frame.groupby("instrument", sort=False, dropna=False).size()
-    return {"rows":len(frame), "maxInstrumentRows":int(sizes.max()) if len(sizes) else 0,
+    return {"rows":len(frame), "medianPositiveNativeGapSeconds":step / 1e9 if step else None,
+            "maxInstrumentRows":int(sizes.max()) if len(sizes) else 0,
             "instruments":len(instruments), "instrumentExamples":instruments[:12].tolist(), "preflightFacts":facts,
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),

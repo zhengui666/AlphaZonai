@@ -1,11 +1,13 @@
 import {benchmarkDetail,candidateCoverage,signalDirection,utcNanos} from './locale.js';
-import {libraryPath,researchSourceRows,sourceLink} from './factor-library.js';
+import {libraryPath,researchSourceRows,sourceLink,stabilityRows} from './factor-library.js';
 
 export function benchmarkRows(row,t){
   const rows=[];
   if(row.discoveryBenchmark){
-    const {status,detail}=row.discoveryBenchmark;
+    const {status,detail,quality}=row.discoveryBenchmark;
     rows.push([t('phase_discovery'),[t('discovery_'+status),benchmarkDetail(detail,t)].join(' ')]);
+    if(quality)rows.push([t('directionTrials'),quality.trials],
+      [t(quality.adjustedGain==null?'rawMinGain':'adjustedRankGain'),Number((quality.adjustedGain??quality.minGain).toPrecision(6))]);
   }
   if(row.benchmark){
     const {status,detail}=row.benchmark;
@@ -188,6 +190,7 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         if(c.candidate?.rawScores||c.reference?.rawScores)body.append(detailPanel(t('rawScore'),
           table([t('statistic'),left,right],keys.map(k=>[lookup(k),score(c.candidate?.rawScores?.[k]),score(c.reference?.rawScores?.[k])]))));
       }
+      if(c.stability)body.append(properties(stabilityRows(c.stability,t,number)));
       const title=[label(id),label(c.referenceId),t('comparison_'+c.status)].join(' · ');
       const detail=detailPanel(title,body);
       detail.id=['pair',window.id,id,c.referenceId].join('/');

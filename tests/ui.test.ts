@@ -5,7 +5,7 @@ import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs
 import {evaluationsPage,eventSummary,labelRows} from '../web/evaluations.js';
 import {benchmarkRows} from '../web/factor-benchmarks.js';
 import {selectionLabel,distributionData,feedbackExamples,reportChanged} from '../web/feedback.js';
-import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId} from '../web/factor-library.js';
+import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId,stabilityRows} from '../web/factor-library.js';
 import {nativeStatisticPanels} from '../web/backtests.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {changedTargets,initTargetAudit,initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
@@ -199,6 +199,8 @@ test('selection plots use the recorded group, supported scores and actual floors
   const g={keys:['rank_ic','mi'],rows:[row,{id:'b',scores:{rank_ic:.4}}],reasons:{a:'CONFIRMATION_FAILED'},parents:[],elites:[]};
   const rules={floors:[.002,.005],eliteFloors:[.004,.01]};
   assert.deepEqual(distributionData(g,group,'rank_ic',rules),{values:[.03],thresholds:[.002,.004]});
+  const ranked={...group,ordered:['b','a'],quantileApplied:true,rankingMetric:'pairedGain'};
+  assert.deepEqual(distributionData(g,ranked,'rank_ic',rules),{values:[.03,.4],thresholds:[.002,.004]});
   assert.deepEqual(distributionData(g,group,'mi',rules),{values:[.4],thresholds:[]});
   assert.equal(selectionLabel(g,row),'CONFIRMATION_FAILED');
   assert.equal(selectionLabel({...g,reasons:{a:'REVIEW_UNCONFIRMED'}},{...row,promotion:{status:'unconfirmed'}}),'promotion_unconfirmed');
@@ -229,6 +231,21 @@ test('fixed controls without parents never turn discovery-only evidence into a h
   assert.doesNotMatch(rows[0][1],/两段时间|留出/);
   assert.deepEqual(benchmarkRows({},t),[]);
   assert.match(benchmarkRows({...row,benchmark:{status:'unsupported',detail:'confirmation · control:price-level · NO_GAIN'}},t)[1][1],/当前价格.*未超过/);
+});
+
+test('rank comparisons show only measured days and keep delayed values paired with their own starts',()=>{
+  for(const labels of Object.values(packs)){
+    const t=(key:string)=>labels[key]??key;
+    const day={days:1,meanGain:0};
+    assert.deepEqual(stabilityRows(day,t,String),[[labels.pairedDays,'1'],[labels.dailyRankGain,'0']]);
+    const delayed={minutes:0.5,groups:9,currentCandidate:0.02,candidate:-0.01,currentReference:0,reference:0.01};
+    const rows=stabilityRows({...day,days:3,standardError:0,delayed},t,String);
+    assert.deepEqual(rows.slice(2).map(([,v])=>v),['0','0.5','9','0.02 → -0.01','0 → 0.01']);
+    assert.equal(stabilityRows({...day,overlappingDays:true},t,String).at(-1)?.[1],labels.overlapCaution);
+    const quality={trials:8,adjustedGain:-0.002};
+    const discoveryBenchmark={status:'supported',detail:'discovery',quality};
+    assert.deepEqual(benchmarkRows({discoveryBenchmark},t).slice(1),[[labels.directionTrials,8],[labels.adjustedRankGain,-0.002]]);
+  }
 });
 
 test('event results retain zero and distinguish no valid horizons from zero increases',()=>{

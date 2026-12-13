@@ -64,10 +64,11 @@ export function leadPrompt(config:RunConfig,driver:Driver,plan:LeadBranch[],feed
   const lenses=[...new Map(plan.map(({role})=>[role.name,role])).values()];
   const branches=plan.map(({id,role,mode,operation,inheritedMode})=>({branchId:id,lens:role.name,variation:mode,operation,inheritedMode}));
   return [driver.operatorContract,
-    'Give each branchId its own falsifiable prediction with one observable change, expected direction and condition. Use distinct changes even within one lens. Assign one signal vector per branch. Split alternatives across branches. Keep explicit user conditions and fixed formulas intact.',
-    feedback&&'Use the measured differences and failures to choose the next tests.',
+    config.webResearch&&!searches.length&&!retry&&'Before proposing hypotheses, call search_public_research and read the results for mechanisms relevant to this horizon and price measure. If unavailable or mismatched, proceed without claiming support.',
+    'Give each branchId one falsifiable prediction, expected direction and one signal vector. Keep explicit user conditions and fixed formulas intact. Otherwise vary mechanisms, available inputs and time scales across branches. Lens and variation are suggestions. Each candidate gets one pooled association at one horizon. Keep competing regimes or disappearance tests in separate hypotheses. Add a condition only if the mechanism needs it.',
+    feedback&&'Use discovery failures to test different explanations. Do not flip a sign or tune cutoffs to the observed scores.',
     searchInstructions(config),'Return JSON {"briefs":[{"branchId":"<branch ID>","hypothesis":"<hypothesis>"}],"sourceIds":[]}.',
-    researchPromptContext(config),JSON.stringify({branches,lenses,...(feedback?{previousGeneration:feedback}:{}),...(examples?.length&&{examples}),...(searches?.length&&{previousSearches:searches})}),
+    researchPromptContext(config),JSON.stringify({branches,lenses,fixedReturnControlLag:config.fixedReturnControlLag,...(feedback?{previousGeneration:feedback}:{}),...(examples?.length&&{examples}),...(searches?.length&&{previousSearches:searches})}),
     retry].filter(Boolean).join('\n');
 }
 export function readLead(answer:string,plan:LeadBranch[]){

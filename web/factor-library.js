@@ -40,6 +40,19 @@ export function researchSourceRows(source,t,link){
   ].filter(([,value])=>value);
 }
 
+export function stabilityRows({days,meanGain,standardError,overlappingDays,delayed},t,number){
+  const rows=[[t('pairedDays'),number(days,0)],[t('dailyRankGain'),number(meanGain,8)]];
+  if(standardError!=null)rows.push([t('dailyGainError'),number(standardError,8)]);
+  if(overlappingDays)rows.push([t('overlapping'),t('overlapCaution')]);
+  if(delayed){
+    const change=(current,later)=>number(current,8)+' → '+number(later,8);
+    rows.push([t('returnDelay'),number(delayed.minutes,12)],[t('delayGroups'),number(delayed.groups,0)],
+      [t('candidate')+' · '+t('delayRank'),change(delayed.currentCandidate,delayed.candidate)],
+      [t('referenceScore')+' · '+t('delayRank'),change(delayed.currentReference,delayed.reference)]);
+  }
+  return rows;
+}
+
 export function factorLibraryPage({$,api,t,node,link,number,date,labelTable,lookup,properties,table,scoreTable,coverageRows,state,blank,hashFor}){
   const results=$('libraryResults'),picked=$('librarySelection');
   const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
@@ -210,9 +223,16 @@ export function factorLibraryPage({$,api,t,node,link,number,date,labelTable,look
         [t('status'),t('derivative_'+benchmark.status)],[t('reason'),benchmarkDetail(benchmark.detail,t)],
         ...(benchmark.baselineId?[[t('benchmarkParent'),benchmark.baselineId]]:[]),[t('report'),link(benchmark.runId,hashFor(benchmark.runId,entry.revisionId))],
       ]));
+      function gain(pair){
+        const value=number(pair.delta?.rank_ic,12);
+        if(!pair.stability)return value;
+        const detail=node('details',undefined,'disclosure');
+        detail.append(node('summary',value),properties(stabilityRows(pair.stability,t,number)));
+        return detail;
+      }
       const pairs=['discovery','confirmation'].flatMap(phase=>(benchmark.evidence?.[phase]??[]).map(pair=>[
         t('phase_'+phase),benchmarkDetail(pair.referenceId,t),t('comparison_'+pair.status),
-        number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),number(pair.delta?.rank_ic,12),
+        number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),gain(pair),
       ]));
       if(pairs.length)recorded.append(table([t('evaluationScope'),t('referenceScore'),t('status'),t('scoredRows'),
         lookup('rank_ic')+' · '+t('scoreDifference')],pairs));

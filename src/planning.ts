@@ -23,7 +23,7 @@ export function candidateConfig(c:RunConfig){
 }
 export type Branch=PlannedBranch&{feedback:Feedback|null;config:ReturnType<typeof candidateConfig>};
 
-function explorationRoles(c:RunConfig){
+function explorationRoles(c:RunConfig,g:number){
   if(c.direction.trim())return [{name:'Research question',guide:'Keep the requested conditions fixed. Use them to make a testable prediction.'}];
   const available=new Set(c.featureColumns??[]);
   for(const [mode,fields] of Object.entries(c.fieldCatalog??{})){
@@ -32,24 +32,34 @@ function explorationRoles(c:RunConfig){
   }
   const bars=['open','high','low','close'].every(field=>available.has(field));
   const volume=['volume','size','quantity'].some(field=>available.has(field));
-  const compatible=roles.filter(({name})=>{
-    if(name==='BarShape'||name==='RangeVol')return bars;
-    if(['PriceVolumeCoherence','VolumeStructure','Liquidity'].includes(name))return volume;
-    if(name==='OrderImbalance')return available.has('bid_size')&&available.has('ask_size')||available.has('aggressor_side')&&volume;
-    if(name==='Herding')return c.evaluationMode!=='time_series'&&!!c.decisionLabelRows;
-    return true;
-  });
-  return shuffle(compatible,rng(c.seed)).slice(0,13);
+  const pressure=available.has('bid_size')&&available.has('ask_size')||available.has('aggressor_side')&&volume;
+  const panel=c.evaluationMode!=='time_series'&&!!c.decisionLabelRows;
+  // Small budgets should see each available source of information before repeating a lens family.
+  function family(name:string){
+    if(name==='BarShape'||name==='RangeVol')return bars&&'bars';
+    if(['PriceVolumeCoherence','VolumeStructure','Liquidity'].includes(name))return volume&&'activity';
+    if(name==='OrderImbalance')return pressure&&'pressure';
+    if(name==='Herding')return panel&&'panel';
+    return 'price';
+  }
+  const seen=new Set<string>(),first:typeof roles=[],rest:typeof roles=[];
+  for(const role of shuffle(roles,rng(c.seed+g))){
+    const key=family(role.name);
+    if(!key)continue;
+    (seen.has(key)?rest:first).push(role);
+    seen.add(key);
+  }
+  return [...first,...rest].slice(0,13);
 }
 
 export function generationPlan(c:RunConfig,g:number,retained:ParentSource[],
   library:ParentSource[]=[],baselines:DiscoveredFactor[]=[],terminal=false,budget=c.rules.maxCandidates) {
   const parents=[...retained,...library];
   const random=rng(c.seed+g*7919);
-  const active=explorationRoles(c);
-  const variations=shuffle(modes,rng(c.seed+g));
+  const active=explorationRoles(c,g);
+  const variations=shuffle(modes,rng(c.seed));
   const assignments=new Map<string,Branch['role']>();
-  const repeats=new Map<string,number>();
+  const nextVariation=new Map<string,number>();
   const count=g===0||!parents.length?c.rules.initial:c.rules.children;
   const hasInjection=g>0&&parents.length>0&&g%c.rules.injectEvery===0;
   const branch=(i:number,sources:ParentSource[]=[])=>{
@@ -64,11 +74,14 @@ export function generationPlan(c:RunConfig,g:number,retained:ParentSource[],
       }
       role=assignments.get(key)!;
     }
-    const repeat=repeats.get(role.name)??0;
-    repeats.set(role.name,repeat+1);
+    // Stagger the first variation across lenses, then cycle within each lens.
+    const index=nextVariation.get(role.name)??g+nextVariation.size;
+    nextVariation.set(role.name,index+1);
+    const reference=g===0&&i===0&&!sources.length&&!c.direction.trim();
     random(); // Preserve seeded parent selection after removing per-branch temperature.
     return {id:`${g}.${i}`,role,
-      mode:variations[repeat%variations.length]};
+      mode:reference?'Start with the simplest continuous measure of one mechanism. Prefer broad coverage even if the lens suggests extra conditions.':
+        variations[index%variations.length]};
   };
   const plan:PlannedBranch[]=Array.from({length:Math.min(budget,count+(hasInjection?c.rules.inject:0))},(_,i)=>{
     const p=parents.length&&i<count?parents[i%parents.length]:undefined;

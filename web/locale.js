@@ -640,11 +640,17 @@ Object.assign(en,{
   TASK_FAULTED:'The task stopped unexpectedly.',TASK_ORPHANED:'The scheduler has no active task for this run.',
   PREPARATION_FAILED:'Could not prepare the selected market data.',phase_both:'Discovery and holdout',
   cleanupPending:'Temporary files are still pending removal.',notHeldOut:'Not selected for the holdout period.',
+  directionTrials:'Directions tested',rawMinGain:'Minimum paired gain · daily adjustment unavailable',adjustedRankGain:'Adjusted gain vs. toughest reference (ranking only)',
+  pairedDays:'Matched UTC days',dailyRankGain:'Matched Rank IC gain',dailyGainError:'Standard error by UTC day',
+  returnDelay:'Return start delay (min)',delayGroups:'Groups shared by both start times',delayRank:'Rank IC, original → delayed',
 });
 Object.assign(zh,{
   TASK_FAULTED:'任务异常中止。',TASK_ORPHANED:'调度器中找不到这次研究的任务。',
   PREPARATION_FAILED:'所选行情数据准备失败。',phase_both:'发现期和留出期',
   cleanupPending:'临时文件尚未清理。',notHeldOut:'未进入留出名单。',
+  directionTrials:'尝试方向数',rawMinGain:'最小配对增量（日间调整不可用）',adjustedRankGain:'对各参照的最小调整后增量（仅用于排序）',
+  pairedDays:'配对天数（UTC）',dailyRankGain:'配对秩 IC 增量',dailyGainError:'按 UTC 日聚类的标准误',
+  returnDelay:'收益起点延迟（分钟）',delayGroups:'两个起点共有的有效组数',delayRank:'秩 IC，原起点 → 延迟后',
 });
 
 export function benchmarkDetail(detail,t){

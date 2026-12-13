@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto';
 import type {JSONType as JsonValue} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
-import type {Candidate,EvaluationMode,FactorInputs,Scores,SignalDirection} from './method.ts';
+import {predictiveKeys,type Candidate,type EvaluationMode,type FactorInputs,type Scores,type SignalDirection} from './method.ts';
 import {independentSources,isPublicManifestUrl,type DiscoveredFactor,type FactorLibrary} from './factor-discovery.ts';
 import type {Driver,DriverConfig} from './driver.ts';
 
@@ -9,7 +9,9 @@ export type Window={startNs:string;endExclusiveNs:string};
 export type BenchmarkFactor={id:string;kind:'baseline'|'candidate';code:string;inputs?:FactorInputs;parentId?:string;parentIds?:string[];direction?:SignalDirection;
   unavailable?:string;failure?:string;coverage?:JsonValue};
 export type BenchmarkReceipt={schema:1;spec:Record<string,JsonValue>;modes:EvaluationMode[];digest:string};
-type Comparison={candidateId:string;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores;direction?:SignalDirection};reference?:{scores?:Scores;direction?:SignalDirection};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean;similarity?:Record<string,{rankCorrelation:number;overlap:number;highSimilarity:boolean}>}};
+type Stability={days:number;meanGain:number;standardError?:number;overlappingDays?:boolean;
+  delayed?:{minutes:number;groups:number;candidate:number;reference:number;currentCandidate:number;currentReference:number}};
+type Comparison={candidateId:string;stability?:Stability;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores;direction?:SignalDirection};reference?:{scores?:Scores;direction?:SignalDirection};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean;similarity?:Record<string,{rankCorrelation:number;overlap:number;highSimilarity:boolean}>}};
 export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string}[];comparisons:Comparison[];failure?:string};
 export type ModeBenchmark={required?:Record<string,string[]>;evaluationMode:EvaluationMode;discovery:BenchmarkResult;confirmation?:BenchmarkResult;prepared?:Partial<Record<'discovery'|'confirmation',BenchmarkReceipt>>};
 type Windows={discovery?:Window;confirmation?:Window;confirmationFailure?:string};
@@ -30,7 +32,13 @@ export function benchmarkParents(row:Candidate,baselines:DiscoveredFactor[]){
     // A missing parent must leave a missing comparison, never a standalone success.
     return baseline?.id??id;
   });
+  for(const rev of row.revisions)if(rev.crossoverDirection&&rev.revisionId)ids.push(rev.revisionId);
   return [...new Set([...(row.baselineId?[row.baselineId]:[]),...ids])];
+}
+
+// Production research compares every scored candidate. Score-only drivers still support standalone measurements.
+export function needsComparison(driver:Driver,config:DriverConfig,parents:string[]){
+  return !!(parents.length||config.fixedReturnControlLag||config.benchmarkComparisons==='all'||driver.compare&&predictiveKeys(driver.keys));
 }
 
 export async function benchmarkGeneration(driver:Driver,config:DriverConfig,rows:Candidate[],baselines:DiscoveredFactor[],parents:Parent[],
@@ -42,7 +50,7 @@ export async function benchmarkGeneration(driver:Driver,config:DriverConfig,rows
     const candidates:BenchmarkFactor[]=rows.filter(row=>row.revisions.at(-1)?.evaluationMode===mode).flatMap(row=>{
       const revision=row.revisions.at(-1)!;
       const parentIds=benchmarkParents(row,baselines);
-      if(!all&&(row.failure||!parentIds.length&&!config.fixedReturnControlLag))return [];
+      if((!all&&row.failure)||!needsComparison(driver,config,parentIds))return [];
       return [{kind:'candidate',id:row.id,code:revision.code,inputs:revision.inputs,...(row.direction&&{direction:row.direction}),
         ...(parentIds.length&&{parentId:parentIds[0],parentIds}),
         ...(row.failure&&{failure:row.failure,unavailable:row.detail||row.failure,coverage:row.coverage})}];
@@ -51,6 +59,11 @@ export async function benchmarkGeneration(driver:Driver,config:DriverConfig,rows
     const needed=new Set(candidates.flatMap(f=>f.parentIds??[]));
     const definitions:BenchmarkFactor[]=baselines.filter(b=>b.evaluationMode===mode&&(all||needed.has(b.id))).map(b=>
       ({kind:'baseline',id:b.id,code:b.code,inputs:b.inputs}));
+    // A post-crossover mutation must add information beyond its measured intermediate formula.
+    for(const row of rows)for(const rev of row.revisions){
+      if(rev.crossoverDirection&&rev.revisionId&&needed.has(rev.revisionId)&&rev.evaluationMode===mode)
+        definitions.push({kind:'baseline',id:rev.revisionId,code:rev.code,inputs:rev.inputs,direction:rev.crossoverDirection});
+    }
     for(const p of parents){
       if(!all&&!needed.has(p.id)||definitions.some(b=>b.id===p.id))continue;
       const revision=p.revisions.at(-1);
@@ -80,6 +93,25 @@ export function incrementalEvidence(row:Candidate,group:ModeBenchmark,parents:st
   const references=(result:BenchmarkResult)=>result.comparisons.filter(pair=>pair.candidateId===row.id&&
     (pair.referenceKind==='control'||parents.includes(pair.referenceId)));
   return {discovery:references(group.discovery),confirmation:group.confirmation?references(group.confirmation):[]};
+}
+
+// Rank on the weakest paired improvement. This search penalty is a heuristic, not a confidence interval.
+export function discoveryQuality(row:Candidate,group:ModeBenchmark,trials:number){
+  const required=group.required?.[row.id];
+  if(!required?.length)return;
+  const pairs=indexed(group.discovery).pairs;
+  const gains:number[]=[],adjusted:number[]=[];
+  const penalty=Math.sqrt(2*Math.log(trials));
+  for(const id of required){
+    const pair=pairs.get(JSON.stringify([row.id,id]));
+    const gain=pair?.delta?.rank_ic,days=pair?.stability;
+    if(gain==null||!Number.isFinite(gain))return;
+    gains.push(gain);
+    if(days?.standardError!=null&&Number(group.discovery.scope.horizon)<1440)
+      adjusted.push(gain-penalty*days.standardError);
+  }
+  const minGain=Math.min(...gains);
+  return {trials,minGain,...(adjusted.length===gains.length&&{adjustedGain:Math.min(...adjusted)})};
 }
 
 export function researchExamples(library:FactorLibrary|undefined,window:Window|undefined,config:{evaluationMode?:EvaluationMode;featureColumns?:string[]},preferredUrls:string[]=[]) {

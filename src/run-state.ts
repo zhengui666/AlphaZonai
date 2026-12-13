@@ -17,11 +17,12 @@ export type RunInput={
   evaluationMode?:EvaluationMode;benchmarkComparisons?:'all';fixedReturnControlLag?:number;
   instrumentField?:string;targetField?:string;fieldUnits?:Record<string,string>;
 };
+export type DiscoveryControl={mode:EvaluationMode;id:string;rawRankIC:number;rawIC:number;rows?:number};
 export type RunConfig=RunInput & ModelChoice & {
   id:string;preset:string;catalog:string;profiles:ResearchProfiles;factorSources?:FactorSources;
   benchmarkPhase?:'discovery'|'confirmation';discoveryWindow?:Window;dataSource?:{data_cls:string;identifiers?:unknown[];instrumentOrBarTypeCount?:number};
   featureColumns?:string[];preflightFacts?:Coverage['preflightFacts'];fieldCatalog?:Coverage['fieldCatalog'];
-  confirmationStartNs?:string;labelStats?:Coverage['labelStats'];snapshotId?:string;preparedBenchmarkReceipt?:Coverage['preparedBenchmarkReceipt'];
+  medianPositiveNativeGapSeconds?:number|null;discoveryControls?:DiscoveryControl[];confirmationStartNs?:string;labelStats?:Coverage['labelStats'];snapshotId?:string;preparedBenchmarkReceipt?:Coverage['preparedBenchmarkReceipt'];
   rows?:number;maxInstrumentRows?:number;decisionRows?:number;instruments?:number;labelRows?:number;
   decisionLabelRows?:number;instrumentExamples?:string[];
 };

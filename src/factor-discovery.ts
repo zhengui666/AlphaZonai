@@ -22,11 +22,11 @@ const identityScript=fileURLToPath(new URL('../quant/factor_identity.py',import.
 export type FactorSources={local?:string[];public?:string[]};
 type SourceKind='run'|'local'|'public';
 type SourceReference={kind:SourceKind;location:string;reference?:string;factorId?:string;revision?:string;libraryId?:string;
-  start?:string|number;end?:string|number;endExclusiveNs?:string;invalidEnd?:true;originRun?:string};
+  start?:string|number;end?:string|number;endExclusiveNs?:string;invalidEnd?:true;originRun?:string;publication?:Publication};
 export type FactorSource=SourceReference & {
   adapted?:true;formula?:string;codeSha256?:string;parentRevisionIds?:string[];adaptation?:string;change?:string;rationale?:string;
   citation?:string;fitReason?:string;mechanism?:string;requiredInputs?:string[];originalMarket?:string;originalHorizon?:string;
-  publication?:Publication;relatedPublication?:true;
+  relatedPublication?:true;
   derivedFrom?:{id:string;sources?:SourceReference[]};
 };
 export type DiscoveredFactor={
@@ -338,10 +338,22 @@ function implementationId(syntax:string,mode:EvaluationMode,inputs:FactorInputs)
 function summaryOf({id,name,hypothesis,formula,evaluationMode,inputs,provenance}:Omit<DiscoveredFactor,'reason'>){
   return {id,name,hypothesis,formula,evaluationMode,inputs,provenance};
 }
+export function publicationBefore(publication?:Publication,startNs?:string){
+  if(!publication||!startNs)return true;
+  const cutoff=BigInt(startNs);
+  return [publication.published,publication.updated].every(date=>{
+    if(!date)return true;
+    // A year, month or calendar date only locates the paper within that UTC period.
+    if(/^\d{4}(?:-\d\d){0,2}$/.test(date))
+      return date<new Date(Number(cutoff/1000000n)).toISOString().slice(0,date.length);
+    const instant=endNanoseconds(date,false);
+    return instant===undefined||BigInt(instant)<cutoff;
+  });
+}
 export function independentSources(provenance:FactorSource[],startNs:string) {
   const references=provenance.flatMap(source=>[source,...(source.derivedFrom?.sources??[])]);
   return references.every(source=>{
-    if(source.invalidEnd)return false;
+    if(source.invalidEnd||!publicationBefore(source.publication,startNs))return false;
     if(source.endExclusiveNs!==undefined)
       return /^-?\d+$/.test(source.endExclusiveNs)&&BigInt(source.endExclusiveNs)<=BigInt(startNs);
     return source.kind!=='run'&&!source.originRun&&source.end===undefined;
@@ -355,7 +367,8 @@ type DiscoveryInput=ParentData & {
   findings?:PublicFinding[];previous?:FactorLibrary;check?:CheckDefinition<DiscoveredFactor>;
 };
 export async function discoverFactors(input:DiscoveryInput){
-  const {runId,localEntries=[],direction='',sources={},python='python3',signal,parents,findings=[],confirmationStartNs,check}=input;
+  const {runId,localEntries=[],direction='',sources={},python='python3',signal,parents,confirmationStartNs,check}=input;
+  const findings=(input.findings??[]).filter(f=>publicationBefore(f.publication,confirmationStartNs));
   let {previous}=input;
   signal?.throwIfAborted();
   if(previous)previous=refreshPublicationMetadata(previous,findings);

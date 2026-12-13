@@ -5,6 +5,7 @@ import {ctx} from '../src/store.ts';
 import {searchExactPublicResearch} from '../src/public-research.ts';
 import {discoverFactors} from '../src/factor-discovery.ts';
 import {PublicResearchSearch,leadSearches,prepareSearch,resolveSources} from '../src/research-tools.ts';
+import {designPrompt} from '../src/candidate-prompts.ts';
 import {RunRecord} from '../src/run-state.ts';
 
 const manifestURL='https://example.org/factors.json';
@@ -127,7 +128,50 @@ test('Lead and Research share public results, reject private queries and cite on
   assert.equal(await session.commit(tx=>resolveSources(tx,unseen.id,[cited.id]),ctx),undefined);
   await session.commit(tx=>prepareSearch(tx,lead.id,{runId,generation:1,context:{confirmationStartNs:'200'}}),ctx);
   assert.deepEqual(await session.commit(tx=>leadSearches(tx,lead.id),ctx),[]);
-  assert.deepEqual(await session.commit(tx=>resolveSources(tx,lead.id,[cited.id]),ctx),used);
+  const forwarded=await session.commit(tx=>resolveSources(tx,lead.id,[cited.id]),ctx);
+  assert.equal(forwarded?.sources[0].mechanism,cited.mechanism);
+  await session.commit(tx=>prepareSearch(tx,unseen.id,{runId,generation:1,candidateId:'0.1',context:{},sources:forwarded!.sources}),ctx);
+  assert.deepEqual(await session.commit(tx=>resolveSources(tx,unseen.id,[cited.id]),ctx),used);
+  assert.equal(mock.mock.callCount(),5);
+});
+
+test('Research receives the mechanism and inputs from the selected manifest only',async t=>{
+  const session=new Store(':memory:',[]),sessionKey=crypto.randomUUID();
+  t.after(()=>session.close(ctx));
+  t.mock.method(globalThis,'fetch',github({version:'7',factors:[definition]}));
+  await session.commit(tx=>prepareSearch(tx,sessionKey,{runId:'study',generation:0,context:{}}),ctx);
+  const api={sessionKey,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
+  const {results}=JSON.parse(await PublicResearchSearch.execute({provider:'github',query:'order flow'},api,ctx));
+  const id=results.find(result=>result.url.endsWith('factors.json')).id;
+  const selected=await session.commit(tx=>resolveSources(tx,sessionKey,[id]),ctx);
+  const prompt=await designPrompt({id:'0.0',config:{webResearch:true},role:{},operation:'seed',ancestors:[],sources:selected!.sources},
+    {},'generation',['time_series']);
+  const {sources}=JSON.parse(prompt.split('\n').at(-1)!);
+  assert.equal(sources.length,1);
+  assert.equal(sources[0].mechanism,definition.formula);
+  assert.deepEqual(sources[0].requires,definition.inputs.fields);
+});
+
+test('a shared arXiv search exposes only versions available before each study’s confirmation',async t=>{
+  const session=new Store(':memory:',[]);
+  t.after(()=>session.close(ctx));
+  const query='ti:"price response"';
+  const fetch=t.mock.method(globalThis,'fetch',async()=>new Response(
+    '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2312.00123v2</id>'+
+    '<title>Price response</title><published>2023-12-01T00:00:00Z</published>'+
+    '<updated>2024-02-10T12:00:00Z</updated></entry></feed>'));
+  const cutoff=BigInt(Date.parse('2024-02-10T12:00:00Z'))*1000000n;
+  for(const delta of [0n,1n]){
+    const sessionKey=crypto.randomUUID();
+    const context={confirmationStartNs:String(cutoff+delta)};
+    await session.commit(tx=>prepareSearch(tx,sessionKey,{runId:sessionKey,generation:0,context}),ctx);
+    const api={sessionKey,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
+    const result=JSON.parse(await PublicResearchSearch.execute({provider:'arxiv',query},api,ctx));
+    const [entry]=await session.commit(tx=>leadSearches(tx,sessionKey),ctx);
+    assert.equal(result.results.length,Number(delta));
+    assert.equal(entry.findings.length,Number(delta));
+  }
+  assert.equal(fetch.mock.callCount(),1);
 });
 
 test('an unavailable provider can recover and the next empty result is cached',async t=>{

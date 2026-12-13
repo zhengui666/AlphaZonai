@@ -8,7 +8,7 @@ export type Rules=typeof paper & {parallel?:number; maxCandidates:number; maxMod
 export const roles = [
   [['MarketCycle','Compare returns over short and long windows to find recurring phases and turning points.'],['VolatilityRegime','Compare current volatility with this instrument’s own history.']],
   [['TailRisk','Measure the size of large losses and how often they cluster.'],['CrashPredictor','Look for changes that tend to precede a sudden price drop.']],
-  [['Liquidity','Estimate price impact from how far the price moves for a given volume.'],['OrderImbalance','Estimate buying and selling pressure from the available bar fields.'],['PriceVolumeCoherence','Test how volume changes when prices rise or fall.'],['VolumeStructure','Track shifts in traded volume and how long high or low volume persists.']],
+  [['Liquidity','Estimate price impact from how far the price moves for a given volume.'],['OrderImbalance','Estimate buying and selling pressure from observed quantities on each side or signed trade sizes.'],['PriceVolumeCoherence','Test how volume changes when prices rise or fall.'],['VolumeStructure','Track shifts in traded volume and how long high or low volume persists.']],
   [['DailyTrend','Test whether prices keep moving in the same direction across rolling windows.'],['Reversal','Identify price moves that tend to reverse and the conditions under which they do.'],['RangeVol','Estimate volatility from the high–low range and the open-to-close move.'],['LagResponse','Measure how prices respond in the periods after a shock.'],['VolAsymmetry','Compare the variability of positive and negative returns.']],
   [['Drawdown','Measure the decline from a prior peak and the path of the recovery.'],['Fractal','Compare price roughness and persistence across time scales.']],
   [['RegimeGating','Use an observable change in market conditions to decide when the signal applies.'],['Stability','Test whether the same relationship holds as local market conditions change.']],
@@ -18,7 +18,7 @@ export const modes = [
   'Test the immediate response to the observed change.',
   'Test whether the effect reverses at a longer observation lag.',
   'Test a competing explanation with a distinct measurable prediction.',
-  'Find a condition under which the relationship should disappear.',
+  'Use one continuously measured state to scale the exposure and predict its signed association.',
   'Test whether the effect survives scaling by the recent level of activity.',
   'Contrast a level with its change over a short trailing window.',
   'Compare the latest observation with the midpoint of its trailing range.',
@@ -42,6 +42,7 @@ export type Revision = {
   stage:string; name:string; hypothesis:string; formula:string; code:string; evaluationMode:EvaluationMode; inputs:FactorInputs;
   sourceIds?:string[]; sources?:{id:string;title:string;url?:string}[];
   revisionId?:string; operator?:FactorOperator; parentRevisionIds?:string[]; libraryId?:string; parentLibraryIds?:string[];
+  crossoverDirection?:SignalDirection;
   change?:string; rationale?:string; evaluationPlan?:ResearchEvaluationPlan;
 };
 export type Candidate = {
@@ -49,7 +50,7 @@ export type Candidate = {
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
   duplicateOf?:string;baselineId?:string;fixedControlRequired?:boolean;
-  discoveryBenchmark?:Candidate['benchmark'];
+  discoveryBenchmark?:Candidate['benchmark'] & {quality?:{trials:number;minGain:number;adjustedGain?:number}};
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
   scores?:Scores; rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores; direction?:SignalDirection;
   confirmation?:{status:'passed'|'failed'|'unconfirmed';scores?:Scores;rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores;direction?:SignalDirection;coverage?:Record<string,JsonValue>;detail?:string};
@@ -92,7 +93,7 @@ type Band=(number|null)[];
 type SelectionGroup={
   mode:EvaluationMode;signalKind:'binary'|'continuous';
   ordered:string[];parents:string[];elites:string[];
-  qualified:Band;elite:Band;quantileApplied:boolean;
+  qualified:Band;elite:Band;quantileApplied:boolean;rankingMetric?:'pairedGain';
 };
 export type FrozenSelection={groups:SelectionGroup[];reasons:Record<string,string>};
 
@@ -106,7 +107,7 @@ function discoveryPools(rows:Candidate[],config:typeof paper,keys:readonly strin
     const compared=row.discoveryBenchmark??row.benchmark;
     if(!hasScores(row,keys))reasons[row.id]=row.failure??'INSUFFICIENT_SUPPORT';
     else if(!absolute(row,config.floors))reasons[row.id]='DIRECTION_OR_FLOOR';
-    else if((row.fixedControlRequired||(!exploratory&&(row.baselineId||row.discoveryBenchmark)))&&compared?.status!=='supported')
+    else if((row.fixedControlRequired||row.discoveryBenchmark||(!exploratory&&row.baselineId))&&compared?.status!=='supported')
       reasons[row.id]='DISCOVERY_COMPARISON';
     else {
       const mode=row.revisions.at(-1)?.evaluationMode??'time_series';
@@ -121,7 +122,14 @@ function discoveryPools(rows:Candidate[],config:typeof paper,keys:readonly strin
   const sorted=[...pools.entries()].sort(([a],[b])=>a.localeCompare(b));
   for(const [i,[,{mode,signalKind,rows:pool}]] of sorted.entries()){
     const seen=new Set<string>();
-    const unique=pool.sort((a,b)=>scoringOrder(a,b,keys)).filter(row=>{
+    const paired=predictive&&pool.every(row=>row.discoveryBenchmark?.quality);
+    // With no estimate of day-to-day variation a raw gain must not outrank an adjusted gain.
+    function byGain(a:Candidate,b:Candidate){
+      const x=a.discoveryBenchmark!.quality!,y=b.discoveryBenchmark!.quality!;
+      return Number(y.adjustedGain!=null)-Number(x.adjustedGain!=null)||
+        (y.adjustedGain??y.minGain)-(x.adjustedGain??x.minGain);
+    }
+    const unique=pool.sort((a,b)=>(paired&&byGain(a,b))||scoringOrder(a,b,keys)).filter(row=>{
       const fingerprint=row.coverage?.rankDigest;
       if(typeof fingerprint!=='string'||!fingerprint)return true;
       if(seen.has(fingerprint)){reasons[row.id]='DUPLICATE_RANKS';return false;}
@@ -134,15 +142,18 @@ function discoveryPools(rows:Candidate[],config:typeof paper,keys:readonly strin
     }),q));
     const qualified=band(config.qualified),elite=band(config.elite);
     const slots=Math.floor(config.parents/sorted.length)+(i<config.parents%sorted.length?1:0);
-    // At a tied boundary fill only the number of places implied by the percentile.
-    const choose=(q:number,cutoff:Band,floors:number[])=>unique.filter(a=>absolute(a,floors)&&
-      (unique.length===1||(predictive?ranking(a)!.rank_ic!>=cutoff[rank]!:
-        keys.every((k,j)=>cutoff[j]!==null&&ranking(a)![k]!>=cutoff[j]!))))
-      .slice(0,Math.min(slots,Math.max(1,Math.ceil(unique.length*(1-q)-1e-10)))).map(a=>a.id);
+    // Keep the same percentile capacity when ordering by paired gain. Absolute floors stay in raw score units.
+    const choose=(q:number,cutoff:Band,floors:number[])=>{
+      const boundary=unique[Math.floor((1-q)*(unique.length-1)+1e-10)];
+      return unique.filter(a=>absolute(a,floors)&&(unique.length===1||(paired?byGain(a,boundary)<=0:
+        predictive?ranking(a)!.rank_ic!>=cutoff[rank]!:
+          keys.every((k,j)=>cutoff[j]!==null&&ranking(a)![k]!>=cutoff[j]!))))
+        .slice(0,Math.min(slots,Math.max(1,Math.ceil(unique.length*(1-q)-1e-10)))).map(a=>a.id);
+    };
     const parents=choose(config.qualified,qualified,config.floors);
     const elites=choose(config.elite,elite,config.eliteFloors);
     for(const row of unique)if(!parents.includes(row.id)&&!elites.includes(row.id))reasons[row.id]='BELOW_GROUP_CUTOFF';
-    groups.push({mode,signalKind,ordered:unique.map(a=>a.id),parents,elites,qualified,elite,quantileApplied:unique.length>1});
+    groups.push({mode,signalKind,ordered:unique.map(a=>a.id),parents,elites,qualified,elite,quantileApplied:unique.length>1,...(paired&&{rankingMetric:'pairedGain' as const})});
   }
   return {groups,reasons};
 }
@@ -172,7 +183,7 @@ export function select(rows:Candidate[],prior:Candidate[],config=paper,keys:read
   const parents=[...new Map([...fresh,...carry].map(a=>[a.id,a])).values()];
   const positive=[...new Map([...elites,...fresh].map(a=>[a.id,a])).values()];
   const unscored=rows.filter(a=>!hasScores(a,keys)).sort((a,b)=>Number(!a.failure)-Number(!b.failure)||a.id.localeCompare(b.id)).slice(0,2);
-  const negative=rows.filter(a=>hasScores(a,keys)&&['BELOW_GROUP_CUTOFF','DIRECTION_OR_FLOOR'].includes(reasons[a.id]))
+  const negative=rows.filter(a=>hasScores(a,keys)&&['BELOW_GROUP_CUTOFF','DIRECTION_OR_FLOOR','DISCOVERY_COMPARISON'].includes(reasons[a.id]))
     .sort((a,b)=>scoringOrder(b,a,keys)).slice(0,2);
   const single=selection.groups.length===1?selection.groups[0]:undefined;
   return {selection,reasons,qualified:single?.qualified??keys.map(()=>null),elite:single?.elite??keys.map(()=>null),

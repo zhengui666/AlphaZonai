@@ -7,14 +7,25 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from diagnose import DAY, MINUTE, clocks, diagnose, family_test, near_duplicates, shifted
+from rank_stats import BATCH_ROWS, groups, typical_step_ns
 
 
 class Diagnostics(unittest.TestCase):
+    def test_rank_batches_keep_interleaved_groups_and_ties_intact(self):
+        i = np.arange(BATCH_ROWS + 11)
+        keys = pd.Series(np.array(["B", "A", "D", "C"])[i % 4])
+        x = (i // 4) % 29
+        frame = pd.DataFrame({"x": x, "y": np.where(keys.isin(["A", "C"]), x, -x)})
+        frame.loc[3, "x"] = np.nan
+        ranks = groups(frame, keys, {"r": ("x", "y")})
+        self.assertEqual(ranks.r.to_dict(), {"A": 1., "B": -1., "C": 1., "D": -1.})
+
     def test_exact_delay_and_clock_by_native_stream(self):
         labels = pd.DataFrame({"ts": np.array([0, 0, 1, 1, 1, 3]) * MINUTE, "instrument": "A",
                                "bar_type": list("ababbc"), "target": range(6)})
         labels["targetTs"] = labels.ts + MINUTE
         labels.attrs["horizonNs"] = MINUTE
+        self.assertEqual(typical_step_ns(labels), MINUTE)
         delayed = shifted(labels, labels.target, 1)
         np.testing.assert_allclose(delayed, [2, 4, np.nan, np.nan, np.nan, np.nan])
         report = clocks(labels, labels, labels, 1, {"startNs": 0, "endExclusiveNs": 4 * MINUTE})

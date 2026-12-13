@@ -2,7 +2,7 @@ import {ScoreResourceError} from './score-resources.ts';
 import {createHash} from 'node:crypto';
 import type {Coverage,Driver,FactorResult} from './driver.ts';
 import {orientScores,predictiveKeys,rng,select,shuffle,signedSupport,type Candidate,type EvaluationMode} from './method.ts';
-import {benchmarkGeneration,benchmarkParents,improvementVerdict,incrementalEvidence,type ModeBenchmark} from './factor-benchmark.ts';
+import {benchmarkGeneration,benchmarkParents,discoveryQuality,needsComparison,improvementVerdict,incrementalEvidence,type ModeBenchmark} from './factor-benchmark.ts';
 import {independentSources,type DiscoveredFactor} from './factor-discovery.ts';
 import {revisionId} from './evolution.ts';
 import type {ParentSource} from './planning.ts';
@@ -55,15 +55,19 @@ export function failures(rows:Candidate[],shortlist:Shortlist=[]){
   return {failures,...(firstFailure&&{firstFailure}),fatal:fatal?firstFailure?.code:undefined};
 }
 
-export function feedback(selection:ReturnType<typeof select>,seed:number):Feedback{
+export function feedback(selection:ReturnType<typeof select>,seed:number,groups:ModeBenchmark[]=[]):Feedback{
   const example=(a:Candidate)=>{
     const {id,direction,failure,detail}=a;
     const revision=a.revisions.at(-1);
     const scores=a.selectionScores??a.scores;
     const reason=selection.reasons[id];
+    const group=groups.find(g=>g.evaluationMode===revision?.evaluationMode);
+    const comparisons=group?.discovery.comparisons.filter(p=>p.candidateId===id&&group.required?.[id]?.includes(p.referenceId))
+      .map(({referenceId,status,delta,stability})=>({referenceId,status,rankGain:delta?.rank_ic,stability}));
     return {id,...(revision&&{revisionId:revision.revisionId,hypothesis:revision.hypothesis,formula:revision.formula}),
       ...(failure&&{failure}),...(detail&&{detail}),...(reason&&{reason}),...(direction&&{direction}),...(scores&&{scores}),
-      ...(a.discoveryBenchmark&&{discoveryBenchmark:a.discoveryBenchmark}),reviews:a.reviews.filter(r=>!r.pass).slice(-1)};
+      ...(a.discoveryBenchmark&&{discoveryBenchmark:a.discoveryBenchmark}),...(comparisons?.length&&{comparisons}),
+      reviews:a.reviews.filter(r=>!r.pass).slice(-1)};
   };
   return {sample:{positive:shuffle(selection.positive,rng(seed)).slice(0,2).map(example),
     negative:selection.negative.map(example),unscored:selection.unscored.map(example)}};
@@ -77,16 +81,28 @@ function verdict(row:Candidate,baselines:DiscoveredFactor[],ids:string[],groups:
   return improvementVerdict(row,overlap??external[0],group,windows,ids,discoveryOnly,lag);
 }
 
+export function searchTrials(rows:Candidate[]){
+  let trials=0;
+  for(const row of rows)for(const revision of row.revisions){
+    if(revision.crossoverDirection||row.scores&&revision===row.revisions.at(-1))
+      trials+=revision.evaluationPlan?.expectedDirection==='exploratory'?2:1;
+  }
+  return trials;
+}
+
 export async function freezeSelection(driver:Driver,config:RunConfig,candidates:Candidate[],baselines:DiscoveredFactor[],
-  parents:ParentSource[],windows:Windows,signal:AbortSignal,terminal:boolean){
+  parents:ParentSource[],windows:Windows,signal:AbortSignal,terminal:boolean,priorTrials=0){
   const benchmarks=failures(candidates).fatal?[]:await benchmarkGeneration(driver,config,candidates,baselines,parents,'discovery',windows,signal);
+  const trials=priorTrials+searchTrials(candidates);
   const rows=candidates.map(row=>{
     const ids=benchmarkParents(row,baselines);
-    if(!ids.length&&!config.fixedReturnControlLag)return row;
-    const discoveryBenchmark=verdict(row,baselines,ids,benchmarks,windows,true,config.fixedReturnControlLag);
+    if(row.failure||!needsComparison(driver,config,ids))return row;
+    const group=benchmarks.find(b=>b.evaluationMode===row.revisions.at(-1)?.evaluationMode);
+    const quality=group&&row.scores&&discoveryQuality(row,group,trials);
+    const discoveryBenchmark={...verdict(row,baselines,ids,benchmarks,windows,true,config.fixedReturnControlLag),...(quality&&{quality})};
     // Only two positive windows can support the claim. A measured discovery loss is conclusive.
     const benchmark=discoveryBenchmark.status==='supported'?
-      {status:'unconfirmed' as const,detail:'confirmation · NOT_MEASURED'}:discoveryBenchmark;
+      {status:'unconfirmed' as const,detail:'confirmation · NOT_MEASURED'}:{status:discoveryBenchmark.status,detail:discoveryBenchmark.detail};
     return {...row,...(config.fixedReturnControlLag&&{fixedControlRequired:true}),discoveryBenchmark,benchmark};
   });
   const {selection}=select(rows,[],config.rules,driver.keys,!terminal);
@@ -106,7 +122,7 @@ export async function validateShortlist(driver:Driver,config:RunConfig,rows:Cand
   const benchmarks=valid&&admitted.length?
     await benchmarkGeneration(driver,config,admitted,baselines,parents,'confirmation',windows,signal,discovered):discovered;
   const results=new Map<string,Measurement>();
-  const useComparison=(ids:string[])=>ids.length||config.fixedReturnControlLag||config.benchmarkComparisons==='all';
+  const useComparison=(ids:string[])=>needsComparison(driver,config,ids);
   const standalone=valid?admitted.filter(row=>!useComparison(benchmarkParents(row,baselines))):[];
   // The time-series driver coalesces concurrent submissions. Re-read the limit between waves.
   for(let start=0;start<standalone.length;){

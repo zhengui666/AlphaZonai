@@ -1,13 +1,14 @@
 import {isDeepStrictEqual} from 'node:util';
 import {factorInputs,type EvaluationMode,type FactorInputs,type Revision} from './method.ts';
-import {invalidReply,object,strings,searchInstructions,type Source} from './agent.ts';
+import {invalidReply,object,strings,searchInstructions} from './agent.ts';
+import type {ResearchSource} from './research-tools.ts';
 import {researchPromptContext} from './research-context.ts';
 import {loadOperator,operatorFor} from './evolution.ts';
 import type {Driver,FactorResult} from './driver.ts';
 import type {Branch} from './planning.ts';
 import type {ResearchEvaluationPlan} from './design-feasibility.ts';
 
-export type CandidateInput=Branch & {queuedAt?:number;brief?:string;sources?:Source[]};
+export type CandidateInput=Branch & {queuedAt?:number;brief?:string;sources?:ResearchSource[]};
 export type Design=Pick<Revision,'name'|'formula'|'hypothesis'|'change'|'sourceIds'|'sources'> & {
   rationale:string;evaluationPlan:ResearchEvaluationPlan;sparse?:true;
 };
@@ -89,13 +90,15 @@ export async function designPrompt(input:CandidateInput,driver:Driver,key:string
   const sample=input.feedback?.sample;
   const tried=operation==='inject'&&sample?[...sample.positive,...sample.negative].map(r=>r.hypothesis).filter(Boolean):undefined;
   return [driver.operatorContract,
-    'Specify one output vector. Include exact fields, literal windows and all exclusions in formula. A row lag counts observations. Preserve required conditions. IC measures predictive association and cannot establish a causal effect or matched-cohort difference.',
+    'Specify one output vector. Include exact fields, literal windows and all exclusions in formula. A row lag counts observations. Preserve user conditions. Narrow optional branch suggestions to one testable association. A single IC cannot establish a causal effect, a difference between regimes or a null effect in excluded rows.',
+    'In rationale identify the simplest comparable signal, what information should remain beyond it at this horizon and what would refute the prediction. Justify lookbacks and exclusions from the mechanism. Prefer continuous exposure over optional filters. Consider whether stale inputs or bid-ask bounce alone could explain the sign.',
     'Set expectedDirection to positive or negative for the raw formula versus forward returns. Use exploratory only for an explicitly two-sided hypothesis. Return name, hypothesis, formula, rationale and fields. For intentional abstentions include sparse=true.',blocked,
     searchInstructions(config),await loadOperator(operatorFor(key,operation)),
+    config.webResearch&&'A title alone cannot establish a finding. For cited excerpts, distinguish the reported mechanism and required inputs from your assumptions about this market, sampling interval and horizon.',
     derived&&'The assigned parent is compared on common observations. Include change describing what differs from it.',
     modes.length>1&&'Choose mode from '+modes.join(' or ')+'.',
     researchPromptContext(config,modes.length===1?modes[0]:undefined),
-    JSON.stringify({branch:input.id,brief:input.brief,...(objection?{prior,objection}:{lens:role.name,guide:role.guide,variation:input.mode,tried}),
+    JSON.stringify({branch:input.id,brief:input.brief,fixedReturnControlLag:config.fixedReturnControlLag,...(objection?{prior,objection}:{lens:role.name,guide:role.guide,variation:input.mode,tried}),
       ...(parents.length&&{parents}),benchmarkParents,sources})].filter(Boolean).join('\n');
 }
 
@@ -125,6 +128,6 @@ export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:Factor
 
 export function promotionPrompt(context:string,revision:Revision,prediction:unknown,increment:unknown){
   return ['Independently check the code against the formula and the claim against the measurements. Compare discovery and confirmation coverage. Check the raw association against expectedDirection. Exploratory direction is chosen once on discovery and cannot establish a prespecified prediction.',
-    increment&&'For each claimed improvement, check the difference and sample size on common observations against that parent.',
+    increment&&'Check every required control and parent on common observations. Compare gains, UTC-day clustered standard errors and same-row current vs delayed Rank IC. A gain lost after one step cannot support persistence. Treat adjustedGain as a discovery ranking heuristic. Reused dates and multiple trials weaken claims of independent replication. Reject claims exceeding the measurements.',
     revision.code.includes('abstain')&&sparseReview,verdictFormat,context,JSON.stringify({revision,prediction,increment})].filter(Boolean).join('\n');
 }

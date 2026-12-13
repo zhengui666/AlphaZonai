@@ -157,3 +157,12 @@ test('factor export includes both windows and fixed controls for seeds with no p
   assert.deepEqual(result.benchmarks?.[0].evaluations,[group]);
   assert.deepEqual(result.benchmarks?.[0].candidates[0].benchmark,candidate.benchmark);
 });
+
+test('an unadjusted gain cannot beat a measured one by avoiding daily support',()=>{
+  const candidate=(id:string,minGain:number,adjustedGain?:number)=>({...row(id,[.1,.1]),
+    discoveryBenchmark:{status:'supported' as const,detail:'',quality:{trials:8,minGain,adjustedGain}}});
+  const daily=candidate('daily',.04,.0094),brief=candidate('brief',.02);
+  const order=(...pool:Candidate[])=>select(pool,[],paper).selection.groups[0].ordered;
+  assert.deepEqual(order(brief,daily),['daily','brief']);
+  assert.deepEqual(order(brief,candidate('raw',.03)),['raw','brief']);
+});

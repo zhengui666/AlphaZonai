@@ -1,3 +1,4 @@
+import {insufficientData} from './run-results.ts';
 import {registerWindow,type Exposure} from './run-state.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -85,9 +86,11 @@ function discoveryControls(tx:Tx,revision:FactorEntry){
   if(!revision.runId||!revision.candidateId)return;
   const row=tx.db.prepare(`SELECT json_extract(b.value,'$.discovery.standalone') AS factors
     FROM candidates c JOIN generations g USING(run_id,generation), json_each(g.data,'$.benchmarks') b
-    WHERE c.run_id=? AND c.candidate_id=? AND json_extract(c.data,'$.revisions[#-1].libraryId')=?
-      AND json_extract(b.value,'$.evaluationMode')=?`)
-    .get(revision.runId,revision.candidateId,revision.id,revision.evaluationMode);
+    WHERE c.run_id=? AND c.candidate_id=? AND json_extract(b.value,'$.evaluationMode')=?
+      AND (json_extract(c.data,'$.revisions[#-1].libraryId')=? OR EXISTS (
+        SELECT 1 FROM json_each(b.value,'$.discovery.standalone') f
+        WHERE json_extract(f.value,'$.kind')='baseline' AND json_extract(f.value,'$.id')=?))`)
+    .get(revision.runId,revision.candidateId,revision.evaluationMode,revision.id,revision.revisionId);
   if(row?.factors)return controlDirections(JSON.parse(String(row.factors)));
 }
 
@@ -191,6 +194,8 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
     return result;
   }
   if(!revision||!driver.compare)throw Error('COMPARISON_UNAVAILABLE');
+  const problem=insufficientData(snapshot,request.scope.evaluationMode);
+  if(problem)throw Error(problem);
   const scope={...request.scope,...(config.targetField&&{targetField:config.targetField}),
     ...(sourceScope?.queryDigest&&{queryDigest:snapshot.provenance?.queryDigest})};
   const scopeMatch=!sourceScope?'unknown':isDeepStrictEqual(comparable(sourceScope),comparable(scope))?'same':'changed';

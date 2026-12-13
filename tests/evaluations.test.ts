@@ -17,15 +17,16 @@ test('a fixed revision can be measured without models, survives retries and neve
   const revision={...publicFactorPins[0],origin:'local',id:'local:r:0.0@1',runId:'r',candidateId:'0.0',revisionId:'0.0@1',sourceEndNs:'250'};
   const base={id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',horizon:5};
   const control={id:'control:one-step-return',kind:'control',version:'2',direction:-1};
+  const crossover={...revision,id:'local:r:0.2@1',candidateId:'0.2',revisionId:'0.2@1'};
   const failed={...revision,id:'local:r:0.1@1',revisionId:'0.1@1'};
   let prepares=0,measurements=0,failOnce=true,snapshotId='snapshot',targetField='close';
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
     prepare:async c=>{prepares++;assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
-      return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField};},
+      return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,...(c.start==='900'&&{rows:0})};},
     score:async()=>assert.fail('unexpected extra measurement'),
     compare:async(factors,config)=>{
       const {id,code}=factors.at(-1)!;
-      assert.equal(config.directions?.[control.id],id===revision.id&&config.horizon===5?-1:undefined);
+      assert.equal(config.directions?.[control.id],[revision.id,crossover.id].includes(id)&&config.horizon===5?-1:undefined);
       if(factors.length>1){
         assert.equal(factors[0].id,failed.id);
         assert.equal(config.directions?.[failed.id],1);
@@ -46,9 +47,11 @@ test('a fixed revision can be measured without models, survives retries and neve
   t.after(async()=>{await harness.close(ctx);await rm(dir,{recursive:true,force:true});});
   let root=harness;
   await root.commit(async tx=>{
-    const benchmarks=[{evaluationMode:'time_series',discovery:{standalone:[control]},confirmation:{standalone:[{...control,direction:1}]}}];
+    const benchmarks=[{evaluationMode:'time_series',discovery:{standalone:[control,{kind:'baseline',id:crossover.revisionId}]},
+      confirmation:{standalone:[{...control,direction:1}]}}];
     tx.db.prepare('INSERT INTO generations VALUES(?,?,?)').run('r',0,JSON.stringify({benchmarks}));
     tx.db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?)').run('r',0,0,'0.0',JSON.stringify({revisions:[{libraryId:revision.id}]}));
+    tx.db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?)').run('r',0,2,'0.2',JSON.stringify({revisions:[{libraryId:crossover.id},{libraryId:'local:r:0.2@2'}]}));
     await saveLibraryRevision(tx,revision);
     await setLibraryEvaluation(tx,revision.id,'evaluated',{runId:'r',direction:-1,rawScores:{rank_ic:-.1},scope:{
       dataSource:{data_cls:'nautilus_trader.model.data:Bar'},instrumentField:null,targetField:'close',horizon:5,evaluationMode:'time_series'}});
@@ -128,6 +131,17 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.ok(!c.exposure.overlaps.some(o=>o.id===a.id));
   await batch();
   assert.equal(prepares-before,2);
+  const calls=measurements;
+  const empty=await wait(await submit({...base,id:randomUUID(),start:'900',end:'950'}));
+  assert.equal(empty.error,'NO_RESEARCH_OBSERVATIONS');
+  assert.equal(empty.snapshot.rows,0);
+  assert.equal(measurements,calls);
+  await root.commit(async tx=>{
+    await saveLibraryRevision(tx,crossover);
+    await setLibraryEvaluation(tx,crossover.id,'evaluated',original!.evaluation!);
+  },ctx);
+  const draft=await wait(await submit({...base,id:randomUUID(),revisionId:crossover.id}));
+  assert.equal(draft.status,'completed',draft.error);
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
 });
 

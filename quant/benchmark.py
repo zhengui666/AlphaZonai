@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
+from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, equal_assets, groups,
+                        shifted_ns, streams, typical_step_ns)
 from score import _correlations, grouped_scores
 from score_cache import label_file
 
@@ -43,7 +45,57 @@ def controls(mode, target_field, return_lag=None):
     return standard
 
 
-def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None):
+def delayed_target(labels, config):
+    """Move the start and end of the return by one exact observation interval."""
+    if config["evaluationMode"] == "cross_sectional":
+        delay = config.get("decisionIntervalSeconds", 60) * 1_000_000_000
+    else:
+        delay = labels.attrs.get("typicalStepNs") or typical_step_ns(labels)
+        if delay is None:
+            return None
+    return delay / MINUTE, shifted_ns(labels, labels.target, delay)
+
+
+def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
+    """Compare all required references on the same supported observations."""
+    candidate, *references = columns
+    if not directions.get(candidate):
+        return {}
+    days = residuals.index
+    clock = frame.groupby(frame.ts // DAY)
+    end = clock.targetTs.max() if "targetTs" in frame else clock.ts.max() + frame.attrs.get("horizonNs", 0)
+    overlap = (end.loc[days[:-1]].to_numpy() > clock.ts.min().loc[days[1:]].to_numpy()).any()
+    matched = None
+    if delayed is not None:
+        minutes, later = delayed
+        values = frame[["target", *columns.values()]]
+        pairs = {col: (col, "target") for col in columns.values()}
+        paired = {**pairs, **{col + "_later": (col, "later") for col in columns.values()}}
+        stats = groups(values.assign(later=later), frame.ts if panel else streams(frame), paired)
+        if len(stats):
+            matched = stats.mean() if panel else equal_assets(stats)
+    result = {}
+    a, sign = columns[candidate], directions[candidate]
+    for reference in references:
+        if not directions.get(reference):
+            continue
+        b, other = columns[reference], directions[reference]
+        gain = sign * scores[candidate]["rank_ic"] - other * scores[reference]["rank_ic"]
+        item = {"days": len(days), "meanGain": float(gain)}
+        if len(days) > 1:
+            errors = sign * residuals[candidate] - other * residuals[reference]
+            item["standardError"] = float(np.sqrt(len(days) / (len(days) - 1) * errors.dot(errors)))
+        if overlap:
+            item["overlappingDays"] = True
+        if matched is not None:
+            item["delayed"] = {"minutes": minutes, "groups": len(stats),
+                               "currentCandidate": float(sign * matched[a]), "currentReference": float(other * matched[b]),
+                               "candidate": float(sign * matched[a + "_later"]), "reference": float(other * matched[b + "_later"])}
+        result[reference] = item
+    return result
+
+
+def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibility=None, *, on_common=None):
     """Retain native row positions, including repeated (ts, instrument) events."""
     ids = list(signals)
     columns = [f"signal_{i}" for i in range(len(ids))]
@@ -71,6 +123,9 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     reversed_order = np.ones(len(ids), dtype=bool)
 
     correlations = {}
+    supported = []
+    terms = {}
+    panel = mode == "cross_sectional"
 
     def check_ranks(group, ranks):
         # Copies, scale/offset changes and monotone transforms keep ranks. A
@@ -81,6 +136,9 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
         # Average bar streams within an instrument before weighting instruments equally.
         unit = group.instrument.iat[0] if mode == "time_series" else None
         correlations.setdefault(unit, []).append(_correlations(np.roll(ranks, -1, axis=1)))
+        if on_common:
+            supported.append(group.index)
+            terms.setdefault(unit, []).append(daily_rank_terms(group, ranks, panel))
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
     coverage["scoredRows"] = coverage.get("supportedSamples", coverage["samples"]) if "selectionScores" in result else 0
@@ -105,6 +163,12 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
             similarity[key] = {"rankCorrelation": float(np.clip(correlation, -1, 1)), "overlap": overlap,
                                "highSimilarity": bool(abs(correlation) >= .95 and overlap >= .8)}
         coverage["similarity"] = similarity
+        if on_common:
+            if coverage["scoredRows"] != len(frame):
+                frame = frame.loc[np.concatenate(supported)]
+            totals = np.array([scores[key]["rank_ic"] for key in ids])
+            residuals = daily_residuals(terms, totals, panel).set_axis(ids, axis=1)
+            on_common(frame, dict(zip(ids, columns)), scores, residuals)
     copied = {key: bool(a or b) for key, a, b in zip(ids, same, reversed_order)} if scores else {}
     return coverage, scores, copied, result.get("failure")
 
@@ -237,6 +301,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
 
     for reference in references:
         measure(reference)
+    delayed = delayed_target(labels, config) if signals and candidates else None
     comparisons = []
     for candidate in candidates:
         measure(candidate)
@@ -254,6 +319,12 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         # pairwise so their data requirements cannot erase another comparison.
         family_ids = [rid for rid in family if rid in signals]
         grouped = None
+        stability = {}
+
+        def diagnostics(frame, columns, scores, residuals):
+            signs = {i: results[i].get("direction") for i in columns}
+            stability.update(stability_metrics(frame, columns, signs, mode == "cross_sectional", delayed, scores, residuals))
+
         for reference in references:
             rid = reference["id"]
             if not all_references and rid not in family:
@@ -269,8 +340,11 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 continue
             if rid in family_ids:
                 if grouped is None:
-                    grouped = common_scores(labels, {i: signals[i] for i in [key, *family_ids]}, mode, scoring_rows, abstentions, eligibility)
+                    grouped = common_scores(labels, {i: signals[i] for i in [key, *family_ids]}, mode, scoring_rows,
+                                            abstentions, eligibility, on_common=diagnostics)
                 coverage, scores, copied, failure = grouped
+                if rid in stability:
+                    comparison["stability"] = stability[rid]
             else:
                 coverage, scores, copied, failure = common_scores(labels, {key: signals[key], rid: signals[rid]}, mode, scoring_rows, abstentions, eligibility)
             comparison["coverage"] = coverage

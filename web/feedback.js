@@ -16,7 +16,7 @@ export function distributionData(g,group,key,rules){
   const i=g.keys.indexOf(key);
   if(key!=='rank_ic'||i<0||!values.length)return {values,thresholds:[]};
   const thresholds=[rules.floors[i],rules.eliteFloors[i]];
-  if(group.quantileApplied){
+  if(group.quantileApplied&&!group.rankingMetric){
     thresholds[0]=Math.max(thresholds[0],group.qualified[i]);
     thresholds[1]=Math.max(thresholds[1],group.elite[i]);
   }

@@ -283,12 +283,18 @@ test('exploration respects available fields, prescribed questions and parent for
   const priceOnly=generationPlan(c,0,[]);
   assert.ok(priceOnly.every(({role})=>!['BarShape','RangeVol','OrderImbalance','Herding'].includes(role.name)));
   const first=priceOnly[0];
+  assert.match(first.mode,/simplest continuous measure/);
+  assert.equal(new Set(priceOnly.slice(0,8).map(b=>b.mode)).size,8);
+  const reseed=generationPlan(c,1,[]);
+  assert.notDeepEqual(reseed.map(b=>b.role.name),priceOnly.map(b=>b.role.name));
+  assert.equal(new Set(reseed.slice(0,8).map(b=>b.mode)).size,8);
   const repeats=priceOnly.filter(b=>b.role.name===first.role.name);
   assert.ok(repeats.length>=2);
   assert.equal(new Set(repeats.map(b=>b.mode)).size,repeats.length);
   c.direction='Test price reversal.';
   const prescribed=generationPlan(c,0,[]);
   assert.deepEqual([...new Set(prescribed.map(b=>b.role.name))],['Research question']);
+  assert.ok(prescribed.every(b=>b.mode!==first.mode));
   const [derived]=generationPlan(c,0,[{id:'p',revisions:[{name:'base',formula:'price / lag(price, 5)',code:'p',
     evaluationMode:'time_series',inputs:{fields:['price']},stage:'generation',hypothesis:'Reversal.'}]}]);
   assert.match(derived.role.guide,/price \/ lag\(price, 5\)/);
@@ -351,12 +357,13 @@ test('a partial Lead retry fills only missing hypotheses, then the candidate cap
 test('a newly available parent gets its own Lead brief without rerunning public discovery',async t=>{
   const planned:string[][]=[],search:boolean[]=[],calls:string[]=[];
   const app=await workflow(t,{},async(...args)=>{
-    const [api,,id,,role,target]=args;
+    const [api,,id,prompt,role,target]=args;
     calls.push(id);
     const reply=JSON.parse(await success(...args));
     if(role==='lead'){
       planned.push(reply.briefs.map(b=>b.branchId));
       search.push(!!target!.publicSearch);
+      assert.equal(prompt.includes('search_public_research'),!!target!.publicSearch);
       for(const b of reply.briefs)b.hypothesis=id;
       if(planned.length===1)await api.transaction(async tx=>{
         (await editRun(tx,'test')).factorLibrary={selected:[{id:'parent',libraryId:'source',name:'Level',canDerive:true,
@@ -407,4 +414,16 @@ test('resource denial records byte counts in the failed candidate without starti
   assert.equal(result.status,'failed');
   const [generation]=(await app.read()).generations;
   assert.deepEqual(generation.rows[0].coverage,{requiredBytes:100,availableBytes:36,hardLimitBytes:50,memoryUnknown:false});
+});
+
+test('small open searches cover distinct data sources before repeating a family',()=>{
+  for(const seed of [0,1,13,2048,-11]){
+    const c=config('open',{seed,direction:'',evaluationMode:'cross_sectional',decisionLabelRows:50,
+      featureColumns:['open','high','low','close','volume','bid_size','ask_size']});
+    c.rules.initial=5;
+    const roles=generationPlan(c,0,[],[],[],false,5).map(b=>b.role.name);
+    assert.ok(roles.includes('Herding')&&roles.includes('OrderImbalance'));
+    assert.ok(roles.some(name=>['VolumeStructure','Liquidity','PriceVolumeCoherence'].includes(name)));
+    assert.ok(roles.some(name=>['BarShape','RangeVol'].includes(name)));
+  }
 });

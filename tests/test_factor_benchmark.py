@@ -8,12 +8,74 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from benchmark import common_scores, compare_snapshot
+from benchmark import common_scores, compare_snapshot, delayed_target, stability_metrics
 from bridge import prepare, sandbox_available, score_frame
+from rank_stats import DAY, MINUTE
 from score import evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def stability(self, frame, mode, signs, delay):
+        result = {}
+
+        def collect(rows, columns, scores, errors):
+            result.update(stability_metrics(rows, columns, signs, mode == "cross_sectional", delay, scores, errors))
+
+        labels = frame.drop(columns=["signal", "reference"])
+        signals = {"c": frame.signal.to_numpy(), "r": frame.reference.to_numpy()}
+        common_scores(labels, signals, mode, len(labels), on_common=collect)
+        return result
+
+    def test_daily_clusters_keep_decision_weights_and_directions_on_exact_delays(self):
+        step = MINUTE // 2
+        x = np.tile(np.arange(5.), 5)
+        frame = pd.DataFrame({"ts": np.repeat([0, step, 4 * step, 9 * step, DAY], 5), "instrument": x,
+                              "target": x * np.repeat([1, -1, 1, -1, 1], 5)})
+        frame["signal"] = -frame.target
+        frame["reference"] = frame.target.where(frame.ts == DAY, -frame.target)
+        delay = delayed_target(frame, {"evaluationMode": "cross_sectional", "decisionIntervalSeconds": 30})
+        matched = self.stability(frame, "cross_sectional", {"c": -1, "r": 1}, delay)
+        item = matched["r"]
+        self.assertEqual(item["days"], 2)
+        # Four decisions gain two each, one gains zero. The centered day totals are +/−0.32.
+        self.assertAlmostEqual(item["meanGain"], 1.6)
+        self.assertAlmostEqual(item["standardError"], .64)
+        self.assertEqual(item["delayed"], {"minutes": .5, "groups": 1, "currentCandidate": 1.,
+                                            "currentReference": -1., "candidate": -1., "reference": 1.})
+        frame.loc[frame.ts == 9 * step, "ts"] = DAY - step
+        frame["targetTs"] = frame.ts + MINUTE
+        matched = self.stability(frame, "cross_sectional", {"c": -1, "r": 1}, None)
+        self.assertTrue(matched["r"]["overlappingDays"])
+        self.assertNotIn("delayed", matched["r"])
+
+    def test_native_stability_weights_instruments_after_streams_and_preserves_subsecond_step(self):
+        t = np.tile(np.arange(20), 3)
+        frame = pd.DataFrame({"ts": t * 250_000_000, "instrument": np.repeat(list("AAB"), 20),
+                              "bar_type": np.repeat(list("xyz"), 20), "target": t, "reference": t})
+        frame["signal"] = frame.target.where(frame.instrument == "A", -frame.target)
+        delay = delayed_target(frame, {"evaluationMode": "time_series"})
+        self.assertFalse(self.stability(frame, "time_series", {"c": 1}, delay))
+        item = self.stability(frame, "time_series", {"c": 1, "r": -1}, delay)["r"]
+        self.assertAlmostEqual(item["meanGain"], 1.)
+        self.assertNotIn("standardError", item)
+        self.assertEqual(item["delayed"], {"minutes": 1 / 240, "groups": 3, "currentCandidate": 0.,
+                                           "currentReference": -1., "candidate": 0., "reference": -1.})
+
+    def test_daily_native_uncertainty_keeps_full_stream_ranks_and_short_days(self):
+        t = np.arange(30)
+        day = np.repeat([0, 1, 2], [20, 8, 2])
+        signal = np.r_[t[:20][::-1], t[20:28][::-1], t[28:][::-1]]
+        frame = pd.DataFrame({"ts": t * MINUTE + day * DAY, "instrument": "A", "target": t,
+                              "signal": signal, "reference": t})
+        item = self.stability(frame, "time_series", {"c": 1, "r": 1}, None)["r"]
+        # Within-day reranking would lose the last day and report a gap of -2.
+        gain = np.corrcoef(signal, t)[0, 1] - 1
+        terms = (signal - t) * (t - t.mean()) / np.sum((t - t.mean()) ** 2)
+        errors = np.bincount(day, weights=terms - gain / len(t))
+        self.assertEqual(item["days"], 3)
+        self.assertAlmostEqual(item["meanGain"], gain)
+        self.assertAlmostEqual(item["standardError"], np.sqrt(1.5 * errors.dot(errors)))
+
     def test_reserved_and_duplicate_factor_ids_cannot_shadow_builtin_controls(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp)
@@ -169,6 +231,7 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(copy["coverage"]["scoredRows"], 85)
         self.assertEqual(pairs["reverse", "parent"]["status"], "recycled")
         self.assertEqual(pairs["derived", "missing"]["status"], "unavailable")
+        self.assertNotIn("stability", pairs["derived", "partial"])
         self.assertEqual(pairs["unreviewed", "parent"]["status"], "unavailable")
         self.assertEqual(pairs["narrow", "partial"]["coverage"]["scoredRows"], 60)
         self.assertEqual(pairs["narrow", "partial"]["status"], "unavailable")
@@ -178,6 +241,8 @@ class CommonSupport(unittest.TestCase):
             self.assertEqual(pair["coverage"]["factorIds"], ["derived", *family])
             self.assertEqual(pair["coverage"]["scoredRows"], 99)
             self.assertEqual(pair["coverage"], pairs["derived", "parent"]["coverage"])
+            self.assertAlmostEqual(pair["stability"]["meanGain"], pair["delta"]["rank_ic"])
+            self.assertEqual(pair["stability"]["delayed"]["groups"], 1)
             self.assertEqual(pair["status"], "better", pair)
 
 

@@ -55,12 +55,12 @@ async function papers(query:string,signal:AbortSignal){
 
 async function preprints(query:string,signal:AbortSignal):Promise<PublicFinding[]>{
   const papers=await searchArxiv(query,signal,true);
-  return papers.map(({id,version,title,authors,published,abstract,doi,url})=>{
+  return papers.map(({id,version,title,authors,published,updated,abstract,doi,url})=>{
     const citation=[authors[0]&&authors[0]+(authors.length>1?' et al.':''),published.slice(0,10),title,'arXiv:'+id+(version??'')].filter(Boolean).join('. ');
     // The Atom feed supplies abstracts. Keep them as leads, including when
     // the summary mentions an equation without its full implementation.
     return {status:'source',name:title,url,citation,...(version&&{version}),reason:'Matched the supplied arXiv query.',mechanism:clean(abstract,800),
-      publication:{provider:'arxiv',arxivId:id,title,authors,published,...(doi&&{doi})}};
+      publication:{provider:'arxiv',arxivId:id,title,authors,published,...(updated&&{updated}),...(doi&&{doi})}};
   });
 }
 

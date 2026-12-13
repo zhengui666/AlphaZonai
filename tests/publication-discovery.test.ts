@@ -3,6 +3,7 @@ import test from 'node:test';
 import {Store} from '../src/store.ts';
 import {ctx} from '../src/store.ts';
 import {discoverFactors,manifestOrigin,pinDiscoveredFactors} from '../src/factor-discovery.ts';
+import {researchExamples} from '../src/factor-benchmark.ts';
 import type {Publication} from '../src/publication.ts';
 import type {PublicFinding} from '../src/public-research.ts';
 
@@ -19,6 +20,19 @@ function preprint(version:number,overrides:Partial<Publication>={}):PublicFindin
   return {status:'source',url:'https://arxiv.org/abs/'+id,citation:'arXiv:'+id,name:publication.title,version:'v'+version,
     mechanism:'Increasing queue imbalance predicts price changes.',reason:'Discusses order flow.',publication};
 }
+
+test('historical searches exclude unfinished calendar periods and later editions before merging citations',async()=>{
+  const startNs=String(BigInt(Date.parse('2025-03-15T12:00:00Z'))*1000000n);
+  const dates=['2024','2025','2025-02','2025-03','2025-03-14','2025-03-15','2026-01'];
+  const findings=dates.map(published=>journal('10.1234/'+published,{published,title:published}));
+  const later=preprint(2,{updated:'2025-03-15T13:00:00+01:00'});
+  const prior=preprint(1);
+  const library=await discoverFactors({...context,confirmationStartNs:startNs,findings:[...findings,later,prior]});
+  assert.deepEqual(library.skipped.map(row=>row.provenance[0].location),
+    ['https://doi.org/10.1234/2024','https://doi.org/10.1234/2025-02','https://doi.org/10.1234/2025-03-14',prior.url]);
+  const archive=await discoverFactors({...context,findings:[later]});
+  assert.deepEqual(researchExamples(archive,{startNs,endExclusiveNs:String(BigInt(startNs)+1n)},{}),[]);
+});
 
 test('merges explicit journal DOI and preprint editions in either search order and retains each citation',async()=>{
   const published=journal(),first=preprint(2),latest=preprint(10,{title:'An earlier title',authors:[],doi:journalDoi.toUpperCase()});

@@ -3,6 +3,7 @@ import type {Coverage,Driver,Workers} from './driver.ts';
 import {Calls,WorkflowError,leadPrompt,readLead,formatCorrections,type Ask,type LeadBranch} from './agent.ts';
 import {initialCandidate,createCandidateTask,createPromotionTask,type CandidateInput,type PromotionDecision} from './candidate.ts';
 import {candidateConfig,generationPlan,libraryParent,parentModes,type ParentSource} from './planning.ts';
+import {availableModes} from './design-feasibility.ts';
 import {select,type Candidate,type FrozenSelection} from './method.ts';
 import {interruptResearchCalls} from './provider-timings.ts';
 import {resolveLibraryParents} from './factor-parents.ts';
@@ -12,8 +13,8 @@ import {benchmarkParents,incrementalEvidence,researchExamples,splitBenchmarkWind
 import {researchPromptContext} from './research-context.ts';
 import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
 import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,registerWindow,
-  type RunConfig,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
-import {failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,saveResults,validateShortlist} from './run-results.ts';
+  type RunConfig,type DiscoveryControl,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
+import {failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,searchTrials,saveResults,validateShortlist} from './run-results.ts';
 
 type GenInput={config:CandidateInput['config'];plan:Omit<CandidateInput,'config'|'feedback'|'sources'>[];
   feedback:Feedback|null;sources?:Lead['sources'];queuedAt:number};
@@ -54,6 +55,23 @@ async function pause(tx:Tx,run:RunRecordData,checkpoint:Boundary){
 function checkDefinition(driver:Driver,c:RunConfig,signal:AbortSignal){
   const check=driver.preflight;
   return check&&((entry:Pick<DiscoveredFactor,'inputs'|'evaluationMode'|'code'>)=>check(entry.code,c,signal,entry.evaluationMode,entry.inputs));
+}
+
+async function discoveryControls(driver:Driver,c:RunConfig,signal:AbortSignal,report:(error:unknown)=>void){
+  const controls:DiscoveryControl[]=[];
+  if(!driver.compare||!c.discoveryWindow||c.direction.trim())return controls;
+  for(const mode of availableModes(c)){
+    let result;
+    try{result=await driver.compare([],{...c,benchmarkWindow:c.discoveryWindow},signal,mode);}
+    catch(error){signal.throwIfAborted();report(error);continue;}
+    for(const item of result.standalone){
+      const raw=item.rawSelectionScores;
+      if(item.kind!=='control'||raw?.rank_ic==null||raw.ic==null)continue;
+      const rows=item.coverage?.supportedSamples??item.coverage?.samples;
+      controls.push({mode,id:item.id,rawRankIC:raw.rank_ic,rawIC:raw.ic,...(typeof rows==='number'&&{rows})});
+    }
+  }
+  return controls;
 }
 
 export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
@@ -136,6 +154,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const requested=c.parentRevisionIds??[];
         const entries=problem?[]:await Promise.all(requested.map(id=>api.snapshot(FactorRecord,id,ctx)));
         const config={...c,...dataContext};
+        if(!problem)dataContext.discoveryControls=await discoveryControls(driver,config,api.signal,error=>api.report(error));
         const {eligible,skipped,modesById}=await resolveLibraryParents(entries,requested,config,checkDefinition(driver,config,api.signal),api.signal);
         const library=eligible.map(entry=>libraryParent(entry,modesById[entry.id]));
         return api.commit(async tx=>{
@@ -261,7 +280,8 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           return child.state.outcome?.status==='completed'?child.state.outcome.result:
             {...initialCandidate(child.input as CandidateInput),failure:'CANDIDATE_INTERRUPTED'};
         })));
-        const frozen=await freezeSelection(driver,c,rows,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal);
+        const frozen=await freezeSelection(driver,c,rows,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal,
+          run.generations.reduce((n,g)=>n+searchTrials(g.rows),0));
         return api.commit(async tx=>{
           const measured={...st,...frozen};
           if(!st.terminal||failures(frozen.rows).fatal)return next({...measured,phase:'settle'});
@@ -324,12 +344,14 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           const ids=benchmarkParents(row,baselines);
           const group=st.benchmarks.find(b=>b.evaluationMode===revision.evaluationMode);
           const definitions=ids.map(id=>{
-            const def=baselines.find(b=>b.id===id)??parents.find(p=>p.id===id)?.revisions.at(-1);
+            const def=baselines.find(b=>b.id===id)??parents.find(p=>p.id===id)?.revisions.at(-1)??row.revisions.find(r=>r.revisionId===id);
             return def&&{id,name:def.name,formula:def.formula,code:def.code,inputs:def.inputs,evaluationMode:def.evaluationMode};
           });
           const increment=group&&row.benchmark&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,
             ...incrementalEvidence(row,group,ids)};
-          const prediction={direction,rawScores,scores,selectionScores,coverage,confirmation};
+          const prediction={direction,rawScores,scores,selectionScores,coverage,confirmation,discoveryQuality:row.discoveryBenchmark?.quality,
+            previousOverlaps:run.exposure&&{time:run.exposure.overlaps.length,
+              sameQuery:run.exposure.overlaps.filter(item=>item.query==='same').length}};
           pending[id]=await tx.enqueue(PromotionTask,{id,revision,context:researchPromptContext(c,revision.evaluationMode,false),
             ...(increment&&{increment}),prediction,target:{runId:c.id,generation:st.g,candidateId:id}},api.taskId);
         }
@@ -345,7 +367,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const st=task.state.checkpoint,c=task.input;
         const run=await editRun(tx,c.id);
         const sel=select(st.rows,st.terminal?[]:st.elite,c.rules,driver.keys,!st.terminal,st.selection);
-        const sample=feedback(sel,c.seed+st.g*65537);
+        const sample=feedback(sel,c.seed+st.g*65537,st.benchmarks);
         const {fatal,...diagnosis}=failures(st.rows,st.shortlist);
         finishTiming(run.progress,api.now());
         const {startedAt,timingsMs,modelCalls}=run.progress!;

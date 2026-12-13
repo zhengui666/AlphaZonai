@@ -2,15 +2,15 @@ import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {tableRecord,type Context,type Store,type Tx} from './store.ts';
 import {editRun} from './run-state.ts';
-import {independentSources} from './factor-discovery.ts';
+import {independentSources,publicationBefore} from './factor-discovery.ts';
 import {searchLocalFactors} from './local-factor-search.ts';
 import {searchExactPublicResearch,publicProviders,type PublicFinding,type PublicProvider,type PublicResearchContext,type WebSearch} from './public-research.ts';
 export {freezeLocalFactors,visibleFactors} from './local-factor-search.ts';
 
-type Source={id:string;title:string;url?:string};
+export type ResearchSource={id:string;title:string;url?:string;mechanism?:string;requires?:string[]};
 type SearchOwner={runId:string;generation:number;candidateId?:string;confirmationStartNs?:string};
 export type PublicSearchEntry={record:WebSearch;findings:PublicFinding[]};
-const State=tableRecord<{owner?:SearchOwner;seen:Record<string,Source>;queries:Record<string,WebSearch>}>({
+const State=tableRecord<{owner?:SearchOwner;seen:Record<string,ResearchSource>;queries:Record<string,WebSearch>}>({
   table:'search_sessions',
   initial:()=>({seen:{},queries:{}}),
 });
@@ -20,7 +20,7 @@ const PublicResults=tableRecord<Results,Results|null>({
   initial:data=>{if(!data)throw Error('SEARCH_MISSING');return data;},
 });
 export async function prepareSearch(tx:Tx,cid:string,
-  {runId,generation,candidateId,sources=[],context}:SearchOwner&{context:PublicResearchContext;sources?:Source[]}){
+  {runId,generation,candidateId,sources=[],context}:SearchOwner&{context:PublicResearchContext;sources?:ResearchSource[]}){
   const state=await tx.edit(State,cid);
   const changed=state.owner?.runId!==runId||state.owner.candidateId!==candidateId;
   if(changed||state.owner?.generation!==generation){
@@ -29,7 +29,8 @@ export async function prepareSearch(tx:Tx,cid:string,
     state.owner={runId,generation,...(candidateId&&{candidateId}),...(context.confirmationStartNs&&{confirmationStartNs:context.confirmationStartNs})};
     state.queries={};
   }
-  for(const source of sources)state.seen[source.id]=source;
+  // Research reads Lead's excerpts in the design prompt. Only citations travel into code and review.
+  for(const {mechanism,requires,...source} of sources)state.seen[source.id]=source;
 }
 
 export async function leadSearches(tx:Tx,cid:string):Promise<PublicSearchEntry[]>{
@@ -110,7 +111,8 @@ export const PublicResearchSearch={
 
     const key=digest([runId,provider,query]);
     const cached=await api.snapshot(PublicResults,key,ctx);
-    const findings=cached?.findings??await sharedSearch(key,provider,query,ctx.abortSignal);
+    const findings=(cached?.findings??await sharedSearch(key,provider,query,ctx.abortSignal))
+      .filter(f=>publicationBefore(f.publication,confirmationStartNs));
     ctx.abortSignal?.throwIfAborted();
     const results=findings.filter(f=>{
       if(f.status!=='source')return false;
@@ -131,7 +133,7 @@ export const PublicResearchSearch={
       if(state.queries[savedKey])return;
       await tx.edit(PublicResults,savedKey,{findings});
       state.queries[savedKey]=record;
-      for(const {id,title,url} of results)state.seen[id]={id,title,url};
+      for(const {id,title,url,mechanism,requires} of results)state.seen[id]={id,title,url,...(!candidateId&&{mechanism,requires})};
       if(candidateId){
         const run=await editRun(tx,runId);
         (run.researchSearches??=[]).push({...record,candidateId});

@@ -20,6 +20,7 @@ export type PreflightFacts={
   modes:Partial<Record<EvaluationMode,{status:'supported'|'insufficient'|'unknown';detail?:string;longestSeries?:number;validDecisions?:number}>>;
 };
 export type Coverage=SnapshotShape & {
+  medianPositiveNativeGapSeconds?:number|null;
   provenance?:{runtime:string;nautilus:string;dataClass:string;timezone:string;order:string;queryDigest:string};
   instruments?:number;instrumentExamples?:string[];columns?:string[];targetField?:string|null;
   startNs?:string;endExclusiveNs?:string;fieldUnits?:Record<string,string>;queryWindow?:Window;

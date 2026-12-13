@@ -1,14 +1,14 @@
 import type {DiscoverySkip,DiscoveredFactor,FactorLibrary,FactorSource} from './factor-discovery.ts';
 
 export type Publication={
-  provider:'arxiv'|'crossref';title:string;authors:string[];published?:string;
+  provider:'arxiv'|'crossref';title:string;authors:string[];published?:string;updated?:string;
   arxivId?:string;doi?:string;journal?:boolean;
 };
 
 export function isPublication(raw:Partial<Publication>|undefined):raw is Publication {
   if(!raw||typeof raw.title!=='string'||!raw.title.trim()||!Array.isArray(raw.authors)||
     !raw.authors.every((name:unknown)=>typeof name==='string'))return false;
-  if(raw.published!==undefined&&typeof raw.published!=='string'||raw.doi!==undefined&&typeof raw.doi!=='string')return false;
+  if([raw.published,raw.updated,raw.doi].some(field=>field!==undefined&&typeof field!=='string'))return false;
   return raw.provider==='arxiv'?typeof raw.arxivId==='string'&&Boolean(raw.arxivId.trim()):
     raw.provider==='crossref'&&typeof raw.doi==='string'&&Boolean(raw.doi.trim());
 }

@@ -223,8 +223,10 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     const sign=expected==='positive'?1:expected==='negative'?-1:undefined;
     Object.assign(result,orientScores(result.scores,sign,result.selectionScores));
   }
-  if(tag==='crossover'&&input.operation==='crossover_mutation')
+  if(tag==='crossover'&&input.operation==='crossover_mutation'){
+    current.crossoverDirection=result.direction;
     return {next:{phase:'design',row,tag:'final',key:'mutation',used},assessment:result};
+  }
   Object.assign(row,result);
   return {assessment:result};
 }

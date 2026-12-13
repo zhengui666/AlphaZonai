@@ -4,7 +4,7 @@ import {readPublicBody} from './public-fetch.ts';
 
 export const arxivEndpoint = 'https://export.arxiv.org/api/query';
 export type ArxivPaper = {
-  id: string; version?: string; title: string; authors: string[]; published: string;
+  id: string; version?: string; title: string; authors: string[]; published: string; updated?: string;
   abstract: string; doi?: string; url: string;
 };
 
@@ -19,7 +19,7 @@ function identifier(url: string) {
   if (match) return {id: match[1], version: match[2]};
 }
 
-type AtomEntry = {id: string; title: string; published: string; summary: string; authors: string[];
+type AtomEntry = {id: string; title: string; published: string; updated?: string; summary: string; authors: string[];
   alternate: string; doi: string; doiLink: string};
 
 function journalDoi(value: string) {
@@ -37,7 +37,8 @@ function paper(entry: AtomEntry): ArxivPaper | undefined {
   const version = parsed.version ?? (alternate?.id === parsed.id ? alternate.version : undefined);
   const doi = journalDoi(entry.doi) ?? journalDoi(entry.doiLink);
   return {id: parsed.id, ...(version && {version}), title: entry.title, authors: entry.authors,
-    published: entry.published, abstract: entry.summary, url: 'https://arxiv.org/abs/' + parsed.id + (version ?? ''),
+    published: entry.published, ...(entry.updated && {updated: entry.updated}),
+    abstract: entry.summary, url: 'https://arxiv.org/abs/' + parsed.id + (version ?? ''),
     ...(doi && {doi})};
 }
 
@@ -50,7 +51,7 @@ function parseFeed(xml: string): ArxivPaper[] {
   const stack: string[] = [];
   const papers = new Map<string, {latest: ArxivPaper; journal?: ArxivPaper}>();
   let entry: AtomEntry | undefined, count = 0;
-  let field: 'id' | 'title' | 'published' | 'summary' | 'doi' | 'author' | undefined;
+  let field: 'id' | 'title' | 'published' | 'updated' | 'summary' | 'doi' | 'author' | undefined;
   let fieldDepth = 0, content = '';
   parser.on('doctype', () => { throw Error('Unexpected document type in arXiv feed.'); });
   parser.on('opentag', tag => {
@@ -63,7 +64,7 @@ function parseFeed(xml: string): ArxivPaper[] {
     }
     if (!entry) return;
     if (stack.length === 3) {
-      if (name === 'id' || name === 'title' || name === 'published' || name === 'summary') field = name;
+      if (name === 'id' || name === 'title' || name === 'published' || name === 'updated' || name === 'summary') field = name;
       else if (name === 'arxiv:doi') field = 'doi';
       else if (name === 'author') entry.authors.push('');
       else if (name === 'link') {
