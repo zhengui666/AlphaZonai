@@ -7,6 +7,7 @@ import type {FactorLibrary,FactorSources} from './factor-discovery.ts';
 import type {ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {ResearchSearch,WebSearch} from './public-research.ts';
 import type {StrategyRecord} from './strategy-tasks.ts';
+import type {researchDataSource} from './research-context.ts';
 import {interruptResearchCalls,type ResearchCall} from './provider-timings.ts';
 
 export type RunInput={
@@ -20,7 +21,7 @@ export type RunInput={
 export type DiscoveryControl={mode:EvaluationMode;id:string;rawRankIC:number;rawIC:number;formula?:string;rows?:number};
 export type RunConfig=RunInput & ModelChoice & {
   id:string;preset:string;catalog:string;profiles:ResearchProfiles;factorSources?:FactorSources;
-  benchmarkPhase?:'discovery'|'confirmation';discoveryWindow?:Window;dataSource?:{data_cls:string;identifiers?:unknown[];instrumentOrBarTypeCount?:number};
+  benchmarkPhase?:'discovery'|'confirmation';discoveryWindow?:Window;dataSource?:ReturnType<typeof researchDataSource>;
   featureColumns?:string[];preflightFacts?:Coverage['preflightFacts'];fieldCatalog?:Coverage['fieldCatalog'];
   medianPositiveNativeGapSeconds?:number|null;discoveryControls?:DiscoveryControl[];confirmationStartNs?:string;labelStats?:Coverage['labelStats'];snapshotId?:string;preparedBenchmarkReceipt?:Coverage['preparedBenchmarkReceipt'];
   rows?:number;maxInstrumentRows?:number;decisionRows?:number;instruments?:number;labelRows?:number;

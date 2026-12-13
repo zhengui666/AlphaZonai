@@ -113,9 +113,12 @@ type CatalogSelection={data_cls?:string;identifiers?:unknown[]};
 export function researchDataSource(data:CatalogSelection){
   // The full query belongs to the catalog and run report. A model needs the
   // market and input schema, without an unbounded file or instrument listing.
-  const ids=data.identifiers;
-  return {data_cls:data.data_cls??'nautilus_trader.model.data:Bar',
-    ...(Array.isArray(ids)?(ids.length<=12?{identifiers:ids}:{instrumentOrBarTypeCount:ids.length}):{})};
+  const {data_cls='nautilus_trader.model.data:Bar',identifiers:ids}=data;
+  if(!Array.isArray(ids)||ids.length<=12)return {data_cls,...(Array.isArray(ids)&&{identifiers:ids})};
+  const suffix=data_cls==='nautilus_trader.model.data:Bar'&&typeof ids[0]==='string'&&
+    ids[0].match(/-\d+-[A-Z_]+-[A-Z_]+-(?:EXTERNAL|INTERNAL)$/)?.[0];
+  return {data_cls,instrumentOrBarTypeCount:ids.length,
+    ...(suffix&&ids.every(id=>typeof id==='string'&&id.endsWith(suffix))&&{barSpecification:suffix.slice(1)})};
 }
 type PromptInputs={
   direction?:unknown;horizon?:unknown;data?:CatalogSelection;dataSource?:ReturnType<typeof researchDataSource>;

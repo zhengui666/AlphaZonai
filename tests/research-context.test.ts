@@ -56,6 +56,17 @@ test('catalog scope, order and units belong to the immutable request',()=>{
     assert.ok(!sameRunAdmission(a,admit({...params,...change})));
 });
 
+test('large bar selections retain a shared specification without listing symbols or guessing mixed clocks',()=>{
+  const identifiers=Array.from({length:13},(_,i)=>'NAME'+i+'.SIP-1-MINUTE-LAST-EXTERNAL');
+  const prompt=(data_cls?:string)=>researchPromptContext({data:{data_cls,identifiers}});
+  assert.match(prompt(),/"barSpecification":"1-MINUTE-LAST-EXTERNAL"/);
+  assert.match(prompt(),/"instrumentOrBarTypeCount":13/);
+  assert.doesNotMatch(prompt(),/NAME0/);
+  assert.doesNotMatch(prompt('nautilus_trader.model.data:TradeTick'),/barSpecification/);
+  identifiers[12]='OTHER.SIP-5-MINUTE-LAST-EXTERNAL';
+  assert.doesNotMatch(prompt(),/barSpecification/);
+});
+
 test('each role gets the selected clock and documented units only',()=>{
   const input={...admit({direction:'untrusted',fieldUnits:{volume:'base',size:'contracts'},targetField:'last'}),featureColumns:['volume']};
   const prompt=researchPromptContext(input,'cross_sectional',false);

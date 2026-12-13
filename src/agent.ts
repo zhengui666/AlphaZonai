@@ -67,7 +67,8 @@ export function leadPrompt(config:RunConfig,driver:Driver,plan:LeadBranch[],feed
     config.webResearch&&!searches.length&&!retry&&'Before proposing hypotheses, call search_public_research and read the results for mechanisms relevant to this horizon and price measure. If unavailable or mismatched, proceed without claiming support.',
     'Give each branchId one falsifiable prediction, expected direction and one signal vector. Keep explicit user conditions and fixed formulas intact. Otherwise vary mechanisms, available inputs and time scales across branches. Lens and variation are suggestions. Each candidate gets one pooled association at one horizon. Keep competing regimes or disappearance tests in separate hypotheses. Add a condition only if the mechanism needs it.',
     feedback&&'Use discovery failures to test different explanations. Do not flip a sign or tune cutoffs to the observed scores.',
-    searchInstructions(config),'Return JSON {"briefs":[{"branchId":"<branch ID>","hypothesis":"<hypothesis>"}],"sourceIds":[]}.',
+    'Workers run independently. Give each branch a complete definition. For a combination, list the other branch IDs whose definitions it needs in componentBranchIds. Only definitions from this reply can be shared, never other workers’ results.',
+    searchInstructions(config),'Return JSON {"briefs":[{"branchId":"<branch ID>","hypothesis":"<hypothesis>","componentBranchIds":[]}],"sourceIds":[]}.',
     researchPromptContext(config),JSON.stringify({branches,lenses,fixedReturnControlLag:config.fixedReturnControlLag,...(feedback?{previousGeneration:feedback}:{}),...(examples?.length&&{examples}),...(searches?.length&&{previousSearches:searches})}),
     retry].filter(Boolean).join('\n');
 }
@@ -75,12 +76,22 @@ export function readLead(answer:string,plan:LeadBranch[]){
   const reply=object(json(answer)),valid:Record<string,string>={};
   if(!Array.isArray(reply.briefs))invalidReply('briefs must be an array.');
   const remaining=new Set(plan.map(item=>item.id));
+  const components=new Map<string,string[]>();
   for(const item of reply.briefs){
-    const {branchId,hypothesis}=object(item);
+    const {branchId,hypothesis,componentBranchIds}=object(item);
     if(typeof branchId!=='string'||!remaining.delete(branchId))invalidReply('Use each requested branchId once.');
     if(typeof hypothesis==='string'&&hypothesis.trim())valid[branchId]=hypothesis.trim();
+    if(componentBranchIds!==undefined)components.set(branchId,strings(componentBranchIds,'componentBranchIds'));
   }
-  return {briefs:valid,sourceIds:reply.sourceIds===undefined?[]:strings(reply.sourceIds,'sourceIds')};
+  const briefs={...valid};
+  for(const [branch,ids] of components){
+    if(!valid[branch])continue;
+    for(const id of ids){
+      if(id===branch||!Object.hasOwn(valid,id))invalidReply('Reference only other defined branches in this reply.');
+      briefs[branch]+='\nComponent '+id+' — '+valid[id];
+    }
+  }
+  return {briefs,sourceIds:reply.sourceIds===undefined?[]:strings(reply.sourceIds,'sourceIds')};
 }
 
 export const Calls=tableRecord<{byKey:Record<string,string>;charged:Record<string,true>}>({
