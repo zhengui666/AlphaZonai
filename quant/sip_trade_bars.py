@@ -1,0 +1,206 @@
+"""Import monthly SIP trade archives as observed one-minute LAST bars."""
+import argparse
+from collections import Counter, defaultdict
+from concurrent.futures import ProcessPoolExecutor
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from decimal import Decimal
+from functools import lru_cache
+import gzip
+import json
+from multiprocessing import get_context
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+from time import monotonic
+from zoneinfo import ZoneInfo
+
+import msgspec
+from nautilus_trader.model.data import Bar, BarType
+from nautilus_trader.model.objects import Price, Quantity
+from nautilus_trader.persistence.catalog import ParquetDataCatalog
+
+
+NY = ZoneInfo("America/New_York")
+SCOPE = ("Observed SIP reports in regular hours. Tape A/B space or C @, alone or with F. "
+         "Positive prices and whole shares, provider order, minute-end release. "
+         "No correction lineage, observed arrival times, official consolidated bars or quote data.")
+CONDITIONS = {t: ([m], [m, "F"], ["F", m]) for t, m in {"A": " ", "B": " ", "C": "@"}.items()}
+DECODE = msgspec.json.Decoder(float_hook=Decimal).decode
+
+
+def utc_minute(day, clock):
+    local = datetime.fromisoformat(f"{day}T{clock}").replace(tzinfo=NY)
+    return local.astimezone(timezone.utc).strftime("%Y%m%dT%H%M")
+
+
+@lru_cache(maxsize=10000)
+def endpoint(minute):
+    start = datetime.fromisoformat(minute).replace(tzinfo=timezone.utc)
+    return (int(start.timestamp()) + 60) * 1_000_000_000
+
+
+def select_blocks(directory, sessions):
+    blocks = []
+    for receipt in directory.glob("*.done.json"):
+        name = receipt.name.removesuffix(".done.json")
+        path = directory / (name + ".jsonl.gz")
+        info = json.loads(receipt.read_bytes())
+        if info["feed"] != "sip" or info["asof"] != "-" or not path.is_file():
+            continue
+        if path.stat().st_size != info["bytes"]:
+            raise ValueError(f"Trade file length mismatch: {path}")
+        left, right = name.split("-")
+        blocks.append((left, right, path, info))
+    selected = defaultdict(dict)
+    missing = []
+    for day, (start, end) in sessions.items():
+        cursor, parts = start, []
+        # A whole-month download may coexist with earlier split downloads.
+        while cursor < end:
+            options = (b for b in blocks if b[0] <= cursor < b[1] and day in b[3]["sessions"])
+            block = max(options, key=lambda b: b[1], default=None)
+            if block is None:
+                missing.append(day)
+                break
+            _, right, path, info = block
+            parts.append((path, cursor, min(right, end), info["rows_by_day"].get(day, 0)))
+            cursor = right
+        else:
+            for path, left, right, expected in parts:
+                selected[path][day] = (left, right, expected)
+    return selected, missing
+
+
+def import_symbol(task):
+    source, destination, symbol, sessions = task
+    blocks, missing = select_blocks(source / symbol / "trades", sessions)
+    raw = accepted = 0
+    minutes = {}
+    populated = set()
+    for path, windows in sorted(blocks.items()):
+        counts = Counter()
+        previous = ""
+        with gzip.open(path, "rb") as stream:
+            for line in stream:
+                row = DECODE(line)
+                stamp = row["t"]
+                day = stamp[:10]
+                if day not in windows:
+                    continue
+                counts[day] += 1
+                left, right, _ = windows[day]
+                minute = day.replace("-", "") + stamp[10:16].replace(":", "")
+                if not left <= minute < right:
+                    continue
+                raw += 1
+                if row.get("c") not in CONDITIONS.get(row["z"], ()):
+                    continue
+                price, size = row["p"], row["s"]
+                if price <= 0 or size <= 0:
+                    continue
+                if int(size) != size or (isinstance(price, Decimal) and price.as_tuple().exponent < -8):
+                    raise ValueError(f"Unsupported trade precision at {stamp} in {path}")
+                clock = stamp[:19] + stamp[20:-1].ljust(9, "0")
+                if not stamp.endswith("Z") or clock < previous:
+                    raise ValueError(f"Expected ordered UTC trades in {path}")
+                previous = clock
+                accepted += 1
+                populated.add(day)
+                if minute in minutes:
+                    bar = minutes[minute]
+                    bar[1] = max(bar[1], price)
+                    bar[2] = min(bar[2], price)
+                    bar[3] = price
+                    bar[4] += int(size)
+                else:
+                    minutes[minute] = [price, price, price, price, int(size)]
+        if any(counts[d] != expected for d, (_, _, expected) in windows.items()):
+            raise ValueError(f"Daily trade counts disagree with receipt: {path}")
+    if minutes:
+        kind = BarType.from_str(f"{symbol}.SIP-1-MINUTE-LAST-EXTERNAL")
+        bars = []
+        for minute, values in sorted(minutes.items()):
+            end = endpoint(minute)
+            prices = [Price.from_str(f"{x:.8f}") for x in values[:4]]
+            bars.append(Bar(kind, *prices, Quantity.from_int(values[4]), end, end))
+        ParquetDataCatalog(str(destination)).write_data(bars)
+    empty = sorted(set(sessions) - populated - set(missing))
+    return symbol, raw, accepted, len(minutes), missing, empty
+
+
+def month_range(start, end):
+    first, last = (datetime.strptime(m, "%Y-%m") for m in (start, end))
+    if first > last:
+        raise ValueError("Start month follows end month")
+    while first <= last:
+        yield first.strftime("%Y-%m")
+        first = first.replace(year=first.year + (first.month == 12), month=first.month % 12 + 1)
+
+
+def import_months(source_root, output_catalog, start_month, end_month, manifest="monthly-admitted", workers=1):
+    source, output = source_root.resolve(), output_catalog.resolve()
+    reports = output / "sip-trade-bars"
+    if source == output or source in output.parents or (
+            output.exists() and any(output.iterdir()) and not reports.is_dir()):
+        raise ValueError("Choose a new catalog outside the archive or resume a SIP bar import")
+    inputs = source / "universe-inputs"
+    calendar = {row["date"]: row for row in json.loads((inputs / "alpaca-calendar.json").read_bytes())}
+    reports.mkdir(parents=True, exist_ok=True)
+    with (nullcontext() if workers == 1 else ProcessPoolExecutor(workers, mp_context=get_context("spawn"))) as pool:
+        dispatch = pool.map if pool else map
+        for month in month_range(start_month, end_month):
+            started = monotonic()
+            report = reports / (month + ".json")
+            plan = json.loads((inputs / manifest / report.name).read_bytes())
+            chosen = defaultdict(dict)
+            for job in plan["jobs"]:
+                symbol, day = job["symbol"], job["date"]
+                if day[:7] != month or not re.fullmatch(r"[A-Z0-9][A-Z0-9.-]*", symbol):
+                    raise ValueError(f"Invalid monthly SIP job: {job}")
+                session = calendar[day]
+                close = min(session["close"], job.get("close_et", "16:00"))
+                hours = [utc_minute(day, session["open"]), utc_minute(day, close)]
+                if hours[0] >= hours[1] or chosen[symbol].setdefault(day, hours) != hours:
+                    raise ValueError(f"Conflicting session: {job}")
+            if report.exists():
+                previous = json.loads(report.read_bytes())
+                if previous["manifest"] != manifest or previous["sessions"] != chosen:
+                    raise ValueError(f"Different import already completed for {month}")
+                yield {"month": month, "resumed": True, "bars": previous["bars"]}
+                continue
+            folder = source / f"sip-{month[:4]}" / month
+            totals = Counter(raw_trades=0, accepted_trades=0, bars=0)
+            missing, empty = [], []
+            with TemporaryDirectory(dir=reports) as work:
+                tasks = ((folder, work, name, dates) for name, dates in chosen.items())
+                for name, raw, accepted, count, gaps, filtered in dispatch(import_symbol, tasks):
+                    totals.update(raw_trades=raw, accepted_trades=accepted, bars=count)
+                    missing.extend([name, day] for day in gaps)
+                    empty.extend([name, day] for day in filtered)
+                summary = dict(month=month, manifest=manifest, status=plan.get("status"),
+                               symbol_days=sum(map(len, chosen.values())), **totals,
+                               missing_days=len(missing), empty_days=len(empty),
+                               seconds=round(monotonic() - started, 3))
+                for file in Path(work).glob("data/bar/*/*.parquet"):
+                    target = output / file.relative_to(work)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    file.replace(target)
+                receipt = Path(work) / report.name
+                receipt.write_text(json.dumps(dict(summary, scope=SCOPE, sessions=chosen, missing=missing, empty=empty)))
+                receipt.replace(report)
+            yield summary
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-root", type=Path, required=True)
+    parser.add_argument("--output-catalog", type=Path, required=True)
+    parser.add_argument("--start-month", required=True, help="First YYYY-MM to import")
+    parser.add_argument("--end-month", required=True, help="Last YYYY-MM to import, inclusive")
+    parser.add_argument("--manifest", choices=("monthly-admitted", "monthly-prepared"), default="monthly-admitted")
+    parser.add_argument("--workers", type=int, default=1)
+    args = parser.parse_args()
+    print(json.dumps({"scope": SCOPE}), flush=True)
+    for result in import_months(**vars(args)):
+        print(json.dumps(result), flush=True)

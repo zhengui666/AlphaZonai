@@ -12,6 +12,17 @@ Use CLI contract 3 and factor export schema 5. Run `alphazonai` or `node cli/alp
 
 Read the selected catalog, price field, stream, start (inclusive), end (exclusive) and horizon in minutes. Use a fresh `data.id` from `alphazonai id` for each submission. Pass `--data-file FILE` for native Nautilus queries. Supply units only when verified for the requested data.
 
+### Historical SIP trade archives
+
+For a local monthly archive with `universe-inputs/alpaca-calendar.json`, dated `monthly-admitted` or `monthly-prepared` jobs, and `sip-YYYY/YYYY-MM/SYMBOL/trades` payloads and receipts, use the native importer. Month bounds are inclusive. Resume with the same catalog and manifest.
+
+```sh
+python quant/sip_trade_bars.py --source-root ARCHIVE --output-catalog NEW \
+  --start-month 2016-12 --end-month 2026-11 --manifest monthly-admitted --workers 4
+```
+
+Read `sip-trade-bars/YYYY-MM.json` for selected sessions, sale conditions, missing and empty dates. The observed trade subset produces one-minute LAST bars at minute end with no gap filling. Use time-series research for bar-only inputs. Actual receipt latency, corrections, quotes, equity definitions and historical security eligibility require separate inputs. A download list alone cannot establish membership.
+
 ### Conditional event rate
 
 ```sh

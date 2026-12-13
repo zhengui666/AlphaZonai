@@ -1,0 +1,127 @@
+from collections import Counter
+from datetime import datetime, timezone
+import gzip
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+
+from nautilus_trader.persistence.catalog import ParquetDataCatalog
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from sip_trade_bars import import_months
+
+
+def sale(stamp, price=10, size=100, tape="C", codes=None):
+    return dict(t=stamp + "Z", p=price, s=size, z=tape, c=["@"] if codes is None else codes)
+
+
+class SIPTradeBarsTest(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name) / "source"
+        self.output = Path(temp.name) / "bars"
+        self.inputs = self.source / "universe-inputs"
+        self.inputs.mkdir(parents=True)
+        days = {"2019-10-31": "16:00", "2019-11-27": "16:00", "2019-11-29": "13:00"}
+        (self.inputs / "alpaca-calendar.json").write_text(json.dumps([
+            dict(date=day, open="09:30", close=close) for day, close in days.items()
+        ]))
+
+    def plan(self, day, names, manifest="monthly-admitted"):
+        directory = self.inputs / manifest
+        directory.mkdir(exist_ok=True)
+        jobs = [dict(symbol=name, date=day, close_et="16:00") for name in names]
+        (directory / f"{day[:7]}.json").write_text(json.dumps(dict(jobs=jobs)))
+
+    def block(self, symbol, period, sales, sessions):
+        folder = self.source / f"sip-{period[:4]}" / (period[:4] + "-" + period[4:6]) / symbol / "trades"
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / (period + ".jsonl.gz")
+        with gzip.open(path, "wt") as stream:
+            for row in sales:
+                stream.write(json.dumps(row) + "\n")
+        info = dict(feed="sip", asof="-", sessions=sessions, bytes=path.stat().st_size,
+                    rows_by_day=Counter(row["t"][:10] for row in sales))
+        receipt = folder / (period + ".done.json")
+        receipt.write_text(json.dumps(info))
+        return path, receipt
+
+    def load(self, start="2019-11", end="2019-11", **options):
+        return list(import_months(self.source, self.output, start, end, **options))
+
+    def test_native_ohlcv_uses_selected_regular_hours_and_observed_minutes(self):
+        self.plan("2019-11-29", ["ABC", "EMPTY", "MISSING"])
+        rows = [
+            sale("2019-11-27T14:30:00"),
+            sale("2019-11-29T14:29:59"),
+            sale("2019-11-29T14:30:00", 10.001, 21),
+            sale("2019-11-29T14:30:05", 11, 1, codes=["@", "F"]),
+            sale("2019-11-29T14:30:06", 90, 500, codes=["@", "I"]),
+            sale("2019-11-29T14:30:59.999999999", 9.5, 2),
+            sale("2019-11-29T14:31:00", 12, 2, "A", [" "]),
+            sale("2019-11-29T14:31:04", 55, 2, "A", ["@"]),
+            sale("2019-11-29T17:59:58", 13, 3, "B", [" ", "F"]),
+            sale("2019-11-29T18:00:00"),
+        ]
+        self.block("ABC", "20191127T1430-20191129T2100", rows, ["2019-11-27", "2019-11-29"])
+        self.block("EMPTY", "20191129T1430-20191129T1800", [
+            sale("2019-11-29T14:30:00", codes=["@", "O"]),
+            sale("2019-11-29T14:30:01", 0),
+        ], ["2019-11-29"])
+        [summary] = self.load(workers=2)
+        self.assertEqual((summary["bars"], summary["raw_trades"], summary["accepted_trades"]), (3, 9, 5))
+        report = json.loads((self.output / "sip-trade-bars/2019-11.json").read_bytes())
+        self.assertEqual(report["empty"], [["EMPTY", "2019-11-29"]])
+        self.assertEqual(report["missing"], [["MISSING", "2019-11-29"]])
+        bars = ParquetDataCatalog(str(self.output)).bars()
+        self.assertEqual(str(bars[0].bar_type), "ABC.SIP-1-MINUTE-LAST-EXTERNAL")
+        self.assertEqual([float(getattr(bars[0], field)) for field in ("open", "high", "low", "close")],
+                         [10.001, 11, 9.5, 9.5])
+        self.assertEqual([int(b.volume) for b in bars], [24, 2, 3])
+        self.assertTrue(all(b.volume.precision == 0 for b in bars))
+        for bar, clock in zip(bars, ["14:31", "14:32", "18:00"], strict=True):
+            ns = int(datetime.fromisoformat(f"2019-11-29T{clock}").replace(tzinfo=timezone.utc).timestamp()) * 10**9
+            self.assertEqual((bar.ts_event, bar.ts_init), (ns, ns))
+
+    def test_split_downloads_resume_and_disjoint_months(self):
+        self.plan("2019-10-31", ["ABC"])
+        self.plan("2019-11-29", ["ABC"])
+        self.block("ABC", "20191031T1330-20191031T2000", [sale("2019-10-31T13:30:00")], ["2019-10-31"])
+        self.block("ABC", "20191129T1430-20191129T1530", [sale("2019-11-29T14:30:04")], ["2019-11-29"])
+        self.block("ABC", "20191129T1530-20191129T1800", [sale("2019-11-29T15:30:00")], ["2019-11-29"])
+        self.block("ABC", "20191129T1430-20191129T1500", [sale("2019-11-29T14:30:04")], ["2019-11-29"])
+        self.load("2019-10", "2019-10")
+        first, last = self.load("2019-10", "2019-11")
+        self.assertTrue(first["resumed"])
+        self.assertEqual(last["accepted_trades"], 2)
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 3)
+        self.plan("2019-11-29", ["ABC", "NEW"])
+        with self.assertRaisesRegex(ValueError, "Different import"):
+            self.load()
+
+    def test_partial_day_excluded_and_new_catalog_protected(self):
+        self.plan("2019-11-29", ["ABC"], manifest="monthly-prepared")
+        self.block("ABC", "20191129T1430-20191129T1530", [sale("2019-11-29T14:30:04")], ["2019-11-29"])
+        [summary] = self.load(manifest="monthly-prepared")
+        self.assertEqual((summary["bars"], summary["missing_days"]), (0, 1))
+        self.output = self.inputs
+        with self.assertRaisesRegex(ValueError, "new catalog"):
+            self.load()
+
+    def test_receipt_count_mismatch_and_absent_payload(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC"])
+        path, receipt = self.block("ABC", "20191129T1430-20191129T1800",
+                                   [sale(day + "T14:30:00")], [day])
+        info = json.loads(receipt.read_bytes())
+        info["rows_by_day"][day] += 1
+        receipt.write_text(json.dumps(info))
+        with self.assertRaisesRegex(ValueError, "counts disagree"):
+            self.load()
+        self.assertFalse((self.output / "sip-trade-bars/2019-11.json").exists())
+        path.unlink()
+        [summary] = self.load()
+        self.assertEqual((summary["bars"], summary["missing_days"]), (0, 1))
