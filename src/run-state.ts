@@ -17,7 +17,7 @@ export type RunInput={
   evaluationMode?:EvaluationMode;benchmarkComparisons?:'all';fixedReturnControlLag?:number;
   instrumentField?:string;targetField?:string;fieldUnits?:Record<string,string>;
 };
-export type DiscoveryControl={mode:EvaluationMode;id:string;rawRankIC:number;rawIC:number;rows?:number};
+export type DiscoveryControl={mode:EvaluationMode;id:string;rawRankIC:number;rawIC:number;formula?:string;rows?:number};
 export type RunConfig=RunInput & ModelChoice & {
   id:string;preset:string;catalog:string;profiles:ResearchProfiles;factorSources?:FactorSources;
   benchmarkPhase?:'discovery'|'confirmation';discoveryWindow?:Window;dataSource?:{data_cls:string;identifiers?:unknown[];instrumentOrBarTypeCount?:number};

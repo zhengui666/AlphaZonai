@@ -54,10 +54,13 @@ class CommonSupport(unittest.TestCase):
                               "bar_type": np.repeat(list("xyz"), 20), "target": t, "reference": t})
         frame["signal"] = frame.target.where(frame.instrument == "A", -frame.target)
         delay = delayed_target(frame, {"evaluationMode": "time_series"})
+        frame["midpointTarget"] = (-frame.target).where(frame.bar_type != "y")
         self.assertFalse(self.stability(frame, "time_series", {"c": 1}, delay))
         item = self.stability(frame, "time_series", {"c": 1, "r": -1}, delay)["r"]
         self.assertAlmostEqual(item["meanGain"], 1.)
         self.assertNotIn("standardError", item)
+        self.assertEqual(item["midpoint"], {"groups": 2, "currentCandidate": 0., "currentReference": -1.,
+                                             "candidate": 0., "reference": 1.})
         self.assertEqual(item["delayed"], {"minutes": 1 / 240, "groups": 3, "currentCandidate": 0.,
                                            "currentReference": -1., "candidate": 0., "reference": -1.})
 
@@ -208,11 +211,14 @@ class CommonSupport(unittest.TestCase):
             result = compare_snapshot(path, {"factors": definitions, "benchmarkComparisons": "all", "evaluationMode": "time_series", "horizon": 1,
                                               "targetField": "close", "nanLimit": 0.3}, score_frame)
             directions = {"control:price-level": 1, "control:one-step-return": -1, "control:trailing-return:7": -1}
-            again = compare_snapshot(path, {"factors": [{"id": "c", "kind": "candidate", "direction": 1,
+            again = compare_snapshot(path, {"factors": [definitions[0], {"id": "c", "kind": "candidate", "direction": 1,
                                       "code": "def factor(df): return df.edge"}], "evaluationMode": "time_series",
                                       "horizon": 1, "targetField": "close", "nanLimit": .3, "benchmarkPhase": "evaluation",
-                                      "directions": directions}, score_frame)
-            self.assertEqual({r["referenceId"]: r["reference"]["direction"] for r in again["comparisons"]}, directions)
+                                      "benchmarkComparisons": "all", "directions": {**directions, "parent": 1}}, score_frame)
+            baseline, *rest = again["comparisons"]
+            self.assertEqual(baseline["coverage"]["factorIds"], ["c", "parent"])
+            self.assertEqual(baseline["stability"]["delayed"]["groups"], 1)
+            self.assertEqual({r["referenceId"]: r["reference"]["direction"] for r in rest}, directions)
             self.assertTrue(all("delta" in r for r in again["comparisons"]))
         json.dumps(result, allow_nan=False)
         rows = {row["id"]: row for row in result["standalone"]}

@@ -23,16 +23,24 @@ export class TurnQueue {
   private ceiling=2;
   private limit=2;
   private clean=0;
-  private pausedUntil=0;
+  private pauses=new Map<string,number>();
   private timer?:NodeJS.Timeout;
 
-  rateLimited(delayMs:number){
+  private get pausedUntil(){return Math.max(0,...this.pauses.values());}
+  rateLimited(delayMs:number,nativeRetry=''){
     const now=Date.now();
     if(this.pausedUntil<=now)this.limit=Math.max(1,Math.floor(this.limit/2));
     this.clean=0;
-    this.pausedUntil=Math.max(this.pausedUntil,now+delayMs);
+    for(const [id,end] of this.pauses)if(end<=now)this.pauses.delete(id);
+    this.pauses.set(nativeRetry,Math.max(this.pauses.get(nativeRetry)??0,now+delayMs));
   }
-  completed(clean:boolean){
+  completed(clean:boolean,succeededAttempt?:string){
+    // A successful native retry can release only its own estimated cooldown.
+    if(succeededAttempt&&this.pauses.delete(succeededAttempt)){
+      clearTimeout(this.timer);
+      this.timer=undefined;
+      this.drain();
+    }
     if(!clean||Date.now()<this.pausedUntil){this.clean=0;return;}
     if(++this.clean===10){
       this.limit=Math.min(this.limit+1,this.ceiling);

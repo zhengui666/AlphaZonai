@@ -210,8 +210,10 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
       const child=result.standalone.find(entry=>entry.id===adapted.id);
       assert.ok(parent.coverage.scoredRows>child.coverage.scoredRows);
       const comparisons=result.comparisons.filter(pair=>pair.candidateId===adapted.id);
-      assert.deepEqual(new Set(comparisons.map(pair=>pair.referenceId)),
+      assert.deepEqual(new Set(comparisons.filter(pair=>!pair.diagnostic).map(pair=>pair.referenceId)),
         new Set([selected.id,'control:price-level','control:one-step-return']));
+      assert.deepEqual(comparisons.filter(pair=>pair.diagnostic).map(pair=>pair.referenceId),['control:bar-return']);
+      assert.ok(!evaluation.required[adapted.id].includes('control:bar-return'));
       const incremental=comparisons.filter(pair=>pair.referenceId===selected.id||pair.referenceKind==='control');
       assert.deepEqual(evidence[phase],incremental);
       const parentPair=comparisons.find(pair=>pair.referenceId===selected.id);

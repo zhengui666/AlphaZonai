@@ -64,8 +64,8 @@ def equal_assets(stats):
 def daily_rank_terms(group, ranks, panel):
     """Keep the original ranks, including ties, and partition their dot products by UTC day."""
     center = (len(group) + 1) / 2
-    x = ranks - center
-    y = group.target.rank().to_numpy() - center
+    x = ranks[:, :-1] - center
+    y = ranks[:, -1] - center
     norm = np.sqrt(np.vecdot(x, x, axis=0) * np.dot(y, y))
     if panel:
         return [int(group.ts.iat[0]) // DAY], (y @ x / norm)[None, :]

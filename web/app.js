@@ -1,7 +1,7 @@
-import {benchmarkDetail,catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,codexAttempts,signalDirection,utcNanos} from './locale.js';
+import {comparisonReference,catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,codexAttempts,signalDirection,utcNanos} from './locale.js';
 import {distributionData,selectionLabel,feedbackExamples,reportChanged} from './feedback.js';
 import {benchmarkRows,factorBenchmarks} from './factor-benchmarks.js';
-import {factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId,sourceLink} from './factor-library.js';
+import {confirmationNotes,factorLibraryPage,libraryPath,libraryRef,libraryRoute,runLibraryId,sourceLink} from './factor-library.js';
 import {methodStage} from './method-stage.js';
 import {settingsPage} from './settings.js';
 import {backtestActivity,mountPairedDiagnostics,nativeStatisticPanels,renderBacktests} from './backtests.js';
@@ -677,6 +677,10 @@ function factorLink(reference){
   };
   return b;
 }
+function holdoutNotes(g,row){
+  return confirmationNotes(take(g.benchmarks).flatMap(group=>
+    take(group.confirmation?.comparisons).filter(p=>p.candidateId===row.id)),t);
+}
 function sourcePanel(row,g){
   const latest=row.revisions.at(-1);
   const content=node('div',undefined,'candidate-content');
@@ -700,11 +704,13 @@ function sourcePanel(row,g){
   if(compare.length)content.append(properties(compare));
   const pairs=take(g.benchmarks).flatMap(group=>['discovery','confirmation'].flatMap(phase=>
     take(group[phase]?.comparisons).filter(c=>c.candidateId===row.id).map(c=>[
-      t('phase_'+phase),c.referenceKind==='control'?benchmarkDetail(c.referenceId,t):factorLink(c.referenceId),
+      t('phase_'+phase),c.referenceKind==='control'?comparisonReference(c,t):factorLink(c.referenceId),
       t('comparison_'+c.status),number(c.delta?.rank_ic),number(c.coverage?.pairedRows,0),
     ])));
   if(pairs.length)content.append(table([t('stage'),t('referenceScore'),t('status'),t('rankDifference'),t('pairedRows')],pairs));
   content.append(properties([[t('selectionDecision'),t(selectionLabel(g,row))]]));
+  const notes=holdoutNotes(g,row);
+  if(notes)content.append(node('p',notes));
   if(row.promotion)content.append(properties([
     [t('promotion'),t('promotion_'+row.promotion.status)],
     ...(row.promotion.detail?[[t('reason'),t(row.promotion.detail)]]:[]),
@@ -924,6 +930,8 @@ function render(){
         const b=node('button',undefined,'record candidate-record');
         b.id='inspect-'+c.id;b.append(node('span',name||c.id));
         if(name&&name!==c.id)b.append(node('small',c.id));
+        const notes=c.promotion&&holdoutNotes(current,c);
+        if(notes)b.append(node('small',notes));
         b.type='button';b.onclick=()=>{candidate=c.id;render();$('candidate-result')?.focus();};
         if(c.id===candidate)b.setAttribute('aria-pressed','true');
         const key=selectionLabel(current,c);

@@ -23,9 +23,10 @@ export async function prepareSearch(tx:Tx,cid:string,
   {runId,generation,candidateId,sources=[],context}:SearchOwner&{context:PublicResearchContext;sources?:ResearchSource[]}){
   const state=await tx.edit(State,cid);
   const changed=state.owner?.runId!==runId||state.owner.candidateId!==candidateId;
-  if(changed||state.owner?.generation!==generation){
+  const newWindow=state.owner?.confirmationStartNs!==context.confirmationStartNs;
+  if(changed||newWindow||state.owner?.generation!==generation){
     // A continuing Lead can still cite earlier messages in the same conversation.
-    if(changed)state.seen={};
+    if(changed||newWindow&&context.confirmationStartNs)state.seen={};
     state.owner={runId,generation,...(candidateId&&{candidateId}),...(context.confirmationStartNs&&{confirmationStartNs:context.confirmationStartNs})};
     state.queries={};
   }
@@ -74,12 +75,12 @@ export const LocalFactorSearch={
 const digest=(parts:unknown[])=>createHash('sha256').update(JSON.stringify(parts)).digest('hex');
 type Lookup={result:Promise<PublicFinding[]>;readers:number;controller:AbortController};
 const pending=new Map<string,Lookup>();
-async function sharedSearch(key:string,provider:PublicProvider,query:string,signal?:AbortSignal){
+async function sharedSearch(key:string,provider:PublicProvider,query:string,signal?:AbortSignal,cutoff?:string){
   signal?.throwIfAborted();
   let request=pending.get(key);
   if(!request){
     const controller=new AbortController();
-    request={controller,readers:0,result:searchExactPublicResearch(provider,query,controller.signal)};
+    request={controller,readers:0,result:searchExactPublicResearch(provider,query,controller.signal,cutoff)};
     pending.set(key,request);
   }
   const {promise,reject}=Promise.withResolvers<never>();
@@ -109,9 +110,10 @@ export const PublicResearchSearch={
     if(privateResearchQuery(query,[runId,String(cid)]))
       return JSON.stringify({status:'rejected',error:'Use public research terms only. Remove private paths, identifiers and credentials.'});
 
-    const key=digest([runId,provider,query]);
+    const cutoff=provider==='github'?confirmationStartNs:undefined;
+    const key=digest(cutoff?[runId,provider,query,cutoff]:[runId,provider,query]);
     const cached=await api.snapshot(PublicResults,key,ctx);
-    const findings=(cached?.findings??await sharedSearch(key,provider,query,ctx.abortSignal))
+    const findings=(cached?.findings??await sharedSearch(key,provider,query,ctx.abortSignal,cutoff))
       .filter(f=>publicationBefore(f.publication,confirmationStartNs));
     ctx.abortSignal?.throwIfAborted();
     const results=findings.filter(f=>{

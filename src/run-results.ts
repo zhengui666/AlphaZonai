@@ -62,8 +62,8 @@ export function feedback(selection:ReturnType<typeof select>,seed:number,groups:
     const scores=a.selectionScores??a.scores;
     const reason=selection.reasons[id];
     const group=groups.find(g=>g.evaluationMode===revision?.evaluationMode);
-    const comparisons=group?.discovery.comparisons.filter(p=>p.candidateId===id&&group.required?.[id]?.includes(p.referenceId))
-      .map(({referenceId,status,delta,stability})=>({referenceId,status,rankGain:delta?.rank_ic,stability}));
+    const comparisons=group?.discovery.comparisons.filter(p=>p.candidateId===id&&(p.diagnostic||group.required?.[id]?.includes(p.referenceId)))
+      .map(({referenceId,status,delta,stability,diagnostic})=>({referenceId,status,rankGain:delta?.rank_ic,stability,diagnostic}));
     return {id,...(revision&&{revisionId:revision.revisionId,hypothesis:revision.hypothesis,formula:revision.formula}),
       ...(failure&&{failure}),...(detail&&{detail}),...(reason&&{reason}),...(direction&&{direction}),...(scores&&{scores}),
       ...(a.discoveryBenchmark&&{discoveryBenchmark:a.discoveryBenchmark}),...(comparisons?.length&&{comparisons}),

@@ -15,27 +15,38 @@ test('a fixed revision can be measured without models, survives retries and neve
   const dir=await mkdtemp(join(tmpdir(),'az-measure-'));
   const db=join(dir,'alpha.sqlite');
   const revision={...publicFactorPins[0],origin:'local',id:'local:r:0.0@1',runId:'r',candidateId:'0.0',revisionId:'0.0@1',sourceEndNs:'250'};
-  const base={id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',horizon:5};
+  const bars=(symbol:string)=>({data_cls:'nautilus_trader.model.data:Bar',identifiers:[symbol+'.SIP-1-MINUTE-LAST-EXTERNAL']});
+  const base={id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',horizon:5,data:bars('AAA')};
   const control={id:'control:one-step-return',kind:'control',version:'2',direction:-1};
   const crossover={...revision,id:'local:r:0.2@1',candidateId:'0.2',revisionId:'0.2@1'};
   const failed={...revision,id:'local:r:0.1@1',revisionId:'0.1@1'};
-  let prepares=0,measurements=0,failOnce=true,snapshotId='snapshot',targetField='close';
+  let prepares=0,measurements=0,joined=0,failOnce=true,snapshotId='snapshot',targetField='close';
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
     prepare:async c=>{prepares++;assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
       return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,...(c.start==='900'&&{rows:0})};},
     score:async()=>assert.fail('unexpected extra measurement'),
     compare:async(factors,config)=>{
       const {id,code}=factors.at(-1)!;
-      assert.equal(config.directions?.[control.id],[revision.id,crossover.id].includes(id)&&config.horizon===5?-1:undefined);
+      if(factors.length>1&&factors[0].kind==='candidate'){
+        joined++;
+        assert.equal(config.directions?.[control.id],-1);
+        assert.deepEqual(factors.map(f=>f.direction),[-1,1]);
+        if(joined===2)throw Error('QUANT_WORKER_FAILED');
+        if(joined===3)return {scope:{},comparisons:[],
+          standalone:factors.map(({id,kind})=>({id,kind,failure:'EVALUATOR_RESOURCE'}))};
+        return {scope:{},standalone:[control,...factors.map(({id,kind})=>({id,kind,rawScores:{ic:.01,rank_ic:.03}}))],
+          comparisons:factors.map(f=>({candidateId:f.id,referenceId:control.id,referenceKind:'control',status:'better'}))};
+      }
       if(factors.length>1){
         assert.equal(factors[0].id,failed.id);
-        assert.equal(config.directions?.[failed.id],1);
         assert.equal(config.benchmarkComparisons,'all');
       }
       assert.equal(code,revision.code);
       if(failOnce){failOnce=false;throw Error('QUANT_WORKER_FAILED');}
       measurements++;
-      return {scope:{},comparisons:[],standalone:[control,{id,kind:'candidate',rawScores:{ic:.01,rank_ic:.03}}]};
+      return {scope:{},comparisons:[],standalone:[{...control,direction:config.directions?.[control.id]},
+        ...factors.slice(0,-1).map(({id,kind})=>({id,kind,direction:config.directions?.[id]})),
+        {id,kind:'candidate',rawScores:{ic:.01,rank_ic:.03}}]};
     },
     event:async(c,options)=>({condition:{targetField:'close',horizon:c.horizon,...options,dropThreshold:.02},eligibleRows:10,
       hits:5,matured:5,missing:0,up:0,flat:0,upRate:0,meanReturn:-.03,overlapping:0,suppressed:0}),
@@ -49,12 +60,14 @@ test('a fixed revision can be measured without models, survives retries and neve
   await root.commit(async tx=>{
     const benchmarks=[{evaluationMode:'time_series',discovery:{standalone:[control,{kind:'baseline',id:crossover.revisionId}]},
       confirmation:{standalone:[{...control,direction:1}]}}];
+    tx.db.prepare('INSERT INTO runs(id,data) VALUES(?,?)').run('r',JSON.stringify({input:{data:base.data}}));
     tx.db.prepare('INSERT INTO generations VALUES(?,?,?)').run('r',0,JSON.stringify({benchmarks}));
     tx.db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?)').run('r',0,0,'0.0',JSON.stringify({revisions:[{libraryId:revision.id}]}));
     tx.db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?)').run('r',0,2,'0.2',JSON.stringify({revisions:[{libraryId:crossover.id},{libraryId:'local:r:0.2@2'}]}));
     await saveLibraryRevision(tx,revision);
     await setLibraryEvaluation(tx,revision.id,'evaluated',{runId:'r',direction:-1,rawScores:{rank_ic:-.1},scope:{
-      dataSource:{data_cls:'nautilus_trader.model.data:Bar'},instrumentField:null,targetField:'close',horizon:5,evaluationMode:'time_series'}});
+      dataSource:base.data,instrumentField:null,targetField:'close',horizon:5,evaluationMode:'time_series',
+      discoveryWindow:{startNs:'170',endExclusiveNs:'225'}}});
     await saveLibraryRevision(tx,publicFactorPins[0]);
     await saveLibraryRevision(tx,failed);
     await setLibraryEvaluation(tx,failed.id,'failed',{runId:'r',direction:1,scope:{}});
@@ -68,13 +81,15 @@ test('a fixed revision can be measured without models, survives retries and neve
     if(done.state.outcome?.status==='faulted')assert.fail(done.state.outcome.error.message);
     return harness.snapshot(EvaluationRecord,id,ctx);
   }
-  await Promise.all([submit(base),submit({...base,data:{},horizon:5})]);
+  await Promise.all([submit(base),submit({...base,data:{identifiers:base.data.identifiers},horizon:5})]);
   const record=await wait(base.id);
   assert.equal(record.status,'completed',record.error);
   assert.equal(record.result.rawScores.rank_ic,.03);
   assert.equal(record.result.scores.rank_ic,-.03);
   assert.equal(record.result.overlap,'overlap');
   assert.equal(record.result.scopeMatch,'same');
+  assert.equal(record.result.comparison.standalone[0].direction,-1);
+  assert.equal(record.result.controlDirectionSource,undefined);
   await harness.close(ctx);
   harness=await open();
   root=harness;
@@ -88,6 +103,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   const fixed=await wait(next);
   assert.equal(fixed.result.direction,-1);
   assert.equal(fixed.result.overlap,'later');
+  assert.equal(fixed.result.comparison.standalone[0].direction,-1);
   targetField='mid';
   const changed=await wait(await submit({...base,id:randomUUID(),directionFrom:base.id}));
   assert.equal(changed.error,'DIRECTION_SCOPE_CHANGED');
@@ -97,6 +113,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.equal(unknown.result.scores,undefined);
   const shifted=await wait(await submit({...base,id:randomUUID(),horizon:10}));
   assert.equal(shifted.result.scopeMatch,'changed');
+  assert.equal(shifted.result.comparison.standalone[0].direction,undefined);
   assert.equal(unknown.result.direction,undefined);
   assert.deepEqual(await harness.snapshot(FactorRecord,revision.id,ctx),original);
   await assert.rejects(submit({...base,id:randomUUID(),referenceIds:null}),{field:'referenceIds',reason:'INVALID_REVISION_IDS'});
@@ -104,6 +121,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   const compared={...base,id:randomUUID(),referenceIds:[failed.id,failed.id]};
   const first=await wait(await submit(compared));
   assert.equal(first.status,'completed',first.error);
+  assert.equal(first.result.comparison.standalone[1].direction,undefined);
   assert.deepEqual(first.referenceIds,[failed.id]);
   assert.equal((await harness.snapshot(FactorRecord,failed.id,ctx))?.validation,'failed');
   assert.deepEqual(first.previousMeasurement,{id:base.id,snapshotId:'snapshot',content:'same'});
@@ -114,6 +132,10 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.equal((await harness.snapshot(EvaluationRecord,first.id,ctx))?.snapshot?.snapshotId,'snapshot');
   const prior=await wait(await submit({...base,id:randomUUID(),directionFrom:base.id,start:'10',end:'150'}));
   assert.equal(prior.result.overlap,'earlier');
+  const chained=await wait(await submit({...base,id:randomUUID(),directionFrom:prior.id,start:'160',end:'200'}));
+  assert.equal(chained.result.overlap,'overlap');
+  const afterReference=await wait(await submit({...compared,id:randomUUID(),start:'250'}));
+  assert.equal(afterReference.result.comparison.standalone[1].direction,1);
   const event={kind:'event',start:'200',end:'400',dropThreshold:.02,id:randomUUID()};
   assert.equal((await wait(await submit(event))).result.meanReturn,-.03);
   assert.equal((await wait(await submit({...event,id:randomUUID(),dropThreshold:.01}))).error,'EVENT_CONDITION_MISMATCH');
@@ -138,10 +160,41 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.equal(measurements,calls);
   await root.commit(async tx=>{
     await saveLibraryRevision(tx,crossover);
-    await setLibraryEvaluation(tx,crossover.id,'evaluated',original!.evaluation!);
+    await setLibraryEvaluation(tx,crossover.id,'evaluated',{...original!.evaluation!,direction:1});
   },ctx);
   const draft=await wait(await submit({...base,id:randomUUID(),revisionId:crossover.id}));
   assert.equal(draft.status,'completed',draft.error);
+  assert.equal(draft.result.comparison.standalone[0].direction,-1);
+  for(const i of [1,2,3]){
+    const pair=[revision,crossover].map(r=>({...base,id:randomUUID(),revisionId:r.id}));
+    const ids=await root.commit(tx=>submitEvaluationBatch(tx,task,pair,'catalog'),ctx);
+    const rows=await Promise.all(ids.map(wait));
+    assert.equal(joined,i);
+    assert.deepEqual(rows.map(r=>r.result.scores.rank_ic),[-.03,.03]);
+    rows.forEach(({result:{comparison}},j)=>{
+      assert.deepEqual(comparison.standalone.map(f=>f.id),[control.id,pair[j].revisionId]);
+      if(i===1)assert.deepEqual(comparison.comparisons.map(p=>p.candidateId),[pair[j].revisionId]);
+    });
+  }
+  const pool={...base,start:'500',end:'600',data:bars('BBB')};
+  const transfer=await wait(await submit({...pool,id:randomUUID()}));
+  assert.equal(transfer.result.scopeMatch,'changed');
+  assert.equal(transfer.result.controlDirectionSource,'original_universe');
+  assert.equal(transfer.result.comparison.standalone[0].direction,-1);
+  await root.commit(tx=>tx.db.prepare("UPDATE runs SET data=json_set(data,'$.input.data.data_cls','Bar') WHERE id='r'").run(),ctx);
+  const short=await wait(await submit({...pool,id:randomUUID(),data:{...pool.data,data_cls:'Bar'}}));
+  assert.equal(short.result.controlDirectionSource,'original_universe');
+  await root.commit(tx=>tx.db.prepare("UPDATE runs SET data=json_set(data,'$.input.data.data_cls',?) WHERE id='r'").run(base.data.data_cls),ctx);
+  const repeat=await wait(await submit({...pool,id:randomUUID(),directionFrom:transfer.id}));
+  assert.equal(repeat.result.controlDirectionSource,'original_universe');
+  await assert.rejects(submit({...pool,id:randomUUID(),directionFrom:transfer.id,data:bars('CCC')}),{reason:'SCOPE_MISMATCH'});
+  for(const change of [{horizon:10},{maxLabelAgeSeconds:30},{data:{...pool.data,filter:'custom'}},
+    {data:{identifiers:['BBB.SIP-5-MINUTE-LAST-EXTERNAL']}},{data:{identifiers:['BBB.OTHER-1-MINUTE-LAST-EXTERNAL']}}]){
+    const other=await wait(await submit({...pool,...change,id:randomUUID()}));
+    assert.equal(other.result.scopeMatch,'changed');
+    assert.equal(other.result.controlDirectionSource,undefined);
+    assert.equal(other.result.comparison.standalone[0].direction,undefined);
+  }
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
 });
 

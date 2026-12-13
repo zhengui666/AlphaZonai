@@ -15,7 +15,38 @@ from score_cache import label_file
 MINIMUM_RANK_IC_GAIN = 1e-6
 
 
-def controls(mode, target_field, return_lag=None):
+def market_control(mode, source, units, target_field=None):
+    """Compare against a simple observable mechanism on its own eligible rows."""
+    source = source.removeprefix("nautilus_trader.model.data:")
+    if source == "QuoteTick":
+        if units.get("bid_size") != units.get("ask_size"):
+            return
+        fields = required = ["bid_size", "ask_size"]
+        key, name = "displayed-imbalance", "Displayed size imbalance"
+        formula = "(bid_size - ask_size) / (bid_size + ask_size)"
+        code = ("    total = df.bid_size + df.ask_size\n"
+                "    skip = total <= 0\n"
+                "    value = (df.bid_size - df.ask_size) / total.where(~skip)\n"
+                "    return pd.DataFrame({'factor': value, 'abstain': skip})\n")
+    elif mode == "time_series" and source == "Bar" and target_field == "close":
+        fields = required = ["open", "close"]
+        key, name = "bar-return", "Open-to-close return"
+        formula = "close / open - 1"
+        code = "    return df.close / df['open'].where(df['open'] != 0) - 1\n"
+    elif mode == "cross_sectional" and source in ("Bar", "TradeTick"):
+        field = "close" if source == "Bar" else "price"
+        fields, required = [field], [field, "quote_mid"]
+        key, name = "price-mid-gap", "Native price relative to midpoint"
+        formula = f"{field} / quote_mid - 1"
+        code = f"    return df.{field} / df.quote_mid - 1\n"
+    else:
+        return
+    return {"kind": "control", "id": f"control:{key}", "name": name, "formula": formula,
+            "inputs": {"fields": fields}, "requiredData": required,
+            "version": "2", "code": "def factor(df):\n" + code, "diagnostic": True}
+
+
+def controls(mode, target_field, return_lag=None, diagnostic=None):
     field = "quote_mid" if mode == "cross_sectional" else target_field
     inputs = {"fields": [field]} if field and mode != "cross_sectional" else {}
     common = {"kind": "control", "version": "2", "inputs": inputs, "requiredData": [field] if field else []}
@@ -40,6 +71,8 @@ def controls(mode, target_field, return_lag=None):
         if type(return_lag) is not int or not 2 <= return_lag <= 256:
             raise ValueError("fixedReturnControlLag must be an integer in [2, 256]")
         standard.append(trailing(return_lag))
+    if diagnostic:
+        standard.append(diagnostic)
     for entry in standard:
         entry["definitionDigest"] = sha256(entry["code"].encode()).hexdigest()
     return standard
@@ -65,15 +98,19 @@ def stability_metrics(frame, columns, directions, panel, delayed, scores, residu
     clock = frame.groupby(frame.ts // DAY)
     end = clock.targetTs.max() if "targetTs" in frame else clock.ts.max() + frame.attrs.get("horizonNs", 0)
     overlap = (end.loc[days[:-1]].to_numpy() > clock.ts.min().loc[days[1:]].to_numpy()).any()
-    matched = None
+    alternatives = {}
     if delayed is not None:
-        minutes, later = delayed
+        alternatives["delayed"] = delayed[1]
+    if "midpointTarget" in frame:
+        alternatives["midpoint"] = frame.midpointTarget
+    matched = {}
+    for name, target in alternatives.items():
         values = frame[["target", *columns.values()]]
         pairs = {col: (col, "target") for col in columns.values()}
-        paired = {**pairs, **{col + "_later": (col, "later") for col in columns.values()}}
-        stats = groups(values.assign(later=later), frame.ts if panel else streams(frame), paired)
+        paired = {**pairs, **{col + "_alt": (col, "alt") for col in columns.values()}}
+        stats = groups(values.assign(alt=target), frame.ts if panel else streams(frame), paired)
         if len(stats):
-            matched = stats.mean() if panel else equal_assets(stats)
+            matched[name] = (len(stats), stats.mean() if panel else equal_assets(stats))
     result = {}
     a, sign = columns[candidate], directions[candidate]
     for reference in references:
@@ -87,10 +124,12 @@ def stability_metrics(frame, columns, directions, panel, delayed, scores, residu
             item["standardError"] = float(np.sqrt(len(days) / (len(days) - 1) * errors.dot(errors)))
         if overlap:
             item["overlappingDays"] = True
-        if matched is not None:
-            item["delayed"] = {"minutes": minutes, "groups": len(stats),
-                               "currentCandidate": float(sign * matched[a]), "currentReference": float(other * matched[b]),
-                               "candidate": float(sign * matched[a + "_later"]), "reference": float(other * matched[b + "_later"])}
+        for name, (count, ranks) in matched.items():
+            item[name] = {"groups": count,
+                          "currentCandidate": float(sign * ranks[a]), "currentReference": float(other * ranks[b]),
+                          "candidate": float(sign * ranks[a + "_alt"]), "reference": float(other * ranks[b + "_alt"])}
+            if name == "delayed":
+                item[name]["minutes"] = delayed[0]
         result[reference] = item
     return result
 
@@ -127,7 +166,8 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     terms = {}
     panel = mode == "cross_sectional"
 
-    def check_ranks(group, ranks):
+    def check_ranks(group, ranked):
+        ranks = ranked[:, :-1]
         # Copies, scale/offset changes and monotone transforms keep ranks. A
         # pure sign change reverses all ranks, including average ranks at ties.
         first = ranks[:, :1]
@@ -138,7 +178,7 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
         correlations.setdefault(unit, []).append(_correlations(np.roll(ranks, -1, axis=1)))
         if on_common:
             supported.append(group.index)
-            terms.setdefault(unit, []).append(daily_rank_terms(group, ranks, panel))
+            terms.setdefault(unit, []).append(daily_rank_terms(group, ranked, panel))
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
     coverage["scoredRows"] = coverage.get("supportedSamples", coverage["samples"]) if "selectionScores" in result else 0
@@ -192,7 +232,10 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     if config.get("benchmarkPhase") == "evaluation" and lag is None:
         # An evaluation can inherit a configured trailing control from the source discovery.
         lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
-    simple = controls(mode, config.get("targetField"), lag)
+    market = market_control(mode, config.get("dataClass", ""), config.get("fieldUnits", {}), config.get("targetField"))
+    if market and config.get("benchmarkPhase") == "evaluation" and market["id"] not in directions:
+        market = None
+    simple = controls(mode, config.get("targetField"), lag, market)
     references.extend(simple)
 
     # Score ready definitions before loading the full matched-support labels. In
@@ -284,7 +327,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 result["rawSelectionScores"] = supported
                 if "direction" in result:
                     result["selectionScores"] = orient(supported, direction)["scores"]
-        row = {k: entry[k] for k in ("id", "kind", "name", "parentId", "parentIds") if k in entry}
+        row = {k: entry[k] for k in ("id", "kind", "name", "parentId", "parentIds", "diagnostic") if k in entry}
         if entry["kind"] == "control":
             row.update({k: entry[k] for k in ("formula", "code", "inputs", "requiredData", "version", "definitionDigest")})
         elif isinstance(entry.get("code"), str):
@@ -306,7 +349,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     for candidate in candidates:
         measure(candidate)
         key = candidate["id"]
-        family = [*parents(candidate), *(control["id"] for control in simple)]
+        family = [*parents(candidate), *(control["id"] for control in simple if not control.get("diagnostic"))]
         for parent in parents(candidate):
             if parent in results:
                 continue
@@ -327,9 +370,12 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
 
         for reference in references:
             rid = reference["id"]
-            if not all_references and rid not in family:
+            if not all_references and rid not in family and not reference.get("diagnostic"):
                 continue
             comparison = {"candidateId": key, "referenceId": rid, "referenceKind": reference["kind"]}
+            if reference.get("diagnostic"):
+                comparison["diagnostic"] = True
+                comparison["referenceFormula"] = reference["formula"]
             problems = [f"{i}: {results[i]['failure']}. {results[i].get('detail', '')}".rstrip()
                         for i in (key, rid) if "failure" in results[i]]
             if key not in signals or rid not in signals:
@@ -343,10 +389,12 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                     grouped = common_scores(labels, {i: signals[i] for i in [key, *family_ids]}, mode, scoring_rows,
                                             abstentions, eligibility, on_common=diagnostics)
                 coverage, scores, copied, failure = grouped
-                if rid in stability:
-                    comparison["stability"] = stability[rid]
             else:
-                coverage, scores, copied, failure = common_scores(labels, {key: signals[key], rid: signals[rid]}, mode, scoring_rows, abstentions, eligibility)
+                report = reference.get("diagnostic") or config.get("benchmarkPhase") == "evaluation"
+                coverage, scores, copied, failure = common_scores(labels, {key: signals[key], rid: signals[rid]}, mode,
+                    scoring_rows, abstentions, eligibility, on_common=diagnostics if report else None)
+            if rid in stability:
+                comparison["stability"] = stability[rid]
             comparison["coverage"] = coverage
             if failure:
                 problems.append(f"{failure}: insufficient common statistical support.")

@@ -4,6 +4,7 @@ import numpy as np
 import pandas as pd
 
 from factor_plan import MODES
+from snapshot_blocks import BATCH_ROWS
 
 MIN_PAIRS = 5
 MIN_MI_PAIRS = 16
@@ -46,6 +47,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     horizon_ns = horizon * 60_000_000_000
     columns = ["ts", "instrument", "source_row", "quote_ts", "quote_bid", "quote_ask", "quote_mid", "target", "targetTs"]
     parts = []
+    quote_ages, target_ages, source_ages = [], [], []
     native = frame.groupby("instrument", sort=False).indices
     native_ts = frame.ts.to_numpy(dtype=np.int64)
     for asset, book in quotes.groupby("instrument", sort=False):
@@ -85,13 +87,27 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
             updated = fresh & subsequent
             selected = within[updated]
             targets[selected] = mid[later[updated]] / mid[at[selected]] - 1
+            if len(selected):
+                origins = decisions[selected]
+                quote_ages.append(origins - exchange[at[selected]])
+                target_ages.append(origins + horizon_ns - exchange[later[updated]])
+                source_ages.append(origins - native_ts[source[selected]])
         parts.append(pd.DataFrame({"ts": decisions, "instrument": asset, "source_row": source,
                                    "quote_ts": received[at], "quote_bid": bid[at], "quote_ask": ask[at],
                                    "quote_mid": mid[at], "target": targets, "targetTs": target_ts}))
+
+    def p95_seconds(ages):
+        return float(np.percentile(np.concatenate(ages), 95, overwrite_input=True) / 1e9) if ages else None
+
+    age_stats = {"p95QuoteEventAgeSeconds": p95_seconds(quote_ages),
+                 "p95TargetQuoteEventAgeSeconds": p95_seconds(target_ages),
+                 "p95SourceAgeSeconds": p95_seconds(source_ages)}
+    del quote_ages, target_ages, source_ages
     panel = (pd.concat(parts, ignore_index=True).sort_values(["ts", "instrument"], ignore_index=True)
              if parts else pd.DataFrame(columns=columns))
     labels = panel[["ts", "instrument", "target", "targetTs"]]
     labels.attrs["horizonNs"] = horizon_ns
+    labels.attrs["ageStats"] = age_stats
     return panel.drop(columns=["target", "targetTs"]), labels
 
 
@@ -117,11 +133,15 @@ def _correlations(data):
 
 
 def _group_statistics(group, columns, minimum=MIN_PAIRS, with_mi=True):
-    """Every signal must be usable on the same rows. Rank their target only once."""
-    size = len(group)
+    data = np.asarray([group[c].to_numpy(dtype=float, copy=False) for c in (*columns, "target")]).T
+    return _statistics(data, minimum, with_mi=with_mi)
+
+
+def _statistics(data, minimum, ranks=None, with_mi=True):
+    """Every signal must be usable on the same rows. The final column is the target."""
+    size = len(data)
     if size < minimum:
         return None, None
-    data = np.asarray([group[c].to_numpy(dtype=float, copy=False) for c in (*columns, "target")]).T
     if not np.isfinite(data).all() or (data.min(axis=0) == data.max(axis=0)).any():
         return None, None
     with np.errstate(all="ignore"):
@@ -132,14 +152,15 @@ def _group_statistics(group, columns, minimum=MIN_PAIRS, with_mi=True):
             ic = _correlations(np.ldexp(data, -exponents))
         if not np.isfinite(ic).all():
             return None, None
-    ranks = pd.DataFrame(data, copy=False).rank(method="average").to_numpy()
+    if ranks is None:
+        ranks = pd.DataFrame(data, copy=False).rank().to_numpy()
     rank_ic = _correlations(ranks)
-    mi = [None] * len(columns)
+    mi = [None] * (data.shape[1] - 1)
     if with_mi and size >= MIN_MI_PAIRS:
         bins = min(8, int(np.sqrt(size)))
         indices = ((ranks - 1) * bins / size).astype(int)
         mi = [_mutual_information(ix, indices[:, -1], bins) for ix in indices[:, :-1].T]
-    return list(zip(np.clip(ic, -1, 1).tolist(), np.clip(rank_ic, -1, 1).tolist(), mi)), ranks[:, :-1]
+    return list(zip(np.clip(ic, -1, 1).tolist(), np.clip(rank_ic, -1, 1).tolist(), mi)), ranks
 
 
 def _ir(values):
@@ -235,11 +256,16 @@ class _Ranks:
         self.groups = []
         self.binary = True
 
-    def update(self, group, column, ranks):
+    @staticmethod
+    def identities(group):
         keys = [name for name in ("ts", "instrument", "bar_type", "_ordinal") if name in group]
-        identity = pd.util.hash_pandas_object(group[keys], index=False).to_numpy()
+        return pd.util.hash_pandas_object(group[keys], index=False).to_numpy()
+
+    def update(self, group, column, ranks, identity=None):
+        if identity is None:
+            identity = self.identities(group)
         ranks = ranks.astype("<f8", copy=False)
-        self.binary &= group[column].nunique() == 2
+        self.binary = self.binary and group[column].nunique() == 2
         base = sha256(identity.tobytes())
         self.groups.append(tuple(sha256(base.digest() + values.tobytes()).digest()
                                  for values in (ranks, len(group) + 1 - ranks)))
@@ -271,7 +297,7 @@ class _TimeSeriesStats:
         for _, group in _series(frame):
             if not group.ts.is_monotonic_increasing:
                 group = group.sort_values("ts", kind="stable")
-            stats, signal_ranks = _group_statistics(group, self.columns)
+            stats, ranked = _group_statistics(group, self.columns)
             if stats is None:
                 continue
             size = len(group)
@@ -303,9 +329,9 @@ class _TimeSeriesStats:
                 counts["supportedSeries"] += 1
                 self.supported_rows += size
                 if on_group is not None:
-                    on_group(group, signal_ranks)
+                    on_group(group, ranked)
                 else:
-                    self.ranks.update(group, self.columns[0], signal_ranks[:, 0])
+                    self.ranks.update(group, self.columns[0], ranked[:, 0])
             elif on_group is None:
                 self.binary &= group[self.columns[0]].nunique() == 2
             for i, column in enumerate(self.columns):
@@ -502,6 +528,28 @@ def evaluate(frame, max_nan=0.3, min_assets=5, min_periods=5, *, evaluation_mode
                           evaluation_mode, measure, support_gap)
 
 
+def _decision_groups(frame, columns, standalone):
+    """Bound rank scratch space without splitting a decision or reordering its rows."""
+    if not frame.ts.is_monotonic_increasing:
+        frame = frame.sort_values("ts", kind="stable")
+    times = frame.ts.to_numpy()
+    start = 0
+    while start < len(frame):
+        stop = min(start + BATCH_ROWS, len(frame))
+        if stop < len(frame):
+            stop = times.searchsorted(times[stop - 1], side="right")
+        batch = frame.iloc[start:stop]
+        start = stop
+        data = batch[[*columns, "target"]].to_numpy(dtype=float, copy=False)
+        ranked = pd.DataFrame(data, copy=False).groupby(batch.ts.to_numpy(), sort=False).rank().to_numpy()
+        identities = _Ranks.identities(batch) if standalone else None
+        pos = 0
+        for ts, group in batch.groupby("ts", sort=False):
+            rows = slice(pos, pos + len(group))
+            pos = rows.stop
+            yield ts, group, data[rows], ranked[rows], identities[rows] if standalone else None
+
+
 def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, min_periods=5, on_group=None):
     """Score every column over the same viable native streams/blocks or decisions."""
     if evaluation_mode == "time_series":
@@ -519,15 +567,15 @@ def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, m
     samples = 0
     ranks = _Ranks()
     constant = 0
-    for ts, group in eligible.groupby("ts", sort=True):
-        stats, signal_ranks = _group_statistics(group, columns, minimum=min_assets)
+    for ts, group, data, ranked, identity in _decision_groups(eligible, columns, on_group is None):
+        stats, _ = _statistics(data, min_assets, ranked)
         if stats is None and len(group) >= min_assets and any(group[column].nunique() == 1 for column in columns):
             constant += 1
         if stats is not None:
             if on_group is not None:
-                on_group(group, signal_ranks)
+                on_group(group, ranked)
             else:
-                ranks.update(group, columns[0], signal_ranks[:, 0])
+                ranks.update(group, columns[0], ranked[:, 0], identity)
             samples += len(group)
             periods.append(stats)
             if next_start is None or int(ts) >= next_start:

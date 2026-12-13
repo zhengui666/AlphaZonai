@@ -12,7 +12,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from batch_workers import worker_limit, Workers
-from benchmark import controls, common_scores, compare_snapshot
+from benchmark import controls, common_scores, compare_snapshot, market_control
 from bridge import event_statistics, label_stats, return_labels, sandbox_available, score_frame, snapshot_digest
 from factor_plan import field_catalog
 from preflight import preflight, snapshot_facts
@@ -40,9 +40,13 @@ class LabelAndSupportTests(unittest.TestCase):
     def test_panel_midpoint_and_ambiguous_streams(self):
         frame = pd.DataFrame({"ts": [0, MINUTE], "instrument": "A", "bar_type": "1m", "close": [100, 102]})
         quotes = frame[["ts", "instrument"]].assign(ts_event=frame.ts, bid_price=[99, 98], ask_price=[101, 100])
-        decisions, labels = decision_frames(frame, quotes, 0, 2 * MINUTE, 1, 60, 15)
+        decisions, labels = decision_frames(frame.assign(ts=frame.ts - 3 * SECOND), quotes, 0, 2 * MINUTE, 1, 60, 15)
         self.assertAlmostEqual(labels.target[0], -.01)
-        self.assertEqual(label_stats(labels, PANEL, "close", 1, 15)["targetField"], "quote_mid")
+        stats = label_stats(labels, PANEL, "close", 1, 15)
+        self.assertEqual((stats["targetField"], stats["p95QuoteEventAgeSeconds"], stats["p95SourceAgeSeconds"]),
+                         ("quote_mid", 0, 3))
+        _, empty = decision_frames(frame, quotes, 0, MINUTE, 1, 60, 15)
+        self.assertIsNone(label_stats(empty, PANEL, "close", 1, 15)["p95SourceAgeSeconds"])
         self.assertNotIn("targetTs", decisions)
         mixed = pd.concat([frame, frame.assign(bar_type="1h")])
         for order in [mixed, mixed.iloc[::-1]]:
@@ -176,6 +180,31 @@ class IsolatedEvaluationTests(unittest.TestCase):
         np.testing.assert_equal(output.abstain.to_numpy(), (frame.groupby("instrument").cumcount() < 2).to_numpy())
         self.assertEqual(result["coverage"]["abstained"], 12)
         self.assertEqual(result["coverage"]["outputMissing"], 0)
+
+    def test_market_diagnostic_has_separate_support_and_never_learns_from_a_retest(self):
+        data = "nautilus_trader.model.data:QuoteTick"
+        self.assertIsNone(market_control(PANEL, data, {"bid_size": "lots", "ask_size": "shares"}))
+        self.assertIsNone(market_control(SERIES, "Bar", {}, "volume"))
+        self.assertEqual(market_control(SERIES, "Bar", {}, "close")["inputs"]["fields"], ["open", "close"])
+        frame = pd.DataFrame({"ts": np.repeat(np.arange(20) * 60_000_000_000, 8), "instrument": list("ABCDEFGH") * 20})
+        x = frame.index % 8
+        frame.assign(bid_size=x, ask_size=(8-x).where(x != 0, 0)).to_parquet(self.path / "features.parquet", index=False)
+        frame.assign(source_row=frame.index, quote_mid=100. + frame.index).to_parquet(self.path / "decisions.parquet", index=False)
+        frame.assign(target=x).to_parquet(self.path / "decision_labels.parquet", index=False)
+        config = {"evaluationMode": PANEL, "nanLimit": .3, "factors": [
+            {"id": "c", "kind": "candidate", "code": "def factor(df): return df.bid_size"}]}
+        base = compare_snapshot(self.path, config, score_frame)
+        result = compare_snapshot(self.path, {**config, "dataClass": data}, score_frame)
+        *required, diagnostic = result["comparisons"]
+        self.assertEqual(required, base["comparisons"])
+        self.assertTrue(diagnostic["diagnostic"])
+        self.assertEqual(diagnostic["status"], "recycled")
+        self.assertEqual(diagnostic["coverage"]["scoredRows"], 140)
+        self.assertEqual(diagnostic["stability"]["meanGain"], 0)
+        signs = {row["id"]: row["direction"] for row in base["standalone"]}
+        retest = compare_snapshot(self.path, {**config, "dataClass": data, "benchmarkPhase": "evaluation",
+                                               "directions": signs}, score_frame)
+        self.assertEqual(retest["comparisons"], required)
 
     def test_evaluation_cannot_learn_a_direction(self):
         frame = pd.DataFrame({"ts": range(30), "instrument": "A", "price": np.arange(30.) + 1})

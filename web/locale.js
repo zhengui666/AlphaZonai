@@ -357,7 +357,7 @@ Object.assign(en,{
   sourceKind_run:'Prior run',sourceKind_local:'Local library',sourceKind_public:'Public source',
   sourceSkip_unavailable:'Unavailable',sourceSkip_inspiration:'Research inspiration',sourceSkip_incompatible:'Incompatible inputs or mode',sourceSkip_lower_rank:'Lower relevance',
   unchangedParent:'Unchanged parent',derivedFactor:'Derived factor',factorChange:'Change to the parent',changeRationale:'Reason for the change',
-  improvementEvidence:'Improvement evidence',derivative_supported:'Beat the listed references in both periods.',derivative_unsupported:'Unsupported',derivative_unconfirmed:'Unconfirmed',
+  improvementEvidence:'Improvement evidence',derivative_supported:'Beat the required references in both periods.',derivative_unsupported:'Unsupported',derivative_unconfirmed:'Unconfirmed',
   benchmarkEvidence:'Benchmark results',phase_discovery:'Discovery',phase_confirmation:'Held-out confirmation',
   confirmationShortlist:'Revisions selected for confirmation',emptyShortlist:'No discovery revision qualified for confirmation.',
   expectedDirection:'Predicted association',prediction_positive:'Positive',prediction_negative:'Negative',prediction_exploratory:'Two-sided exploration',
@@ -367,7 +367,11 @@ Object.assign(en,{
   factorRole:'Role',factorRole_candidate:'Candidate',factorRole_derivative:'Derivative',factorRole_baseline:'Unchanged baseline',factorRole_control:'Simple control',
   selectedBaselines:'Executable baselines',factorRole_adapted:'Adapted baseline',adaptedParent:'Adapted parent',benchmarkParent:'Benchmark parent',factorRole_offspring:'Multi-parent offspring',
   commonSupportResults:'Comparisons on shared observations',referenceScore:'Reference',scoreDifference:'Candidate − reference',
-  comparison_better:'Higher score on shared observations',comparison_no_gain:'No measured gain',comparison_recycled:'Recycled signal',comparison_unavailable:'Unavailable',
+  comparison_better:'Higher score on shared observations',comparison_no_gain:'No measured gain',comparison_recycled:'Same or reversed ranks on shared observations',comparison_unavailable:'Unavailable',
+  factorRole_diagnostic:'Diagnostic control',diagnosticHint:'Each diagnostic control is paired separately and has no effect on promotion. A candidate can beat the required references and still reproduce a known signal.',
+  controlImbalance:'Displayed size imbalance',controlMidGap:'Price relative to quoted midpoint',controlBarReturn:'Open-to-close return',
+  signalRankCorrelation:'Rank correlation of raw signals',signalOverlap:'Shared scored rows / union of signal rows',
+  controlDirectionSource:'Control directions',originalUniverse:'From discovery on the original stock universe',
   pairedRows:'Rows with output for every factor',factorIds:'Factors on shared observations',primaryMetric:'Primary metric',minimumGain:'Minimum measured gain',
   sourceEndNs:'Source research end (exclusive) · ns',EVALUATION_MODE_MISMATCH:'The scoring mode differs from the original.',
   BASELINE_UNAVAILABLE:'The original baseline is unavailable.',COMPARISON_UNAVAILABLE:'The evaluator does not provide a comparison.',COMPARISON_FAILED:'The comparison failed.',
@@ -384,7 +388,7 @@ Object.assign(zh,{
   sourceKind_run:'历史运行',sourceKind_local:'本地因子库',sourceKind_public:'公开来源',
   sourceSkip_unavailable:'来源不可用',sourceSkip_inspiration:'仅供研究参考',sourceSkip_incompatible:'输入或评分方式不兼容',sourceSkip_lower_rank:'相关性较低',
   unchangedParent:'原始亲代',derivedFactor:'衍生因子',factorChange:'对亲代的修改',changeRationale:'修改原因',
-  improvementEvidence:'改进证据',derivative_supported:'两段时间都超过了列出的对照。',derivative_unsupported:'证据不支持改进',derivative_unconfirmed:'尚未确认',
+  improvementEvidence:'改进证据',derivative_supported:'发现期和留出期均超过晋级所需的对照。',derivative_unsupported:'证据不支持改进',derivative_unconfirmed:'尚未确认',
   benchmarkEvidence:'基准比较结果',phase_discovery:'发现期',phase_confirmation:'留出样本确认期',
   confirmationShortlist:'发现期选入确认的版本',emptyShortlist:'本次发现期没有符合确认条件的版本。',
   expectedDirection:'预期关联',prediction_positive:'正向',prediction_negative:'负向',prediction_exploratory:'双向探索',
@@ -394,7 +398,11 @@ Object.assign(zh,{
   factorRole:'因子角色',factorRole_candidate:'候选因子',factorRole_derivative:'衍生因子',factorRole_baseline:'原始基准',factorRole_control:'简单对照',
   selectedBaselines:'可执行基准因子',factorRole_adapted:'适配后的基准',adaptedParent:'适配后的亲代',benchmarkParent:'基准亲代',factorRole_offspring:'多亲代衍生因子',
   commonSupportResults:'共同观测上的比较',referenceScore:'参照因子',scoreDifference:'候选减参照',
-  comparison_better:'共同观测上的评分更高',comparison_no_gain:'未观察到增益',comparison_recycled:'重复信号',comparison_unavailable:'无法比较',
+  comparison_better:'共同观测上的评分更高',comparison_no_gain:'未观察到增益',comparison_recycled:'共同样本上的排序相同或完全相反',comparison_unavailable:'无法比较',
+  factorRole_diagnostic:'诊断对照',diagnosticHint:'各项诊断对照与候选单独配对，不影响晋级。超过晋级所需的对照，仍可能只是复现已知信号。',
+  controlImbalance:'盘口挂单量不平衡',controlMidGap:'价格相对报价中间价的偏差',controlBarReturn:'单根 K 线开收盘收益',
+  signalRankCorrelation:'原始信号的秩相关系数',signalOverlap:'共同评分行占两信号有效行并集的比例',
+  controlDirectionSource:'对照方向来源',originalUniverse:'原股票池的发现期',
   pairedRows:'各因子均有输出的行数',factorIds:'共同观测上的因子',primaryMetric:'主要指标',minimumGain:'最小增益',
   sourceEndNs:'来源研究的终点（不含）· 纳秒',EVALUATION_MODE_MISMATCH:'评分方式与原始定义不同。',
   BASELINE_UNAVAILABLE:'原始基准不可用。',COMPARISON_UNAVAILABLE:'此评估器未提供比较结果。',COMPARISON_FAILED:'比较失败。',
@@ -539,7 +547,7 @@ Object.assign(en,{
   measured_admitted:'Admitted to holdout',measured_passed:'Passed holdout',
   supportedInstruments:'Instruments with cross-period evidence',supportedSeries:'Series with cross-period evidence',
   supportedRaw:'Raw · supported subset',selectionScores:'Used for selection',
-  discovery_supported:'Beat the discovery references.',discovery_unsupported:'Did not beat the discovery references.',
+  discovery_supported:'Beat the required discovery references.',discovery_unsupported:'Did not beat the required discovery references.',
   discovery_unconfirmed:'Could not complete the discovery comparison.',
   NO_GAIN:'No gain over the reference',RECYCLED:'Same ranking as the reference',NOT_MEASURED:'Not measured',
   SNAPSHOT_MISMATCH:'The prepared data changed.',CANDIDATE_DIRECTION:'No fixed direction for this candidate.',
@@ -549,6 +557,7 @@ Object.assign(en,{
   controlPrice:'Price level',controlStep:'One-step return',controlLag:'Trailing return over {n} observations',
   labelQuality:'Forward returns',labelClock:'Price clock',clock_observations:'Observations',clock_decisions:'Decisions',
   labelAge:'Allowed gap (s)',noAgeLimit:'Unrestricted',labelCoverage:'Coverage',p50Gap:'Median gap (s)',p95Gap:'95th percentile gap (s)',maxGap:'Max gap (s)',
+  p95QuoteEventAgeSeconds:'P95 quote age at decision (s)',p95TargetQuoteEventAgeSeconds:'P95 quote age at horizon (s)',p95SourceAgeSeconds:'P95 time since source release (s)',
   evaluation:'Evaluation',evaluations:'Measurements',measurementId:'Measurement',measurementHistory:'Recent measurements',noEvaluations:'No measurements yet',
   measurementPreview:'Preview a measurement in the CLI',directionFrom:'Direction taken from measurement',
   rankDifference:'Rank IC difference',measurementDetails:'Full measurement details',
@@ -609,7 +618,7 @@ Object.assign(zh,{
   measured_admitted:'进入留出期',measured_passed:'留出期通过',
   supportedInstruments:'有跨期证据的标的',supportedSeries:'有跨期证据的序列',
   supportedRaw:'跨期样本原始分',selectionScores:'筛选用分数',
-  discovery_supported:'发现期领先。',discovery_unsupported:'发现期未超过对照。',discovery_unconfirmed:'发现期无法完成比较。',
+  discovery_supported:'发现期领先于晋级所需的对照。',discovery_unsupported:'发现期未超过晋级所需的对照。',discovery_unconfirmed:'发现期无法完成比较。',
   NO_GAIN:'未超过对照',RECYCLED:'排序与对照相同',NOT_MEASURED:'未测',
   SNAPSHOT_MISMATCH:'本次数据与准备时不一致。',CANDIDATE_DIRECTION:'候选方向未固定。',
   DEFINITION_MISSING_OR_CHANGED:'对照定义缺失或已变更',DIRECTION_MISMATCH:'信号方向变更',
@@ -618,6 +627,7 @@ Object.assign(zh,{
   controlPrice:'当前价格',controlStep:'一步收益',controlLag:'前 {n} 步收益',
   labelQuality:'到期价格与收益',labelClock:'价格取样',clock_observations:'原始观测',clock_decisions:'决策时刻',
   labelAge:'允许偏差（秒）',noAgeLimit:'未限制',labelCoverage:'有效比例',p50Gap:'偏差中位数（秒）',p95Gap:'偏差 95 分位（秒）',maxGap:'最大偏差（秒）',
+  p95QuoteEventAgeSeconds:'决策时报价年龄 P95（秒）',p95TargetQuoteEventAgeSeconds:'到期时报价年龄 P95（秒）',p95SourceAgeSeconds:'距原始数据发布 P95（秒）',
   evaluation:'评估',evaluations:'测量记录',measurementId:'测量编号',measurementHistory:'最近测量',noEvaluations:'还没有测量记录',
   measurementPreview:'在命令行预览测量请求',directionFrom:'沿用此测量的方向',rankDifference:'秩 IC 差值',measurementDetails:'完整测量明细',
   kind_event:'事件统计',kind_factor:'因子复测',hits:'命中',matured:'有到期价',up:'上涨',meanReturn:'平均收益',
@@ -642,6 +652,8 @@ Object.assign(en,{
   cleanupPending:'Temporary files are still pending removal.',notHeldOut:'Not selected for the holdout period.',
   directionTrials:'Directions tested',rawMinGain:'Minimum paired gain · daily adjustment unavailable',adjustedRankGain:'Adjusted gain vs. toughest reference (ranking only)',
   pairedDays:'Matched UTC days',dailyRankGain:'Matched Rank IC gain',dailyGainError:'Standard error by UTC day',
+  midpointGroups:'Streams with synchronized endpoints',midpointRank:'Rank IC, native price → quote midpoint',
+  knownRanks:'Holdout ranks match or reverse a diagnostic control',midpointReversal:'Holdout Rank IC turns nonpositive at midpoints',delayReversal:'Holdout Rank IC turns nonpositive after delay',
   returnDelay:'Return start delay (min)',delayGroups:'Groups shared by both start times',delayRank:'Rank IC, original → delayed',
 });
 Object.assign(zh,{
@@ -650,6 +662,8 @@ Object.assign(zh,{
   cleanupPending:'临时文件尚未清理。',notHeldOut:'未进入留出名单。',
   directionTrials:'尝试方向数',rawMinGain:'最小配对增量（日间调整不可用）',adjustedRankGain:'对各参照的最小调整后增量（仅用于排序）',
   pairedDays:'配对天数（UTC）',dailyRankGain:'配对秩 IC 增量',dailyGainError:'按 UTC 日聚类的标准误',
+  midpointGroups:'起止时刻同步的有效序列数',midpointRank:'秩 IC，原生价格 → 报价中间价',
+  knownRanks:'留出期与诊断对照同秩或反秩',midpointReversal:'留出期改用中间价后秩 IC 不再为正',delayReversal:'留出期延迟后秩 IC 不再为正',
   returnDelay:'收益起点延迟（分钟）',delayGroups:'两个起点共有的有效组数',delayRank:'秩 IC，原起点 → 延迟后',
 });
 
@@ -657,12 +671,20 @@ export function benchmarkDetail(detail,t){
   const label=id=>{
     if(id==='control:price-level')return t('controlPrice');
     if(id==='control:one-step-return')return t('controlStep');
+    if(id==='control:displayed-imbalance')return t('controlImbalance');
+    if(id==='control:price-mid-gap')return t('controlMidGap');
+    if(id==='control:bar-return')return t('controlBarReturn');
     if(id.startsWith('control:trailing-return:'))return t('controlLag').replace('{n}',id.split(':').at(-1));
     if(id==='discovery + confirmation')return t('phase_both');
     if(['discovery','confirmation'].includes(id))return t('phase_'+id);
     return t(id);
   };
   return detail.split(' · ').map(part=>part.split(', ').map(label).join(', ')).join(' · ');
+}
+
+export function comparisonReference(pair,t){
+  const name=benchmarkDetail(pair.referenceId,t);
+  return pair.diagnostic?name+' · '+t('factorRole_diagnostic'):name;
 }
 
 Object.assign(en,{

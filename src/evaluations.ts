@@ -6,7 +6,7 @@ import {tableRecord,workflowJob,type Tx,type JobId} from './store.ts';
 import type {JSONType as JsonValue} from 'zod';
 import {researchScope,scopeFields} from './research-context.ts';
 import {FactorRecord,type FactorEntry} from './factor-library.ts';
-import type {BenchmarkResult} from './factor-benchmark.ts';
+import type {BenchmarkFactor,BenchmarkResult} from './factor-benchmark.ts';
 import type {Coverage,Driver,DriverConfig,EventReport} from './driver.ts';
 import {orientScores,minute,type EvaluationMode,type SignalDirection,type Scores} from './method.ts';
 
@@ -16,11 +16,12 @@ type Request={id:string;scope:Scope}&(
   {kind:'factor';revisionId:string;referenceIds?:string[];directionFrom?:string});
 type FactorResult={rawScores:Scores;rawSelectionScores?:Scores;direction?:SignalDirection;scores?:Scores;
   selectionScores?:Scores;coverage?:Record<string,JsonValue>;comparison:BenchmarkResult;
-  overlap:'earlier'|'later'|'overlap'|'unknown';scopeMatch:'same'|'changed'|'unknown'};
+  overlap:'earlier'|'later'|'overlap'|'unknown';scopeMatch:'same'|'changed'|'unknown';controlDirectionSource?:'original_universe'};
 type Evaluation=Request&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
   snapshot?:Coverage;exposure?:Exposure;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};result?:FactorResult|EventReport;error?:string;completedAt?:string};
 type Summary=Pick<Evaluation,'id'|'created'|'kind'|'status'|'completedAt'|'error'>&{revisionId?:string};
-type Input={request:Request;catalog:string;controlDirections?:Record<string,SignalDirection>;referenceDirections?:Record<string,SignalDirection>;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
+type Input={request:Request;catalog:string;controlDirections?:Record<string,SignalDirection>;referenceDirections?:Record<string,SignalDirection>;
+  changedUniverse?:boolean;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
 export const EvaluationIndex=tableRecord<{entries:Record<string,Summary>}>({
   table:'evaluations',initial:()=>({entries:{}}),
 });
@@ -64,9 +65,8 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
   return {kind,id,scope,revisionId,...(ids.length&&{referenceIds:[...new Set<string>(ids)]}),...(directionFrom&&{directionFrom})};
 }
 
-function comparable(scope:Record<string,JsonValue>){
+function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope.data??scope.dataSource){
   const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds}=scope;
-  const data=scope.queryDigest??scope.data??scope.dataSource;
   return {horizon,instrumentField:instrumentField??null,targetField:evaluationMode==='cross_sectional'?'quote_mid':targetField,
     evaluationMode,data,maxLabelAgeSeconds,...(evaluationMode==='cross_sectional'&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
@@ -81,17 +81,38 @@ function controlDirections(standalone:BenchmarkResult['standalone']){
   return Object.fromEntries(standalone.flatMap(f=>f.kind==='control'&&f.version==='2'&&f.direction?[[f.id,f.direction]]:[]));
 }
 
+// A native identifier includes the venue and, for bars, interval, price and aggregation source.
+function marketQuery({identifiers,...query}:Scope['data']){
+  if(!Array.isArray(identifiers)||!identifiers.length)return;
+  const type=query.data_cls;
+  if(typeof type!=='string'||!(type.startsWith('nautilus_trader.model.data:')||['Bar','TradeTick','QuoteTick'].includes(type)))return;
+  let stream:string|undefined;
+  for(const id of identifiers){
+    if(typeof id!=='string')return;
+    const split=id.lastIndexOf('.');
+    if(split<1||split===id.length-1)return;
+    const suffix=id.slice(split);
+    if(stream&&stream!==suffix)return;
+    stream=suffix;
+  }
+  return {query,stream};
+}
+
 // Read the measured revision's own discovery group, never a later revision or the confirmation window.
-function discoveryControls(tx:Tx,revision:FactorEntry){
+function discoveryControls(tx:Tx,revision:FactorEntry,data:Scope['data']){
   if(!revision.runId||!revision.candidateId)return;
-  const row=tx.db.prepare(`SELECT json_extract(b.value,'$.discovery.standalone') AS factors
-    FROM candidates c JOIN generations g USING(run_id,generation), json_each(g.data,'$.benchmarks') b
+  const row=tx.db.prepare(`SELECT json_extract(b.value,'$.discovery.standalone') AS factors,json_extract(r.data,'$.input.data') AS source
+    FROM candidates c JOIN generations g USING(run_id,generation) LEFT JOIN runs r ON r.id=c.run_id, json_each(g.data,'$.benchmarks') b
     WHERE c.run_id=? AND c.candidate_id=? AND json_extract(b.value,'$.evaluationMode')=?
       AND (json_extract(c.data,'$.revisions[#-1].libraryId')=? OR EXISTS (
         SELECT 1 FROM json_each(b.value,'$.discovery.standalone') f
         WHERE json_extract(f.value,'$.kind')='baseline' AND json_extract(f.value,'$.id')=?))`)
     .get(revision.runId,revision.candidateId,revision.evaluationMode,revision.id,revision.revisionId);
-  if(row?.factors)return controlDirections(JSON.parse(String(row.factors)));
+  if(!row?.factors)return;
+  const source=row.source&&JSON.parse(String(row.source));
+  const query=source&&!isDeepStrictEqual(source.identifiers,data.identifiers)&&marketQuery(data);
+  return {controlDirections:controlDirections(JSON.parse(String(row.factors))),
+    ...(query&&isDeepStrictEqual(query,marketQuery(source))&&{changedUniverse:true})};
 }
 
 async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Promise<Input|string>{
@@ -112,6 +133,10 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
   }
   const input:Input={request,catalog};
   if(request.kind==='factor'&&revision){
+    // Re-measuring a revision never learns a new direction or changes its original dates.
+    input.directionSourceEnd=revision.sourceEndNs;
+    const d=revision.evaluation?.scope.discoveryWindow;
+    if(d&&typeof d==='object'&&'startNs' in d&&typeof d.startNs==='string')input.directionSourceStart=d.startNs;
     if(request.referenceIds){
       input.referenceDirections={};
       for(const key of request.referenceIds){
@@ -127,25 +152,19 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
       if(prev.status!=='completed'||!direction)invalid('directionFrom','MISSING_DIRECTION');
       if(!isDeepStrictEqual(comparable(prev.scope),comparable(request.scope)))invalid('directionFrom','SCOPE_MISMATCH');
       input.direction=direction;
-      if(prev.result&&'comparison' in prev.result)input.controlDirections=controlDirections(prev.result.comparison.standalone);
-      const end=prev.snapshot?.queryWindow?.endExclusiveNs??prev.snapshot?.endExclusiveNs;
-      if(end)input.directionSourceEnd=end;
-      const start=prev.snapshot?.queryWindow?.startNs??prev.snapshot?.startNs;
-      if(start)input.directionSourceStart=start;
+      if(prev.result&&'comparison' in prev.result){
+        input.controlDirections=controlDirections(prev.result.comparison.standalone);
+        if(prev.result.controlDirectionSource)input.changedUniverse=true;
+      }
       const targetField=prev.snapshot?.targetField;
       const queryDigest=prev.snapshot?.provenance?.queryDigest;
       input.sourceScope={...prev.scope,...(targetField&&{targetField}),...(queryDigest&&{queryDigest})};
     }else{
       if(revision.evaluation?.direction){
         input.direction=revision.evaluation.direction;
-        input.controlDirections=discoveryControls(tx,revision);
+        Object.assign(input,discoveryControls(tx,revision,request.scope.data));
       }
-      if(revision.sourceEndNs)input.directionSourceEnd=revision.sourceEndNs;
-      if(revision.evaluation){
-        input.sourceScope=revision.evaluation.scope;
-        const d=input.sourceScope.discoveryWindow;
-        if(d&&typeof d==='object'&&'startNs' in d&&typeof d.startNs==='string')input.directionSourceStart=d.startNs;
-      }
+      input.sourceScope=revision.evaluation?.scope;
     }
   }
   return input;
@@ -183,8 +202,23 @@ export async function submitEvaluationBatch(tx:Tx,task:EvaluateTask,items:unknow
   return ids;
 }
 
-async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,references:FactorEntry[],snapshot:Coverage,config:DriverConfig,signal:AbortSignal){
-  const {request,direction,sourceScope,directionSourceEnd}=input;
+function comparisonScope({request,sourceScope,changedUniverse,controlDirections}:Input,snapshot:Coverage,config:DriverConfig){
+  const scope={...request.scope,...(config.targetField&&{targetField:config.targetField}),
+    ...(sourceScope?.queryDigest&&{queryDigest:snapshot.provenance?.queryDigest})};
+  const scopeMatch:FactorResult['scopeMatch']=!sourceScope?'unknown':isDeepStrictEqual(comparable(sourceScope),comparable(scope))?'same':'changed';
+  const transfer=changedUniverse&&sourceScope&&isDeepStrictEqual(comparable(sourceScope,null),comparable(scope,null))
+    &&Object.keys(controlDirections??{}).length>0;
+  const directions=scopeMatch==='same'||transfer?{...controlDirections}:{};
+  return {scopeMatch,transfer,directions};
+}
+
+function candidate({id,code,inputs}:FactorEntry,direction?:SignalDirection):BenchmarkFactor{
+  return {id,kind:'candidate',code,inputs,...(direction&&{direction})};
+}
+
+async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,references:FactorEntry[],snapshot:Coverage,config:DriverConfig,signal:AbortSignal,
+  shared?:BenchmarkResult){
+  const {request,direction,directionSourceEnd}=input;
   if(request.kind==='event'){
     if(!driver.event)throw Error('EVENT_UNAVAILABLE');
     const options={dropThreshold:request.dropThreshold,cooldown:request.cooldown};
@@ -196,26 +230,27 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
   if(!revision||!driver.compare)throw Error('COMPARISON_UNAVAILABLE');
   const problem=insufficientData(snapshot,request.scope.evaluationMode);
   if(problem)throw Error(problem);
-  const scope={...request.scope,...(config.targetField&&{targetField:config.targetField}),
-    ...(sourceScope?.queryDigest&&{queryDigest:snapshot.provenance?.queryDigest})};
-  const scopeMatch=!sourceScope?'unknown':isDeepStrictEqual(comparable(sourceScope),comparable(scope))?'same':'changed';
+  const {scopeMatch,transfer,directions}=comparisonScope(input,snapshot,config);
   if(request.directionFrom&&scopeMatch!=='same')throw Error('DIRECTION_SCOPE_CHANGED');
-  const {code,inputs,id,evaluationMode}=revision;
+  const {id,evaluationMode}=revision;
   const baselines=references.map(({id,code,inputs})=>({id,kind:'baseline' as const,code,inputs}));
-  const directions={...input.referenceDirections,...(scopeMatch==='same'&&input.controlDirections)};
-  const comparison=await driver.compare([...baselines,{id,kind:'candidate',code,inputs,...(direction&&{direction})}],
+  const start=snapshot.queryWindow?.startNs??snapshot.startNs;
+  Object.assign(directions,input.referenceDirections);
+  for(const ref of references){
+    if(!start||!ref.sourceEndNs||BigInt(start)<BigInt(ref.sourceEndNs))delete directions[ref.id];
+  }
+  const comparison=shared??await driver.compare([...baselines,candidate(revision,direction)],
     {...config,benchmarkComparisons:'all',directions},signal,evaluationMode);
   const factor=comparison.standalone.find(f=>f.id===id);
   if(!factor?.rawScores)throw Error(factor?.failure??comparison.failure??'SCORE_UNAVAILABLE');
   const {rawScores,rawSelectionScores,coverage}=factor;
-  const start=snapshot.queryWindow?.startNs??snapshot.startNs;
   const end=snapshot.queryWindow?.endExclusiveNs??snapshot.endExclusiveNs;
   return {
     rawScores,...(rawSelectionScores&&{rawSelectionScores}),...(direction&&orientScores(rawScores,direction,rawSelectionScores)),
     ...(coverage&&{coverage}),comparison,
     overlap:!start||!directionSourceEnd?'unknown':BigInt(start)>=BigInt(directionSourceEnd)?'later':
       end&&input.directionSourceStart&&BigInt(end)<=BigInt(input.directionSourceStart)?'earlier':'overlap',
-    scopeMatch,
+    scopeMatch,...(transfer&&{controlDirectionSource:'original_universe'}),
   } satisfies FactorResult;
 }
 
@@ -262,10 +297,47 @@ export function createEvaluationTask(driver:Driver){
       const config:DriverConfig={...scope,id:'evaluation-'+id,catalog:task.input.catalog,
         rules:{nanLimit:minute.nanLimit},benchmarkPhase:'evaluation'};
       const {retried}=task.state.checkpoint;
+      const shared=new Map<string,BenchmarkResult>();
+      let separate=retried.length>0;
+      // The evaluator already compares multiple candidates independently against one set of controls.
+      async function compareTogether(index:number,snapshot:Coverage,prepared:DriverConfig){
+        if(separate||!driver.compare||index+1>=inputs.length||insufficientData(snapshot,scope.evaluationMode))return;
+        const {directions}=comparisonScope(inputs[index],snapshot,prepared);
+        const factors=new Map<string,BenchmarkFactor>();
+        for(const item of inputs.slice(index,index+24)){
+          const r=item.request;
+          if(r.kind!=='factor'||r.referenceIds||r.directionFrom||factors.has(r.revisionId)||
+            !isDeepStrictEqual(comparisonScope(item,snapshot,prepared).directions,directions))break;
+          const record=await api.snapshot(EvaluationRecord,r.id,ctx);
+          if(record?.status==='completed'||record?.status==='failed'||record?.snapshot&&record.snapshot.snapshotId!==snapshot.snapshotId)break;
+          const rev=await api.snapshot(FactorRecord,r.revisionId,ctx);
+          if(!rev)break;
+          factors.set(rev.id,candidate(rev,item.direction));
+        }
+        if(factors.size<2)return;
+        let result:BenchmarkResult;
+        try{
+          result=await driver.compare([...factors.values()],{...prepared,benchmarkComparisons:'all',directions},api.signal,scope.evaluationMode);
+        }catch{
+          api.signal.throwIfAborted();
+          separate=true;
+          return; // Individual measurements retain their own failure and retry handling.
+        }
+        // A shared field set can exceed memory even when each formula fits on its own.
+        if(result.standalone.some(f=>f.failure==='EVALUATOR_RESOURCE')){
+          separate=true;
+          return;
+        }
+        for(const [offset,key] of [...factors.keys()].entries()){
+          shared.set(inputs[index+offset].request.id,{...result,
+            standalone:result.standalone.filter(f=>f.kind==='control'||f.id===key),
+            comparisons:result.comparisons.filter(p=>p.candidateId===key)});
+        }
+      }
       let preparation:Promise<Coverage>|undefined;
       let snapshotId:string|undefined,failed:string|undefined;
       try{
-        for(const input of inputs){
+        for(const [index,input] of inputs.entries()){
           const {request}=input,key=request.id;
           const current=await api.snapshot(EvaluationRecord,key,ctx);
           snapshotId??=current?.snapshot?.snapshotId;
@@ -290,7 +362,11 @@ export function createEvaluationTask(driver:Driver){
               record.snapshot=prepared;
               (await tx.edit(EvaluationIndex)).entries[key]=summary(record);
             },ctx);
-            result=await measure(driver,input,revision,references,snapshot,{...config,...snapshot,featureColumns:snapshot.columns},api.signal);
+            const merged={...config,...snapshot,featureColumns:snapshot.columns};
+            if(!shared.has(key))await compareTogether(index,snapshot,merged);
+            const comparison=shared.get(key);
+            shared.delete(key);
+            result=await measure(driver,input,revision,references,snapshot,merged,api.signal,comparison);
           }catch(error){
             api.signal.throwIfAborted();
             failure=error instanceof Error?error.message:'EVALUATION_FAILED';

@@ -72,6 +72,10 @@ function bestPassage(readme:string,wanted:Set<string>){
 
 function manifestRows(body:string,base:PublicFinding):PublicFinding[]{
   return parseManifest(body).map(({definition,origin,version})=>{
+    // Reusing a published formula also requires that the revision was already available.
+    const published=base.manifestOrigin?.scope.endExclusiveNs,{endExclusiveNs,originRun}=origin.scope;
+    if(published&&(endExclusiveNs?BigInt(published)>BigInt(endExclusiveNs):!originRun))
+      origin.scope.endExclusiveNs=published;
     const {name,id,formula,hypothesis,inputs,adaptation,originalMarket,originalHorizon}=definition;
     const mechanism=clean(formula||hypothesis,800);
     return {...base,name:name??id,definition,manifestOrigin:origin,manifestVersion:version,
@@ -81,17 +85,25 @@ function manifestRows(body:string,base:PublicFinding):PublicFinding[]{
 }
 
 type TreeEntry={type:string;mode:string;path:string};
-type Repository={full_name:string;description?:string};
-async function repository(repo:Repository,query:string,signal:AbortSignal){
+type Repository={full_name:string;description?:string;created_at?:string};
+async function repository(repo:Repository,query:string,signal:AbortSignal,until?:string){
   const full=repo.full_name,home='https://github.com/'+full,api=github+'/repos/'+full;
-  const description=clean(repo.description,650);
+  const created=until&&repo.created_at?Date.parse(repo.created_at):0;
+  if(until&&created>Date.parse(until))return [];
+  const description=until?'':clean(repo.description,650);
   const base:PublicFinding={status:'source',name:full,url:home,citation:full,reason:'Matched the supplied GitHub query.',
     ...(description&&{mechanism:description})};
   const wanted=terms(query.replace(/\b[\w-]+:\S+/g,''));
   const words=terms(full+' '+description);
-  if(wanted.size&&![...wanted].some(word=>words.has(word)))return [base];
+  if(!until&&wanted.size&&![...wanted].some(word=>words.has(word)))return [base];
   try{
-    const commits=await json(api+'/commits?per_page=1',signal);
+    const commits=await json(api+'/commits?per_page=1'+(until?'&until='+until:''),signal);
+    if(until){
+      if(!commits.length)return [];
+      const at=Math.max(created,Date.parse(commits[0].commit?.committer?.date));
+      if(!(at<=Date.parse(until)))return [];
+      base.manifestOrigin={scope:{endExclusiveNs:String(BigInt(at)*1000000n+1n)},aliases:[],parentRevisionIds:[]};
+    }
     const ref=commits[0]?.sha;
     if(typeof ref!=='string'||!/^[\da-f]{7,64}$/i.test(ref))throw Error('Repository has no published revision.');
     base.version=ref;base.citation=full+' @ '+ref;
@@ -100,7 +112,7 @@ async function repository(repo:Repository,query:string,signal:AbortSignal){
     const readme=files.find(f=>/^readme(?:\.md|\.rst|\.txt)?$/i.test(f.path));
     const manifest=files.find(f=>/(?:^|\/)(?:[\w-]*(?:factors?|alphas?)[\w-]*|manifest)\.json$/i.test(f.path));
     const selected=[manifest,readme].filter(file=>file!==undefined);
-    if(!selected.length)return [base];
+    if(!selected.length)return until?[]:[base];
     const results=await Promise.all(selected.map(async file=>{
       const path=file.path.split('/').map(encodeURIComponent).join('/'),url=home+'/blob/'+ref+'/'+path;
       const source={...base,url,citation:base.citation+' · '+file.path};
@@ -115,23 +127,27 @@ async function repository(repo:Repository,query:string,signal:AbortSignal){
       }catch(error){return [unavailable(url,file.path,errorMessage(error))];}
     }));
     return results.flat();
-  }catch(error){return [base,unavailable(home+'/commits',full,errorMessage(error))];}
+  }catch(error){return [...(until?[]:[base]),unavailable(home+'/commits',full,errorMessage(error))];}
 }
-async function repositories(query:string,signal:AbortSignal){
+async function repositories(query:string,signal:AbortSignal,confirmationStartNs?:string){
+  // GitHub accepts whole seconds and can include a commit exactly at 'until'.
+  const cutoff=confirmationStartNs?BigInt(confirmationStartNs):undefined;
+  if(cutoff!==undefined&&cutoff<=0n)return [];
+  const until=cutoff?new Date(Number((cutoff-1n)/1000000000n)*1000).toISOString().replace('.000Z','Z'):undefined;
   const url=new URL(github+'/search/repositories');
   url.search=new URLSearchParams({q:query,per_page:'2'}).toString();
   const {items}=await json(url.href,signal);
   const repos:Repository[]=items.slice(0,2).filter((r:Repository)=>/^[\w-]+\/[\w.-]+$/.test(r?.full_name)&&!r.full_name.split('/').some(p=>p==='.'||p==='..'));
-  return (await Promise.all(repos.map(repo=>repository(repo,query,signal)))).flat();
+  return (await Promise.all(repos.map(repo=>repository(repo,query,signal,until)))).flat();
 }
 
 // The requesting agent supplies provider-native syntax; the transport never derives or truncates it.
-export async function searchExactPublicResearch(provider:PublicProvider,query:string,signal?:AbortSignal){
+export async function searchExactPublicResearch(provider:PublicProvider,query:string,signal?:AbortSignal,confirmationStartNs?:string){
   signal?.throwIfAborted();
   const deadline=AbortSignal.timeout(8500), request=signal?AbortSignal.any([signal,deadline]):deadline;
   const endpoint=provider==='github'?github+'/search/repositories':provider==='arxiv'?arxivEndpoint:crossref;
   try{
-    const hits=await (provider==='github'?repositories(query,request):
+    const hits=await (provider==='github'?repositories(query,request,confirmationStartNs):
       provider==='arxiv'?preprints(query,request):papers(query,request));
     signal?.throwIfAborted();
     return hits;

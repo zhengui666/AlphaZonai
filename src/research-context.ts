@@ -156,7 +156,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   const lines=[researchInputs,JSON.stringify(context)];
   const controls=includeDirection&&input.discoveryControls?.filter(c=>!mode||c.mode===mode);
   if(controls&&controls.length)lines.push(
-    'Discovery-only controls with raw signs. Explain a distinct source of information beyond these controls. A first-step return can reflect price bounce. Do not copy, flip or tune a control to these scores.',
+    'Discovery-only controls with raw signs. Try an omitted source of information at this same decision time. Explain why its effect might last beyond the first price update. The evaluator checks delay separately. Do not copy, flip or tune a control to these scores.',
     JSON.stringify({discoveryControls:controls}));
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
   if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and quote_bid, quote_ask, quote_mid, quote_ts (quote receipt time in UTC nanoseconds). Quote freshness does not imply native feature freshness. Returns use fresh midpoints. event_signal(events) can supply the latest per-event value.');

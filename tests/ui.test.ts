@@ -1,11 +1,11 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
-import {catalogSourceRows,candidateCoverage,candidateTimingStages,duration,packs,codexAttempts,utcNanos} from '../web/locale.js';
+import {catalogSourceRows,candidateCoverage,candidateTimingStages,comparisonReference,duration,packs,codexAttempts,utcNanos} from '../web/locale.js';
 import {evaluationsPage,eventSummary,labelRows} from '../web/evaluations.js';
 import {benchmarkRows} from '../web/factor-benchmarks.js';
 import {selectionLabel,distributionData,feedbackExamples,reportChanged} from '../web/feedback.js';
-import {libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId,stabilityRows} from '../web/factor-library.js';
+import {comparisonRows,confirmationNotes,libraryPath,libraryRef,libraryRoute,parentArgument,researchSourceRows,runLibraryId,stabilityRows} from '../web/factor-library.js';
 import {nativeStatisticPanels} from '../web/backtests.js';
 import {nearestCurvePoint,reviewLabel,reviewPath,reviewRoute} from '../web/reviews.js';
 import {changedTargets,initTargetAudit,initTargetCashAudit,modelUsageSummary,settingsPatch,targetValues} from '../web/settings.js';
@@ -239,12 +239,31 @@ test('rank comparisons show only measured days and keep delayed values paired wi
     const day={days:1,meanGain:0};
     assert.deepEqual(stabilityRows(day,t,String),[[labels.pairedDays,'1'],[labels.dailyRankGain,'0']]);
     const delayed={minutes:0.5,groups:9,currentCandidate:0.02,candidate:-0.01,currentReference:0,reference:0.01};
+    assert.equal(confirmationNotes([{diagnostic:true,status:'recycled',stability:{midpoint:delayed}}],t),
+      [labels.knownRanks,labels.midpointReversal].join(' · '));
+    assert.equal(confirmationNotes([{stability:{delayed:{...delayed,currentCandidate:-0.02}}}],t),'');
     const rows=stabilityRows({...day,days:3,standardError:0,delayed},t,String);
     assert.deepEqual(rows.slice(2).map(([,v])=>v),['0','0.5','9','0.02 → -0.01','0 → 0.01']);
+    assert.deepEqual(stabilityRows({...day,midpoint:delayed},t,String).slice(2).map(([,v])=>v),['9','0.02 → -0.01','0 → 0.01']);
     assert.equal(stabilityRows({...day,overlappingDays:true},t,String).at(-1)?.[1],labels.overlapCaution);
     const quality={trials:8,adjustedGain:-0.002};
     const discoveryBenchmark={status:'supported',detail:'discovery',quality};
     assert.deepEqual(benchmarkRows({discoveryBenchmark},t).slice(1),[[labels.directionTrials,8],[labels.adjustedRankGain,-0.002]]);
+  }
+});
+
+test('extra controls show their diagnostic role and only the selected reference similarity',()=>{
+  const coverage={similarity:{'control:price-level':{rankCorrelation:0,overlap:.5},
+    'control:price-mid-gap':{rankCorrelation:-1,overlap:.875}}};
+  for(const labels of Object.values(packs)){
+    const t=(key:string)=>labels[key]??key;
+    const pair={referenceId:'control:price-mid-gap',diagnostic:true,coverage};
+    assert.equal(comparisonReference(pair,t),labels.controlMidGap+' · '+labels.factorRole_diagnostic);
+    assert.deepEqual(comparisonRows(pair,t,String),[[labels.signalRankCorrelation,'-1'],[labels.signalOverlap,'87.5%']]);
+    const original={referenceId:'control:price-level',coverage};
+    assert.equal(comparisonReference(original,t),labels.controlPrice);
+    assert.equal(comparisonRows(original,t,String)[0][1],'0');
+    assert.deepEqual(comparisonRows({referenceId:'missing',coverage},t,String),[]);
   }
 });
 
@@ -256,6 +275,9 @@ test('event results retain zero and distinguish no valid horizons from zero incr
   const labels=labelRows({cross_sectional:{clock:'decisions',targetField:'quote_mid',horizonMinutes:5,
     maxAgeSeconds:0,validRows:7,coverage:.7,p50GapSeconds:0,p95GapSeconds:1,maxGapSeconds:2}},ui);
   assert.deepEqual(labels[0].slice(1),['quote_mid','决策时刻','5','0','7','70%','0','1','2']);
+  const ages=labelRows({time_series:{clock:'observations'},cross_sectional:{clock:'decisions',
+    p95QuoteEventAgeSeconds:0,p95TargetQuoteEventAgeSeconds:8,p95SourceAgeSeconds:3}},ui);
+  assert.deepEqual(ages.map(row=>row.slice(-3)),[['—','—','—'],['0','8','3']]);
   assert.deepEqual(candidateCoverage({instruments:3,supportedInstruments:1},'zh-CN')[1],['有跨期证据的标的','1 / 3']);
 });
 
@@ -263,8 +285,10 @@ test('measurement detail explains changed data and keeps links to the earlier me
   const item={id:'latest',kind:'factor',revisionId:'public:subject',referenceIds:['local:reference'],status:'completed',
     previousMeasurement:{id:'last',snapshotId:'before',content:'changed'},snapshot:{snapshotId:'after'},
     scope:{data:{data_cls:'nautilus_trader.model.data:Bar'},start:'2026-10-01',end:'2026-10-02',horizon:5,evaluationMode:'time_series'},
-    result:{overlap:'earlier',scopeMatch:'same',comparison:{comparisons:[
+    result:{overlap:'earlier',scopeMatch:'changed',controlDirectionSource:'original_universe',comparison:{comparisons:[
       {referenceId:'local:reference',referenceKind:'baseline',status:'no_gain',delta:{rank_ic:0},coverage:{pairedRows:12}},
+      {referenceId:'control:displayed-imbalance',referenceKind:'control',diagnostic:true,status:'recycled',
+        delta:{rank_ic:0},stability:{days:2,meanGain:0,standardError:0}},
     ]}}};
   const visible:unknown[]=[];
   const node=(name:string,text?:unknown)=>({name,text,append:(...values:unknown[])=>visible.push(...values)});
@@ -280,6 +304,10 @@ test('measurement detail explains changed data and keeps links to the earlier me
   assert.match(output,/#evaluations\/last/);
   assert.ok(output.includes(libraryPath('local:reference')));
   assert.match(output,/未观察到增益/);
+  assert.match(output,/原股票池的发现期/);
+  assert.match(output,/盘口挂单量不平衡 · 诊断对照/);
+  assert.match(output,/单独配对，不影响晋级/);
+  assert.match(output,/按 UTC 日聚类的标准误/);
 });
 
 test('review and benchmark windows do not share an end label',()=>{

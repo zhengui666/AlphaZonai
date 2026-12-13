@@ -14,6 +14,7 @@ export type FieldCatalog = {native:string[];index:string[];derived:string[];alia
 export type LabelStats = {
   targetField:string|null; clock:'observations'|'decisions'; horizonMinutes:number;maxAgeSeconds:number|null;
   validRows:number;coverage:number|null;maxGapSeconds:number|null;p50GapSeconds:number|null;p95GapSeconds:number|null;
+  p95QuoteEventAgeSeconds?:number|null;p95TargetQuoteEventAgeSeconds?:number|null;p95SourceAgeSeconds?:number|null;
 };
 export type PreflightFacts={
   supportedModes:EvaluationMode[];completeFields:string[];
@@ -32,7 +33,7 @@ export type DriverConfig=SnapshotShape & {
   catalog?:string;data?:object;fieldUnits?:Record<string,string>;start?:string|number;end?:string|number;evaluationMode?:EvaluationMode;
   targetField?:string|null;instrumentField?:string|null;decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;
   maxLabelAgeSeconds?:number;benchmarkPhase?:'discovery'|'confirmation'|'evaluation';benchmarkWindow?:Window;
-  fieldCatalog?:Coverage['fieldCatalog'];snapshotId?:string;preflightFacts?:PreflightFacts|null;preparedBenchmarkReceipt?:BenchmarkReceipt;
+  fieldCatalog?:Coverage['fieldCatalog'];provenance?:Coverage['provenance'];snapshotId?:string;preflightFacts?:PreflightFacts|null;preparedBenchmarkReceipt?:BenchmarkReceipt;
   benchmarkComparisons?:'all';fixedReturnControlLag?:number;directions?:Record<string,number>;
 };
 export type FactorResult={
@@ -164,7 +165,7 @@ export function nautilusDriver(workers:Workers):Driver {
     compare:async(factors,c,signal,evaluationMode)=>{
       const directory=snapshotDir(c);
       const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
-      const body={factors,evaluationMode,nanLimit:c.rules.nanLimit,targetField:c.targetField,benchmarkWindow:c.benchmarkWindow,snapshotId:c.snapshotId,
+      const body={factors,dataClass:c.provenance?.dataClass,fieldUnits:c.fieldUnits,evaluationMode,nanLimit:c.rules.nanLimit,targetField:c.targetField,benchmarkWindow:c.benchmarkWindow,snapshotId:c.snapshotId,
         horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds,maxQuoteAgeSeconds:c.maxQuoteAgeSeconds,maxLabelAgeSeconds:c.maxLabelAgeSeconds,
         benchmarkComparisons:c.benchmarkComparisons,fixedReturnControlLag:c.fixedReturnControlLag,preparedBenchmarkReceipt:c.preparedBenchmarkReceipt,benchmarkPhase:c.benchmarkPhase,directions:c.directions};
       return localScores.run(bytes,signal,()=>python<BenchmarkResult>(settings.python,'compare',directory,body,signal));

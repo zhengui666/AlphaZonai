@@ -1,5 +1,8 @@
-import {benchmarkDetail,catalogSourceRows,signalDirection} from './locale.js';
-import {libraryPath} from './factor-library.js';
+import {catalogSourceRows,comparisonReference,signalDirection} from './locale.js';
+import {libraryPath,rankGain} from './factor-library.js';
+
+const ageColumns=stats=>stats?.cross_sectional?.p95QuoteEventAgeSeconds==null?[]:
+  ['p95QuoteEventAgeSeconds','p95TargetQuoteEventAgeSeconds','p95SourceAgeSeconds'];
 
 export function labelRows(stats,{t,number}){
   const rows=[];
@@ -7,13 +10,14 @@ export function labelRows(stats,{t,number}){
     rows.push([t(mode),metric.targetField,t('clock_'+metric.clock),number(metric.horizonMinutes,0),
       metric.maxAgeSeconds==null?t('noAgeLimit'):number(metric.maxAgeSeconds),
       number(metric.validRows,0),metric.coverage==null?'—':number(100*metric.coverage,2)+'%',
-      number(metric.p50GapSeconds),number(metric.p95GapSeconds),number(metric.maxGapSeconds)]);
+      number(metric.p50GapSeconds),number(metric.p95GapSeconds),number(metric.maxGapSeconds),
+      ...ageColumns(stats).map(key=>metric[key]==null?'—':number(metric[key],2))]);
   }
   return rows;
 }
 export function labelTable(stats,ui){
   return ui.table(['evaluationMode','targetField','labelClock','horizon','labelAge','labelRows','labelCoverage',
-    'p50Gap','p95Gap','maxGap'].map(ui.t),labelRows(stats,ui));
+    'p50Gap','p95Gap','maxGap',...ageColumns(stats)].map(ui.t),labelRows(stats,ui));
 }
 
 export function eventSummary(result,{t,number}){
@@ -55,15 +59,17 @@ export function evaluationsPage(root,ui){
     }else if(result){
       body.append(properties([[t('factorDirection'),result.direction?signalDirection(result.direction,t):t('noDirection')],
         ...(item.directionFrom?[[t('directionFrom'),link(item.directionFrom,'#evaluations/'+item.directionFrom)]]:[]),
+        ...(result.controlDirectionSource==='original_universe'?[[t('controlDirectionSource'),t('originalUniverse')]]:[]),
         [t('sampleWindow'),t('overlap_'+result.overlap)],[t('scopeMatch'),t('scope_'+result.scopeMatch)]]));
       if(result.rawScores)body.append(scoreTable(result));
       if(result.coverage)body.append(properties(ui.coverageRows(result.coverage)));
       const {comparisons,failure}=result.comparison;
       if(failure)body.append(node('p',t(failure),'problem'));
+      if(comparisons.some(pair=>pair.diagnostic))body.append(node('p',t('diagnosticHint'),'subtle'));
       if(comparisons.length)body.append(panel(t('benchmarkEvidence'),
         table(['referenceScore','pairedRows','rankDifference','status','reason'].map(t),comparisons.map(pair=>[
-          pair.referenceKind==='control'?benchmarkDetail(pair.referenceId,t):link(pair.referenceId,libraryPath(pair.referenceId)),
-          number(pair.coverage?.pairedRows,0),number(pair.delta?.rank_ic),
+          pair.referenceKind==='control'?comparisonReference(pair,t):link(pair.referenceId,libraryPath(pair.referenceId)),
+          number(pair.coverage?.pairedRows,0),rankGain(pair,ui),
           t('comparison_'+pair.status),pair.reason&&t(pair.reason),
         ]))));
       body.append(detailPanel(t('measurementDetails'),node('pre',JSON.stringify(result.comparison,null,2))));

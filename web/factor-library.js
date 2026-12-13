@@ -1,4 +1,4 @@
-import {benchmarkDetail,catalogSourceRows,utcNanos} from './locale.js';
+import {benchmarkDetail,catalogSourceRows,comparisonReference,utcNanos} from './locale.js';
 
 export function libraryPath(id){
   return '#library'+(id?'/'+encodeURIComponent(id):'');
@@ -40,20 +40,52 @@ export function researchSourceRows(source,t,link){
   ].filter(([,value])=>value);
 }
 
-export function stabilityRows({days,meanGain,standardError,overlappingDays,delayed},t,number){
+export function confirmationNotes(pairs,t){
+  const notes=[];
+  if(pairs.some(p=>p.diagnostic&&p.status==='recycled'))notes.push(t('knownRanks'));
+  for(const [field,key] of [['midpoint','midpointReversal'],['delayed','delayReversal']]){
+    if(pairs.some(({stability})=>stability?.[field]?.currentCandidate>0&&stability[field].candidate<=0))notes.push(t(key));
+  }
+  return notes.join(' · ');
+}
+
+export function stabilityRows({days,meanGain,standardError,overlappingDays,delayed,midpoint},t,number){
   const rows=[[t('pairedDays'),number(days,0)],[t('dailyRankGain'),number(meanGain,8)]];
   if(standardError!=null)rows.push([t('dailyGainError'),number(standardError,8)]);
   if(overlappingDays)rows.push([t('overlapping'),t('overlapCaution')]);
-  if(delayed){
-    const change=(current,later)=>number(current,8)+' → '+number(later,8);
-    rows.push([t('returnDelay'),number(delayed.minutes,12)],[t('delayGroups'),number(delayed.groups,0)],
-      [t('candidate')+' · '+t('delayRank'),change(delayed.currentCandidate,delayed.candidate)],
-      [t('referenceScore')+' · '+t('delayRank'),change(delayed.currentReference,delayed.reference)]);
+  function paired(item,groups,label){
+    const change=(current,other)=>number(current,8)+' → '+number(other,8);
+    rows.push([t(groups),number(item.groups,0)],
+      [t('candidate')+' · '+t(label),change(item.currentCandidate,item.candidate)],
+      [t('referenceScore')+' · '+t(label),change(item.currentReference,item.reference)]);
   }
+  if(delayed){
+    rows.push([t('returnDelay'),number(delayed.minutes,12)]);
+    paired(delayed,'delayGroups','delayRank');
+  }
+  if(midpoint)paired(midpoint,'midpointGroups','midpointRank');
   return rows;
 }
 
-export function factorLibraryPage({$,api,t,node,link,number,date,labelTable,lookup,properties,table,scoreTable,coverageRows,state,blank,hashFor}){
+export function comparisonRows(pair,t,number){
+  const similarity=pair.coverage?.similarity?.[pair.referenceId];
+  const rows=similarity?[[t('signalRankCorrelation'),number(similarity.rankCorrelation,8)],
+    [t('signalOverlap'),number(100*similarity.overlap,2)+'%']]:[];
+  if(pair.stability)rows.push(...stabilityRows(pair.stability,t,number));
+  return rows;
+}
+
+export function rankGain(pair,{node,t,properties,number}){
+  const value=number(pair.delta?.rank_ic,12);
+  const rows=comparisonRows(pair,t,number);
+  if(!rows.length)return value;
+  const detail=node('details',undefined,'disclosure');
+  detail.append(node('summary',value),properties(rows));
+  return detail;
+}
+
+export function factorLibraryPage(ui){
+  const {$,api,t,node,link,number,date,labelTable,lookup,properties,table,scoreTable,coverageRows,state,blank,hashFor}=ui;
   const results=$('libraryResults'),picked=$('librarySelection');
   const query=$('factorQuery'),origin=$('factorOrigin'),validation=$('factorValidation');
   const selected=new Map();
@@ -223,19 +255,15 @@ export function factorLibraryPage({$,api,t,node,link,number,date,labelTable,look
         [t('status'),t('derivative_'+benchmark.status)],[t('reason'),benchmarkDetail(benchmark.detail,t)],
         ...(benchmark.baselineId?[[t('benchmarkParent'),benchmark.baselineId]]:[]),[t('report'),link(benchmark.runId,hashFor(benchmark.runId,entry.revisionId))],
       ]));
-      function gain(pair){
-        const value=number(pair.delta?.rank_ic,12);
-        if(!pair.stability)return value;
-        const detail=node('details',undefined,'disclosure');
-        detail.append(node('summary',value),properties(stabilityRows(pair.stability,t,number)));
-        return detail;
-      }
-      const pairs=['discovery','confirmation'].flatMap(phase=>(benchmark.evidence?.[phase]??[]).map(pair=>[
-        t('phase_'+phase),benchmarkDetail(pair.referenceId,t),t('comparison_'+pair.status),
-        number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),gain(pair),
-      ]));
+      const pairs=['discovery','confirmation'].flatMap(phase=>(benchmark.evidence?.[phase]??[]).map(pair=>({phase,pair})));
+      const notes=confirmationNotes(benchmark.evidence?.confirmation??[],t);
+      if(notes)recorded.append(node('p',notes));
+      if(pairs.some(({pair})=>pair.diagnostic))recorded.append(node('p',t('diagnosticHint'),'subtle'));
       if(pairs.length)recorded.append(table([t('evaluationScope'),t('referenceScore'),t('status'),t('scoredRows'),
-        lookup('rank_ic')+' · '+t('scoreDifference')],pairs));
+        lookup('rank_ic')+' · '+t('scoreDifference')],pairs.map(({phase,pair})=>[
+        t('phase_'+phase),comparisonReference(pair,t),t('comparison_'+pair.status),
+        number(pair.coverage?.scoredRows,0)+' / '+number(pair.coverage?.scoringRows,0),rankGain(pair,ui),
+      ])));
     }
     results.replaceChildren(definition,lineage,recorded);
     if(entry.measurements?.length){

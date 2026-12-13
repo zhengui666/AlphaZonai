@@ -26,7 +26,7 @@ function classify(error:unknown){
 }
 function retryDelay(error:unknown){
   const hint=error instanceof Error?error.message.toLowerCase().match(/(?:retry[- ]after:?|try again in)\s*(\d+(?:\.\d+)?)\s*(ms|s|m)?/):null;
-  return hint?Math.max(1000,Number(hint[1])*(hint[2]==='m'?60_000:hint[2]==='ms'?1:1000)):60_000;
+  return hint?Math.max(1000,Number(hint[1])*(hint[2]==='m'?60_000:hint[2]==='ms'?1:1000)):undefined;
 }
 export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
   call:Call,request:Request,contract:{schema:object;decode:(answer:string)=>string},target?:ResearchCallTarget):Promise<string>{
@@ -34,14 +34,15 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
   const {transaction,signal,now}=api;
   const tools=searchTools(request.tools).map(({name,description,inputSchema})=>({name,description,inputSchema}));
   const queue=queues[model.connection];
-  function limited(error:unknown,attempt?:Dispatch){
-    const delay=retryDelay(error);
-    queue.rateLimited(delay);
+  function limited(error:unknown,attempt?:Dispatch,retrying=false){
+    const hint=retryDelay(error),delay=hint??60_000;
+    queue.rateLimited(delay,retrying&&hint===undefined?attempt?.id:undefined);
     if(attempt){
       const {timing}=attempt;
       timing.rateLimitCount=(timing.rateLimitCount??0)+1;
       timing.retryAfterMs=delay;
     }
+    return delay;
   }
   async function progress(tx:Tx,attempt:Dispatch,usage?:boolean){
     if(!target)return;
@@ -62,7 +63,7 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
     return transport.execute({threadId,attemptId,prompt,...model,outputSchema:contract.schema,decode:contract.decode,
       onRetry:error=>{
         timing.retryCount=(timing.retryCount??0)+1;
-        if(classify(error)==='MODEL_RATE_LIMIT')limited(error,attempt);
+        if(classify(error)==='MODEL_RATE_LIMIT')limited(error,attempt,true);
       },
       onTurn:turnId=>transaction(tx=>{
         attempt.turnId=turnId;
@@ -133,7 +134,7 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
       signal.throwIfAborted();
       if(result&&attempt){
         const {retryCount,firstEventMs,firstTextMs,replyKind}=result;
-        if(!recover)queue.completed(retryCount===0);
+        if(!recover)queue.completed(retryCount===0,attempt.id);
         if(replyKind==='conflict')call.errorCode='MODEL_CONFLICT';
         const complete=attempt,answer=result;
         Object.assign(complete.timing,{retryCount,firstEventMs,firstTextMs,replyKind,durationMs:now()-complete.timing.startedAt});
@@ -141,7 +142,7 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
         return result.text;
       }
       const code=classify(failure);
-      if(code==='MODEL_RATE_LIMIT')limited(failure,attempt);
+      const delay=code==='MODEL_RATE_LIMIT'?limited(failure,attempt):1000*2**call.rateWaits;
       if(release)queue.completed(false);
       if(code==='MODEL_IN_PROGRESS')return api.suspend(()=>{},now()+2000);
       const ambiguous=!!attempt&&code==='MODEL_OUTCOME_UNKNOWN';
@@ -162,7 +163,6 @@ export async function performTurn(connect:Connect,api:AgentApi,ctx:Context,
           .run(status,reason,replay?1:call.replayUsed,call.rateWaits+Number(wait),status==='failed'?now():null,call.id);
         if(block)await updateOwner(tx,request,reason);
       };
-      const delay=code==='MODEL_TRANSPORT'?1000*2**call.rateWaits:retryDelay(failure);
       if(block||wait)return api.suspend(finish,wait?now()+delay:undefined);
       await transaction(finish);
       if(!replay)throw new WorkflowError(reason);

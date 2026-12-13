@@ -335,7 +335,8 @@ def label_stats(labels, mode, field, horizon, max_age):
             "coverage": valid / len(labels) if len(labels) else None,
             "maxGapSeconds": float(gaps.max()) if len(gaps) else None,
             "p50GapSeconds": float(gaps.median()) if len(gaps) else None,
-            "p95GapSeconds": float(gaps.quantile(.95)) if len(gaps) else None}
+            "p95GapSeconds": float(gaps.quantile(.95)) if len(gaps) else None,
+            **labels.attrs.get("ageStats", {})}
 
 
 def snapshot_digest(snapshots):
@@ -466,6 +467,19 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),
                              "decisionLabelRows":int(decision_labels.target.count())}
         decision_labels.attrs["quoteRows"] = len(quotes)
+        # In a joint snapshot, change only the price basis on exactly coincident receipts.
+        # Never resample native inputs or make quotes mandatory for a time-series run.
+        if evaluation_mode is None and target_field in ("close", "price") and len(decisions):
+            take = decisions.source_row.to_numpy()
+            start = decisions.ts.to_numpy()
+            end = start + labels.attrs["horizonNs"]
+            match = ((labels.ts.to_numpy()[take] == start) & (decisions.quote_ts.to_numpy() == start)
+                     & (labels.targetTs.to_numpy()[take] == end) & (decision_labels.targetTs.to_numpy() == end)
+                     & decision_labels.target.notna().to_numpy() & labels.target.notna().to_numpy()[take])
+            if match.any():
+                aligned = np.full(len(labels), np.nan)
+                aligned[take[match]] = decision_labels.target.to_numpy()[match]
+                labels["midpointTarget"] = aligned
         mode_labels.append(("cross_sectional", decision_labels))
         snapshots.extend([("decisions",decisions), ("decision_labels",decision_labels)])
         del quotes

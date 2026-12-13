@@ -293,6 +293,8 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual({p.name for p in self.output.iterdir()},
                          {"features.parquet", "labels.parquet", "decisions.parquet", "decision_labels.parquet"})
         decision_labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        native = pd.read_parquet(self.output / "labels.parquet")
+        np.testing.assert_allclose(native.midpointTarget, native.target, equal_nan=True)
         for labeled in (self.snapshot(), decision_labels):
             series = labeled[labeled.instrument == ASSET]
             self.assertEqual(series.ts.tolist(), [START.value + m * MINUTE for m in range(8)])
@@ -341,9 +343,9 @@ class ResearchCatalog(unittest.TestCase):
             for instrument, value in [(ASSET, 700.0), (ASSET, 900.0), ("ETH.SIM", 20.0)]
         ])
         self.catalog.write_data([
-            quote(ASSET, -4, "99", "101"), quote("ETH.SIM", -3, "299", "301", event_second=-20),
+            quote(ASSET, -4, "99", "101", event_second=-7), quote("ETH.SIM", -3, "299", "301", event_second=-20),
             quote("OTHER.SIM", 0, "10", "12"), quote(ASSET, 1, "499", "501", event_second=-1),
-            quote(ASSET, 59, "109", "111"), quote("ETH.SIM", 59, "329", "331"), quote(ASSET, 61, "199", "201"),
+            quote(ASSET, 59, "109", "111", event_second=52), quote("ETH.SIM", 59, "329", "331"), quote(ASSET, 61, "199", "201"),
         ])
         coverage = self.prepare({"data_cls":ResearchObservation.fully_qualified_name()}, 1, 2,
                                 max_quote_age_seconds=10)
@@ -360,6 +362,10 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual(row.source_row, raw.index[raw.instrument == ASSET][-1])
         labels = pd.read_parquet(self.output / "decision_labels.parquet")
         self.assertAlmostEqual(labels.loc[labels.ts == START.value, "target"].item(), 0.10)
+        stats = coverage["labelStats"]["cross_sectional"]
+        self.assertEqual((stats["p95GapSeconds"], stats["p95QuoteEventAgeSeconds"],
+                          stats["p95TargetQuoteEventAgeSeconds"], stats["p95SourceAgeSeconds"]), (1, 7, 8, 0))
+        self.assertEqual(labels.attrs["ageStats"]["p95TargetQuoteEventAgeSeconds"], 8)
 
     def test_catalog_registered_custom_data_can_supply_its_own_target_field(self):
         observations = [

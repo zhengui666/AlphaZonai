@@ -53,6 +53,25 @@ test('model connection ramps after ten clean turns, stops new sends during coold
   assert.equal(queue.active,0);
 });
 
+test('native recovery releases only its own estimated delay and preserves Retry-After',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const queue=new TurnQueue(),take=()=>queue.acquire('owner',8,new AbortController().signal);
+  queue.rateLimited(60_000,'a');
+  queue.rateLimited(60_000,'b');
+  const first=take(),second=take();
+  queue.completed(false,'a');
+  t.mock.timers.tick(1000);
+  assert.equal(queue.active,0);
+  queue.rateLimited(2000);
+  queue.completed(false,'b');
+  t.mock.timers.tick(1999);
+  assert.equal(queue.active,0);
+  t.mock.timers.tick(1);
+  assert.equal(queue.active,1);
+  (await first)();
+  (await second)();
+});
+
 test('an unknown outcome replays once across restart, then a manual retry cannot replenish replay',async t=>{
   const seen=new Set<string>();
   const app=await workflow(t,{},offline(async request=>{
@@ -125,7 +144,10 @@ test('tool outputs are replayable, retries reuse the role thread and charge only
     assert.equal(await search(),first);
     assert.equal(JSON.parse(first).status,'no_match');
     await assert.rejects(request.tool!('search_public_research',{},'call-2',turnId),/SEARCH_DENIED/);
-    if(count===1)answer=lead(request);
+    if(count===1){
+      request.onRetry!(new TurnError('rateLimitExceeded'));
+      answer=lead(request);
+    }
     else assert.doesNotMatch(request.prompt,/"branches":/);
     return {text:count===1?'{}':answer,turnId,usage:tokens(count),retryCount:1,firstTextMs:2};
   }));

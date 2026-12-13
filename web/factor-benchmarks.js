@@ -1,5 +1,5 @@
-import {benchmarkDetail,candidateCoverage,signalDirection,utcNanos} from './locale.js';
-import {libraryPath,researchSourceRows,sourceLink,stabilityRows} from './factor-library.js';
+import {benchmarkDetail,candidateCoverage,comparisonReference,signalDirection,utcNanos} from './locale.js';
+import {comparisonRows,libraryPath,researchSourceRows,sourceLink} from './factor-library.js';
 
 export function benchmarkRows(row,t){
   const rows=[];
@@ -159,20 +159,21 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
     }
     if(row?.failure)evidence.append(node('p',[t(row.failure),row.detail].filter(Boolean).join(' · '),'problem'));
     const references=standalone.filter(s=>s.kind!=='candidate'||s.id===id);
+    const matched=comparisons.filter(c=>c.candidateId===id);
+    if(references.some(s=>s.diagnostic)||matched.some(c=>c.diagnostic))evidence.append(node('p',t('diagnosticHint'),'subtle'));
     if(references.length)evidence.append(node('h3',t('standaloneResults')),table(
       [t('factorId'),t('factorRole'),t('scoredRows'),t('scores'),t('reason')],references.map(s=>{
         const cov=s.coverage,counts=cov?candidateCoverage(cov,lang):[];
         const count=counts.length?detailPanel(number(cov.scoredRows,0)+' / '+number(cov.scoringRows,0),properties(counts)):null;
-        let role=s.kind;
+        let role=s.diagnostic?'diagnostic':s.kind;
         if(s.kind==='baseline'&&definitions.get(s.id)?.adaptation)role='adapted';
         if(s.kind==='candidate'&&rows.get(s.id)?.baselineId)role='derivative';
         if(s.kind==='candidate'&&rows.get(s.id)?.parents?.length>1)role='offspring';
-        const source=s.kind==='control'?detailPanel(s.name||s.id,node('pre',JSON.stringify({
+        const source=s.kind==='control'?detailPanel(s.diagnostic?benchmarkDetail(s.id,t):s.name||s.id,node('pre',JSON.stringify({
           id:s.id,version:s.version,formula:s.formula,requiredData:s.requiredData,inputs:s.inputs,code:s.code},null,2))):factorLink(s.id);
         const metrics=s.rawScores&&s.scores?detailPanel(scoreList(s.scores),scoreTable(s,score)):scoreList(s.scores)||null;
         return [source,t('factorRole_'+role),count,metrics,[s.failure&&t(s.failure),s.detail].filter(Boolean).join(' · ')||null];
       })));
-    const matched=comparisons.filter(c=>c.candidateId===id);
     if(matched.length)evidence.append(node('h3',t('commonSupportResults')));
     for(const c of matched){
       const body=stack(),scores=c.candidate?.scores??{},reference=c.reference?.scores??{},delta=c.delta??{};
@@ -190,8 +191,10 @@ export function factorBenchmarks(run,selection,{t,lang,node,link,number,lookup,f
         if(c.candidate?.rawScores||c.reference?.rawScores)body.append(detailPanel(t('rawScore'),
           table([t('statistic'),left,right],keys.map(k=>[lookup(k),score(c.candidate?.rawScores?.[k]),score(c.reference?.rawScores?.[k])]))));
       }
-      if(c.stability)body.append(properties(stabilityRows(c.stability,t,number)));
-      const title=[label(id),label(c.referenceId),t('comparison_'+c.status)].join(' · ');
+      const details=comparisonRows(c,t,number);
+      if(details.length)body.append(properties(details));
+      const referenceName=c.referenceKind==='control'?comparisonReference(c,t):label(c.referenceId);
+      const title=[label(id),referenceName,t('comparison_'+c.status)].join(' · ');
       const detail=detailPanel(title,body);
       detail.id=['pair',window.id,id,c.referenceId].join('/');
       evidence.append(detail);

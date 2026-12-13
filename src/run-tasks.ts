@@ -68,7 +68,7 @@ async function discoveryControls(driver:Driver,c:RunConfig,signal:AbortSignal,re
       const raw=item.rawSelectionScores;
       if(item.kind!=='control'||raw?.rank_ic==null||raw.ic==null)continue;
       const rows=item.coverage?.supportedSamples??item.coverage?.samples;
-      controls.push({mode,id:item.id,rawRankIC:raw.rank_ic,rawIC:raw.ic,...(typeof rows==='number'&&{rows})});
+      controls.push({mode,id:item.id,...(item.diagnostic&&{formula:item.formula}),rawRankIC:raw.rank_ic,rawIC:raw.ic,...(typeof rows==='number'&&{rows})});
     }
   }
   return controls;

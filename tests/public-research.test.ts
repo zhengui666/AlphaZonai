@@ -15,10 +15,10 @@ const definition={id:'pressure',name:'Quote pressure',formula:'bid_size - ask_si
   evaluationMode:'time_series',inputs:{fields:['bid_size','ask_size']}};
 const native=['bid_size','bidsize','ask_size'];
 const study={runId:'example',fieldCatalog:{time_series:{native,index:['ts','instrument'],derived:[],aliases:Object.fromEntries(native.map(name=>[name,name]))}},check:async()=>({})};
-const github=(manifest:unknown)=>async(input:string)=>{
+const github=(manifest:unknown,date='1970-01-01T00:00:00Z')=>async(input:string)=>{
   const url=new URL(input);
   if(url.pathname==='/search/repositories')return Response.json({items:[{full_name:full,description:'Order flow and quote pressure.'}]});
-  if(url.pathname.endsWith('/commits'))return Response.json([{sha:ref}]);
+  if(url.pathname.endsWith('/commits'))return Response.json([{sha:ref,commit:{committer:{date}}}]);
   if(url.pathname.includes('/git/trees/'))return Response.json({tree:[{type:'blob',path:'README.md'},{type:'blob',path:'examples/factors.json'}]});
   if(url.pathname.endsWith('factors.json'))return Response.json(manifest);
   if(url.pathname.endsWith('README.md'))return new Response('Quote pressure = bidSize - ask_size');
@@ -58,6 +58,51 @@ test('versioned originals retain their code and must pass preflight before compa
   const rejected=await discoverFactors({...study,findings,check:async()=>({failure:'FACTOR_INPUT',detail:'Unknown field.'})});
   assert.deepEqual(rejected.selected,[]);
   assert.ok(rejected.skipped.some(s=>s.code==='PREFLIGHT_FAILED'&&s.reason.includes('FACTOR_INPUT')));
+});
+
+test('GitHub respects the exclusive cutoff across searches, cache hits and reused definitions',async t=>{
+  const session=new Store(':memory:',[]),sessionKey=crypto.randomUUID();
+  t.after(()=>session.close(ctx));
+  const api={sessionKey,snapshot:session.snapshot.bind(session),commit:session.commit.bind(session)};
+  const date='2024-02-10T12:00:00Z',cutoff=BigInt(Date.parse(date))*1000000n;
+  const query='"order flow"    in:description';
+  const fetch=t.mock.method(globalThis,'fetch',github({version:'7',factors:[definition]},date));
+  const search=async(confirmationStartNs?:string)=>{
+    await session.commit(tx=>prepareSearch(tx,sessionKey,{runId:'study',generation:0,context:{confirmationStartNs}}),ctx);
+    return JSON.parse(await PublicResearchSearch.execute({provider:'github',query},api,ctx));
+  };
+  const current=await search();
+  assert.equal(current.results.length,2);
+  // Even if the API ignores until, a commit at the exact start cannot be cited.
+  assert.equal((await search(String(cutoff))).status,'no_match');
+  assert.equal(await session.commit(tx=>resolveSources(tx,sessionKey,[current.results[0].id]),ctx),undefined);
+  const later=String(cutoff+1n);
+  const historic=await search(later);
+  assert.equal(historic.results.length,2);
+  assert.deepEqual(await search(later),historic);
+  const urls=fetch.mock.calls.map(call=>new URL(String(call.arguments[0])));
+  assert.deepEqual(urls.filter(u=>u.pathname.endsWith('/commits')).map(u=>u.searchParams.get('until')),
+    [null,'2024-02-10T11:59:59Z',date]);
+  assert.ok(urls.filter(u=>u.pathname==='/search/repositories').every(u=>u.searchParams.get('q')===query));
+  const [{findings}]=await session.commit(tx=>leadSearches(tx,sessionKey),ctx);
+  assert.equal((await discoverFactors({...study,findings,confirmationStartNs:String(cutoff)})).selected.length,0);
+  assert.equal((await discoverFactors({...study,findings,confirmationStartNs:later})).selected.length,1);
+  assert.deepEqual(await search(),current);
+  assert.equal(fetch.mock.callCount(),urls.length);
+});
+
+test('historical GitHub lookups never fall back to the current repository description',async t=>{
+  const source=github({});
+  let missing=true;
+  t.mock.method(globalThis,'fetch',async(input:string)=>new URL(input).pathname.endsWith('/commits')?
+    missing?Response.json([]):new Response('',{status:503}):source(input));
+  const search=(start?:string)=>searchExactPublicResearch('github','unrelated',undefined,start);
+  assert.match((await search())[0].mechanism!,/Order flow/);
+  assert.deepEqual(await search('200'),[]);
+  missing=false;
+  const failed=await search('200');
+  assert.deepEqual(failed.map(f=>f.status),['unavailable']);
+  assert.match(failed[0].reason,/503/);
 });
 
 test('provider queries preserve exact text, avoid unrelated downloads and keep abstracts as literature',async t=>{

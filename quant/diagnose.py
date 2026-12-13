@@ -153,6 +153,11 @@ def diagnose(signal, labels, panel, delayed, baselines):
                       withoutLargestAsset=float((without.mean() if panel else equal_assets(without))["signal"])
                       if len(without) else None)
     result.update(compare(frame, labels, panel, baselines, delayed))
+    if not panel and "midpointTarget" in labels:
+        matched = groups(frame.assign(midpoint=labels.midpointTarget), streams(labels),
+                         {"native": ("signal", "target"), "midpoint": ("signal", "midpoint")})
+        if len(matched):
+            result["priceBasis"] = {"groups": len(matched), **equal_assets(matched).to_dict()}
     return result, days.mean().signal
 
 
