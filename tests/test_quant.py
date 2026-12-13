@@ -19,6 +19,19 @@ from score import decision_frames, evaluate
 HAS_FACTOR_SANDBOX = sandbox_available()
 
 class Metrics(unittest.TestCase):
+    def test_single_stream_history_matches_grouped_results_and_respects_null_and_mixed_keys(self):
+        frame = pd.DataFrame({"instrument": "A", "bar_type": "fast", "ts": [2, 1, 2, 3, 4],
+                              "close": [11., 9., 12., 10., 14.]})
+        plan = compile_factor("def factor(df): return lag(df.close, 1) + rolling_mean(df.close, 2) + pct_change(df.close, 1)")
+
+        def evaluate(data):
+            return evaluate_entry(plan["factor"], data, False, "factor")[0]
+
+        expected = evaluate(frame)
+        mixed = pd.concat([frame, frame.assign(bar_type="slow")], ignore_index=True)
+        np.testing.assert_array_equal(evaluate(mixed), np.tile(expected, 2))
+        self.assertTrue(np.isnan(evaluate(frame.assign(bar_type=None))).all())
+
     def test_percentile_arithmetic_keeps_ties_across_operators_on_shared_cohorts(self):
         frame = pd.DataFrame({"ts": [1] * 5, "left": range(5), "right": range(4, -1, -1)})
 

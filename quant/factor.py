@@ -122,6 +122,8 @@ def _rank_arithmetic(op, operands, result, ts):
 
 def evaluate_entry(steps, frame, panel, name):
     saved = []
+    keys = None
+    single_stream = False
 
     def series(value):
         return value if isinstance(value, pd.Series) else pd.Series(value, index=frame.index)
@@ -130,6 +132,7 @@ def evaluate_entry(steps, frame, panel, name):
         return value.value if isinstance(value, _Percentile) else value
 
     def apply(node):
+        nonlocal keys, single_stream
         op, *args = node
         if op == "ref":
             return saved[args[0]]
@@ -139,20 +142,26 @@ def evaluate_entry(steps, frame, panel, name):
             return np.nan if args[0] is None else args[0]
         if op == "history":
             method, child, options = args
-            keys = [frame.instrument]
-            if not panel and "bar_type" in frame:
-                keys.append(frame.bar_type)
-            by_stream = series(unpack(apply(child))).groupby(keys, observed=True, sort=False)
+            if keys is None:
+                keys = [frame.instrument]
+                if not panel and "bar_type" in frame:
+                    keys.append(frame.bar_type)
+                # Batch scoring often supplies one complete stream. Keep grouped semantics for null keys.
+                single_stream = not panel and all(not key.hasnans and key.nunique() == 1 for key in keys)
+            current = series(unpack(apply(child)))
+            by_stream = current if single_stream and method not in ("diff", "cumsum") else current.groupby(
+                keys, observed=True, sort=False)
             if method == "lag":
                 return by_stream.shift(options[0])
             if method == "diff":
                 return by_stream.diff(options[0])
             if method == "pct_change":
                 # Division on the original row order avoids sorting a second copy of every stream.
-                current = by_stream.obj
                 return current / by_stream.shift(options[0]) - 1
             if method == "cumsum":
                 return by_stream.cumsum()
+            if single_stream:
+                return current.rolling(options[0], min_periods=options[1]).agg(method[8:])
             return by_stream.transform(lambda s: s.rolling(options[0], min_periods=options[1]).agg(method[8:]))
         if op == "cs_rank":
             if not panel:
