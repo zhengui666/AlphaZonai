@@ -89,3 +89,118 @@ test('a declaration-only correction skips Coder and runs review again before sco
   assert.equal(row.revisions[1].inputs.minHistory,4);
   assert.ok(reviewed>=2);
 });
+
+test('one Lead lens yields per-branch briefs and concurrent identical designs reach Coder once',async t=>{
+  const coded:string[]=[],briefs=new Map<string,string>();
+  let attempts=0;
+  const app=await workflow(t,{},async(...args)=>{
+    const [,,id,prompt,role,target]=args;
+    const reply=JSON.parse(await success(...args));
+    if(role==='lead'){
+      const {branches,lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"branches":'))!);
+      assert.equal(lenses.length,1);
+      assert.equal(new Set(branches.map(item=>item.variation)).size,8);
+      for(const b of reply.briefs)b.hypothesis='Proposal '+b.branchId;
+      reply.briefs.reverse();
+    }
+    if(role==='research'){
+      const request=JSON.parse(prompt.split('\n').at(-1)!);
+      if(id.includes('logic_improvement'))attempts++;
+      else briefs.set(target!.candidateId!,request.brief);
+      reply.formula=id.startsWith('0.0')?'lag(price,3)':'lag(price, 3)';
+      reply.fields=id.startsWith('0.0')?['high','price']:['price','high'];
+    }
+    if(role==='coder')coded.push(target!.candidateId!);
+    return JSON.stringify(reply);
+  });
+  const c=config();
+  Object.assign(c.rules,{initial:8,parallel:8});
+  await app.wait(await app.start(c));
+  const [generation]=(await app.read()).generations;
+  assert.equal(coded.length,1);
+  assert.equal(attempts,7);
+  for(const row of generation.rows){
+    assert.equal(briefs.get(row.id),'Proposal '+row.id);
+    if(row.id===coded[0])continue;
+    assert.equal(row.failure,'DUPLICATE_DESIGN');
+    assert.equal(row.duplicateOf,coded[0]);
+    assert.equal(row.revisions.length,0);
+  }
+  assert.deepEqual(generation.elites,coded);
+});
+
+test('an alternate calculation or declared sign is distinct and an adverse association cannot change the prediction',async t=>{
+  const app=await workflow(t,{score:async()=>({scores:scores(-.3)})},async(...args)=>{
+    const reply=JSON.parse(await success(...args));
+    if(args[4]==='research'){
+      reply.formula=args[2].includes('logic_improvement')?'lag(price, 2)':'lag(price, 1)';
+      reply.expectedDirection=args[2].startsWith('0.0:')?'positive':'negative';
+    }
+    return JSON.stringify(reply);
+  });
+  const c=config();
+  Object.assign(c.rules,{initial:3,parallel:3});
+  await app.wait(await app.start(c));
+  const [g]=(await app.read()).generations;
+  const [positive,...negative]=g.rows;
+  assert.equal(positive.direction,1);
+  assert.equal(positive.scores?.rank_ic,-.3);
+  assert.equal(positive.rawScores?.rank_ic,-.3);
+  assert.equal(g.reasons[positive.id],'DIRECTION_OR_FLOOR');
+  assert.equal(positive.confirmation?.detail,'NOT_SHORTLISTED');
+  assert.equal(new Set(negative.map(row=>row.revisions[0].formula)).size,2);
+  for(const row of negative){
+    assert.equal(row.direction,-1);
+    assert.equal(row.scores?.rank_ic,.3);
+    assert.equal(row.rawScores?.rank_ic,-.3);
+    const entry=await app.h.snapshot(FactorRecord,row.revisions[0].libraryId!,ctx);
+    assert.equal(entry?.evaluationPlan?.expectedDirection,'negative');
+  }
+  const selected=negative.find(row=>row.confirmation?.status==='passed')!;
+  assert.equal(selected.confirmation?.direction,-1);
+});
+
+test('missing final review keeps the measured revision without marking it rejected or eligible',async t=>{
+  const app=await workflow(t,{},async(...args)=>args[2].includes(':promotion')?'invalid':success(...args));
+  await app.wait(await app.start());
+  const [g]=(await app.read()).generations;
+  const [row]=g.rows;
+  assert.equal(row.confirmation?.status,'passed');
+  assert.equal(row.promotion?.status,'unconfirmed');
+  assert.equal(g.reasons[row.id],'REVIEW_UNCONFIRMED');
+  assert.deepEqual(g.elites,[]);
+  const entry=await app.h.snapshot(FactorRecord,row.revisions[0].libraryId!,ctx);
+  assert.equal(entry?.validation,'evaluated');
+  assert.equal(entry?.validationDetail,row.promotion?.detail);
+  assert.equal(entry?.evaluation?.scores?.rank_ic,.2);
+});
+
+test('restarting a generation keeps design ownership and a duplicate cannot hide a scorer outage',async t=>{
+  const entered=Promise.withResolvers<void>();
+  const coded:string[]=[];
+  let resumed=false;
+  const app=await workflow(t,{
+    score:async()=>{throw Error('QUANT_WORKER_FAILED');},
+  },async(...args)=>{
+    const [api,,id,,role]=args;
+    if(id==='0.1:generation:research'&&!resumed){
+      entered.resolve();
+      await new Promise((_,reject)=>api.signal.addEventListener('abort',()=>reject(api.signal.reason),{once:true}));
+    }
+    if(role==='coder')coded.push(id);
+    const reply=JSON.parse(await success(...args));
+    if(role==='research')reply.formula='price';
+    return JSON.stringify(reply);
+  });
+  const c=config();
+  Object.assign(c.rules,{initial:2,parallel:1,repairs:0});
+  const task=await app.start(c);
+  await entered.promise;
+  resumed=true;
+  await app.restart();
+  assert.equal((await app.wait(task)).status,'failed');
+  const run=await app.read();
+  assert.equal(run.error,'QUANT_WORKER_FAILED');
+  assert.deepEqual(coded,['0.0:generation']);
+  assert.equal(run.generations[0].rows[1].duplicateOf,'0.0');
+});

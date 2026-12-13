@@ -181,14 +181,18 @@ class IsolatedEvaluationTests(unittest.TestCase):
         frame = pd.DataFrame({"ts": range(30), "instrument": "A", "price": np.arange(30.) + 1})
         frame.to_parquet(self.path / "features.parquet", index=False)
         frame[["ts", "instrument"]].assign(target=-frame.ts).to_parquet(self.path / "labels.parquet", index=False)
-        config = {"benchmarkPhase": "evaluation", "evaluationMode": SERIES, "nanLimit": .3, "targetField": "price",
+        config = {"evaluationMode": SERIES, "nanLimit": .3, "targetField": "price",
                   "factors": [{"kind": "candidate", "id": "candidate", "code": "def factor(df): return df.price"}]}
-        result = compare_snapshot(self.path, config, score_frame)
-        for row in result["standalone"]:
-            self.assertNotIn("direction", row)
-            self.assertNotIn("scores", row)
-            self.assertIn("rawSelectionScores", row)
-        self.assertEqual({pair["status"] for pair in result["comparisons"]}, {"unavailable"})
+        for phase in ("confirmation", "evaluation"):
+            result = compare_snapshot(self.path, {**config, "benchmarkPhase": phase}, score_frame)
+            for row in result["standalone"]:
+                self.assertNotIn("direction", row)
+                self.assertNotIn("scores", row)
+                if phase == "confirmation":
+                    self.assertEqual(row["failure"], "MISSING_DISCOVERY_DIRECTION")
+                else:
+                    self.assertIn("rawSelectionScores", row)
+            self.assertEqual({pair["status"] for pair in result["comparisons"]}, {"unavailable"})
 
 
 class AdmissionTests(unittest.TestCase):

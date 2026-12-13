@@ -6,13 +6,13 @@ import {Store,ctx,type Tx} from './store.ts';
 import {createCogAlpha} from './extension.ts';
 import {configureCodex,closeCodex} from './codex/client.ts';
 import {modelRoutes} from './model-routes.ts';
-import {listCalls,showCall,resolveCall,modelUsage} from './model-log.ts';
-import {reconcileEvaluations,EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation} from './evaluations.ts';
+import {listCalls,showCall,resolveCall,modelUsage,runUsage} from './model-log.ts';
+import {reconcileEvaluations,EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation,submitEvaluationBatch} from './evaluations.ts';
 import {RunIndex,RunRecord,createRun,reconcileRuns,confirmCleanup,terminal,controlRun,setRunParallel,type RunRecordData} from './run-state.ts';
 import {agentWriteError,existingRun,runConfiguration,runStatus,streamRun} from './run-api.ts';
 import {submitStrategy,hasPendingStrategies,reconcileStrategies} from './strategy-tasks.ts';
 import {factorExport,libraryAncestors} from './evolution.ts';
-import {FactorIndex,FactorRecord,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
+import {FactorRecord,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
 import {installPublicFactors} from './factor-parents.ts';
 import {runAdmission} from './research-context.ts';
 import {bindAccount,choice,modelStore,recordedStrategyModel,type ModelChoice} from './model-settings.ts';
@@ -74,22 +74,22 @@ async function syncDailySchedule(changed=false){
 }
 await syncDailySchedule();
 const runIndex=async()=>(await root.snapshot(RunIndex,ctx))?.runs??{};
-async function readRun(id:string){
-  const run=await root.snapshot(RunRecord,id,ctx);
+async function readRun(id:string,lazy=false){
+  const run=await root.snapshot(RunRecord,id,ctx,lazy);
   if(!run)return;
   if(hasPendingStrategies(run)){
     await root.commit(tx=>reconcileStrategies(tx,id),ctx);
-    return root.snapshot(RunRecord,id,ctx);
+    return root.snapshot(RunRecord,id,ctx,lazy);
   }
   if(run.cleanupPending){
     await reconcile(id);
-    return root.snapshot(RunRecord,id,ctx);
+    return root.snapshot(RunRecord,id,ctx,lazy);
   }
   if(terminal(run.status))return run;
   const task=await root.getJob(run.task,ctx);
   if(task&&task.state.status!=='terminal')return run;
   await reconcile(id);
-  return root.snapshot(RunRecord,id,ctx);
+  return root.snapshot(RunRecord,id,ctx,lazy);
 }
 async function evaluations(){
   const list=async()=>Object.values((await root.snapshot(EvaluationIndex,ctx))?.entries??{}).reverse();
@@ -103,7 +103,6 @@ const assetFiles=['style.css','report.css','performance.css','backtests.css','se
   'app.js','evaluations.js','theme.js','locale.js','feedback.js','reviews.js','backtests.js','settings.js','method-stage.js','factor-library.js','factor-benchmarks.js'];
 const assets:Record<string,string>={'/':'index.html',...Object.fromEntries(assetFiles.map(name=>['/assets/'+name,name]))};
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
-const factorEntries=async()=>Object.values((await root.snapshot(FactorIndex,ctx))?.entries??{});
 const factorRecord=(id:string)=>root.snapshot(FactorRecord,id,ctx);
 const send=(res:ServerResponse,status:number,result:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
 function parseRunBody(text:string){
@@ -169,7 +168,7 @@ const server=createServer(async (req,res)=>{
     if(method==='GET'&&Object.hasOwn(assets,path)){
       const name=assets[path];res.writeHead(200,{'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8','Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});res.end(await readFile(join(site,name)));return;
     }
-    if(method==='POST'&&(path==='/api/runs'||path==='/api/evaluations'||path==='/api/performance'||/^\/api\/runs\/[0-9a-f-]{36}\/(actions|strategies)$/.test(path))){
+    if(method==='POST'&&(path==='/api/runs'||path==='/api/evaluations'||path==='/api/evaluations/batch'||path==='/api/performance'||/^\/api\/runs\/[0-9a-f-]{36}\/(actions|strategies)$/.test(path))){
       const isStrategy=path.endsWith('/strategies')||path==='/api/performance';
       const problem=agentWriteError({origin:req.headers.origin,browser:req.headers['sec-fetch-site'],
         authorization:req.headers.authorization,localHost:isStrategy||local},
@@ -249,6 +248,12 @@ const server=createServer(async (req,res)=>{
       }
       return send(res,200,{backtests:strategyPortfolios(runs)});
     }
+    if(method==='POST'&&path==='/api/evaluations/batch'){
+      const {items}=await body(req,'run'),{data}=await store.read();
+      const ids=await root.commit(tx=>submitEvaluationBatch(tx,Evaluate,items,data.catalog),ctx);
+      root.resume();
+      return send(res,202,{ids});
+    }
     if(path==='/api/evaluations'){
       if(method==='GET')return send(res,200,await evaluations());
       if(method==='POST'){
@@ -300,14 +305,14 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/models'&&method==='GET')return send(res,200,{models:await availableModels()});
     if(path==='/api/factor-library'&&method==='GET'){
-      return send(res,200,searchFactorLibrary(await factorEntries(),url.searchParams));
+      return send(res,200,await root.commit(tx=>searchFactorLibrary(tx.db,url.searchParams),ctx));
     }
     if(method==='GET'&&path.startsWith('/api/factor-library/')){
       let id:string;
       try{id=decodeURIComponent(path.slice('/api/factor-library/'.length));}catch{throw Error('BAD_REQUEST');}
       const entry=(id.startsWith('local:')||id.startsWith('public:'))&&await factorRecord(id);
       if(!entry)return send(res,404,{code:'NOT_FOUND'});
-      return send(res,200,{...entry,measurements:(await evaluations()).filter(e=>e.revisionId===id),revisions:relatedRevisions(await factorEntries(),entry)});
+      return send(res,200,{...entry,measurements:(await evaluations()).filter(e=>e.revisionId===id),revisions:await root.commit(tx=>relatedRevisions(tx.db,entry),ctx)});
     }
     const section=path.match(/^\/api\/settings\/(model|nautilus|review|data)$/)?.[1];
     const usageRequest=path==='/api/settings/model/usage'&&method==='GET';
@@ -353,7 +358,7 @@ const server=createServer(async (req,res)=>{
     const m=path.match(/^\/api\/runs\/([0-9a-f-]{36})(?:\/(events|actions|export|strategies))?$/);
     if(m){
       const [,id,action]=m;
-      const run=await readRun(id);
+      const run=await readRun(id,action==='events'||action==='actions'||url.searchParams.get('view')==='status');
       if(!run)return send(res,404,{code:'NOT_FOUND'});
       if(!action&&method==='GET'){
         const view=url.searchParams.get('view');
@@ -392,12 +397,12 @@ const server=createServer(async (req,res)=>{
           if(runId&&!sourceCatalogQueries[runId])sourceCatalogQueries[runId]=(await readRun(runId))?.input.data;
         }
         const {preset,connection,model,effort,serviceTier,profiles,input,coverage,discoveryCoverage,confirmationCoverage,
-          parentSelection,exposure,measurements,candidateSubmissions,modelSubmissions}=run;
+          parentSelection,exposure,discoveryExposure,measurements,candidateSubmissions,modelSubmissions}=run;
         const selections=run.generations.map(({index,selection,reasons,failures,firstFailure})=>({index,selection,reasons,failures,firstFailure}));
         res.setHeader('Content-Disposition','attachment; filename="alphazonai-factors.json"');
-        return send(res,200,{schemaVersion:5,runtime,modelAttempts:run.modelAttempts,possibleDuplicateCharges:run.possibleDuplicateCharges,usageComplete:run.usageComplete,run:id,preset,connection,model,effort,serviceTier,profiles,input,coverage,
+        return send(res,200,{schemaVersion:6,runtime,modelUsage:await root.commit(tx=>runUsage(tx,id),ctx),modelAttempts:run.modelAttempts,possibleDuplicateCharges:run.possibleDuplicateCharges,usageComplete:run.usageComplete,run:id,preset,connection,model,effort,serviceTier,profiles,input,coverage,
           ...exported,libraryAncestors:ancestors,sourceCatalogQueries,discoveryCoverage,confirmationCoverage,
-          parentSelection,exposure,measurements,candidateSubmissions,modelSubmissions,selections});
+          parentSelection,exposure,discoveryExposure,measurements,candidateSubmissions,modelSubmissions,selections});
       }
       if(action==='events'&&method==='GET'){
         const watch=await root.watch(RunRecord,id,ctx);

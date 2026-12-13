@@ -575,7 +575,7 @@ test('native service remains available without Codex credentials and rejects mod
     assert.equal(status.id,run);
     assert.ok(!('input' in status||'generations' in status));
     const exported=await (await fetch(base+'/api/runs/'+run+'/export')).json();
-    assert.equal(exported.schemaVersion,5);
+    assert.equal(exported.schemaVersion,6);
     const runtime=await invoke(['runtime','--url',base]);
     assert.equal(JSON.parse(runtime.out).data.version,report.runtime.version);
     const calls=await invoke(['calls','list','--run',run,'--url',base]);

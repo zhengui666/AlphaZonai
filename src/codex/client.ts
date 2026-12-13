@@ -1,34 +1,54 @@
+import {isDeepStrictEqual} from 'node:util';
 import {startCodex,type Connection} from './process.ts';
 import {Rpc,RpcError} from './rpc.ts';
 import type {TokenUsageBreakdown} from './TokenUsageBreakdown.ts';
 export type {Connection};
 
 export type TurnResult={turnId:string;text:string;usage?:TokenUsageBreakdown;retryCount:number;
-  firstTextMs?:number;firstEventMs?:number};
+  firstTextMs?:number;firstEventMs?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty'};
 export type ThreadRequest={model:string;instructions:string;tools?:{name:string;description:string;inputSchema:object}[]};
 export type TurnRequest={threadId:string;attemptId:string;prompt:string;model:string;effort:string;
   serviceTier?:string|null;outputSchema?:object;onTurn:(turnId:string)=>void|Promise<void>;
+  decode?:(answer:string)=>string;onRetry?:(error:TurnError)=>void;
   tool?:(name:string,args:unknown,callId:string,turnId:string)=>Promise<string>};
 type Item={type:string;id:string;clientId?:string;text?:string;phase?:string|null};
-type Turn={id:string;status:string;error?:{codexErrorInfo:string|object|null;message:string};items?:Item[]};
+type Turn={id:string;status:string;error?:{codexErrorInfo:string|object|null;message:string;additionalDetails?:string|null};items?:Item[]};
 const restrictions={approvalPolicy:'never',sandbox:'read-only',cwd:'/workspace'};
 const allowedTools=new Set(['search_local_factors','search_public_research']);
 
 export class TurnError extends Error {
   code:string;
+  usage?:TokenUsageBreakdown;
   constructor(code:string,message=code){super(message);this.code=code;}
 }
 
-function answer(turn:Turn,items:Item[]):TurnResult{
-  if(turn.status!=='completed'){
-    const info=turn.error?.codexErrorInfo;
-    throw new TurnError(typeof info==='string'?info:Object.keys(info??{})[0]??turn.status,turn.error?.message);
-  }
+function nativeError(error:Turn['error'],status:string){
+  const info=error?.codexErrorInfo;
+  const code=typeof info==='string'?info:Object.keys(info??{})[0]??status;
+  const http=typeof info==='object'&&info?Object.values(info)[0]?.httpStatusCode:undefined;
+  return new TurnError(code,[error?.message,error?.additionalDetails,http].filter(Boolean).join(' ')||code);
+}
+function answer(turn:Turn,items:Item[],decode?:TurnRequest['decode']):TurnResult{
+  if(turn.status!=='completed')throw nativeError(turn.error,turn.status);
   const messages=new Map<string,Item>();
   for(const item of [...items,...turn.items??[]])if(item.type==='agentMessage')messages.set(item.id,item);
   const finals=[...messages.values()].filter(x=>x.phase==='final_answer');
   const answers=finals.length?finals:[...messages.values()].filter(x=>x.phase==null);
-  return {turnId:turn.id,text:answers.length===1?answers[0].text??'':'',retryCount:0};
+  const texts=answers.map(x=>x.text??'').filter(x=>x.trim());
+  const result:TurnResult={turnId:turn.id,text:texts[0]??'',retryCount:0};
+  if(!texts.length)return {...result,replyKind:'empty'};
+  if(texts.length===1)return result;
+  // Keep the wire text for replay. Some contracts transform the decoded object.
+  let selected:string|undefined,value:unknown;
+  for(const text of texts){
+    let parsed:unknown;
+    try{parsed=decode?JSON.parse(decode(text)):text;}
+    catch{continue;}
+    if(selected!==undefined&&!isDeepStrictEqual(value,parsed))return {...result,text:'',replyKind:'conflict'};
+    selected=text;
+    value=parsed;
+  }
+  return selected?{...result,text:selected,replyKind:'multiple'}:{...result,replyKind:'invalid'};
 }
 
 type Active={id:Promise<string>;request:TurnRequest;event:(method:string,p:any)=>void;
@@ -102,7 +122,10 @@ export class Client extends Rpc {
         if(method==='item/completed'&&p.item.type==='agentMessage')items.push(p.item);
         if(method==='thread/tokenUsage/updated'&&p.tokenUsage.total.totalTokens>=(timings.usage?.totalTokens??0))
           timings.usage=p.tokenUsage.total;
-        if(method==='error'&&p.willRetry)retryCount++;
+        if(method==='error'&&p.willRetry){
+          retryCount++;
+          request.onRetry?.(nativeError(p.error,'retry'));
+        }
         if(method==='turn/completed')done.resolve(p.turn);
       }).catch(done.reject);
     }};
@@ -115,7 +138,10 @@ export class Client extends Rpc {
     limit.addEventListener('abort',abort,{once:true});
     try{
       const [,turn]=await Promise.all([id,done.promise]);
-      return {...answer(turn,items),...timings,retryCount};
+      return {...answer(turn,items,request.decode),...timings,retryCount};
+    }catch(error){
+      if(error instanceof TurnError)error.usage=timings.usage;
+      throw error;
     }finally{
       limit.removeEventListener('abort',abort);
       this.active.delete(threadId);
@@ -130,14 +156,14 @@ export class Client extends Rpc {
       cursor=page.nextCursor;
     }while(cursor);
   }
-  async reconcile(threadId:string,attemptId:string,turnId?:string):Promise<TurnResult|null>{
+  async reconcile(threadId:string,attemptId:string,turnId?:string,decode?:TurnRequest['decode']):Promise<TurnResult|null>{
     for await(const turn of this.pages<Turn>('thread/turns/list',{threadId})){
       if(turnId&&turn.id!==turnId)continue;
       const items:Item[]=[];
       for await(const {item} of this.pages<{item:Item}>('thread/items/list',{threadId,turnId:turn.id}))items.push(item);
       if(!turnId&&!items.some(item=>item.type==='userMessage'&&item.clientId===attemptId))continue;
       if(turn.status==='interrupted')return null;
-      return answer(turn,items);
+      return answer(turn,items,decode);
     }
     return null;
   }

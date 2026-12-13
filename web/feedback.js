@@ -1,7 +1,7 @@
 // The report renders the frozen discovery decisions. It never reranks a group after confirmation.
 export function selectionLabel(g,row){
   const reason=g.reasons[row.id];
-  if(reason==='REVIEW_REJECTED'&&row.promotion?.status==='unconfirmed')return 'promotion_unconfirmed';
+  if(reason==='REVIEW_UNCONFIRMED')return 'promotion_unconfirmed';
   if(reason)return reason;
   if(g.elites.includes(row.id))return 'elite';
   if(g.parents.includes(row.id))return 'retainedParents';

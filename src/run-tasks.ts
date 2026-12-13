@@ -1,8 +1,8 @@
 import {workflowJob,type JobId,type JobOutcome,type JobRuntime,type Tx} from './store.ts';
 import type {Coverage,Driver,Workers} from './driver.ts';
-import {Calls,WorkflowError,leadPrompt,readLead,formatCorrections,type Ask} from './agent.ts';
+import {Calls,WorkflowError,leadPrompt,readLead,formatCorrections,type Ask,type LeadBranch} from './agent.ts';
 import {initialCandidate,createCandidateTask,createPromotionTask,type CandidateInput,type PromotionDecision} from './candidate.ts';
-import {candidateConfig,generationPlan,libraryParent,parentModes,type Branch,type ParentSource} from './planning.ts';
+import {candidateConfig,generationPlan,libraryParent,parentModes,type ParentSource} from './planning.ts';
 import {select,type Candidate,type FrozenSelection} from './method.ts';
 import {interruptResearchCalls} from './provider-timings.ts';
 import {resolveLibraryParents} from './factor-parents.ts';
@@ -11,7 +11,7 @@ import {discoverFactors,pinDiscoveredFactors,type DiscoveredFactor} from './fact
 import {benchmarkParents,incrementalEvidence,researchExamples,splitBenchmarkWindow,type ModeBenchmark} from './factor-benchmark.ts';
 import {researchPromptContext} from './research-context.ts';
 import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
-import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,
+import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,registerWindow,
   type RunConfig,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
 import {failures,feedback,freezeSelection,insufficientData,preparedContext,reachedPlateau,saveResults,validateShortlist} from './run-results.ts';
 
@@ -24,7 +24,7 @@ type Round={
 };
 type Discover=Round & {phase:'discover';lead?:Lead;entries?:PublicSearchEntry[];parentDefinitions?:FactorEntry[]};
 type Boundary=Round & {phase:'boundary';lead?:Lead};
-type Plan=Round & {phase:'lead';lenses:Branch['role'][];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
+type Plan=Round & {phase:'lead';branches:LeadBranch[];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
 type Measured=Round & {lead:Lead;terminal:boolean;rows:Candidate[];selection:FrozenSelection;shortlist:Shortlist;benchmarks:ModeBenchmark[]};
 type Promote=Measured & {phase:'promote';pending:Record<string,JobId<PromotionDecision>>;reviews:Record<string,PromotionDecision>};
 type RunState={phase:'prepare'}|Discover|Boundary|Plan|
@@ -144,6 +144,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           if(windows){run.benchmarkWindows=windows;run.discoveryCoverage=coverage;}
           else if(metadata?.queryWindow)run.benchmarkWindows={discovery:metadata.queryWindow,confirmationFailure:'NO_HOLDOUT'};
           if(problem)return finish(problem);
+          if(run.benchmarkWindows)run.discoveryExposure=await registerWindow(tx,c.id,'discovery',run.benchmarkWindows.discovery,coverage.provenance?.queryDigest);
           if(requested.length)run.parentSelection={requested,eligible:library.map(parent=>parent.id),skipped};
           if(c.localFactorSearch)await freezeLocalFactors(tx,c.id,windows?.confirmation.startNs);
           const st:Round={g:0,parents:[],elite:[],history:[],feedback:null,dataContext,library};
@@ -154,7 +155,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
       discover:async(task,api,ctx)=>{
         const {entries=[],parentDefinitions,...st}=task.state.checkpoint;
         const c={...task.input,...st.dataContext};
-        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const previous=run.factorLibrary;
         const localEntries=!previous&&c.localFactorSearch?await visibleFactors(api,ctx,c.id):[];
         const modesById=Object.fromEntries(st.library.map(parent=>[parent.id,parentModes(parent)]));
@@ -191,11 +192,11 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         await indexRun(tx,run);
         if(!st.lead){
           run.progress={completed:0,total:plan.length,startedAt:api.now(),leadStartedAt:api.now(),timingsMs:{}};
-          const lenses=[...new Map(plan.map(({role})=>[role.name,role])).values()];
-          return next({...st,phase:'lead',lenses,briefs:{},attempt:0,sourceIds:[]});
+          const branches=plan.map(({id,role,mode,operation,inheritedMode})=>({id,role,mode,operation,inheritedMode}));
+          return next({...st,phase:'lead',branches,briefs:{},attempt:0,sourceIds:[]});
         }
         const lead=st.lead;
-        const branches=plan.map(item=>({...item,brief:lead.briefs[item.role.name]}));
+        const branches=plan.map(item=>({...item,brief:lead.briefs[item.id]}));
         const final=terminal||plan.length>=budget;
         if(final){
           // Each full design costs at least one Research, Coder and Reviewer request.
@@ -209,12 +210,12 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         return {status:'waiting',checkpoint:{...st,phase:'benchmark',child,lead,terminal:final},on:[child],policy:'allSettled'};
       },ctx),
       lead:async(task,api,ctx)=>{
-        const {lenses,briefs,sourceIds,attempt,correction,...st}=task.state.checkpoint;
+        const {branches,briefs,sourceIds,attempt,correction,...st}=task.state.checkpoint;
         const c={...task.input,...st.dataContext};
-        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const examples=researchExamples(run.factorLibrary,run.benchmarkWindows?.confirmation,c,run.webSearches?.at(-1)?.urls);
         const searches=run.webSearches?.map(({query,provider,found})=>({query,provider,found}))??[];
-        const missing=lenses.filter(lens=>!briefs[lens.name]);
+        const missing=branches.filter(branch=>!briefs[branch.id]);
         let reply:ReturnType<typeof readLead>|undefined,issue:string|undefined;
         try{
           const key='lead:'+st.g+(attempt?':format:'+attempt:'');
@@ -234,11 +235,11 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           const sources=ids.length&&sessionId?(await resolveSources(tx,sessionId,ids))?.sources:undefined;
           const invalidSource=ids.length&&!sources;
           const accepted=invalidSource?briefs:{...briefs,...reply?.briefs};
-          const omitted=lenses.filter(l=>!accepted[l.name]);
+          const omitted=branches.filter(branch=>!accepted[branch.id]);
           if(omitted.length||invalidSource){
             if(attempt>=formatCorrections)return fail('MODEL_FORMAT');
-            const correction=invalidSource?'Only cite source IDs from your search results.':issue??'Missing hypotheses for '+omitted.map(l=>l.name).join(', ')+'.';
-            return next({...st,phase:'lead',lenses,briefs:accepted,attempt:attempt+1,sourceIds:invalidSource?sourceIds:ids,correction});
+            const correction=invalidSource?'Only cite source IDs from your search results.':issue??'Missing hypotheses for '+omitted.map(branch=>branch.id).join(', ')+'.';
+            return next({...st,phase:'lead',branches,briefs:accepted,attempt:attempt+1,sourceIds:invalidSource?sourceIds:ids,correction});
           }
           const lead:Lead={briefs:accepted,...(sessionId&&{sessionId}),...(sources&&{sources})};
           const entries=c.webResearch&&sessionId?await leadSearches(tx,sessionId):[];
@@ -251,7 +252,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const [generation]=await api.outcomes([child],ctx);
         if(generation.status!=='completed')return api.commit(()=>fail('GENERATION_FAILED'),ctx);
         const c={...task.input,...st.dataContext};
-        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const windows:Partial<NonNullable<RunRecordData['benchmarkWindows']>>=run.benchmarkWindows??{};
         const rows=await api.transaction(tx=>Promise.all(generation.result.map(async id=>{
           const child=(await tx.job(id))!;
@@ -269,7 +270,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
       },
       prepareConfirmation:async(task,api,ctx)=>{
         const c=task.input;
-        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const window=run.benchmarkWindows!.confirmation!;
         let coverage:Coverage|undefined,problem:string|undefined;
         try{
@@ -289,9 +290,9 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
       },
       validate:async(task,api,ctx)=>{
         const st=task.state.checkpoint,c=task.input;
-        const run=(await api.snapshot(RunRecord,c.id,ctx))!;
+        const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const config:RunConfig={...c,...preparedContext(c,run.confirmationCoverage??{}),benchmarkPhase:'confirmation'};
-        const readParallel=async()=>runParallel((await api.snapshot(RunRecord,c.id,ctx))!,c.rules.parallel);
+        const readParallel=async()=>runParallel((await api.snapshot(RunRecord,c.id,ctx,true))!,c.rules.parallel);
         const result=await validateShortlist(driver,config,st.rows,run.factorLibrary?.selected??[],parentsOf(st),
           run.benchmarkWindows??{},api.signal,st.benchmarks,st.shortlist,readParallel);
         return api.commit(()=>next({...st,...result,phase:'promote',pending:{},reviews:{}}),ctx);

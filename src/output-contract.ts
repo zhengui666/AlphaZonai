@@ -16,9 +16,10 @@ const decision=z.strictObject({
 
 // Codex requires every property, including unused ones, in the wire format.
 const contracts={
-  lead:z.strictObject({briefs:z.array(z.strictObject({lens:text,hypothesis:text})),sourceIds:strings}),
+  lead:z.strictObject({briefs:z.array(z.strictObject({branchId:text,hypothesis:text})),sourceIds:strings}),
   research:z.strictObject({
     status,name:optionalText,hypothesis:optionalText,formula:optionalText,rationale:optionalText,fields:strings,
+    expectedDirection:z.enum(['positive','negative','exploratory']).nullable(),
     mode:z.enum(['time_series','cross_sectional']).nullable(),change:optionalText,sparse:z.boolean(),sourceIds:strings,reason:optionalText,
   }),
   coder:z.strictObject({status,code:optionalText,inputs:inputs.nullable(),inputsReason:optionalText,reason:optionalText}),

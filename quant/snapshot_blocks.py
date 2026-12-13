@@ -1,5 +1,6 @@
 """Project the snapshot once and visit complete native instrument histories."""
 import json
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -84,6 +85,8 @@ def _partition(features, labels, native_names, label_names, scratch, checkpoint,
             # One uncompressed IPC file per input chunk bounds open descriptors,
             # even when thousands of instrument histories are interleaved.
             path = scratch / f"{chunk}.arrow"
+            if diagnostics is not None:
+                diagnostics["partitionFiles"] = chunk + 1
             first_name, first = next(slices)
             with pa.OSFile(str(path), "wb") as out, pa.ipc.new_file(out, first.schema) as writer:
                 writer.write_batch(first)
@@ -95,16 +98,15 @@ def _partition(features, labels, native_names, label_names, scratch, checkpoint,
     return blocks
 
 
-def _read_chunk(location):
+def _read_chunk(location, reader):
     if isinstance(location, pa.RecordBatch):
         return location
     path, record = location
-    with pa.OSFile(str(path), "rb") as source:
-        return pa.ipc.open_file(source).get_batch(record)
+    return reader(path).get_batch(record)
 
 
-def _block_frames(parts, native_names, native_metadata, label_schema):
-    block = pa.Table.from_batches([_read_chunk(part) for part in parts])
+def _block_frames(parts, native_names, native_metadata, label_schema, reader):
+    block = pa.Table.from_batches([_read_chunk(part, reader) for part in parts])
     split = len(native_names)
     native = block.select(range(split)).rename_columns(native_names).replace_schema_metadata(native_metadata)
     labels = block.select(range(split, split + len(label_schema))).rename_columns(label_schema.names)
@@ -136,7 +138,14 @@ def instrument_blocks(data, columns, scratch, *, checkpoint=None, diagnostics=No
             native_schema = features.schema_arrow
             native_names = [name for name in native_schema.names if name in columns]
             blocks = _partition(features, labels, native_names, label_schema.names, Path(temp), checkpoint, diagnostics)
-        for parts in blocks.values():
-            if checkpoint is not None:
-                checkpoint()
-            yield _block_frames(parts, native_names, native_schema.metadata, label_schema)
+        # Each IPC chunk contains many instruments. Limit open readers per invocation.
+        reader = lru_cache(maxsize=64)(pa.ipc.open_file)
+        try:
+            for parts in blocks.values():
+                if checkpoint is not None:
+                    checkpoint()
+                yield _block_frames(parts, native_names, native_schema.metadata, label_schema, reader)
+        finally:
+            if diagnostics is not None:
+                diagnostics["partitionReaderOpens"] = reader.cache_info().misses
+            reader.cache_clear()

@@ -68,14 +68,27 @@ test('an exact revision stores its plan, adopted references and fixed comparison
   assert.deepEqual(saved.benchmark,{...verdict,runId:'run-a',evidence:{confirmation:[]}});
 });
 
-test('library queries filter canonical ids, origins and statuses with bounded newest-first pages',()=>{
+test('library queries filter canonical ids, origins and statuses with bounded newest-first pages',t=>{
   const first:FactorEntry={...localDefinition('run-a',seed,0),validation:'draft'};
   const second:FactorEntry={...first,id:'local:run-a:0.0@2',revisionId:'0.0@2',validation:'eligible'};
   const publicPin:FactorEntry={...first,id:'public:alpha101:first',origin:'public',name:'Range',
     source:{name:'Appendix A',url:'https://example.com/1',version:'1'},validation:'eligible'};
   const nextPin={...publicPin,id:'public:alpha101:second',source:{...publicPin.source!,url:'https://example.com/2',version:'2'}};
   const entries=[first,second,publicPin,nextPin];
-  const query=(raw:string)=>searchFactorLibrary(entries,new URLSearchParams(raw));
+  const session=new Store(':memory:');
+  t.after(()=>session.close());
+  const insert=session.db.prepare('INSERT INTO factor_index(id,data) VALUES (?,?)');
+  for(const entry of entries)insert.run(entry.id,JSON.stringify(entry));
+  const query=(raw:string)=>{
+    const params=new URLSearchParams(raw);
+    const result=searchFactorLibrary(session.db,params);
+    assert.deepEqual(result,searchFactorLibrary(entries,params));
+    return result;
+  };
+  assert.deepEqual(query('limit=2&offset=1').entries,[publicPin,second]);
+  assert.deepEqual(query('offset=10').entries,[]);
+  assert.deepEqual(relatedRevisions(session.db,second),[first,second]);
+  assert.deepEqual(relatedRevisions(session.db,nextPin),[publicPin,nextPin]);
   assert.deepEqual(query('origin=public&q=ApPendIx&offset=1&limit=1'),{entries:[publicPin],total:2,limit:1,offset:1});
   assert.deepEqual(query('origin=local&validation=eligible&q=Run-A').entries,[second]);
   assert.equal(query('offset=5').total,4);

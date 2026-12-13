@@ -19,7 +19,10 @@ export const modes = [
   'Test whether the effect reverses at a longer observation lag.',
   'Test a competing explanation with a distinct measurable prediction.',
   'Find a condition under which the relationship should disappear.',
-  'Test whether the effect survives scaling by the recent level of activity.'
+  'Test whether the effect survives scaling by the recent level of activity.',
+  'Contrast a level with its change over a short trailing window.',
+  'Compare the latest observation with the midpoint of its trailing range.',
+  'Isolate the contribution of one component of a composite signal.'
 ];
 export function rng(seed:number) {let state=seed>>>0; return ()=>{state=(Math.imul(1664525,state)+1013904223)>>>0;return state/4294967296;};}
 export function shuffle<T>(xs:T[], random:()=>number) {const result=[...xs];for(let i=result.length-1;i>0;i--){const j=Math.floor(random()*(i+1));[result[i],result[j]]=[result[j],result[i]];}return result;}
@@ -45,7 +48,7 @@ export type Candidate = {
   id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'research'|'coder'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
-  baselineId?:string;fixedControlRequired?:boolean;
+  duplicateOf?:string;baselineId?:string;fixedControlRequired?:boolean;
   discoveryBenchmark?:Candidate['benchmark'];
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
   scores?:Scores; rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores; direction?:SignalDirection;
@@ -155,7 +158,8 @@ export function select(rows:Candidate[],prior:Candidate[],config=paper,keys:read
     if(row.confirmation&&row.confirmation.status!=='passed')reasons[row.id]=row.confirmation.status==='failed'?'CONFIRMATION_FAILED':'UNCONFIRMED';
     else if(row.confirmation?.scores&&predictiveKeys(keys)&&!signedSupport(row.confirmation,config.floors[keys.indexOf('rank_ic')]))reasons[row.id]='CONFIRMATION_FAILED';
     else if(!exploratory&&(row.fixedControlRequired||row.baselineId||row.discoveryBenchmark)&&row.benchmark?.status!=='supported')reasons[row.id]='COMPARISON_UNCONFIRMED';
-    else if(row.promotion&&row.promotion.status!=='confirmed')reasons[row.id]='REVIEW_REJECTED';
+    else if(row.promotion?.status==='unconfirmed')reasons[row.id]='REVIEW_UNCONFIRMED';
+    else if(row.promotion?.status==='rejected')reasons[row.id]='REVIEW_REJECTED';
     return !reasons[row.id];
   }
   const retained=(ids:string[])=>ids.flatMap(id=>{

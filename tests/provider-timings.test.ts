@@ -32,6 +32,27 @@ test('model slots rotate owners and cancelled waiters never occupy a slot',async
   assert.equal(queue.active,0);
 });
 
+test('model connection ramps after ten clean turns, stops new sends during cooldown and drains to the reduced limit',async t=>{
+  t.mock.timers.enable({apis:['Date','setTimeout']});
+  const queue=new TurnQueue(),take=()=>queue.acquire('owner',8,new AbortController().signal);
+  const a=await take(),b=await take(),third=take();
+  for(let i=0;i<9;i++)queue.completed(true);
+  assert.equal(queue.active,2);
+  queue.completed(true);
+  const c=await third;
+  assert.equal(queue.active,3);
+  queue.rateLimited(1000);
+  const fourth=take(),fifth=take();
+  a();b();c();
+  t.mock.timers.tick(999);
+  assert.equal(queue.active,0);
+  t.mock.timers.tick(1);
+  assert.equal(queue.active,1);
+  (await fourth)();
+  (await fifth)();
+  assert.equal(queue.active,0);
+});
+
 test('an unknown outcome replays once across restart, then a manual retry cannot replenish replay',async t=>{
   const seen=new Set<string>();
   const app=await workflow(t,{},offline(async request=>{
@@ -65,8 +86,8 @@ test('an unknown outcome replays once across restart, then a manual retry cannot
 });
 
 function lead(request:TurnRequest){
-  const {lenses}=JSON.parse(request.prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
-  return JSON.stringify({briefs:lenses.map(({name})=>({lens:name,hypothesis:'Price reversal'})),sourceIds:[]});
+  const {branches}=JSON.parse(request.prompt.split('\n').find(line=>line.startsWith('{"branches":'))!);
+  return JSON.stringify({briefs:branches.map(({branchId})=>({branchId,hypothesis:'Price reversal'})),sourceIds:[]});
 }
 
 test('after restart a completed turn recovered from history is accepted without dispatching again',async t=>{
@@ -93,7 +114,7 @@ test('after restart a completed turn recovered from history is accepted without 
 
 test('tool outputs are replayable, retries reuse the role thread and charge only token deltas',async t=>{
   const threads=new Set<string>();
-  let count=0;
+  let count=0,answer='';
   const app=await workflow(t,{},offline(async request=>{
     const turnId='turn'+(++count);
     threads.add(request.threadId);
@@ -104,7 +125,9 @@ test('tool outputs are replayable, retries reuse the role thread and charge only
     assert.equal(await search(),first);
     assert.equal(JSON.parse(first).status,'no_match');
     await assert.rejects(request.tool!('search_public_research',{},'call-2',turnId),/SEARCH_DENIED/);
-    return {text:count===1?'{}':lead(request),turnId,usage:tokens(count),retryCount:1,firstTextMs:2};
+    if(count===1)answer=lead(request);
+    else assert.doesNotMatch(request.prompt,/"branches":/);
+    return {text:count===1?'{}':answer,turnId,usage:tokens(count),retryCount:1,firstTextMs:2};
   }));
   const c=config('test',{localFactorSearch:true});c.rules.maxModelCalls=2;
   await app.wait(await app.start(c));
@@ -115,13 +138,13 @@ test('tool outputs are replayable, retries reuse the role thread and charge only
   assert.equal(deltaUsage(tokens(1),tokens(2)),undefined);
 });
 
-test('unrecognized lenses and duplicates fail without erasing valid partial replies',()=>{
-  const lenses=[{name:'a',guide:''},{name:'b',guide:''}];
-  const one={lens:'a',hypothesis:'pressure'};
-  const read=briefs=>readLead(JSON.stringify({briefs}),lenses);
+test('unrecognized branches and duplicates fail without erasing valid partial replies',()=>{
+  const branches=[{id:'a'},{id:'b'}];
+  const one={branchId:'a',hypothesis:'pressure'};
+  const read=briefs=>readLead(JSON.stringify({briefs}),branches);
   assert.deepEqual(read([one]).briefs,{a:'pressure'});
   assert.throws(()=>read([one,one]),/MODEL_FORMAT/);
-  assert.throws(()=>read([{...one,lens:'other'}]),/MODEL_FORMAT/);
+  assert.throws(()=>read([{...one,branchId:'other'}]),/MODEL_FORMAT/);
 });
 
 test('a definite rejection is not replayed',async t=>{
@@ -129,6 +152,26 @@ test('a definite rejection is not replayed',async t=>{
   const task=await app.start();
   assert.equal((await app.wait(task)).status,'failed');
   assert.equal((await app.read()).modelAttempts,1);
+});
+
+test('a definite connection failure resumes only the missing stage and counts reported usage',async t=>{
+  let sent=0;
+  const app=await workflow(t,{},offline(async request=>{
+    const turnId='turn-'+(++sent);
+    await request.onTurn(turnId);
+    if(sent===1)throw Object.assign(new TurnError('responseStreamDisconnected'),{usage:tokens(1)});
+    return {text:lead(request),turnId,usage:tokens(2),retryCount:0};
+  }));
+  const c=config();c.rules.maxModelCalls=1;
+  await app.wait(await app.start(c));
+  const [call]=await app.root.commit(tx=>listCalls(tx,'test'));
+  const detail=await app.root.commit(tx=>showCall(tx,String(call.id)));
+  assert.equal(sent,2);
+  assert.equal(detail!.attempts[0].reason,'MODEL_TRANSPORT');
+  assert.equal(detail!.attempts[0].replayCount,0);
+  assert.equal(detail!.attempts[1].status,'succeeded');
+  assert.equal((await app.read()).modelSubmissions,1);
+  assert.deepEqual(await app.root.commit(modelUsage),{models:{'api-key/gpt-5.4':{...tokens(3),incomplete:false}}});
 });
 
 test('a research cycle isolates the promotion reviewer and only enables tools for Lead and Research',async t=>{
@@ -146,7 +189,7 @@ test('a research cycle isolates the promotion reviewer and only enables tools fo
       await request.onTurn(turnId);
       const text=role==='Lead'?lead(request):JSON.stringify(role==='Research'
         ?{status:'supported',name:'Price',hypothesis:'Price predicts reversal',formula:'price',rationale:'Reversion',
-          fields:['price'],mode:'time_series',change:null,sparse:false,sourceIds:[],reason:null}
+          fields:['price'],mode:'time_series',expectedDirection:'exploratory',change:null,sparse:false,sourceIds:[],reason:null}
         :role==='Coder'?{status:'supported',code:'def factor(df):\n    return df.price',inputsReason:null,reason:null,
           inputs:{fields:['price'],minHistory:1,windowSeconds:null,maxAgeSeconds:null}}
         :{codeQuality:{pass:true,reason:'',counterexample:null,inputCorrection:null},logic:{pass:true,reason:''},missingUnit:null});

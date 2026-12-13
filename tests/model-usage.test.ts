@@ -14,7 +14,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {Store} from '../src/store.ts';
-import {reserveCall,beginDispatch,accept} from '../src/model-log.ts';
+import {reserveCall,beginDispatch,accept,runUsage} from '../src/model-log.ts';
 import {settingsStore} from '../src/settings.ts';
 
 async function withServer(cwd:string,check:(port:number)=>Promise<void>){
@@ -74,6 +74,13 @@ test('a run admitted with four explicit profiles keeps its choices on a repeated
   await withServer(cwd,async port=>{
     assert.equal((await fetch('http://127.0.0.1:'+port+'/api/runs',request)).status,202);
   });
+  await withServer(cwd,async port=>{
+    const url='http://127.0.0.1:'+port+'/api/runs';
+    const single={...JSON.parse(request.body),id:id.slice(0,-1)+'7',model:'standard',connection:'api-key',singleModel:true,effort:'medium'};
+    assert.equal((await fetch(url,{...request,body:JSON.stringify(single)})).status,202);
+    const run=await (await fetch(url+'/'+single.id)).json();
+    for(const profile of Object.values(run.profiles))assert.equal(profile.effort,'medium');
+  });
   await store.edit(s=>{s.model={};});
   await withServer(cwd,async port=>{
     const url='http://127.0.0.1:'+port+'/api/runs';
@@ -118,6 +125,10 @@ test('model settings report persisted per-connection usage across turns to autho
           model,instructions:'private',prompt:'private',tools:[]});
         const attempt=beginDispatch(tx,call.id,key,0,Date.now());
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
+        const report=runUsage(tx,key);
+        assert.equal(report.weightedHitRate,.25);
+        assert.equal(report.uncachedInputTokens,6*units);
+        assert.equal(report.byRoleAndTurn[connection+"/shared-model/lead/first"].attempts,1);
       }
     });
   }finally{await db.close();}

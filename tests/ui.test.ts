@@ -201,7 +201,7 @@ test('selection plots use the recorded group, supported scores and actual floors
   assert.deepEqual(distributionData(g,group,'rank_ic',rules),{values:[.03],thresholds:[.002,.004]});
   assert.deepEqual(distributionData(g,group,'mi',rules),{values:[.4],thresholds:[]});
   assert.equal(selectionLabel(g,row),'CONFIRMATION_FAILED');
-  assert.equal(selectionLabel({...g,reasons:{a:'REVIEW_REJECTED'}},{...row,promotion:{status:'unconfirmed'}}),'promotion_unconfirmed');
+  assert.equal(selectionLabel({...g,reasons:{a:'REVIEW_UNCONFIRMED'}},{...row,promotion:{status:'unconfirmed'}}),'promotion_unconfirmed');
   const feedback={sample:{positive:[],negative:[row],unscored:[{id:'x'}]}};
   assert.deepEqual(feedbackExamples(feedback).map(x=>x.group),['negative','unscored']);
 });

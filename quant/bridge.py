@@ -149,11 +149,32 @@ def native_field(name):
     return name
 
 
-def _feature_batch(observations, instrument_field):
-    from nautilus_trader.model.data import CustomData
+def _feature_batch(observations, instrument_field, data_cls=None):
+    from nautilus_trader.model.data import Bar, QuoteTick, CustomData
     from nautilus_trader.model.identifiers import Identifier, InstrumentId
     from nautilus_trader.model.objects import Price, Quantity
     from nautilus_trader.serialization.arrow.serializer import ArrowSerializer
+
+    # The native catalog already supplied typed prices. Avoid formatting each one
+    # to a decimal string before immediately converting its original value to float.
+    if instrument_field is None and data_cls is Bar:
+        names = {}
+        def bar_rows():
+            for bar in observations:
+                key = bar.bar_type
+                if key not in names:
+                    names[key] = (str(key), str(key.instrument_id))
+                stream, instrument = names[key]
+                yield ("Bar", stream, float(bar.open), float(bar.high), float(bar.low), float(bar.close),
+                       float(bar.volume), bar.ts_event, bar.ts_init, bar.ts_init, instrument)
+        return pd.DataFrame.from_records(bar_rows(), columns=[
+            "type", "bar_type", "open", "high", "low", "close", "volume", "ts_event", "ts_init", "ts", "instrument"])
+    if instrument_field is None and data_cls is QuoteTick:
+        quotes = pd.DataFrame.from_records(
+            (("QuoteTick", str(q.instrument_id), float(q.bid_price), float(q.ask_price),
+              float(q.bid_size), float(q.ask_size), q.ts_event, q.ts_init) for q in observations),
+            columns=["type", "instrument_id", "bid_price", "ask_price", "bid_size", "ask_size", "ts_event", "ts_init"])
+        return quotes.assign(ts=quotes.ts_init, instrument=quotes.instrument_id)
 
     rows, timestamps, instruments = [], [], []
     for observation in observations:
@@ -218,12 +239,12 @@ def _concat_frames(parts):
     return pd.concat(parts, ignore_index=True)
 
 
-def research_features(batches, instrument_field, first_ns, last_ns):
+def research_features(batches, instrument_field, first_ns, last_ns, data_cls=None):
     parts = []
     for batch in batches:
         # Explicit files can include observations outside the receipt window.
         records = (record for record in batch if first_ns <= record.ts_init <= last_ns)
-        part = _feature_batch(records, instrument_field)
+        part = _feature_batch(records, instrument_field, data_cls)
         del batch
         if not part.empty:
             parts.append(part)
@@ -411,7 +432,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         query["where"] = f"({query['where']})"
     batches = catalog_batches(catalog, data_cls, **query) if lo <= hi else ()
     first_ns, last_ns = lo.value, hi.value
-    frame = research_features(batches, instrument_field, first_ns, last_ns)
+    frame = research_features(batches, instrument_field, first_ns, last_ns, data_cls)
     if issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame:
         frame["mid"] = (frame.bid_price + frame.ask_price) / 2
     target_field = native_field(target_field)
@@ -702,12 +723,14 @@ if __name__=="__main__":
                 if args.operation == "describe":
                     result = window_description(*catalog_interval(cfg["start"], cfg["end"], data if isinstance(data, dict) else {}))
                 else:
+                    import resource
                     result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
                                    cfg.get("decisionIntervalSeconds",60),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
                                    cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"))
                     if cfg.get("benchmarkWindow"):
                         result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path, result["fieldCatalog"])
+                    result["preparePeakBytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
         except BaseException as exc:
             # PyO3 exposes Rust panics as a BaseException in a synthetic module.
             # Propagate cancellation and interpreter exits normally.

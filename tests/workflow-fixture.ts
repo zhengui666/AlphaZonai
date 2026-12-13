@@ -38,11 +38,11 @@ export const prepared={columns,rows:30,labelRows:20,decisionLabelRows:20,
 export const scores=(rank_ic=.2)=>({ic:rank_ic,rank_ic,icir:.1,rank_icir:.1,mi:.15});
 export const success:Ask=async(_api,_ctx,id,prompt,role,target)=>{
   if(role==='lead'){
-    const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
-    return JSON.stringify({briefs:lenses.map(({name}:{name:string})=>({lens:name,hypothesis:'Price predicts a reversal.'})),sourceIds:[]});
+    const {branches}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"branches":'))!);
+    return JSON.stringify({briefs:branches.map(({branchId}:{branchId:string})=>({branchId,hypothesis:'Price predicts a reversal.'})),sourceIds:[]});
   }
   if(role==='research')return JSON.stringify({name:'price',hypothesis:'A higher price predicts reversal.',
-    formula:'price',fields:['price'],change:'Use the current price.',rationale:'Test a short-term reversal.'});
+    expectedDirection:'exploratory',formula:'lag(price, '+Number(target?.candidateId?.split('.')[1])+')',fields:['price'],change:'Use the current price.',rationale:'Test a short-term reversal.'});
   if(role==='coder')return JSON.stringify({code:target?.candidateId,inputs:{fields:['price']}});
   if(role==='reviewer')return JSON.stringify({codeQuality:{pass:true},logic:{pass:true}});
   throw Error('Unexpected request '+id);

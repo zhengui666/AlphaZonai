@@ -3,6 +3,7 @@ import type {Coverage} from './driver.ts';
 
 export type ResearchEvaluationPlan={
   mode:EvaluationMode;
+  expectedDirection:'positive'|'negative'|'exploratory';
   clock:'observations'|'decisions';
   method:'predictive_association'|'aligned_baseline';
   fields:string[];
@@ -20,7 +21,7 @@ export function availableModes(config:Snapshot,inherited?:EvaluationMode){
     (mode==='cross_sectional'?config.decisionLabelRows:config.labelRows)!==0);
 }
 
-export function designFeasibility(config:Snapshot,mode:EvaluationMode,fields:string[],baselineId?:string):
+export function designFeasibility(config:Snapshot,mode:EvaluationMode,fields:string[],baselineId?:string,expectedDirection:ResearchEvaluationPlan['expectedDirection']='exploratory'):
   {plan:ResearchEvaluationPlan}|{reason:string}{
   if(!availableModes(config).includes(mode))return {reason:config.preflightFacts?.modes[mode]?.detail??'No eligible observations for '+mode+'.'};
   const columns=config.fieldCatalog?.[mode];
@@ -29,6 +30,6 @@ export function designFeasibility(config:Snapshot,mode:EvaluationMode,fields:str
     const missing=fields.filter(field=>!available.includes(field));
     if(missing.length)return {reason:'Unavailable fields for '+mode+' — '+missing.join(', ')};
   }
-  return {plan:{mode,clock:mode==='time_series'?'observations':'decisions',
+  return {plan:{mode,expectedDirection,clock:mode==='time_series'?'observations':'decisions',
     method:baselineId?'aligned_baseline':'predictive_association',...(baselineId&&{baselineId}),fields:[...new Set(fields)]}};
 }

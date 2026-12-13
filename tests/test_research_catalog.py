@@ -19,7 +19,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from bridge import catalog_interval, feature_frame, prepare, return_labels, sandbox_available, score, score_frame, window_description
+from bridge import catalog_interval, feature_frame, research_features, prepare, return_labels, sandbox_available, score, score_frame, window_description
 
 
 MINUTE = 60_000_000_000
@@ -168,6 +168,13 @@ class ResearchCatalog(unittest.TestCase):
                 self.assertEqual(actual, expected)
                 self.assertEqual(actual["coverage"]["scoredRows"], 36)
                 pd.testing.assert_frame_equal(streamed_rows, eager_rows, check_exact=True)
+
+    def test_native_fast_columns_match_generic_records(self):
+        for kind, rows in [(Bar, [bar(MID, 1, 12.625), bar(LAST, 1, 11), bar(MID, 1, 12)]),
+                           (QuoteTick, [quote(ASSET, 4, "1.125", "1.250"), quote("ETH.SIM", 4, "3", "4")])]:
+            expected = feature_frame(rows, None)
+            actual = research_features([rows[:1], rows[1:]], None, START.value, START.value + MINUTE, kind)
+            pd.testing.assert_frame_equal(actual, expected, check_exact=True)
 
     def test_unsigned_native_sequences_keep_their_precision_across_batches(self):
         sequences = [1, 2, 3, 2**63 + 1]

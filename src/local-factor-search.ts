@@ -9,10 +9,11 @@ const VisibleFactors=tableRecord<Frozen,Frozen>({
 });
 
 export async function freezeLocalFactors(tx:Tx,runId:string,confirmationStartNs?:string){
-  const {entries}=await tx.edit(FactorIndex);
+  const rows=tx.db.prepare("SELECT data FROM factor_index WHERE json_extract(data,'$.origin')='local' ORDER BY rowid");
   const ids:Frozen['ids']={};
-  for(const entry of Object.values(entries)){
-    if(entry.origin==='local'&&entry.runId!==runId&&visibleBefore(entry,confirmationStartNs))ids[entry.id]=entry.validation;
+  for(const row of rows.iterate()){
+    const entry=JSON.parse(String(row.data)) as FactorSummary;
+    if(entry.runId!==runId&&visibleBefore(entry,confirmationStartNs))ids[entry.id]=entry.validation;
   }
   await tx.edit(VisibleFactors,runId,{ids});
 }
@@ -53,13 +54,13 @@ const reference=({id,name,formula,validation,evaluationMode,inputs,operator}:Fac
 export async function searchLocalFactors(api:Reader,ctx:Context,runId:string,query:string){
   const normalized=query.trim();
   if(!normalized)return {total:0,results:[]};
-  const visible=await frozenIndex(api,ctx,runId);
-  const exact=visible.find(entry=>entry.id===normalized);
-  if(exact){
-    const entry=await api.snapshot(FactorRecord,exact.id,ctx);
-    return {total:1,results:[{...reference(exact),hypothesis:entry!.hypothesis,parentRevisionIds:entry!.parentRevisionIds}]};
+  if(normalized.startsWith('local:')){
+    const visible=await api.snapshot(VisibleFactors,runId,ctx);
+    const validation=visible?.ids[normalized];
+    if(!validation)return {total:0,results:[]};
+    const entry=(await api.snapshot(FactorRecord,normalized,ctx))!;
+    return {total:1,results:[{...reference(entry),validation,hypothesis:entry.hypothesis,parentRevisionIds:entry.parentRevisionIds}]};
   }
-  if(normalized.startsWith('local:'))return {total:0,results:[]};
-  const {total,entries}=findLocalFactors(visible,normalized);
+  const {total,entries}=findLocalFactors(await frozenIndex(api,ctx,runId),normalized);
   return {total,results:entries.map(reference)};
 }

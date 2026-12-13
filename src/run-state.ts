@@ -56,7 +56,7 @@ export type RunRecordData=ModelChoice & {
   researchSearches?:ResearchSearch[];webSearches?:WebSearch[];confirmationShortlist?:Shortlist;
   blockedCallId?:string;blockedReason?:string;modelAttempts?:number;possibleDuplicateCharges?:number;usageComplete?:boolean;
   strategies?:Record<string,StrategyRecord>;modelSubmissions:number;candidateSubmissions:number;
-  exposure?:{window:Window;priorRuns:string[]};measurements?:{distinctImplementations:number;admitted:number;passed:number};
+  exposure?:Exposure;discoveryExposure?:Exposure;measurements?:{distinctImplementations:number;admitted:number;passed:number};
 };
 export type RunSummary=Pick<RunRecordData,'id'|'preset'|'status'|'created'|'current'|'cleanupPending'|'error'|'stopReason'>&{direction:string;hasStrategies?:boolean};
 export const RunIndex=tableRecord<{runs:Record<string,RunSummary>}>({
@@ -167,16 +167,33 @@ export async function confirmCleanup(tx:Tx,id:string){
   await indexRun(tx,run);
 }
 
-// Only disclose that another run examined overlapping data. Its results must not enter the Lead context.
-const Exposures=tableRecord<{windows:Record<string,Window & {queryDigest?:string}>}>({
+type Phase='discovery'|'confirmation'|'evaluation';
+export type Exposure={window:Window;priorRuns:string[];history:'local';overlaps:{
+  id:string;phase:Phase;query:'same'|'different'|'unknown';startNs:string;endExclusiveNs:string
+}[]};
+const Exposures=tableRecord<{windows:Record<string,Window & {queryDigest?:string;phase?:Phase;owner?:string}>}>({
   table:'exposures',initial:()=>({windows:{}}),
 });
-export async function markExposure(tx:Tx,run:RunRecordData,window:Window){
+
+// Store time intersections only. Never feed prior scores back into research.
+export async function registerWindow(tx:Tx,id:string,phase:Phase,window:Window,queryDigest?:string):Promise<Exposure>{
   const {windows}=await tx.edit(Exposures);
-  const queryDigest=run.confirmationCoverage?.provenance?.queryDigest;
-  const priorRuns=Object.keys(windows).filter(id=>id!==run.id&&windows[id].queryDigest===queryDigest
-    &&BigInt(windows[id].startNs)<BigInt(window.endExclusiveNs)
-    &&BigInt(windows[id].endExclusiveNs)>BigInt(window.startNs));
-  windows[run.id]={...window,...(queryDigest&&{queryDigest})};
-  run.exposure={window,priorRuns};
+  const overlaps:Exposure['overlaps']=[];
+  const priorRuns:string[]=[];
+  for(const [key,other] of Object.entries(windows)){
+    const owner=other.owner??key;
+    const previous=other.phase??'confirmation';
+    if(owner===id&&(phase==='evaluation')===(previous==='evaluation'))continue;
+    const startNs=BigInt(other.startNs)>BigInt(window.startNs)?other.startNs:window.startNs;
+    const endExclusiveNs=BigInt(other.endExclusiveNs)<BigInt(window.endExclusiveNs)?other.endExclusiveNs:window.endExclusiveNs;
+    if(BigInt(startNs)>=BigInt(endExclusiveNs))continue;
+    const query=!queryDigest||!other.queryDigest?'unknown':queryDigest===other.queryDigest?'same':'different';
+    overlaps.push({id:owner,phase:previous,query,startNs,endExclusiveNs});
+    if(previous==='confirmation'&&other.queryDigest===queryDigest)priorRuns.push(owner);
+  }
+  windows[phase==='confirmation'?id:phase+':'+id]={...window,phase,owner:id,...(queryDigest&&{queryDigest})};
+  return {window,history:'local',overlaps,priorRuns};
+}
+export async function markExposure(tx:Tx,run:RunRecordData,window:Window){
+  run.exposure=await registerWindow(tx,run.id,'confirmation',window,run.confirmationCoverage?.provenance?.queryDigest);
 }

@@ -314,7 +314,7 @@ test('a partial Lead retry fills only missing hypotheses, then the candidate cap
   const app=await workflow(t,{},async(...args)=>{
     if(args[4]==='lead'){
       const {briefs}=JSON.parse(await success(...args));
-      const names=briefs.map(({lens})=>lens);
+      const names=briefs.map(({branchId})=>branchId);
       planned.push(names);
       if(planned.length===1)briefs.splice(1,1);
       return JSON.stringify({briefs});

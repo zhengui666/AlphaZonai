@@ -101,6 +101,10 @@ alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
 
 The last command previews a request locally. Remove `--dry-run` to submit it. One generation includes the initial candidates. The model limit counts logical submissions, including reviews and repairs. Transport retries and token usage appear separately. Public lookup and local factor search require `--web-research` and `--local-factor-search` respectively. The configured model provider still receives prompts during exploration.
 
+Use `runs start --single-model` to apply one model, effort and tier to every research role for that run. Otherwise saved role profiles take precedence. Version 6 exports include `modelUsage` by connection, model, role and first or later attempt on a thread. The weighted hit rate divides reported cached input tokens by reported input tokens. Check `missingUsage` before comparing runs.
+
+Use `alphazonai evaluations batch --file batch.json` or POST `/api/evaluations/batch` with an object containing an `items` array of ordinary evaluation requests. Give each item a unique UUID. Identical normalized scopes share one preparation and run sequentially. The response lists the IDs in request order. Read each with `evaluations wait`. Repeating an unchanged request with the same ID reuses the stored measurement. Each new measurement records overlapping time windows in this SQLite store, including prior discovery, confirmation and evaluation windows. A time intersection alone cannot establish identical sample membership. See the [offline diagnostics guide](docs/research-diagnostics.zh-CN.md) for matched baselines, delay sensitivity and multiple comparisons.
+
 Inspect the original and executed event conditions, missing labels, and independent support in the report. A repeated interval is a repeat measurement. A favorable score alone does not establish an independent result or a trading return.
 
 [Example factor manifest](examples/bar-factors.json) · [Research examples](cli/WORKFLOWS.md#choose-a-measurement)

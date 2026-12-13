@@ -7,7 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 
 
-FACTOR_RUNTIME_VERSION = "causal-v2"
+FACTOR_RUNTIME_VERSION = "causal-v3"
 MODES = ("time_series", "cross_sectional")
 PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "event_signal")
 

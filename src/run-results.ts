@@ -51,7 +51,7 @@ export function failures(rows:Candidate[],shortlist:Shortlist=[]){
     else broken++;
     firstFailure??={candidateId:row.id,stage:check?'confirmation':stage,code};
   }
-  const fatal=broken===rows.length||admitted.size>0&&blocked===admitted.size;
+  const fatal=broken>0&&broken===rows.length-(failures.DUPLICATE_DESIGN??0)||admitted.size>0&&blocked===admitted.size;
   return {failures,...(firstFailure&&{firstFailure}),fatal:fatal?firstFailure?.code:undefined};
 }
 
@@ -166,7 +166,7 @@ export async function saveResults(tx:Tx,run:RunRecordData,generation:GenerationR
     if(!generation.exploratory&&row.promotion?.status==='confirmed'&&selected.has(row.id))
       await setLibraryEvaluation(tx,id,'eligible');
     else if(row.promotion&&row.promotion.status!=='confirmed')
-      await setLibraryEvaluation(tx,id,'failed',undefined,row.promotion.detail);
+      await setLibraryEvaluation(tx,id,row.promotion.status==='rejected'?'failed':'evaluated',undefined,row.promotion.detail);
   }
   run.generations.push(generation);
   const implementations=new Set<string>();

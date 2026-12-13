@@ -78,7 +78,7 @@ export function factorExport(run:FactorRun & {id:string}) {
     const candidates=g.rows.map(row=>{
       const revision=row.revisions.at(-1);
       return {id:row.id,...(revision&&{revisionId:revision.revisionId,libraryId:revision.libraryId}),
-        parents:row.parents,operation:row.operation,...(row.baselineId&&{baselineId:row.baselineId}),...recordedScores(row),
+        parents:row.parents,operation:row.operation,...(row.duplicateOf&&{duplicateOf:row.duplicateOf}),...(row.baselineId&&{baselineId:row.baselineId}),...recordedScores(row),
         ...(row.coverage&&{coverage:row.coverage}),
         ...(row.confirmation&&{confirmation:row.confirmation}),
         ...(row.discoveryBenchmark&&{discoveryBenchmark:row.discoveryBenchmark}),...(row.fixedControlRequired&&{fixedControlRequired:true}),

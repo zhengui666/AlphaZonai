@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {metrics, type EvaluationMode, type FactorInputs, type Scores} from './method.ts';
 import type {ReceiverSettings} from './strategy.ts';
-import {ScoreResources,batchWorkingSet,scoreWorkingSet,type SnapshotShape} from './score-resources.ts';
+import {ScoreResources,batchWorkingSet,scoreWorkingSet,prepareWorkingSet,type SnapshotShape} from './score-resources.ts';
 import {TimeSeriesBatches} from './score-batches.ts';
 import type {BenchmarkFactor,BenchmarkResult,BenchmarkReceipt,Window} from './factor-benchmark.ts';
 
@@ -104,6 +104,7 @@ const MiB=1024**2;
 export function nautilusDriver(workers:Workers):Driver {
   const snapshotDir=(c:DriverConfig)=>join(workers.stateDir,c.id,c.benchmarkPhase??'');
   const batches=new TimeSeriesBatches(localScores,python);
+  const peaks=new Map<string,number>();
   const check=(phase:'preflight'|'score'):FactorCheck=>async(code,c,signal,evaluationMode,inputs,timing)=>{
     if(!evaluationMode)throw Error('EVALUATION_MODE_REQUIRED');
     const directory=snapshotDir(c);
@@ -112,7 +113,7 @@ export function nautilusDriver(workers:Workers):Driver {
     if(phase==='score'&&evaluationMode==='time_series'&&c.snapshotId)
       return batches.submit(directory,settings.python,{...c,snapshotId:c.snapshotId},{...body,evaluationMode},signal);
     const quick=phase==='preflight'&&c.preflightFacts?.supportedModes.includes(evaluationMode)&&
-      !inputs?.minHistory&&!inputs?.windowSeconds&&!inputs?.maxAgeSeconds&&
+      (inputs?.minHistory??1)===1&&!inputs?.windowSeconds&&!inputs?.maxAgeSeconds&&
       (inputs?.fields??[]).every(field=>c.preflightFacts!.completeFields.includes(field));
     const memory=!quick&&phase==='preflight'&&evaluationMode==='time_series'?await batchWorkingSet(directory,c):null;
     const bytes=quick?256*MiB:memory?memory.sharedBytes+memory.workerBytes:await scoreWorkingSet(directory,c,evaluationMode==='cross_sectional');
@@ -130,13 +131,27 @@ export function nautilusDriver(workers:Workers):Driver {
     sparseContract:'A known excluded row can abstain even when a different input is missing. Unknown prerequisites alone never justify abstention. Example:\n'+sparseFactorExample,
     describe:async(c,s)=>python<Coverage>((await workers.nautilusSettings()).python,'describe',snapshotDir(c),
       {start:c.start,end:c.end,data:c.data},s),
-    prepare:async(c,s)=>prepareSlot.run(1,s,()=>localScores.run(512*MiB,s,async()=>{
+    prepare:async(c,s)=>prepareSlot.run(1,s,async()=>{
       const {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,evaluationMode,
         decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,benchmarkPhase,benchmarkWindow,fixedReturnControlLag}=c;
-      return python<Coverage>((await workers.nautilusSettings()).python,'prepare',snapshotDir(c),
-        {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,evaluationMode,
-          decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,benchmarkPhase,benchmarkWindow,fixedReturnControlLag},s);
-    })),
+      const query=data as {identifiers?:string[];data_cls?:string}|undefined;
+      const streams=Array.isArray(query?.identifiers)?query.identifiers.length:undefined;
+      const panel=evaluationMode!=='time_series';
+      const duration=benchmarkWindow?Number(benchmarkWindow.endExclusiveNs)-Number(benchmarkWindow.startNs):[start,end];
+      const key=JSON.stringify([catalog,query?.data_cls??'Bar',streams,panel,duration,decisionIntervalSeconds]);
+      const bytes=prepareWorkingSet(c,panel,streams,peaks.get(key));
+      return localScores.run(bytes,s,async()=>{
+        const {preparePeakBytes,...coverage}=await python<Coverage & {preparePeakBytes?:number}>(
+          (await workers.nautilusSettings()).python,'prepare',snapshotDir(c),
+          {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,evaluationMode,
+            decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,benchmarkPhase,benchmarkWindow,fixedReturnControlLag},s);
+        if(preparePeakBytes){
+          if(peaks.size>=64)peaks.delete(peaks.keys().next().value!);
+          peaks.set(key,preparePeakBytes);
+        }
+        return coverage;
+      });
+    }),
     event:async(c,options,s)=>{
       const directory=snapshotDir(c);
       return localScores.run(await scoreWorkingSet(directory,c,false),s,async()=>

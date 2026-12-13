@@ -75,6 +75,9 @@ const commands={
     id:evaluationId,...market,'drop-threshold':arg('number','Strict drop threshold as a fraction (0.02 for 2%).',true,{exclusiveMin:0,exclusiveMax:1}),
     cooldown:arg('boolean','Ignore new events until the previous event reaches the horizon.'),
   }},
+  'evaluations batch':{description:'Measure fixed revisions or events, sharing preparation for identical scopes.',method:'POST',path:'/api/evaluations/batch',auth:'agent',options:{
+    file:arg('file','JSON object with items containing complete evaluation requests, each with its own UUID. Use - for stdin.',true),
+  }},
   'evaluations list':{description:'List measurements and event studies.',method:'GET',path:'/api/evaluations',options:{}},
   'evaluations show':{description:'Read the scope and result of a measurement.',method:'GET',path:'/api/evaluations/:id',options:{id:evaluationId}},
   'evaluations wait':{description:'Wait for a measurement.',method:'GET',path:'/api/evaluations/:id',options:{id:evaluationId,...waiting}},
@@ -83,6 +86,7 @@ const commands={
     id:arg('uuid','New run UUID from alphazonai id.',true),...market,...panelClock,
     'max-candidates':integer('Candidate limit across all generations.',1,Number.MAX_SAFE_INTEGER,true),
     'max-model-calls':integer('Limit on logical model submissions including reviews and repairs.',1,Number.MAX_SAFE_INTEGER,true),
+    'single-model':arg('boolean','Use the selected run model for all roles without changing saved profiles.'),
     'web-research':arg('boolean','Allow public web searches (off by default).'),
     'local-factor-search':arg('boolean','Search local research for relevant factors (off by default).'),
     'evaluation-mode':mode,'field-units':units,
@@ -271,7 +275,7 @@ async function requestPlan(name,spec,raw){
         maxCandidates:raw['max-candidates'],maxModelCalls:raw['max-model-calls'],
         webResearch:!!raw['web-research'],localFactorSearch:!!raw['local-factor-search']});
       if(raw['parent-revisions']!==undefined)body.parentRevisionIds=revisions(raw,'parent-revisions');
-      for(const key of ['connection','model','effort','parallel','plateau-window','evaluation-mode','benchmark-comparisons','fixed-return-control-lag'])
+      for(const key of ['connection','model','effort','single-model','parallel','plateau-window','evaluation-mode','benchmark-comparisons','fixed-return-control-lag'])
         if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
       if(raw['service-tier']!==undefined)body.serviceTier=raw['service-tier']==='auto'?null:raw['service-tier'];
     }
@@ -281,8 +285,8 @@ async function requestPlan(name,spec,raw){
     body={action:'build',id:raw.strategy,target:raw.target,start:raw.start,end:raw.end,evaluationMode:raw['evaluation-mode'],signalKind:raw['signal-kind'],...(brief!==undefined?{brief}:{})};
   }else if(name==='strategies push'){
     body={action:'push',id:raw.strategy,target:raw.target};
-  }else if(name==='performance import'||name==='settings set'){
-    const flag=name==='settings set'?'file':'report-file';
+  }else if(name==='performance import'||name==='settings set'||name==='evaluations batch'){
+    const flag=name==='performance import'?'report-file':'file';
     const contents=await readText(raw,flag);
     try{body=JSON.parse(contents);}catch{throw usage('--'+flag+' must contain valid JSON.');}
     if(name==='settings set'&&(!body||typeof body!=='object'||Array.isArray(body)||

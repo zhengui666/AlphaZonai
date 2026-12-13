@@ -33,6 +33,7 @@ export function evaluationsPage(root,ui){
     body.append(properties([[t('status'),state(item.status)],[t('created'),date(item.created)],
       [t('measurementId'),item.id],...(item.revisionId?[[t('revision'),link(item.revisionId,libraryPath(item.revisionId))]]:[])]));
     if(item.error)body.append(node('p',t(item.error),'problem'));
+    if(item.exposure?.overlaps.length)body.append(node('p',t('measurementHistory')+' '+item.exposure.overlaps.map(o=>o.phase+' / '+o.query+' / '+o.id).join(' · '),'problem'));
     if(item.previousMeasurement){
       const {id,content,snapshotId}=item.previousMeasurement;
       body.append(properties([

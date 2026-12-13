@@ -6,7 +6,7 @@ import {createServer} from 'node:net';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {nautilusDriver} from '../src/driver.ts';
-import {batchWorkingSet, ScoreResources, scoreWorkingSet} from '../src/score-resources.ts';
+import {batchWorkingSet, ScoreResources, scoreWorkingSet, prepareWorkingSet} from '../src/score-resources.ts';
 import {TimeSeriesBatches} from '../src/score-batches.ts';
 
 function submit(resources: ScoreResources, name: string, bytes: number, started: string[], signal = new AbortController().signal) {
@@ -273,8 +273,8 @@ process.stdin.on('end', () => {
       driver.score('cross', discovery, signal, 'cross_sectional'),
       driver.score('unnamed', base, signal, 'time_series'),
     ]);
-    assert.deepEqual(scores.map(value => value.phase), ['score-batch', 'score-batch', 'score-batch', 'score', 'score']);
-    assert.deepEqual(scores.slice(0, 3).map(value => value.all), [['a', 'b'], ['a', 'b'], ['c']]);
+    assert.deepEqual(scores.map(value => value.phase), ['score-batch', 'score-batch', 'score', 'score', 'score']);
+    assert.deepEqual(scores.slice(0, 3).map(value => value.all), [['a', 'b'], ['a', 'b'], undefined]);
   } finally {
     await rm(dir, {recursive: true, force: true});
   }
@@ -346,4 +346,40 @@ test('a queued batch reads the current cap when admitted, without splitting the 
   batches.setParallel('run',undefined);
   await Promise.all(Array.from({length:8},()=>score(2)));
   assert.deepEqual(admitted,[2,8]);
+});
+
+test('one ready series selects standalone only when its full reservation fits', async () => {
+  const shape = {snapshotId:'s', rows:2_000_000, maxInstrumentRows:5_000, featureColumns:['price','size','ts_event','ts_init'], rules:{}};
+  const full = await scoreWorkingSet(tmpdir(), shape, false);
+  for (const free of [full, full - 1]) {
+    const host = new ScoreResources(() => ({cpus:2, memory:Math.ceil(free / .9), hardLimit:free}));
+    const started: string[] = [];
+    let next: ReturnType<typeof submit> | undefined;
+    const queue = new TimeSeriesBatches(host, async (_exe, phase) => {
+      if (phase === 'score') {
+        next = submit(host, 'queued', 1, started);
+        await Promise.resolve();
+        assert.deepEqual(started, []);
+        return {detail:phase};
+      }
+      return {results:{'0':{detail:phase}}};
+    });
+    const result = await queue.submit(tmpdir(),'python',shape,{code:'sample',evaluationMode:'time_series',nanLimit:.3},
+      new AbortController().signal);
+    assert.equal(result.detail, free === full ? 'score' : 'score-batch');
+    if (next) {
+      await next.entered;
+      next.finish();
+      await next.result;
+    }
+  }
+});
+
+test('preparation reserves for decoded rows, panel quotes and the last observed catalog peak', () => {
+  const MiB = 1024 ** 2;
+  assert.equal(prepareWorkingSet({}, false, 1), 512 * MiB);
+  const week = {rows: 1_604_893};
+  assert.ok(prepareWorkingSet(week, true) > 1_242 * MiB);
+  assert.ok(prepareWorkingSet(week, true) > prepareWorkingSet(week, false));
+  assert.equal(prepareWorkingSet({}, true, 853, 1_242 * MiB), Math.ceil(1_242 * MiB * 1.1));
 });

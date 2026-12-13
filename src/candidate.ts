@@ -1,4 +1,4 @@
-import {workflowJob,type PhaseHandler,type JobRuntime} from './store.ts';
+import {tableRecord,workflowJob,type PhaseHandler,type JobRuntime} from './store.ts';
 import type {Context} from './store.ts';
 import {ScoreResourceError} from './score-resources.ts';
 import type {Driver,FactorResult} from './driver.ts';
@@ -31,13 +31,21 @@ function finish(progress:RunProgress,id:string,now:number){
 }
 
 type Cycle={row:Candidate;tag:'crossover'|'final';key:string;used:number};
-type Draft=Cycle&{phase:'design';objection?:Objection;prior?:unknown;implementationIssue?:Objection};
+type Draft=Cycle&{phase:'design';duplicateOf?:string;objection?:Objection;prior?:unknown;implementationIssue?:Objection};
 type Code=Cycle&{phase:'code';design:Design;fix?:true;issue?:Objection};
 type Check=Cycle&{design:Design;inputChange?:InputChange};
 type State=Draft|Code|(Check&{phase:'preflight'})|(Check&{phase:'review';plan?:FactorResult['plan'];evidence?:FactorResult})|(Check&{phase:'score'});
 type Runtime=JobRuntime<State,Candidate>;
 type Assessment=FactorResult & Pick<Candidate,'rawScores'|'direction'|'rawSelectionScores'>;
 type Transition={next?:State;assessment?:Assessment};
+const DesignOwner=tableRecord<{id:string},string>({table:'candidate_designs',initial:id=>({id})});
+function designKey(runId:string,generation:number,row:Candidate,design:Design){
+  const {mode,clock,fields,expectedDirection,baselineId}=design.evaluationPlan;
+  const text=design.formula.trim();
+  const formula=/["']/.test(text)?text:text.replace(/\s+/g,' ').replace(/ *([(),+*/-]) */g,'$1');
+  return JSON.stringify([runId,generation,mode,clock,fields.toSorted(),expectedDirection,
+    baselineId,row.parents.toSorted(),!!design.sparse,formula]);
+}
 const codeFailures=new Set(['FACTOR_INPUT','FACTOR_ENTRY','FACTOR_RUNTIME','UNSUPPORTED_FACTOR','OUTPUT_ALIGNMENT','LOOKAHEAD','NON_FINITE','MISSING_VALUES']);
 const done=<T>(result:T)=>({status:'terminal' as const,outcome:{status:'completed' as const,result}});
 
@@ -47,7 +55,8 @@ function fail(row:Candidate,{failure,detail,coverage}:Assessment):Transition{
 }
 function unchanged(current:Revision,proposed:Revision){
   return current.code.trim()===proposed.code.trim()&&sameInputs(current.inputs,proposed.inputs)
-    &&current.hypothesis===proposed.hypothesis&&current.formula===proposed.formula;
+    &&current.hypothesis===proposed.hypothesis&&current.formula===proposed.formula
+    &&current.evaluationPlan?.expectedDirection===proposed.evaluationPlan?.expectedDirection;
 }
 function evaluateError(error:unknown):Assessment{
   if(error instanceof ScoreResourceError)return {failure:error.message,coverage:error.coverage};
@@ -106,12 +115,15 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
         }
         return design;
       });
-    if('unsupported' in answer)return fail(row,{failure:'DESIGN_UNSUPPORTED',detail:answer.unsupported});
-    const {idea,mode,fields}=answer;
+    if('unsupported' in answer){
+      if(state.duplicateOf)row.duplicateOf=state.duplicateOf;
+      return fail(row,{failure:state.duplicateOf?'DUPLICATE_DESIGN':'DESIGN_UNSUPPORTED',detail:answer.unsupported});
+    }
+    const {idea,mode,fields,expectedDirection}=answer;
     const baselineId=benchmarkParents?.find(b=>b.evaluationMode===mode)?.id??input.baselineId;
-    const feasible=designFeasibility(config,mode,fields,baselineId);
+    const feasible=designFeasibility(config,mode,fields,baselineId,expectedDirection);
     if('reason' in feasible){
-      const prior={...idea,mode,fields};
+      const prior={...idea,mode,fields,expectedDirection};
       if(state.objection?.reason===feasible.reason)return fail(row,{failure:'DESIGN_UNSUPPORTED',detail:feasible.reason});
       return redesign(feasible.reason,prior);
     }
@@ -196,7 +208,11 @@ async function advance(driver:Driver,ask:Ask,input:CandidateInput,state:State,ap
     return {...fix({reason},result,true),assessment:result};
   }
   if(preflight)return {next:{...check,phase:'review',...(result.plan&&{plan:result.plan})}};
-  if(result.scores)Object.assign(result,orientScores(result.scores,undefined,result.selectionScores));
+  if(result.scores){
+    const expected=design.evaluationPlan.expectedDirection;
+    const sign=expected==='positive'?1:expected==='negative'?-1:undefined;
+    Object.assign(result,orientScores(result.scores,sign,result.selectionScores));
+  }
   if(tag==='crossover'&&input.operation==='crossover_mutation')
     return {next:{phase:'design',row,tag:'final',key:'mutation',used},assessment:result};
   Object.assign(row,result);
@@ -247,7 +263,19 @@ export function createCandidateTask(driver:Driver,ask:Ask){
         await setLibraryEvaluation(tx,previous.libraryId!,failure?'failed':'evaluated',{runId:config.id,scope:evaluationScope(config,previous),
           ...recordedScores(assessment),...(coverage&&{coverage}),...(failure&&{failure}),...(detail&&{detail})});
       }
-      if(next)return {status:'running',checkpoint:next};
+      if(phase==='design'&&next?.phase==='code'){
+        const key=designKey(config.id,run.current,row,next.design);
+        const owner=await tx.edit(DesignOwner,key,id);
+        if(owner.id!==id){
+          const reason='Same design as '+owner.id+'. Change one calculation within the brief. If the formula is prescribed, return unsupported.';
+          if(!state.duplicateOf&&state.used<config.rules.repairs){
+            return {status:'running',checkpoint:{phase:'design',row,tag:state.tag,duplicateOf:owner.id,
+              key:state.tag+':logic_improvement:'+state.used,used:state.used+1,objection:{reason},prior:next.design}};
+          }
+          row.duplicateOf=owner.id;
+          fail(row,{failure:'DUPLICATE_DESIGN',detail:'Same design as '+owner.id+'.'});
+        }else return {status:'running',checkpoint:next};
+      }else if(next)return {status:'running',checkpoint:next};
       row.timingsMs=finish(run.progress!,id,api.now());
       const {research,coder,reviewer}=(await tx.edit(Calls,api.taskId)).byKey;
       row.sessions={...(research&&{research}),...(coder&&{coder}),...(reviewer&&{reviewer})};

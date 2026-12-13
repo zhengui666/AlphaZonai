@@ -12,13 +12,48 @@ import pandas as pd
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"quant"))
 from bridge import return_labels, sandbox_available, score
 from causal import compile_factor, FactorSyntax
-from factor import execute_plan, FactorOutput
+from factor import evaluate_entry, execute_plan, FactorOutput
 from preflight import preflight, snapshot_facts
 from score import decision_frames, evaluate
 
 HAS_FACTOR_SANDBOX = sandbox_available()
 
 class Metrics(unittest.TestCase):
+    def test_terminal_percentile_sums_preserve_ties_only_on_shared_cohorts(self):
+        frame = pd.DataFrame({"ts": [1] * 5, "left": range(5), "right": range(4, -1, -1)})
+
+        def run(expression):
+            plan = compile_factor(f"""def factor(df):
+    a = cs_rank(df.left, pct=True) - 0.5
+    b = cs_rank(df.right, pct=True)
+    s = a + (b - 0.5)
+    return {expression}
+""")
+            return evaluate_entry(plan["factor"], frame, True, "factor")[0]
+
+        result = run("s.where(df.left > 0)")
+        self.assertTrue(np.isnan(result[0]))
+        self.assertEqual(len(set(result[1:])), 1)
+        np.testing.assert_allclose(result[1:], 0.2)
+        raw = (frame.left.rank(pct=True) - .5) + (frame.right.rank(pct=True) - .5)
+        np.testing.assert_array_equal(run("s * s"), raw * raw)
+        frame.loc[0, "right"] = np.nan
+        unequal = (frame.left.rank(pct=True) - .5) + (frame.right.rank(pct=True) - .5)
+        np.testing.assert_array_equal(run("s"), unequal)
+        # A different membership mask tomorrow must not change today's ties.
+        frame = pd.concat([frame.assign(right=range(4, -1, -1)), frame.assign(ts=2)], ignore_index=True)
+        np.testing.assert_array_equal(run("s")[:5], np.full(5, .2))
+
+    def test_matched_statistics_rescale_extreme_values_and_share_target_ranks(self):
+        from score import _group_statistics
+        frame = pd.DataFrame({"a": np.tile([1., 2., 3., 3.], 6), "target": np.arange(24.)})
+        frame["b"] = -frame.a * 1e250
+        (a, b), _ = _group_statistics(frame, ["a", "b"])
+        self.assertAlmostEqual(a[0], frame.a.corr(frame.target))
+        self.assertAlmostEqual(a[1], frame.a.rank().corr(frame.target.rank()))
+        np.testing.assert_allclose(a, [-b[0], -b[1], b[2]])
+        self.assertIsNone(_group_statistics(frame.assign(b=0), ["a", "b"])[0])
+
     def test_factor_scoring(self):
         rnd=np.random.default_rng(31)
         out=[]
@@ -310,7 +345,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v2")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v3")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}

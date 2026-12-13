@@ -176,6 +176,7 @@ export function factorLibraryPage({$,api,t,node,link,number,date,labelTable,look
     if(plan){
       definition.append(node('h3',t('libraryPlan')),properties([
         [t('libraryClock'),t('library_'+plan.clock)],[t('libraryMethod'),t('library_'+plan.method)],
+        ...(plan.expectedDirection?[[t('expectedDirection'),t('prediction_'+plan.expectedDirection)]]:[]),
         [t('inputFields'),plan.fields.join(', ')],...(plan.baselineId?[[t('benchmarkParent'),plan.baselineId]]:[]),
       ]));
     }

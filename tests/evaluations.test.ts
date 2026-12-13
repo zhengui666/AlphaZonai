@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {ctx,withAbortSignal} from '../src/store.ts';
 import {Store} from '../src/store.ts';
-import {EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation} from '../src/evaluations.ts';
+import {EvaluationIndex,EvaluationRecord,createEvaluationTask,submitEvaluation,submitEvaluationBatch} from '../src/evaluations.ts';
 import {FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
 import type {Driver} from '../src/driver.ts';
@@ -17,9 +17,9 @@ test('a fixed revision can be measured without models, survives retries and neve
   const revision={...publicFactorPins[0],origin:'local',id:'local:r:0.0@1',runId:'r',revisionId:'0.0@1',sourceEndNs:'250'};
   const base={id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',horizon:5};
   const failed={...revision,id:'local:r:0.1@1',revisionId:'0.1@1'};
-  let measurements=0,failOnce=true,snapshotId='snapshot',targetField='close';
+  let prepares=0,measurements=0,failOnce=true,snapshotId='snapshot',targetField='close';
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
-    prepare:async c=>{assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
+    prepare:async c=>{prepares++;assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
       return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField};},
     score:async()=>assert.fail('unexpected extra measurement'),
     compare:async(factors,config)=>{
@@ -46,7 +46,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   await root.commit(async tx=>{
     await saveLibraryRevision(tx,revision);
     await setLibraryEvaluation(tx,revision.id,'evaluated',{runId:'r',direction:-1,rawScores:{rank_ic:-.1},scope:{
-      dataSource:{data_cls:'nautilus_trader.model.data:Bar'},targetField:'close',horizon:5,evaluationMode:'time_series'}});
+      dataSource:{data_cls:'nautilus_trader.model.data:Bar'},instrumentField:null,targetField:'close',horizon:5,evaluationMode:'time_series'}});
     await saveLibraryRevision(tx,publicFactorPins[0]);
     await saveLibraryRevision(tx,failed);
     await setLibraryEvaluation(tx,failed.id,'failed',{runId:'r',direction:1,scope:{}});
@@ -107,4 +107,19 @@ test('a fixed revision can be measured without models, survives retries and neve
   const event={kind:'event',start:'200',end:'400',dropThreshold:.02,id:randomUUID()};
   assert.equal((await wait(await submit(event))).result.meanReturn,-.03);
   assert.equal((await wait(await submit({...event,id:randomUUID(),dropThreshold:.01}))).error,'EVENT_CONDITION_MISMATCH');
+
+  const items=[{...base,id:randomUUID()},{...compared,id:randomUUID()},{...base,start:'400',end:'600',id:randomUUID()}];
+  const batch=()=>root.commit(tx=>submitEvaluationBatch(tx,task,items,'catalog'),ctx);
+  const before=prepares;
+  assert.deepEqual(await batch(),items.map(item=>item.id));
+  const [a,b,c]=await Promise.all(items.map(item=>wait(item.id)));
+  assert.equal(a.task,b.task);
+  assert.notEqual(a.task,c.task);
+  assert.equal(prepares-before,2);
+  assert.equal(b.status,'completed');
+  assert.ok(b.exposure.overlaps.some(o=>o.phase==='evaluation'&&o.id===a.id));
+  assert.ok(!c.exposure.overlaps.some(o=>o.id===a.id));
+  await batch();
+  assert.equal(prepares-before,2);
+  await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
 });

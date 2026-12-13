@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from score import grouped_scores
+from score import _correlations, grouped_scores
 from score_cache import label_file
 
 
@@ -47,7 +47,8 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     """Retain native row positions, including repeated (ts, instrument) events."""
     ids = list(signals)
     columns = [f"signal_{i}" for i in range(len(ids))]
-    paired = (labels.instrument.notna() & labels.target.notna()).to_numpy(copy=True)
+    labeled_mask = (labels.instrument.notna() & labels.target.notna()).to_numpy()
+    paired = labeled_mask.copy()
     labeled = int(paired.sum())
     for key in ids:
         if eligibility and key in eligibility:
@@ -69,19 +70,41 @@ def common_scores(labels, signals, mode, scoring_rows, abstentions=None, eligibi
     same = np.ones(len(ids), dtype=bool)
     reversed_order = np.ones(len(ids), dtype=bool)
 
-    def check_ranks(group):
+    correlations = {}
+
+    def check_ranks(group, ranks):
         # Copies, scale/offset changes and monotone transforms keep ranks. A
         # pure sign change reverses all ranks, including average ranks at ties.
-        ranks = group[columns].rank().to_numpy()
         first = ranks[:, :1]
         same[:] &= (ranks == first).all(axis=0)
         reversed_order[:] &= (ranks == len(group) + 1 - first).all(axis=0)
+        # Average bar streams within an instrument before weighting instruments equally.
+        unit = group.instrument.iat[0] if mode == "time_series" else None
+        correlations.setdefault(unit, []).append(_correlations(np.roll(ranks, -1, axis=1)))
 
     result = grouped_scores(frame, coverage, mode, columns, on_group=check_ranks)
     coverage["scoredRows"] = coverage.get("supportedSamples", coverage["samples"]) if "selectionScores" in result else 0
     if "supportedDirections" in result:
         coverage["supportedDirections"] = {key: result["supportedDirections"][col] for key, col in zip(ids, columns)}
     scores = {key: result["selectionScores"][column] for key, column in zip(ids, columns)} if "selectionScores" in result else {}
+    if scores and len(ids) > 1:
+        rho = np.mean([np.mean(rows, axis=0) for rows in correlations.values()], axis=0)
+
+        def emitted(key):
+            rows = labeled_mask & np.isfinite(signals[key])
+            if eligibility and key in eligibility:
+                rows &= eligibility[key]
+            if abstentions and key in abstentions:
+                rows &= ~abstentions[key]
+            return rows
+
+        candidate = emitted(ids[0])
+        similarity = {}
+        for key, correlation in zip(ids[1:], rho):
+            overlap = coverage["scoredRows"] / int((candidate | emitted(key)).sum())
+            similarity[key] = {"rankCorrelation": float(np.clip(correlation, -1, 1)), "overlap": overlap,
+                               "highSimilarity": bool(abs(correlation) >= .95 and overlap >= .8)}
+        coverage["similarity"] = similarity
     copied = {key: bool(a or b) for key, a, b in zip(ids, same, reversed_order)} if scores else {}
     return coverage, scores, copied, result.get("failure")
 
@@ -186,7 +209,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             result = result.copy()
             raw = result.pop("scores")
             supported = result.pop("selectionScores", None)
-            if supported and direction not in (1, -1) and config.get("benchmarkPhase") != "evaluation":
+            if supported and direction not in (1, -1) and config.get("benchmarkPhase", "discovery") == "discovery":
                 direction = -1 if supported["rank_ic"] < 0 else 1
             result.update(orient(raw, direction))
             if supported:

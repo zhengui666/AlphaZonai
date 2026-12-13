@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {Client,TurnError} from '../src/codex/client.ts';
+import {outputContract} from '../src/output-contract.ts';
 
 function simulator(t:any,fail=false){
   const child=spawn(process.execPath,['--input-type=module','-e',`
@@ -22,6 +23,16 @@ function simulator(t:any,fail=false){
       if(method==='malformed')console.log('bad json');
       if(method==='exit')process.exit(1);
       if(method==='turn/interrupt')emit('interrupted',p);
+      const finals=threadId=>{
+        const value={status:'unsupported',code:null,inputs:null,inputsReason:null,reason:'no field'};
+        const other={...value,reason:'ambiguous'};
+        const texts=['draft',JSON.stringify(value)];
+        if(threadId==='duplicate')texts.push(JSON.stringify(value,Object.keys(value).reverse()));
+        if(threadId==='conflict')texts.push(JSON.stringify(other));
+        return texts.map((text,i)=>({id:'m'+i,type:'agentMessage',phase:'final_answer',text}));
+      };
+      if(method==='thread/turns/list')send({id,result:{data:[{id:'turn-'+p.threadId,status:'completed'}]}});
+      if(method==='thread/items/list')send({id,result:{data:finals(p.threadId).map(item=>({item}))}});
       if(method==='turn/start'){
         const threadId=p.threadId,turnId='turn-'+threadId;
         const turn={id:turnId,status:threadId==='failed'?'failed':'completed',
@@ -33,7 +44,11 @@ function simulator(t:any,fail=false){
           send({id,result:{turn}});
           continue;
         }
-        emit('error',{...ids,willRetry:true});
+        emit('error',{...ids,willRetry:true,error:{codexErrorInfo:{httpConnectionFailed:{httpStatusCode:429}},message:'try again in 2s'}});
+        if(threadId==='failed')emit('thread/tokenUsage/updated',{...ids,tokenUsage:{total:{totalTokens:32}}});
+        if(['multiple','duplicate','conflict'].includes(threadId)){
+          for(const item of finals(threadId))emit('item/completed',{...ids,item});
+        }
         const finish=()=>{
           const item={id:'message',type:'agentMessage',phase:null,text:threadId};
           emit('item/completed',{...ids,item});
@@ -65,10 +80,28 @@ test('Handshake, concurrent turns, early events, duplicate items, failures and i
   const results=await Promise.all([one,send('two')]);
   assert.deepEqual(results.map(r=>r.text),['one','two']);
   assert.deepEqual(results.map(r=>r.retryCount),[1,1]);
-  await assert.rejects(send('failed'),e=>e instanceof TurnError&&e.code==='rateLimitExceeded');
+  await assert.rejects(send('failed'),e=>e instanceof TurnError&&e.code==='rateLimitExceeded'&&e.usage?.totalTokens===32);
   const interrupted=new Promise(resolve=>api.on('interrupted',resolve));
   await assert.rejects(send('waiting',()=>controller.abort()),{name:'AbortError'});
   assert.deepEqual(await interrupted,{threadId:'waiting',turnId:'turn-waiting'});
+});
+
+test('stream and recovery select the same structurally valid final, fold equivalent answers and reject conflicts',async t=>{
+  const api=await simulator(t).initialize();
+  const {decode}=outputContract('coder');
+  for(const threadId of ['multiple','duplicate','conflict']){
+    const attemptId=crypto.randomUUID(),errors:TurnError[]=[];
+    const result=await api.execute({threadId,attemptId,prompt:'',model:'test',effort:'low',decode,
+      onTurn(){},onRetry:error=>errors.push(error)},new AbortController().signal);
+    assert.match(errors[0].message,/429/);
+    const restored=await api.reconcile(threadId,attemptId,result.turnId,decode);
+    assert.equal(result.text,restored!.text);
+    assert.equal(result.replyKind,restored!.replyKind);
+    if(threadId==='conflict'){
+      assert.equal(result.replyKind,'conflict');
+      assert.equal(result.text,'');
+    }else assert.equal(JSON.parse(decode(result.text)).reason,'no field');
+  }
 });
 
 test('Malformed messages and child exit reject all pending requests',async t=>{

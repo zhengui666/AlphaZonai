@@ -6,7 +6,7 @@ import pkg from '../../package.json' with {type:'json'};
 export type Connection='chatgpt'|'api-key';
 
 const disabled=['shell_tool','shell_snapshot','unified_exec','view_image','image_generation','browser_use',
-  'computer_use','multi_agent_v2','apps','plugins','code_mode','code_mode_host','memories',
+  'computer_use','multi_agent_v2','apps','plugins','code_mode','memories',
   'hooks','goals','unbounded_connection_retries','skill_mcp_dependency_install'];
 
 export function isolatedCommand(state:string,connection:Connection){
@@ -34,6 +34,7 @@ ${disabled.map(key=>key+' = false').join('\n')}
 `,{mode:0o600});
   // Codex resolves its executable through this link. A nested container cannot mount procfs.
   const args=['--die-with-parent','--new-session','--unshare-all','--share-net','--cap-drop','ALL',
+    '--ro-bind',binary+'-code-mode-host','/bin/codex-code-mode-host',
     '--ro-bind',binary,'/bin/codex','--bind',home,'/codex','--tmpfs','/tmp','--dev','/dev','--symlink','/bin/codex','/proc/self/exe',
     '--dir','/workspace','--chdir','/workspace','--clearenv','--setenv','PATH','/bin','--setenv','HOME','/codex',
     '--setenv','CODEX_HOME','/codex','--setenv','SSL_CERT_FILE','/etc/ssl/certs/ca-certificates.crt'];

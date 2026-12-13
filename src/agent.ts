@@ -59,24 +59,25 @@ export function searchInstructions(config:Pick<RunConfig,'webResearch'|'localFac
     config.localFactorSearch&&localSearchInstructions,
     (config.webResearch||config.localFactorSearch)&&'Cite results you use in sourceIds with their exact IDs.'].filter(Boolean).join('\n');
 }
-type Lens=Branch['role'];
-export function leadPrompt(config:RunConfig,driver:Driver,lenses:Lens[],feedback:unknown,examples:unknown[],searches:unknown[],retry?:string){
-  return [researchPromptContext(config),driver.operatorContract,
-    'For each lens, name an observable change, its expected effect on forward returns and when it applies. Vary the prediction or conditions across branches. Preserve all requested conditions.',
+export type LeadBranch=Pick<Branch,'id'|'role'|'mode'|'operation'|'inheritedMode'>;
+export function leadPrompt(config:RunConfig,driver:Driver,plan:LeadBranch[],feedback:unknown,examples:unknown[],searches:unknown[],retry?:string){
+  const lenses=[...new Map(plan.map(({role})=>[role.name,role])).values()];
+  const branches=plan.map(({id,role,mode,operation,inheritedMode})=>({branchId:id,lens:role.name,variation:mode,operation,inheritedMode}));
+  return [driver.operatorContract,
+    'Give each branchId its own falsifiable prediction with one observable change, expected direction and condition. Use distinct changes even within one lens. Assign one signal vector per branch. Split alternatives across branches. Keep explicit user conditions and fixed formulas intact.',
     feedback&&'Use the measured differences and failures to choose the next tests.',
-    searchInstructions(config),'Return JSON {"briefs":[{"lens":"<lens name>","hypothesis":"<hypothesis>"}],"sourceIds":[]}.',
-    JSON.stringify({lenses,...(feedback?{previousGeneration:feedback}:{}),...(examples?.length&&{examples}),...(searches?.length&&{previousSearches:searches})}),
+    searchInstructions(config),'Return JSON {"briefs":[{"branchId":"<branch ID>","hypothesis":"<hypothesis>"}],"sourceIds":[]}.',
+    researchPromptContext(config),JSON.stringify({branches,lenses,...(feedback?{previousGeneration:feedback}:{}),...(examples?.length&&{examples}),...(searches?.length&&{previousSearches:searches})}),
     retry].filter(Boolean).join('\n');
 }
-export function readLead(answer:string,lenses:Lens[]){
+export function readLead(answer:string,plan:LeadBranch[]){
   const reply=object(json(answer)),valid:Record<string,string>={};
   if(!Array.isArray(reply.briefs))invalidReply('briefs must be an array.');
-  const seen=new Set<string>();
+  const remaining=new Set(plan.map(item=>item.id));
   for(const item of reply.briefs){
-    const {lens,hypothesis}=object(item);
-    if(typeof lens!=='string'||!lenses.some(l=>l.name===lens)||seen.has(lens))invalidReply('Use each requested lens once.');
-    seen.add(lens);
-    if(typeof hypothesis==='string'&&hypothesis.trim())valid[lens]=hypothesis.trim();
+    const {branchId,hypothesis}=object(item);
+    if(typeof branchId!=='string'||!remaining.delete(branchId))invalidReply('Use each requested branchId once.');
+    if(typeof hypothesis==='string'&&hypothesis.trim())valid[branchId]=hypothesis.trim();
   }
   return {briefs:valid,sourceIds:reply.sourceIds===undefined?[]:strings(reply.sourceIds,'sourceIds')};
 }
@@ -146,7 +147,8 @@ export function createAgent(connect:Connect):Ask{
     },ctx);
     if(call.status==='failed')throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
     const contract=outputContract(purpose);
-    const answer=call.result??await performTurn(connect,api,ctx,call,request,contract.schema,target);
+    const answer=call.result??await performTurn(connect,api,ctx,call,request,contract,target);
+    if(call.errorCode==='MODEL_CONFLICT')invalidReply('Conflicting final answers. Return one unambiguous JSON object.');
     if(!answer.trim())throw new WorkflowError('MODEL_EMPTY');
     try{return contract.decode(answer);}
     catch(error){invalidReply(error instanceof Error?error.message.slice(0,1024):'Invalid model output.');}

@@ -99,8 +99,8 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
   const {Run,jobs}=createCogAlpha(workers,nautilusDriver(workers),async (_api,_ctx,id,prompt)=>{
     if(id.startsWith('lead:')){
       plans.push(prompt);
-      const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":'))!);
-      return JSON.stringify({briefs:lenses.map(role=>({lens:role.name,hypothesis:'Test the current bar data.'})),sourceIds:[]});
+      const {branches}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"branches":'))!);
+      return JSON.stringify({briefs:branches.map(({branchId})=>({branchId,hypothesis:'Test the current bar data.'})),sourceIds:[]});
     }
     if(id.includes(':review:')||id.includes(':eligibility_review:')||id.endsWith(':promotion')){
       if(id.endsWith(':promotion'))reviewed.push(prompt);
@@ -108,7 +108,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     }
     const parent=id.startsWith('0.2:')?derivative:id.startsWith('0.3:')?recycled:ordinary;
     const {name,formula,hypothesis,inputs,code,change,rationale}=parent;
-    if(id.includes(':research'))return JSON.stringify({name,formula,hypothesis,fields:inputs.fields,change,rationale:rationale??hypothesis});
+    if(id.includes(':research'))return JSON.stringify({name,expectedDirection:'exploratory',formula:id.startsWith('0.1:')?formula+' after 9999 observations':formula,hypothesis,fields:inputs.fields,change,rationale:rationale??hypothesis});
     return JSON.stringify({code,inputs:id.startsWith('0.1:')?{...inputs,minHistory:9999}:inputs});
   });
 
@@ -236,7 +236,7 @@ test('research snapshots, isolated comparisons and exported lineage agree on nat
     const response=await get(api+'/runs/'+id+'/export');
     assert.equal(response.status,200);
     const exported=await response.json();
-    assert.equal(exported.schemaVersion,5);
+    assert.equal(exported.schemaVersion,6);
     const status=await (await get(api+'/runs/'+id+'?view=status')).json();
     assert.equal(status.status,'completed');
     assert.equal(status.generations,undefined);

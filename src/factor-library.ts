@@ -23,7 +23,7 @@ export type FactorEntry = FactorDefinition & {
 };
 export type FactorSummary = Omit<FactorEntry,'code'|'hypothesis'|'stage'|'evaluation'|'confirmation'|'validationDetail'|'benchmark'|'sourceProvenance'|'evaluationPlan'|'sourceIds'|'sources'|'rationale'|'change'>;
 
-export function searchFactorLibrary(entries:FactorSummary[],params:URLSearchParams){
+export function searchFactorLibrary(source:FactorSummary[]|Tx['db'],params:URLSearchParams){
   const origin=params.get('origin'),validation=params.get('validation');
   if((origin!==null&&!['public','local'].includes(origin))||
      (validation!==null&&!['draft','evaluated','eligible','failed'].includes(validation)))throw Error('BAD_REQUEST');
@@ -36,6 +36,14 @@ export function searchFactorLibrary(entries:FactorSummary[],params:URLSearchPara
   }
   const limit=pageParameter('limit',50,1,200),offset=pageParameter('offset',0,0,Number.MAX_SAFE_INTEGER);
   const query=(params.get('q')??'').trim().toLowerCase();
+  if(!Array.isArray(source)&&!query&&!origin&&!validation){
+    const total=Number(source.prepare('SELECT count(*) AS n FROM factor_index').get()!.n);
+    const entries=source.prepare('SELECT data FROM factor_index ORDER BY rowid DESC LIMIT ? OFFSET ?')
+      .all(limit,offset).map(row=>JSON.parse(String(row.data)) as FactorSummary);
+    return {entries,total,limit,offset};
+  }
+  const entries=Array.isArray(source)?source:source.prepare('SELECT data FROM factor_index ORDER BY rowid')
+    .all().map(row=>JSON.parse(String(row.data)) as FactorSummary);
   const matching=entries.filter(entry=>{
     if((origin&&origin!==entry.origin)||(validation&&validation!==entry.validation))return false;
     return !query||[entry.name,entry.id,entry.formula,entry.operator,entry.source?.name,entry.source?.version,
@@ -45,13 +53,19 @@ export function searchFactorLibrary(entries:FactorSummary[],params:URLSearchPara
 }
 
 /** Entries are supplied in creation order. A public pin ends in its immutable content digest. */
-export function relatedRevisions(entries:FactorSummary[],entry:FactorEntry){
-  if(entry.origin==='local'&&entry.runId){
+export function relatedRevisions(source:FactorSummary[]|Tx['db'],entry:FactorEntry){
+  const series=entry.id.slice(0,entry.id.lastIndexOf(':'));
+  const local=entry.origin==='local'&&entry.runId;
+  const entries=Array.isArray(source)?source:(local?
+    source.prepare("SELECT data FROM factor_index WHERE json_extract(data,'$.runId')=? AND json_extract(data,'$.candidateId') IS ?")
+      .all(entry.runId!,entry.candidateId??null):
+    source.prepare('SELECT data FROM factor_index WHERE id>=? AND id<? ORDER BY rowid').all(series+':',series+';'))
+    .map(row=>JSON.parse(String(row.data)) as FactorSummary);
+  if(local){
     const revisionNumber=(revision:FactorSummary)=>Number(revision.revisionId.split('@').at(-1));
     return entries.filter(other=>other.origin==='local'&&other.runId===entry.runId&&other.candidateId===entry.candidateId)
       .sort((a,b)=>revisionNumber(a)-revisionNumber(b));
   }
-  const series=entry.id.slice(0,entry.id.lastIndexOf(':'));
   return entries.filter(other=>other.origin===entry.origin&&other.id.slice(0,other.id.lastIndexOf(':'))===series);
 }
 
@@ -109,15 +123,15 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
 /** Create the immutable definition and its searchable summary in the caller's transaction. */
 export async function saveLibraryRevision(tx:Tx,definition:FactorDefinition){
   const validation='draft' as const;
-  const index=await tx.edit(FactorIndex);
-  const record=await tx.edit(FactorRecord,definition.id,{...definition,validation});
-  if(Object.hasOwn(index.entries,definition.id)){
+  const initial={...definition,validation};
+  const record=await tx.edit(FactorRecord,definition.id,initial);
+  if(record!==initial){
     const {validation:status,validationDetail,evaluation,benchmark,confirmation,...stored}=record;
     if(!isDeepStrictEqual(stored,definition))throw Error('FACTOR_REVISION_CONFLICT');
     return;
   }
   const {code,hypothesis,stage,sourceProvenance,sources,sourceIds,rationale,change,evaluationPlan,...summary}=definition;
-  index.entries[definition.id]={...summary,validation};
+  tx.db.prepare('INSERT INTO factor_index(id,data) VALUES (?,?)').run(definition.id,JSON.stringify({...summary,validation}));
 }
 
 export async function saveLibraryConfirmation(tx:Tx,id:string,runId:string,confirmation:NonNullable<Candidate['confirmation']>){
@@ -142,8 +156,6 @@ export async function saveLibraryBenchmark(tx:Tx,id:string,runId:string,baseline
 
 /** Only the source run can attach its result. Updating qualification must preserve that observation. */
 export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorValidation,evaluation?:FactorEvaluation,validationDetail?:string){
-  const index=await tx.edit(FactorIndex);
-  if(!Object.hasOwn(index.entries,id))throw Error('FACTOR_REVISION_MISSING');
   const entry=await tx.edit(FactorRecord,id,null);
   if(validation==='eligible'&&entry.confirmation&&entry.confirmation.status!=='passed')throw Error('FACTOR_CONFIRMATION_REQUIRED');
   if(validation==='eligible'&&(entry.baselineId||entry.benchmark)&&entry.benchmark?.status!=='supported')throw Error('FACTOR_CONFIRMATION_REQUIRED');
@@ -156,5 +168,6 @@ export async function setLibraryEvaluation(tx:Tx,id:string,validation:FactorVali
   }
   entry.validation=validation;
   if(validationDetail)entry.validationDetail=validationDetail;
-  index.entries[id].validation=validation;
+  tx.db.prepare("UPDATE factor_index SET data=json_set(data,'$.validation',?),revision=revision+1 WHERE id=? AND json_extract(data,'$.validation')<>?")
+    .run(validation,id,validation);
 }

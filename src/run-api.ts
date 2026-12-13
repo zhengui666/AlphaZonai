@@ -14,13 +14,13 @@ export function runConfiguration(admission:ReturnType<typeof runAdmission>,setti
   const {model:{defaults,profiles},data:{catalog,factorSources}}=settings;
   const base=defaults??(researchProfileNames.every(role=>profiles?.[role])?profiles?.lead:undefined);
   const selected=bindAccount(runModel(admission,base,available),settings.model);
-  const {id,preset,model,connection,effort,serviceTier,parallel,generations,maxCandidates,maxModelCalls,plateauWindow,...scope}=admission;
+  const {id,preset,model,connection,effort,serviceTier,singleModel,parallel,generations,maxCandidates,maxModelCalls,plateauWindow,...scope}=admission;
   const rules={...(preset==='paper'?paper:minute),generations,maxCandidates,maxModelCalls,
     ...(parallel&&{parallel}),...(plateauWindow!==undefined&&{plateauWindow})};
   const input:RunInput={...scope,rules};
   const sources={...(scope.localFactorSearch&&factorSources?.local&&{local:factorSources.local}),
     ...(scope.webResearch&&factorSources?.public&&{public:factorSources.public})};
-  return {id,preset,...selected,profiles:resolveResearchProfiles(selected,profiles,available,settings.model),input,catalog,
+  return {id,preset,...selected,profiles:resolveResearchProfiles(selected,singleModel?undefined:profiles,available,settings.model),input,catalog,
     ...(Object.keys(sources).length&&{factorSources:sources})};
 }
 

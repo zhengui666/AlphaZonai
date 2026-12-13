@@ -244,8 +244,11 @@ descriptive mean of +0.2 and a selection mean of +1. The evidence supports
 a statement about A alone. A broader claim needs a separate coverage rule.
 
 The report preserves the original sign in `rawScores` and
-`rawSelectionScores`. Discovery takes direction from supported Rank IC
-when available. A negative direction reverses the sign of correlations
+`rawSelectionScores`. Research declares `expectedDirection` before coding.
+Positive and negative predictions keep their sign even if the observed
+association points the other way. Only a two-sided exploratory design
+takes its sign from discovery Rank IC, preferring supported observations.
+A negative direction reverses the sign of correlations
 and IR. MI is unchanged. Confirmation keeps the recorded direction.
 Evaluating an unchanged revision without a recorded sign reports raw
 values only. A later window and an overlapping window are identified
@@ -297,8 +300,8 @@ quarter to compensate for a short sample.
 
 | Owner | Decision |
 | --- | --- |
-| Lead | Assign distinct research questions to the planned roles and use prior discovery results to guide the next round. |
-| Research | State a testable hypothesis, formula, required fields and clock. Revise the hypothesis when the logic fails. |
+| Lead | Assign a distinct question to each branch ID, including siblings that share a role. Use prior discovery results to guide the next round. |
+| Research | State a testable hypothesis, direction, single-output formula, required fields and clock. Revise the hypothesis when the logic fails. |
 | Coder | Implement the accepted hypothesis, declare the inputs and explain proposed changes to sample selection. |
 | Reviewer | Return separate judgments on implementation and logic. Identify erroneous requirements, missing units or a counterexample. |
 | Evaluator and selection code | Measure support, score, rank, freeze revision IDs and signs, and check independent results. |
@@ -307,8 +310,12 @@ Both review judgments must pass. A declaration correction can go straight
 to preflight. A change of code or input requirements is reviewed on the
 new revision. A required unknown unit ends that candidate. Each candidate
 has two shared repair opportunities across redesign and implementation.
-An unchanged repair stops. Promotion uses a fresh reviewer session, and a
-failed review leaves the measurements in the report.
+An unchanged repair stops. Within a generation, the first branch to claim
+a design in SQLite proceeds to Coder. A duplicate can use one remaining repair
+to propose a different calculation. A repeated design records its owner.
+Promotion uses a fresh reviewer session. A rejection marks the revision
+failed. An interrupted or unavailable review leaves it evaluated and
+unconfirmed. Both retain the original measurements.
 
 `maxCandidates` bounds issued candidates. `maxModelCalls` counts distinct
 Codex requests including format corrections. Reattachment and provider

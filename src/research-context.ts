@@ -34,7 +34,7 @@ export const scopeFields=['start','end','horizon','data','fieldUnits','instrumen
   'decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds'] as const;
 const runFields=new Set<string>([...scopeFields,'id','preset','direction','seed','generations','parallel','plateauWindow',
   'maxCandidates','maxModelCalls','localFactorSearch','webResearch','parentRevisionIds','evaluationMode',
-  'benchmarkComparisons','fixedReturnControlLag','model','connection','effort','serviceTier']);
+  'benchmarkComparisons','fixedReturnControlLag','singleModel','model','connection','effort','serviceTier']);
 
 // Keep native Nautilus query options and nanosecond timestamp strings intact.
 export function researchScope(raw:Record<string,unknown>){
@@ -100,6 +100,7 @@ export function runAdmission(raw:Record<string,unknown>){
     ...(evaluationMode!=='time_series'&&{decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds??decisionIntervalSeconds}),
     ...(benchmarkComparisons&&{benchmarkComparisons:'all' as const}),
     ...(raw.fixedReturnControlLag!==undefined&&{fixedReturnControlLag:integer(raw.fixedReturnControlLag,'fixedReturnControlLag',2,256)}),
+    ...(flag(raw.singleModel,'singleModel')&&{singleModel:true}),
     ...(raw.model!==undefined&&{model:text(raw.model,'model')}),
     ...(raw.connection!==undefined&&{connection:text(raw.connection,'connection')}),
     ...(raw.effort!==undefined&&{effort:text(raw.effort,'effort')}),
@@ -151,8 +152,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
       decisionLabelRows:input.decisionLabelRows}),
   };
   const lines=['Research inputs',JSON.stringify(context)];
-  if(series)lines.push('time_series compares each stream with its own forward returns. Native events keep receipt order, including ties.');
-  if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and quote_bid, quote_ask, quote_mid, quote_ts (quote receipt time). Returns use fresh midpoints. event_signal(events) can supply the latest per-event value.');
-  lines.push('Use only observations available then. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
+  if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
+  if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each row has the latest native features and quote_bid, quote_ask, quote_mid, quote_ts (quote receipt time in UTC nanoseconds). Quote freshness does not imply native feature freshness. Returns use fresh midpoints. event_signal(events) can supply the latest per-event value.');
+  lines.push('Use only observations available then. Lags count available rows. Gaps can span sessions. Return one signal vector. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
   return lines.join('\n');
 }

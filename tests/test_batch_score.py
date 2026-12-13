@@ -304,6 +304,8 @@ class SharedTimeSeriesScoring(unittest.TestCase):
                 batch = batch_score.score_batch(shared, cfg)
             results = batch["results"]
             self.assertEqual((batch["decodedFeaturePasses"], batch["decodedLabelPasses"]), (1, 1))
+            self.assertGreater(batch["partitionReaderOpens"], 0)
+            self.assertEqual(batch["partitionReaderOpens"], batch["partitionFiles"])
             self.assertEqual(results["timeout"]["failure"], "EVALUATOR_TIMEOUT")
             self.assertEqual(results["cancel"]["failure"], "CANDIDATE_INTERRUPTED")
             self.assertEqual(results["exhausted"]["failure"], "EVALUATOR_RESOURCE")

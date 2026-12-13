@@ -7,7 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {factorInputs,type EvaluationMode,type FactorInputs} from './method.ts';
 import {isEvaluationMode} from './research-context.ts';
 import type {Tx} from './store.ts';
-import {FactorIndex,saveLibraryRevision,type FactorDefinition,type FactorEntry} from './factor-library.ts';
+import {saveLibraryRevision,type FactorDefinition,type FactorEntry} from './factor-library.ts';
 import {canDerive,inputProblem,preflightProblem,type ParentData,type CheckDefinition,type ParentIssue} from './factor-parents.ts';
 import {readPublicBody} from './public-fetch.ts';
 import type {PublicFinding} from './public-research.ts';
@@ -205,8 +205,8 @@ export function parseManifest(body:string):ManifestRow[]{
   let manifest;
   try{manifest=JSON.parse(body);}catch{throw Error('Source does not contain a UTF-8 JSON factor manifest.');}
   if(!Array.isArray(manifest?.factors))throw Error('Expected a factors array in the JSON manifest.');
-  if((manifest.run!==undefined||manifest.schemaVersion!==undefined)&&manifest.schemaVersion!==5)
-    throw Error('Expected a version 5 research export.');
+  if((manifest.run!==undefined||manifest.schemaVersion!==undefined)&&manifest.schemaVersion!==5&&manifest.schemaVersion!==6)
+    throw Error('Expected a version 5 or 6 research export.');
   const cached=nonempty(manifest.run)&&Array.isArray(manifest.factorLibrary?.selected)?manifest.factorLibrary.selected:[];
   if(manifest.factors.length+cached.length>manifestEntries)throw Error(`Manifest exceeds ${manifestEntries} factor entries.`);
   const manifestRevision=version(manifest.version)??'sha256:'+digest(body);
@@ -474,9 +474,9 @@ export async function discoverFactors(input:DiscoveryInput){
 
 export async function pinDiscoveredFactors(tx:Tx,{selected,skipped,pins}:Awaited<ReturnType<typeof discoverFactors>>):Promise<FactorLibrary>{
   for(const definition of pins)await saveLibraryRevision(tx,definition);
-  const index=await tx.edit(FactorIndex);
+  const exists=tx.db.prepare('SELECT 1 FROM factor_index WHERE id=?');
   const savedSource=(source:FactorSource)=>{
-    if(!source.libraryId||Object.hasOwn(index.entries,source.libraryId))return source;
+    if(!source.libraryId||exists.get(source.libraryId))return source;
     const {libraryId,...citation}=source;
     return citation;
   };

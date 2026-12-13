@@ -62,6 +62,8 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual((coverage["pairedRows"], coverage["scoredRows"], coverage["instruments"]), (60, 30, 1))
         self.assertTrue(copied["parent"])
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], -1)
+        self.assertEqual(coverage["similarity"]["parent"]["overlap"], .5)
+        self.assertFalse(coverage["similarity"]["parent"]["highSimilarity"])
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], scores["parent"]["rank_ic"])
 
     def test_matched_cross_sections_exclude_constant_decisions_and_detect_sign_recycling(self):
@@ -75,6 +77,9 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(coverage["periods"], 5)
         self.assertEqual(coverage["scoredRows"], 40)
         self.assertTrue(copied["parent"])
+        self.assertAlmostEqual(coverage["similarity"]["parent"]["rankCorrelation"], -1)
+        self.assertAlmostEqual(coverage["similarity"]["parent"]["overlap"], 5 / 6)
+        self.assertTrue(coverage["similarity"]["parent"]["highSimilarity"])
         self.assertAlmostEqual(scores["parent"]["rank_ic"], 1)
         self.assertAlmostEqual(scores["derivative"]["rank_ic"], -1)
 

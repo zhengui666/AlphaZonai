@@ -33,11 +33,14 @@ export function readDesign(reply:Answer,modes:EvaluationMode[],derived:boolean){
   if(!mode||reply.mode!==undefined&&reply.mode!==mode)invalidReply('mode must be '+modes.join(' or ')+'.');
   const fields=strings(reply.fields,'fields');
   if(!fields.length)invalidReply('fields must name the inputs used by the formula.');
+  const {expectedDirection}=reply;
+  if(expectedDirection!=='positive'&&expectedDirection!=='negative'&&expectedDirection!=='exploratory')
+    invalidReply('expectedDirection must be positive, negative or exploratory.');
   const idea={name:text(reply.name,'name'),hypothesis:text(reply.hypothesis,'hypothesis'),formula:text(reply.formula,'formula'),
     rationale:text(reply.rationale,'rationale'),...(derived&&{change:text(reply.change,'change')}),
     ...(reply.sparse===true&&{sparse:true as const}),
     ...(reply.sourceIds!==undefined&&{sourceIds:strings(reply.sourceIds,'sourceIds')})};
-  return {idea,mode,fields};
+  return {idea,mode,fields,expectedDirection} as const;
 }
 
 function canonical(inputs:FactorInputs){
@@ -85,39 +88,40 @@ export async function designPrompt(input:CandidateInput,driver:Driver,key:string
   const derived=Boolean(benchmarkParents?.length);
   const sample=input.feedback?.sample;
   const tried=operation==='inject'&&sample?[...sample.positive,...sample.negative].map(r=>r.hypothesis).filter(Boolean):undefined;
-  return [researchPromptContext(config,modes.length===1?modes[0]:undefined),
-    driver.operatorContract,await loadOperator(operatorFor(key,operation)),
-    'Specify the expected direction, exact field names, literal row windows and any exclusions. A row lag counts observations. Preserve required conditions. IC measures predictive association and cannot establish a causal effect or matched-cohort difference.',
+  return [driver.operatorContract,
+    'Specify one output vector. Include exact fields, literal windows and all exclusions in formula. A row lag counts observations. Preserve required conditions. IC measures predictive association and cannot establish a causal effect or matched-cohort difference.',
+    'Set expectedDirection to positive or negative for the raw formula versus forward returns. Use exploratory only for an explicitly two-sided hypothesis. Return name, hypothesis, formula, rationale and fields. For intentional abstentions include sparse=true.',blocked,
+    searchInstructions(config),await loadOperator(operatorFor(key,operation)),
     derived&&'The assigned parent is compared on common observations. Include change describing what differs from it.',
     modes.length>1&&'Choose mode from '+modes.join(' or ')+'.',
-    searchInstructions(config),
-    'Return JSON with strings name, hypothesis, formula, rationale and an array fields. For intentional abstentions include sparse=true.',blocked,
-    JSON.stringify({branch:input.id,...(objection?{prior,objection}:{brief:input.brief,lens:role.name,guide:role.guide,variation:input.mode,tried}),
+    researchPromptContext(config,modes.length===1?modes[0]:undefined),
+    JSON.stringify({branch:input.id,brief:input.brief,...(objection?{prior,objection}:{lens:role.name,guide:role.guide,variation:input.mode,tried}),
       ...(parents.length&&{parents}),benchmarkParents,sources})].filter(Boolean).join('\n');
 }
 
 export async function implementationPrompt(input:CandidateInput,driver:Driver,design:Design,objection?:Objection,previous?:Revision){
   const sparse=design.sparse||previous?.code.includes('abstain');
-  return [researchPromptContext(input.config,design.evaluationPlan.mode,false),driver.contract,sparse&&driver.sparseContract,
-    previous&&await loadOperator('factor-repair'),
+  return [driver.contract,
     'Implement this formula. Return JSON with the full function in code and its native input requirements in inputs (fields, minHistory, windowSeconds, maxAgeSeconds).',blocked,
+    sparse&&driver.sparseContract,previous&&await loadOperator('factor-repair'),
+    researchPromptContext(input.config,design.evaluationPlan.mode,false),
     JSON.stringify({design,objection,...(previous&&{previous:{code:previous.code,inputs:previous.inputs}})})].filter(Boolean).join('\n');
 }
 
 const verdictFormat='Give separate codeQuality and logic verdicts. Set pass=true and reason="" for acceptance and null for unused fields. For each rejection set pass=false and give a reason identifying the expression or assumption and when it fails.';
 const sparseReview='Trace warm-up, a known exclusion with another input missing, and an unknown input with no known exclusion.';
 export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:FactorResult['plan'],inputChange?:InputChange,evidence?:FactorResult){
-  return [researchPromptContext(input.config,revision.evaluationMode,false),
-    'Check codeQuality against the formula, prediction time, actual field use and declared requirements. Check logic separately. Can this measurement answer the hypothesis? An implementation error alone leaves the design intact.',
+  return ['Check codeQuality against the formula, prediction time, actual field use and declared requirements. Check logic separately. Does expectedDirection match the hypothesis and raw formula? Can this measurement answer the hypothesis? An implementation error alone leaves the design intact.',
+    'You may give a minimal counterexample in codeQuality.counterexample. For a declaration-only defect, give the entire corrected inputs object in codeQuality.inputCorrection. Preserve real requirements. If a missing unit blocks the verdict, reject and identify the field in missingUnit.',
+    verdictFormat,
     revision.code.includes('abstain')&&sparseReview,
     inputChange&&'Review the proposed input change and its effect on eligible observations. Reject codeQuality if unjustified.',
-    'You may give a minimal counterexample in codeQuality.counterexample. For a declaration-only defect, give the entire corrected inputs object in codeQuality.inputCorrection. Preserve real requirements. If a missing unit blocks the verdict, reject and identify the field in missingUnit.',
-    verdictFormat,JSON.stringify({revision,preflight:plan,inputChange,evidence,
+    researchPromptContext(input.config,revision.evaluationMode,false),JSON.stringify({revision,preflight:plan,inputChange,evidence,
       ...(input.benchmarkParents?.length&&{parent:parentSummary(input.ancestors[0].revisions.at(-1)!)})})].filter(Boolean).join('\n');
 }
 
 export function promotionPrompt(context:string,revision:Revision,prediction:unknown,increment:unknown){
-  return [context,'Independently check the code against the formula and the claim against the measurements. Compare discovery and confirmation coverage. Use the discovery direction throughout. A useful reversed signal can contradict the original prediction.',
+  return ['Independently check the code against the formula and the claim against the measurements. Compare discovery and confirmation coverage. Check the raw association against expectedDirection. Exploratory direction is chosen once on discovery and cannot establish a prespecified prediction.',
     increment&&'For each claimed improvement, check the difference and sample size on common observations against that parent.',
-    revision.code.includes('abstain')&&sparseReview,verdictFormat,JSON.stringify({revision,prediction,increment})].filter(Boolean).join('\n');
+    revision.code.includes('abstain')&&sparseReview,verdictFormat,context,JSON.stringify({revision,prediction,increment})].filter(Boolean).join('\n');
 }

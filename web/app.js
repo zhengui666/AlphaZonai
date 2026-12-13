@@ -680,9 +680,11 @@ function factorLink(reference){
 function sourcePanel(row,g){
   const latest=row.revisions.at(-1);
   const content=node('div',undefined,'candidate-content');
+  if(row.duplicateOf)content.append(properties([[t('DUPLICATE_DESIGN'),factorLink(row.duplicateOf)]]));
   if(latest){
+    const prediction=latest.evaluationPlan?.expectedDirection;
     content.append(properties([[t('hypothesis'),latest.hypothesis],[t('formula'),latest.formula],
-      [t('evaluationMode'),t(latest.evaluationMode)]]));
+      [t('evaluationMode'),t(latest.evaluationMode)],...(prediction?[[t('expectedDirection'),t('prediction_'+prediction)]]:[])]));
     if(latest.sources?.length)content.append(properties(latest.sources.map(source=>
       [t('sourceCitation'),source.url?sourceLink(source.url,link,source.title):source.title])));
   }
@@ -869,7 +871,8 @@ function render(){
     [t('modelAttempts'),attempts],
     [t('webResearch'),t(input.webResearch?'enabled':'disabled')],[t('localFactorSearch'),t(input.localFactorSearch?'enabled':'disabled')]]));
   if(r.stopReason)summary.append(node('p',t(r.stopReason),'subtle'));
-  if(r.exposure?.priorRuns?.length)summary.append(node('p',t('reusedWindow')+' '+r.exposure.priorRuns.join(' · '),'problem'));
+  if(r.exposure?.overlaps?.length)summary.append(node('p',t('windowHistory')+' '+r.exposure.overlaps.map(o=>o.phase+' / '+o.query+' / '+o.id).join(' · '),'problem'));
+  else if(r.exposure?.priorRuns?.length)summary.append(node('p',t('reusedWindow')+' '+r.exposure.priorRuns.join(' · '),'problem'));
   if(r.measurements)summary.append(properties(['distinctImplementations','admitted','passed'].map(key=>
     [t('measured_'+key),number(r.measurements[key],0)])));
   for(const [label,source] of [['phase_discovery',cov],['phase_confirmation',r.confirmationCoverage]]){
@@ -940,7 +943,7 @@ function render(){
     if(current.lead){
       const plan=node('div',undefined,'lead-plan');
       if(current.lead.sessionId)plan.append(properties([[t('leadSession'),current.lead.sessionId]]));
-      plan.append(table([t('researchRole'),t('leadBrief')],Object.entries(current.lead.briefs)));
+      plan.append(table([t('candidate'),t('leadBrief')],Object.entries(current.lead.briefs)));
       analysis.append(detailPanel(t('leadPlan'),plan));
     }
   }else summary.append(blank(t('noGenerations')));

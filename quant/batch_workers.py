@@ -15,6 +15,7 @@ import time
 import numpy as np
 
 from factor import FactorOutput
+from score import TimeSeriesScore
 
 
 @contextmanager
@@ -52,7 +53,31 @@ class Calculation:
     cfg: dict
     steps: list
     scratch: Path
-    score: object
+    score: TimeSeriesScore
+
+
+def _merge_instrument(total, block):
+    """Each worker saw one whole instrument; the coordinator keeps previous instruments."""
+    total.total += block.total
+    total.available += block.available
+    total.expected += block.expected
+    total.produced += block.produced
+    for support, increment in ((total.active, block.active), (total.paired, block.paired)):
+        if not support.viable:
+            support.viable = increment.viable
+            support.nonempty |= increment.nonempty
+            support.longest = max(support.longest, increment.longest)
+    stats, added = total.stats, block.stats
+    stats.samples += added.samples
+    stats.windows += added.windows
+    stats.independent = max(stats.independent, added.independent)
+    stats.instruments.update(added.instruments)
+    stats.supported_rows += added.supported_rows
+    stats.binary &= added.binary
+    stats.ranks.binary &= added.ranks.binary
+    stats.ranks.groups.extend(added.ranks.groups)
+    stats.by_series["factor"].extend(added.by_series["factor"])
+    stats.votes["factor"].update(added.votes["factor"])
 
 
 def _worker(connection, parent, evaluate, infrastructure_failure):
@@ -209,7 +234,11 @@ class Workers:
                     try:
                         connection = connection or self.start()
                         config = {k: v for k, v in candidate.cfg.items() if k != "code"}
-                        calculation = Calculation(config, candidate.steps, candidate.scratch, candidate.score)
+                        increment = TimeSeriesScore(config["nanLimit"], config.get("inputs"))
+                        # Stop scanning support after the first viable series, like the single scorer.
+                        increment.active.viable = candidate.score.active.viable
+                        increment.paired.viable = candidate.score.paired.viable
+                        calculation = Calculation(config, candidate.steps, candidate.scratch, increment)
                         connection.send((descriptor, calculation, candidate.declaration.block_mask(offset)))
                     except OSError as exc:
                         if connection is not None:
@@ -228,8 +257,10 @@ class Workers:
                         candidate.failure = self.timeout_failure
                     elif connection in ready:
                         try:
-                            candidate.score, candidate.failure = connection.recv()
-                            if candidate.failure and "factorError" in candidate.failure:
+                            increment, candidate.failure = connection.recv()
+                            if not candidate.failure:
+                                _merge_instrument(candidate.score, increment)
+                            elif "factorError" in candidate.failure:
                                 candidate.failure = self.format_error(candidate, candidate.failure["factorError"])
                         except (EOFError, OSError):
                             process = self.pool[connection]

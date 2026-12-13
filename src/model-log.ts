@@ -72,6 +72,23 @@ export function readSession(tx:Tx,key:string):Session|undefined{
   if(row)return {threadId:String(row.thread_id),lastTurnId:row.last_turn_id as string|undefined,
     total:row.total_json?JSON.parse(String(row.total_json)):undefined};
 }
+// Only the immediately preceding reply in the same role thread can supply the original prompt.
+export function dispatchPrompt(tx:Tx,request:Request,threadId:string){
+  const {requestKey,sessionKey,prompt,ownerId,ownerType}=request;
+  const format=/^(.+):format:(\d+)$/.exec(requestKey);
+  if(!format)return prompt;
+  const previous=Number(format[2])-1;
+  const priorKey=previous?format[1]+':format:'+previous:format[1];
+  const row=tx.db.prepare(`SELECT json_extract(base.request_json,'$.prompt') AS original
+    FROM model_sessions s JOIN model_attempts a ON a.thread_id=s.thread_id AND a.turn_id=s.last_turn_id
+    JOIN model_calls prior ON prior.accepted_attempt_id=a.id AND prior.session_key=s.id
+    JOIN model_calls base ON base.owner_type=? AND base.owner_id=? AND base.request_key=? AND base.session_key=s.id
+    WHERE s.id=? AND s.thread_id=? AND prior.owner_type=base.owner_type AND prior.owner_id=base.owner_id
+      AND prior.request_key=? AND json_extract(base.request_json,'$.model')=?`)
+    .get(ownerType,ownerId,format[1],sessionKey,threadId,priorKey,JSON.stringify(request.model));
+  return typeof row?.original==='string'&&prompt.startsWith(row.original)&&prompt.length>row.original.length
+    ?prompt.slice(row.original.length).trimStart():prompt;
+}
 export type Dispatch={id:string;threadId:string;turnId?:string;timing:Attempt};
 export function pendingDispatch(tx:Tx,callId:string):Dispatch|undefined{
   const row=tx.db.prepare("SELECT * FROM model_attempts WHERE call_id=? AND status='running'").get(callId);
@@ -93,18 +110,28 @@ export function saveDispatch(tx:Tx,dispatch:Dispatch,usage?:Usage){
     .run(turnId??null,timing.status,JSON.stringify(timing),usage?JSON.stringify(usage):null,id);
   if(!changes)throw Error('STALE_MODEL_ATTEMPT');
 }
-export function accept(tx:Tx,callId:string,key:string,attempt:Dispatch,result:TurnResult){
+export function accountDispatch(tx:Tx,key:string,attempt:Dispatch,total?:Usage){
   const previous=readSession(tx,key);
   // Forked histories and missing baselines cannot be attributed to this turn.
-  const usage=result.usage&&(!previous||previous.threadId===attempt.threadId&&previous.total)
-    ?deltaUsage(result.usage,previous?.total):undefined;
+  const usage=total&&(!previous||previous.threadId===attempt.threadId&&previous.total)
+    ?deltaUsage(total,previous?.total):undefined;
+  saveDispatch(tx,attempt,usage);
+  const baseline=total?JSON.stringify(total):null;
+  if(attempt.timing.status==='succeeded'){
+    tx.db.prepare('INSERT OR REPLACE INTO model_sessions VALUES(?,?,?,?)').run(key,attempt.threadId,attempt.turnId!,baseline);
+  }else if(previous?.threadId===attempt.threadId&&attempt.turnId){
+    // A failed turn can consume tokens without advancing the last accepted message.
+    tx.db.prepare('UPDATE model_sessions SET total_json=? WHERE id=?').run(baseline,key);
+  }
+  return usage;
+}
+export function accept(tx:Tx,callId:string,key:string,attempt:Dispatch,result:TurnResult){
   attempt.turnId=result.turnId;
   attempt.timing.status='succeeded';
-  saveDispatch(tx,attempt,usage);
-  tx.db.prepare('INSERT OR REPLACE INTO model_sessions VALUES(?,?,?,?)')
-    .run(key,attempt.threadId,result.turnId,result.usage?JSON.stringify(result.usage):null);
-  const {changes}=tx.db.prepare(`UPDATE model_calls SET status='completed',result=?,accepted_attempt_id=?,completed_at=?
-    WHERE id=? AND status='running' AND accepted_attempt_id IS NULL`).run(result.text,attempt.id,Date.now(),callId);
+  const usage=accountDispatch(tx,key,attempt,result.usage);
+  const {changes}=tx.db.prepare(`UPDATE model_calls SET status='completed',result=?,accepted_attempt_id=?,completed_at=?,error_code=?
+    WHERE id=? AND status='running' AND accepted_attempt_id IS NULL`).run(result.text,attempt.id,Date.now(),
+      result.replyKind==='conflict'?'MODEL_CONFLICT':null,callId);
   if(!changes)throw Error('STALE_MODEL_ATTEMPT');
   return usage;
 }
@@ -185,4 +212,39 @@ export function modelUsage(tx:Tx){
     for(const field of Object.keys(usage) as (keyof Usage)[])tally[field]=(tally[field]??0)+usage[field];
   }
   return {models};
+}
+
+// Weight by reported input tokens. Missing provider usage is not a cache miss.
+export function runUsage(tx:Tx,runId:string){
+  const rows=tx.db.prepare(`SELECT purpose,connection,model,thread_id,usage_json,timing_json
+    FROM model_calls c JOIN model_attempts a ON a.call_id=c.id
+    WHERE owner_type='run' AND owner_id=? ORDER BY a.rowid`).iterate(runId);
+  const threads=new Set<string>();
+  const totals=()=>({attempts:0,missingUsage:0,withCache:0,inputTokens:0,cachedInputTokens:0,
+    outputTokens:0,retries:0,rateLimits:0,queueMs:0,durationMs:0});
+  const all=totals(),groups=new Map<string,ReturnType<typeof totals>>();
+  for(const row of rows){
+    const thread=String(row.thread_id);
+    const key=[row.connection,row.model,row.purpose,threads.has(thread)?'followup':'first'].join('/');
+    threads.add(thread);
+    const group=groups.get(key)??totals();
+    groups.set(key,group);
+    const timing:Attempt=JSON.parse(String(row.timing_json));
+    const usage:Usage|undefined=row.usage_json?JSON.parse(String(row.usage_json)):undefined;
+    for(const item of [all,group]){
+      item.attempts++;
+      item.queueMs+=timing.queueMs;
+      item.durationMs+=timing.durationMs??0;
+      item.retries+=timing.retryCount??0;
+      item.rateLimits+=timing.rateLimitCount??0;
+      if(!usage){item.missingUsage++;continue;}
+      if(usage.cachedInputTokens>0)item.withCache++;
+      item.inputTokens+=usage.inputTokens;
+      item.cachedInputTokens+=usage.cachedInputTokens;
+      item.outputTokens+=usage.outputTokens;
+    }
+  }
+  const report=(item:ReturnType<typeof totals>)=>({...item,uncachedInputTokens:item.inputTokens-item.cachedInputTokens,
+    weightedHitRate:item.inputTokens?item.cachedInputTokens/item.inputTokens:null});
+  return {threads:threads.size,...report(all),byRoleAndTurn:Object.fromEntries([...groups].map(([key,item])=>[key,report(item)]))};
 }

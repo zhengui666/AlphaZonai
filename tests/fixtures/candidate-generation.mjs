@@ -32,12 +32,12 @@ export function script(ask) {
     const {family,candidate,id}=request;
     let value;
     if(family==='lead'){
-      const {lenses}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"lenses":')));
-      value={briefs:lenses.map(l=>({lens:l.name,hypothesis:'Test whether observed size and price predict the next minute.'})),sourceIds:[]};
+      const {branches}=JSON.parse(prompt.split('\n').find(line=>line.startsWith('{"branches":')));
+      value={briefs:branches.map(({branchId})=>({branchId,hypothesis:'Test whether observed size and price predict the next minute.'})),sourceIds:[]};
     }else if(family==='research'||family==='coder'){
       const retry=id.match(/:(?:logic_improvement|runtime_repair|code_repair):(\d+)/);
       const {name,hypothesis,formula,code,inputs}=draft(candidate,retry?Number(retry[1])+1:0);
-      value=family==='research'?{name,hypothesis,formula,fields:inputs.fields,rationale:'Trade pressure could persist.'}:{code,inputs};
+      value=family==='research'?{name,hypothesis,formula,expectedDirection:'exploratory',fields:inputs.fields,rationale:'Trade pressure could persist.'}:{code,inputs};
     }else{
       const codeQuality=prompt.includes('.reset_index(drop=True)')?{pass:false,reason:'The index is lost.'}:{pass:true};
       const logic=prompt.includes('return -(')?{pass:false,reason:'The sign contradicts the prediction.'}:{pass:true};

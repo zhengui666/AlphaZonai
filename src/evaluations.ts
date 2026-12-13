@@ -1,9 +1,10 @@
+import {registerWindow,type Exposure} from './run-state.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {tableRecord,workflowJob,type Tx,type JobId} from './store.ts';
 import type {JSONType as JsonValue} from 'zod';
 import {researchScope,scopeFields} from './research-context.ts';
-import {FactorIndex,FactorRecord,type FactorEntry} from './factor-library.ts';
+import {FactorRecord,type FactorEntry} from './factor-library.ts';
 import type {BenchmarkResult} from './factor-benchmark.ts';
 import type {Coverage,Driver,DriverConfig,EventReport} from './driver.ts';
 import {orientScores,minute,type EvaluationMode,type SignalDirection,type Scores} from './method.ts';
@@ -16,7 +17,7 @@ type FactorResult={rawScores:Scores;rawSelectionScores?:Scores;direction?:Signal
   selectionScores?:Scores;coverage?:Record<string,JsonValue>;comparison:BenchmarkResult;
   overlap:'earlier'|'later'|'overlap'|'unknown';scopeMatch:'same'|'changed'|'unknown'};
 type Evaluation=Request&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
-  snapshot?:Coverage;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};result?:FactorResult|EventReport;error?:string;completedAt?:string};
+  snapshot?:Coverage;exposure?:Exposure;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};result?:FactorResult|EventReport;error?:string;completedAt?:string};
 type Summary=Pick<Evaluation,'id'|'created'|'kind'|'status'|'completedAt'|'error'>&{revisionId?:string};
 type Input={request:Request;catalog:string;referenceDirections?:Record<string,SignalDirection>;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
 export const EvaluationIndex=tableRecord<{entries:Record<string,Summary>}>({
@@ -65,7 +66,7 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
 function comparable(scope:Record<string,JsonValue>){
   const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds}=scope;
   const data=scope.queryDigest??scope.data??scope.dataSource;
-  return {horizon,instrumentField,targetField:evaluationMode==='cross_sectional'?'quote_mid':targetField,
+  return {horizon,instrumentField:instrumentField??null,targetField:evaluationMode==='cross_sectional'?'quote_mid':targetField,
     evaluationMode,data,maxLabelAgeSeconds,...(evaluationMode==='cross_sectional'&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
 }
@@ -75,19 +76,18 @@ function summary(record:Evaluation):Summary{
     ...(record.kind==='factor'&&{revisionId:record.revisionId})};
 }
 
-export async function submitEvaluation(tx:Tx,task:ReturnType<typeof createEvaluationTask>,raw:Record<string,unknown>,catalog:string){
+async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Promise<Input|string>{
   const {entries}=await tx.edit(EvaluationIndex);
   if(typeof raw.id==='string'&&Object.hasOwn(entries,raw.id)&&entries[raw.id].revisionId!==raw.revisionId)throw Error('EVALUATION_ID_CONFLICT');
   let revision:FactorEntry|undefined;
   if(raw.kind==='factor'&&typeof raw.revisionId==='string'){
-    if(!Object.hasOwn((await tx.edit(FactorIndex)).entries,raw.revisionId))throw Error('FACTOR_REVISION_MISSING');
     revision=await tx.edit(FactorRecord,raw.revisionId,null);
   }
   const request=requestFrom(raw,revision?.evaluationMode??'time_series');
   const {id}=request;
   if(entries[id]){
     const prior=await tx.edit(EvaluationRecord,id,null);
-    const {task,status,created,error,completedAt,snapshot,result,previousMeasurement,...original}=prior;
+    const {task,status,created,error,completedAt,snapshot,result,exposure,previousMeasurement,...original}=prior;
     if(!isDeepStrictEqual(request,original))
       throw Error('EVALUATION_ID_CONFLICT');
     return id;
@@ -95,10 +95,8 @@ export async function submitEvaluation(tx:Tx,task:ReturnType<typeof createEvalua
   const input:Input={request,catalog};
   if(request.kind==='factor'&&revision){
     if(request.referenceIds){
-      const index=await tx.edit(FactorIndex);
       input.referenceDirections={};
       for(const key of request.referenceIds){
-        if(!Object.hasOwn(index.entries,key))throw Error('FACTOR_REVISION_MISSING');
         const ref=await tx.edit(FactorRecord,key,null);
         if(ref.evaluationMode!==revision.evaluationMode)invalid('referenceIds','EVALUATION_MODE_MISMATCH');
         if(ref.evaluation?.direction)input.referenceDirections[key]=ref.evaluation.direction;
@@ -128,11 +126,39 @@ export async function submitEvaluation(tx:Tx,task:ReturnType<typeof createEvalua
       }
     }
   }
-  const job=await tx.enqueue(task,input);
-  const record:Evaluation={...request,status:'queued',created:new Date().toISOString(),task:job};
-  await tx.edit(EvaluationRecord,id,record);
-  entries[id]=summary(record);
-  return id;
+  return input;
+}
+
+type EvaluateTask=ReturnType<typeof createEvaluationTask>;
+export async function submitEvaluation(tx:Tx,task:EvaluateTask,raw:Record<string,unknown>,catalog:string){
+  return (await submitEvaluationBatch(tx,task,[raw],catalog))[0];
+}
+
+export async function submitEvaluationBatch(tx:Tx,task:EvaluateTask,items:unknown,catalog:string){
+  if(!Array.isArray(items)||!items.length)invalid('items','NONEMPTY_ARRAY_REQUIRED');
+  const ids:string[]=[],groups:Input[][]=[];
+  for(const raw of items){
+    if(!raw||typeof raw!=='object'||Array.isArray(raw))invalid('items','OBJECT_REQUIRED');
+    const input=await resolveInput(tx,raw,catalog);
+    const id=typeof input==='string'?input:input.request.id;
+    if(ids.includes(id))invalid('id','DUPLICATE_ID');
+    ids.push(id);
+    if(typeof input==='string')continue;
+    const group=groups.find(([first])=>isDeepStrictEqual(first.request.scope,input.request.scope));
+    if(group)group.push(input);
+    else groups.push([input]);
+  }
+  const {entries}=await tx.edit(EvaluationIndex);
+  for(const group of groups){
+    const [first,...others]=group;
+    const job=await tx.enqueue(task,others.length?{...first,others}:first);
+    for(const {request} of group){
+      const record:Evaluation={...request,status:'queued',created:new Date().toISOString(),task:job};
+      await tx.edit(EvaluationRecord,request.id,record);
+      entries[request.id]=summary(record);
+    }
+  }
+  return ids;
 }
 
 async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,references:FactorEntry[],snapshot:Coverage,config:DriverConfig,signal:AbortSignal){
@@ -174,6 +200,9 @@ async function finish(tx:Tx,id:string,now:number,error?:string,result?:Evaluatio
   if(error)record.error=error;
   if(result)record.result=result;
   const snapshot=record.snapshot;
+  const window=snapshot?.queryWindow??(snapshot?.startNs&&snapshot.endExclusiveNs?
+    {startNs:snapshot.startNs,endExclusiveNs:snapshot.endExclusiveNs}:undefined);
+  if(result&&window)record.exposure=await registerWindow(tx,id,'evaluation',window,snapshot?.provenance?.queryDigest);
   if(result&&snapshot?.snapshotId&&record.kind==='factor'){
     const key=createHash('sha256').update(JSON.stringify([record.revisionId,snapshot.queryWindow??[snapshot.startNs,snapshot.endExclusiveNs],
       comparable({...record.scope,targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');
@@ -200,42 +229,57 @@ export async function reconcileEvaluations(tx:Tx,id?:string){
 }
 
 export function createEvaluationTask(driver:Driver){
-  return workflowJob<Input,{phase:'measure';attempt:number},null>({
+  return workflowJob<Input & {others?:Input[]},{phase:'measure';attempt:number},null>({
     name:'alpha.evaluate',initial:()=>({phase:'measure',attempt:0}),
     phases:{measure:async(task,api,ctx)=>{
-      const input=task.input,{request}=input,{id,scope}=request;
-      const config:DriverConfig={...scope,id:'evaluation-'+id,catalog:input.catalog,
+      const inputs=[task.input,...task.input.others??[]];
+      const {scope,id}=task.input.request;
+      const config:DriverConfig={...scope,id:'evaluation-'+id,catalog:task.input.catalog,
         rules:{nanLimit:minute.nanLimit},benchmarkPhase:'evaluation'};
-      let result:Evaluation['result'],failure:string|undefined;
+      let snapshot:Coverage|undefined;
+      let failed:string|undefined;
       try{
-        const revision=request.kind==='factor'?await api.snapshot(FactorRecord,request.revisionId,ctx):undefined;
-        const references=request.kind==='factor'?await Promise.all((request.referenceIds??[]).map(async key=>{
-          const ref=await api.snapshot(FactorRecord,key,ctx);
-          if(!ref)throw Error('FACTOR_REVISION_MISSING');
-          return ref;
-        })):[];
-        const snapshot=await driver.prepare(config,api.signal);
-        await api.commit(async tx=>{
-          const record=await tx.edit(EvaluationRecord,id,null);
-          if(record.snapshot&&record.snapshot.snapshotId!==snapshot.snapshotId)throw Error('SNAPSHOT_CHANGED');
-          record.status='running';
-          record.snapshot=snapshot;
-          (await tx.edit(EvaluationIndex)).entries[id]=summary(record);
-          return undefined;
-        },ctx);
-        result=await measure(driver,input,revision,references,snapshot,{...config,...snapshot,featureColumns:snapshot.columns},api.signal);
-      }catch(error){
-        api.signal.throwIfAborted();
-        failure=error instanceof Error?error.message:'EVALUATION_FAILED';
-        if(failure==='QUANT_WORKER_FAILED'&&task.state.checkpoint.attempt===0)
-          return api.commit(()=>({status:'running',checkpoint:{phase:'measure',attempt:1}}),ctx);
+        for(const input of inputs){
+          const {request}=input,key=request.id;
+          const current=await api.snapshot(EvaluationRecord,key,ctx);
+          if(current?.status==='completed'||current?.status==='failed')continue;
+          let result:Evaluation['result'],failure:string|undefined;
+          try{
+            const revision=request.kind==='factor'?await api.snapshot(FactorRecord,request.revisionId,ctx):undefined;
+            const references=request.kind==='factor'?await Promise.all((request.referenceIds??[]).map(async refId=>{
+              const ref=await api.snapshot(FactorRecord,refId,ctx);
+              if(!ref)throw Error('FACTOR_REVISION_MISSING');
+              return ref;
+            })):[];
+            snapshot??=await driver.prepare(config,api.signal);
+            const prepared=snapshot;
+            await api.transaction(async tx=>{
+              const record=await tx.edit(EvaluationRecord,key,null);
+              if(record.snapshot&&record.snapshot.snapshotId!==prepared.snapshotId)throw Error('SNAPSHOT_CHANGED');
+              record.status='running';
+              record.snapshot=prepared;
+              (await tx.edit(EvaluationIndex)).entries[key]=summary(record);
+            },ctx);
+            result=await measure(driver,input,revision,references,snapshot,{...config,...snapshot,featureColumns:snapshot.columns},api.signal);
+          }catch(error){
+            api.signal.throwIfAborted();
+            failure=error instanceof Error?error.message:'EVALUATION_FAILED';
+            if(failure==='QUANT_WORKER_FAILED'&&task.state.checkpoint.attempt===0)
+              return api.commit(()=>({status:'running',checkpoint:{phase:'measure',attempt:1}}),ctx);
+            failed??=failure;
+          }
+          await api.transaction(tx=>finish(tx,key,api.now(),failure,result),ctx);
+        }
       }finally{
         await driver.release?.(config.id).catch(error=>api.report(error));
       }
-      return api.commit(tx=>finish(tx,id,api.now(),failure,result),ctx);
+      return api.commit(()=>({status:'terminal',outcome:failed?{status:'failed',error:{message:failed}}:{status:'completed',result:null}}),ctx);
     }},
     abort:(task,api,ctx)=>api.commit(async tx=>{
-      await finish(tx,task.input.request.id,api.now(),'ABORTED');
+      for(const {request} of [task.input,...task.input.others??[]]){
+        const record=await tx.edit(EvaluationRecord,request.id,null);
+        if(record.status==='queued'||record.status==='running')await finish(tx,request.id,api.now(),'ABORTED');
+      }
       return {status:'terminal',outcome:{status:'aborted'}};
     },ctx),
   });

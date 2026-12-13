@@ -14,7 +14,7 @@ type Ready = {
 type Group = {
   directory: string; executable: string; ready: Set<Ready>; admission?: AbortController;
 };
-type Invoke = (executable: string, phase: 'score-batch', directory: string, body: unknown, signal: AbortSignal) => Promise<{results: Record<string, FactorResult>}>;
+type Invoke = (executable: string, phase: 'score-batch' | 'score', directory: string, body: unknown, signal: AbortSignal) => Promise<{results: Record<string, FactorResult>} | FactorResult>;
 
 // Limit open artifacts per bridge independently of the memory/CPU limit on concurrent kernels.
 const maxBatch = 24;
@@ -59,14 +59,31 @@ export class TimeSeriesBatches {
   async #drain(key: string, group: Group, snapshot: SnapshotShape, limit: () => number) {
     try {
       // Coalesce near-simultaneous job completions, then dispatch without a generation barrier.
-      const [memory] = await Promise.all([batchWorkingSet(group.directory, snapshot), delay(25)]);
+      const [memory] = await Promise.all([
+        batchWorkingSet(group.directory, snapshot, () => group.ready.size === 1), delay(25),
+      ]);
       while (group.ready.size) {
         const controller = new AbortController();
         group.admission = controller;
         try {
-          await this.#resources.runBatch(memory, () => Math.min(limit(), group.ready.size), controller.signal, async workers => {
+          await this.#resources.runBatch(memory, () => Math.min(limit(), group.ready.size), controller.signal, async (workers, single) => {
             // Include candidates that became ready while this snapshot waited for resources.
             group.admission = undefined;
+            if (single) {
+              const [item] = group.ready;
+              if (!item) return;
+              group.ready.delete(item);
+              item.cancel = () => {}; // The child observes item.signal and holds the reservation until close.
+              try {
+                item.signal.throwIfAborted();
+                const result = await this.#invoke(group.executable, 'score', group.directory, item.candidate, item.signal);
+                item.signal.throwIfAborted();
+                item.resolve(result as FactorResult);
+              } catch (error) {
+                item.reject(error);
+              }
+              return;
+            }
             const members = Array.from(group.ready).slice(0, maxBatch);
             for (const member of members) group.ready.delete(member);
             await this.#score(group, members, workers, controller);
@@ -111,7 +128,7 @@ export class TimeSeriesBatches {
       const candidates = members.flatMap((item, id) => item.signal.aborted ? [] : [{id: String(id), ...item.candidate}]);
       const response = await this.#invoke(group.executable, 'score-batch', group.directory,
         {candidates, workers: Math.min(workers, candidates.length), cancelDir}, controller.signal);
-      results = response.results;
+      if ('results' in response) results = response.results;
     } catch (error) {
       failure = error;
     } finally {

@@ -42,7 +42,7 @@ type Definition=Workflow<any,any,any>;
 const tables=[
   'runs','run_index','exposures','factor_index','revisions','visible_factors','measurements','latest_measurements',
   'evaluations','strategy_builds','paired_diagnostics','performance_index','performance_reports','performance_reviews',
-  'review_inputs','daily_slots','role_sessions','search_sessions','search_results',
+  'review_inputs','daily_slots','candidate_designs','role_sessions','search_sessions','search_results',
 ] as const;
 type Table=typeof tables[number];
 const indexes:Partial<Record<Table,string>>={run_index:'runs',exposures:'windows',factor_index:'entries',
@@ -65,6 +65,42 @@ function readIndex(db:DatabaseSync,table:Table){
   };
   return {value:{[indexes[table]!]:entries},save};
 }
+// A null array in the progress row points to the corresponding detail row.
+// Edits only materialize accessed arrays, so updating counters never decodes them.
+const detailFields=['webSearches','researchSearches','skipped'];
+function readDetails(db:DatabaseSync,id:string,run:any,mode:'edit'|'lazy'|'full'){
+  for(const field of detailFields){
+    const target=field==='skipped'?run.factorLibrary:run;
+    if(target?.[field]!==null)continue;
+    const read=()=>JSON.parse(String(db.prepare('SELECT data FROM run_details WHERE run_id=? AND field=?').get(id,field)!.data));
+    if(mode==='full'){target[field]=read();continue;}
+    const set=(value:unknown)=>Object.defineProperty(target,field,{value,enumerable:true,writable:true,configurable:true});
+    Object.defineProperty(target,field,{enumerable:mode==='lazy',configurable:true,set,get(){
+      const value=read();
+      set(value);
+      return value;
+    }});
+  }
+}
+function saveDetails(db:DatabaseSync,id:string,run:any){
+  const compact={...run};
+  if(run.factorLibrary)compact.factorLibrary={...run.factorLibrary};
+  let changed=false;
+  for(const field of detailFields){
+    const skipped=field==='skipped',target=skipped?compact.factorLibrary:compact;
+    if(!target||!Object.hasOwn(skipped?run.factorLibrary:run,field))continue;
+    if(Object.hasOwn(target,field)){
+      if(target[field]===undefined)continue;
+      const result=db.prepare(`INSERT INTO run_details VALUES (?,?,?)
+        ON CONFLICT(run_id,field) DO UPDATE SET data=excluded.data WHERE data<>excluded.data`)
+        .run(id,field,JSON.stringify(target[field]));
+      if(result.changes)changed=true;
+    }
+    target[field]=null;
+  }
+  return {data:JSON.stringify(compact),changed};
+}
+
 function generations(db:DatabaseSync,id:string){
   const history=db.prepare('SELECT data FROM generations WHERE run_id=? ORDER BY generation').all(id)
     .map(row=>({...JSON.parse(String(row.data)),rows:[]}));
@@ -100,21 +136,22 @@ export class Tx{
     // Generation reports are append-only. Progress writes never load or encode their rows.
     let history:any[]|undefined;
     if(table==='runs'){
+      readDetails(this.db,id,value,'edit');
       history=value.generations;
       Object.defineProperty(value,'generations',{enumerable:false,configurable:true,get:()=>history??=generations(this.db,id)});
     }
     this.records.set(key,{value,save:()=>{
-      const data=JSON.stringify(value);
+      const {data,changed}=table==='runs'?saveDetails(this.db,id,value):{data:JSON.stringify(value),changed:false};
       if(history){
         const count=Number(this.db.prepare('SELECT count(*) n FROM generations WHERE run_id=?').get(id)!.n);
-        if(count===history.length&&data===previous)return false;
+        if(count===history.length&&data===previous)return changed;
         for(let n=count;n<history.length;n++){
           const {rows=[],...generation}=history[n];
           this.db.prepare('INSERT INTO generations VALUES (?,?,?)').run(id,n,JSON.stringify(generation));
           const insert=this.db.prepare('INSERT INTO candidates VALUES (?,?,?,?,?)');
           for(const [position,item] of rows.entries())insert.run(id,n,position,item.id,JSON.stringify(item));
         }
-      }else if(data===previous)return false;
+      }else if(data===previous)return changed;
       this.db.prepare('INSERT INTO '+table+'(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, revision=revision+1').run(id,data);
       return true;
     }});
@@ -181,6 +218,7 @@ export class Store{
         CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,available_at);
         CREATE INDEX IF NOT EXISTS jobs_children ON jobs(parent_id,finished_at);
         CREATE INDEX IF NOT EXISTS jobs_root ON jobs(root_id,status);
+        CREATE TABLE IF NOT EXISTS run_details(run_id TEXT,field TEXT,data TEXT NOT NULL,PRIMARY KEY(run_id,field));
         CREATE TABLE IF NOT EXISTS generations(run_id TEXT,generation INTEGER,data TEXT NOT NULL,PRIMARY KEY(run_id,generation));
         CREATE TABLE IF NOT EXISTS candidates(run_id TEXT,generation INTEGER,position INTEGER,candidate_id TEXT,data TEXT NOT NULL,
           PRIMARY KEY(run_id,candidate_id),UNIQUE(run_id,generation,position),
@@ -188,6 +226,7 @@ export class Store{
         UPDATE jobs SET status='ready' WHERE status='running';`);
       for(const table of tables)
         this.db.exec('CREATE TABLE IF NOT EXISTS '+table+'(id TEXT PRIMARY KEY,data TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0)');
+      this.db.exec("CREATE INDEX IF NOT EXISTS factor_family ON factor_index(json_extract(data,'$.runId'),json_extract(data,'$.candidateId'))");
       initializeModelLog(this.db);
       for(const definition of definitions)this.register(definition);
     }catch(error){this.db.close();this.#lock.close();throw error;}
@@ -223,6 +262,7 @@ export class Store{
     if(!row)return;
     const value=JSON.parse(String(row.data));
     if(table==='runs'){
+      readDetails(this.db,id,value,lazyHistory?'lazy':'full');
       if(lazyHistory){
         let history:unknown[];
         Object.defineProperty(value,'generations',{enumerable:true,get:()=>history??=generations(this.db,id)});

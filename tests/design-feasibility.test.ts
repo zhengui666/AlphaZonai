@@ -10,10 +10,10 @@ const catalog={fieldCatalog:{time_series:native,cross_sectional:cross},labelRows
 test('clock, baseline and allowed columns come from the prepared branch, including index and renamed native fields',()=>{
   const fields=['ts','quote_ts','native.quote_bid','instrument'];
   assert.deepEqual(designFeasibility(catalog,'cross_sectional',fields,'baseline'),{plan:{
-    mode:'cross_sectional',clock:'decisions',method:'aligned_baseline',baselineId:'baseline',fields,
+    mode:'cross_sectional',expectedDirection:'exploratory',clock:'decisions',method:'aligned_baseline',baselineId:'baseline',fields,
   }});
   assert.deepEqual(designFeasibility(catalog,'time_series',['close','close']),{plan:{
-    mode:'time_series',clock:'observations',method:'predictive_association',fields:['close'],
+    mode:'time_series',expectedDirection:'exploratory',clock:'observations',method:'predictive_association',fields:['close'],
   }});
   const result=designFeasibility(catalog,'time_series',['quote_ts']);
   assert.ok('reason' in result&&result.reason.includes('quote_ts'));
@@ -24,12 +24,13 @@ test('an unknown preflight fact can still be tested, an explicit insufficiency c
   assert.deepEqual(availableModes({...catalog,preflightFacts:facts}),['time_series']);
 });
 test('request a mode only for a choice and reject conflicts or invalid review corrections with their field paths',()=>{
-  const design={name:'Price',formula:'close',hypothesis:'Persistent pressure',rationale:'slow execution',fields:['close']};
+  const design={name:'Price',expectedDirection:'positive',formula:'close',hypothesis:'Persistent pressure',rationale:'slow execution',fields:['close']};
   const error=(key:string)=>(e:unknown)=>e instanceof WorkflowError&&e.message==='MODEL_FORMAT'&&e.detail!.includes(key);
   assert.equal(readDesign(design,['time_series'],false).mode,'time_series');
+  assert.throws(()=>readDesign({...design,expectedDirection:'random'},['time_series'],false),error('expectedDirection'));
   assert.throws(()=>readDesign(design,['time_series','cross_sectional'],false),error('mode'));
   assert.throws(()=>readDesign(design,['time_series'],true),error('change'));
-  const evaluationPlan={mode:'time_series',clock:'observations',method:'predictive_association',fields:['close']} as const;
+  const evaluationPlan={mode:'time_series',expectedDirection:'exploratory',clock:'observations',method:'predictive_association',fields:['close']} as const;
   assert.throws(()=>readImplementation({code:'a',inputs:{},evaluationMode:'cross_sectional'},{...design,evaluationPlan}),error('evaluationMode'));
   assert.throws(()=>readReview({codeQuality:{pass:false},logic:{pass:true}}),error('codeQuality.reason'));
   assert.throws(()=>readReview({codeQuality:{pass:false,reason:'x',inputCorrection:{minHistory:-1}},logic:{pass:true}}),error('inputCorrection/minHistory'));

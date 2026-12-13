@@ -49,7 +49,8 @@ test('catalog scope, order and units belong to the immutable request',()=>{
 test('each role gets the selected clock and documented units only',()=>{
   const input={...admit({direction:'untrusted',fieldUnits:{volume:'base',size:'contracts'},targetField:'last'}),featureColumns:['volume']};
   const prompt=researchPromptContext(input,'cross_sectional',false);
-  assert.match(prompt,/quote_ts/);
+  assert.match(prompt,/quote_ts \(quote receipt time in UTC nanoseconds\)/);
+  assert.match(prompt,/one signal vector/);
   assert.match(prompt,/"fieldUnits":\{"volume":"base"\}/);
   assert.doesNotMatch(prompt,/contracts|untrusted|targetField/);
   const time=researchPromptContext(input,'time_series');

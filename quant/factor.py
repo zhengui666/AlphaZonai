@@ -72,8 +72,40 @@ def decode_native_fields(frame, metadata):
     return frame
 
 
+def _percentile_sum(steps):
+    """Recognize a terminal sum of two percentile ranks, optionally centered or masked."""
+    def resolve(node):
+        while node[0] == "ref":
+            node = steps[node[1]][1]
+        return node
+
+    node = resolve(steps[-1][1])
+    if node[0] == "output":
+        node = resolve(node[1])
+    while node[0] in ("where", "mask") and len(node) == 3:
+        node = resolve(node[1])
+    offset = 0
+    if node[0] == "sub" and node[2] in (["literal", 1], ["literal", 0.5]):
+        offset = node[2][1]
+        node = resolve(node[1])
+    if node[0] != "add":
+        return None
+    terms = []
+    for child in node[1:]:
+        term = resolve(child)
+        if term[0] == "sub" and term[2] == ["literal", 0.5]:
+            offset += 0.5
+            term = resolve(term[1])
+        if term[0] != "cs_rank" or not term[2].get("pct"):
+            return None
+        terms.append(id(term))
+    return terms, offset
+
+
 def evaluate_entry(steps, frame, panel, name):
     saved = []
+    rank_sum = _percentile_sum(steps) if panel else None
+    raw_ranks = {}
 
     def series(value):
         return value if isinstance(value, pd.Series) else pd.Series(value, index=frame.index)
@@ -106,7 +138,13 @@ def evaluate_entry(steps, frame, panel, name):
         if op == "cs_rank":
             if not panel:
                 raise FactorOutput("CROSS_SECTION_ONLY")
-            return series(apply(args[0])).groupby(frame.ts, sort=False).rank(**args[1])
+            grouped = series(apply(args[0])).groupby(frame.ts, sort=False)
+            if rank_sum and id(node) in rank_sum[0]:
+                raw = grouped.rank(ascending=args[1].get("ascending", True))
+                counts = grouped.transform("count")
+                raw_ranks[id(node)] = raw, counts
+                return raw / counts
+            return grouped.rank(**args[1])
         if op == "cast":
             return series(apply(args[0])).astype(args[1])
         if op in ("frame", "group"):
@@ -148,6 +186,14 @@ def evaluate_entry(steps, frame, panel, name):
             if not pd.api.types.is_bool_dtype(flags.dtype) or flags.hasnans:
                 raise FactorOutput("ABSTAIN_TYPE")
             flags = (flags if ordered else flags.sort_index()).to_numpy(dtype=bool)
+        if rank_sum:
+            terms, offset = rank_sum
+            (a, counts), (b, _) = (raw_ranks[key] for key in terms)
+            # Average ranks are exact half-integers. Divide once on a shared universe
+            # so mathematically equal sums stay tied, without rounding other signals.
+            mismatch = (a.isna() != b.isna()).groupby(frame.ts, sort=False).transform("any")
+            exact = (a + b - offset * counts) / counts
+            values = values.where(mismatch | values.isna(), exact)
         if not isinstance(values, pd.Series):
             raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
         try:
