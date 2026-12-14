@@ -1,11 +1,57 @@
 """Account-scoped measurements from a completed native replay."""
 from collections import defaultdict
+from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import groupby
 from math import isfinite
-from statistics import fmean
+from statistics import fmean, median, stdev
 
 from nautilus_trader.model.identifiers import Venue
 from nautilus_trader.model.instruments import Equity
+
+
+def daily_breadth(dated, catalog, zone, band):
+    """Group native account returns by realized session breadth, including idle days."""
+    from nautilus_trader.model.data import Bar
+    from session_policy import ns
+
+    if not 0 <= band < 1:
+        raise ValueError("Expected a breadth band from 0 to less than 1")
+    days = []
+    for _, month in groupby(dated, lambda pair: pair[0]["date"][:7]):
+        # The daily importer publishes the completed session at the following local midnight.
+        releases = {}
+        for session, sample in month:
+            stamp = datetime.fromisoformat(session["date"]).replace(tzinfo=zone) + timedelta(days=1)
+            releases[ns(stamp)] = (session["date"], set(session["instruments"]), sample)
+        names = {f"{name}-1-DAY-LAST-EXTERNAL" for _, ids, _ in releases.values() for name in ids}
+        moves = defaultdict(dict)
+        bars = catalog.query(Bar, identifiers=sorted(names), start=min(releases), end=max(releases)) if names else ()
+        for bar in bars:
+            t, name = bar.ts_init, str(bar.bar_type.instrument_id)
+            if t not in releases or name not in releases[t][1]:
+                continue
+            if name in moves[t]:
+                raise ValueError(f"Duplicate daily Bar for {name} at {t}")
+            moves[t][name] = (bar.close > bar.open) - (bar.close < bar.open)
+        for t, (day, ids, sample) in releases.items():
+            changes = list(moves[t].values())
+            value = fmean(changes) if changes else None
+            group = ("unclassified" if value is None else "advancing" if value > band else
+                     "declining" if value < -band else "mixed")
+            days.append(dict(date=day, requested=len(ids), observed=len(changes), advances=changes.count(1),
+                             declines=changes.count(-1), breadth=value, group=group, fills=sample["fills"],
+                             netReturn=sample["netReturn"]))
+
+    def summarize(rows):
+        values = [r["netReturn"] for r in rows]
+        return dict(sessions=len(rows), idle=sum(r["fills"] == 0 for r in rows), flat=values.count(0),
+                    wins=sum(x > 0 for x in values), losses=sum(x < 0 for x in values),
+                    mean=fmean(values), median=median(values), sampleStdDev=stdev(values) if len(values) > 1 else None,
+                    minimum=min(values), maximum=max(values))
+
+    groups = {g: summarize([r for r in days if r["group"] == g]) for g in sorted({r["group"] for r in days})}
+    return dict(band=band, all=summarize(days), groups=groups, days=days)
 
 
 def _mark(cache, position, end_ns):

@@ -103,7 +103,7 @@ def reconcile(evidence, opening, fills):
             "insufficientGroups": insufficient, "unresolvedGroups": unresolved}
 
 
-def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False):
+def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False, breadth_catalog=None, breadth_band=0.2):
     """Review a flat daily receipt with settled opening cash and a specified sale credit convention."""
     cash = metrics["cashAudit"]
     samples = cash.get("daily", {}).get("samples")
@@ -117,6 +117,7 @@ def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False):
     settled = Decimal(cash["openingCash"])
     pending = defaultdict(Decimal)
     shortfalls, untimed, outside = {}, [], []
+    dated = []
     i = 0
     for session in sessions:
         day = session["date"]
@@ -127,6 +128,8 @@ def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False):
         if i >= len(samples) or not opened <= clock(samples[i]["atNs"]) <= closed:
             raise ValueError(f"Daily receipt does not match calendar at {day}")
         row = samples[i]
+        if breadth_catalog is not None:
+            dated.append((session, row))
         i += 1
         if row["fills"]:
             if "fillTimeNs" in row:
@@ -154,9 +157,13 @@ def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False):
     if i != len(samples):
         raise ValueError("Incomplete trading calendar for daily receipt")
     timing = "first_open_after_settlement_date" if after_settlement else "before_settlement_date_open"
-    return {"sessions": i, "currency": cash["currency"], "release": timing,
-            "closingSettledCash": str(settled), "unsettledSales": str(sum(pending.values())),
-            "shortfalls": shortfalls, "untimedSessions": untimed, "outsideSessions": outside}
+    result = {"sessions": i, "currency": cash["currency"], "release": timing,
+              "closingSettledCash": str(settled), "unsettledSales": str(sum(pending.values())),
+              "shortfalls": shortfalls, "untimedSessions": untimed, "outsideSessions": outside}
+    if breadth_catalog is not None:
+        from strategy_statistics import daily_breadth
+        result["breadth"] = daily_breadth(dated, breadth_catalog, zone, breadth_band)
+    return result
 
 
 if __name__ == "__main__":
@@ -169,7 +176,14 @@ if __name__ == "__main__":
     parser.add_argument("--timezone", required=True)
     parser.add_argument("--after-settlement", action="store_true",
                         help="Wait until the first trading open strictly after the settlement date")
+    parser.add_argument("--breadth-catalog", help="Daily LAST catalog with next-midnight releases. Supply instruments per session.")
+    parser.add_argument("--breadth-band", type=float, default=0.2, help="Symmetric neutral band for net advance share")
     args = parser.parse_args()
+    catalog = None
+    if args.breadth_catalog:
+        from nautilus_trader.persistence.catalog import ParquetDataCatalog
+        catalog = ParquetDataCatalog.from_uri(args.breadth_catalog)
     print(json.dumps(daily_funding(json.loads(args.receipt.read_bytes())["metrics"],
                                    json.loads(args.sessions.read_bytes()), args.timezone,
-                                   after_settlement=args.after_settlement)))
+                                   after_settlement=args.after_settlement, breadth_catalog=catalog,
+                                   breadth_band=args.breadth_band)))

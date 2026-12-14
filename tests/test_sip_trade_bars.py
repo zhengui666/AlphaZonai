@@ -6,12 +6,14 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from zoneinfo import ZoneInfo
 
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from sip_trade_bars import import_months
 from sip_daily_bars import import_daily
+from strategy_statistics import daily_breadth
 
 
 def sale(stamp, price=10, size=100, tape="C", codes=None):
@@ -58,7 +60,7 @@ class SIPTradeBarsTest(unittest.TestCase):
         path = self.inputs / "2019-000.jsonl.gz"
         with gzip.open(path, "wt") as stream:
             for t, qty in [("10-31T04", 2), ("11-01T04", 0), ("11-04T05", 7), ("11-05T05", 3)]:
-                row = dict(o=1, h=2, l=0.74665, c=1.5, v=qty, n=int(qty > 0), t=f"2019-{t}:00:00Z")
+                row = dict(o=2 if qty == 7 else 1, h=2, l=0.74665, c=1.5, v=qty, n=int(qty > 0), t=f"2019-{t}:00:00Z")
                 stream.write(json.dumps(["ABC", row]) + "\n")
         receipt = path.with_suffix(".done")
         receipt.write_text("0")
@@ -74,13 +76,20 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual([int(b.volume) for b in bars], [2, 7])
         self.assertEqual([datetime.fromtimestamp(b.ts_init // 10**9, timezone.utc) for b in bars],
                          [datetime(2019, 11, 1, 4, tzinfo=timezone.utc), datetime(2019, 11, 5, 5, tzinfo=timezone.utc)])
+        dated = [({"date": day, "instruments": ["ABC.SIP"]}, {"netReturn": ret, "fills": 2 if ret else 0})
+                 for day, ret in [("2019-10-31", .01), ("2019-11-01", 0), ("2019-11-04", -.02)]]
+        result = daily_breadth(dated, ParquetDataCatalog(str(self.output)), ZoneInfo("America/New_York"), .2)
+        self.assertEqual([s["group"] for s in result["days"]], ["advancing", "unclassified", "declining"])
+        self.assertEqual(result["groups"]["unclassified"]["idle"], 1)
+        self.assertEqual(result["groups"]["declining"]["mean"], -.02)
+        self.assertEqual((result["all"]["sessions"], result["all"]["median"]), (3, 0))
 
     def test_daily_archive_uses_the_source_request_size(self):
         (self.inputs / "candidate-symbols.json").write_text('["ABC","DEF"]')
         for i, name in enumerate(["ABC", "DEF"]):
             path = self.inputs / f"2019-{i:03d}.jsonl.gz"
             with gzip.open(path, "wt") as stream:
-                row = dict(o=1, h=2, l=1, c=2, v=1, n=1, t="2019-10-31T04:00:00Z")
+                row = dict(o=1+i, h=2, l=1, c=2-i, v=1, n=1, t="2019-10-31T04:00:00Z")
                 stream.write(json.dumps([name, row]) + "\n")
             path.with_suffix(".done").write_text(str(path.stat().st_size))
         args = [self.inputs], self.output, date(2019, 10, 31), date(2019, 11, 1)
@@ -88,6 +97,11 @@ class SIPTradeBarsTest(unittest.TestCase):
             import_daily(*args)
         summary = import_daily(*args, block_size=1)
         self.assertEqual((summary["blocks"], summary["instruments"], summary["bars"]), (2, 2, 2))
+        dated = [({"date": "2019-10-31", "instruments": ["ABC.SIP", "DEF.SIP", "XYZ.SIP"]},
+                  {"netReturn": 0., "fills": 2})]
+        result = daily_breadth(dated, ParquetDataCatalog(str(self.output)), ZoneInfo("America/New_York"), 0)
+        self.assertEqual((result["days"][0]["requested"], result["days"][0]["observed"]), (3, 2))
+        self.assertEqual((result["groups"]["mixed"]["flat"], result["groups"]["mixed"]["idle"]), (1, 0))
         subset = self.source / "symbols.json"
         subset.write_text('["DEF"]')
         out = self.source.parent / "selected"
