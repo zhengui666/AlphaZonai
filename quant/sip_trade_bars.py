@@ -167,8 +167,11 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                 previous = json.loads(report.read_bytes())
                 if previous["manifest"] != manifest or previous["sessions"] != chosen:
                     raise ValueError(f"Different import already completed for {month}")
-                yield {"month": month, "resumed": True, "bars": previous["bars"]}
-                continue
+                # Retry missing inputs only when there are no existing bars to duplicate.
+                if previous["bars"] or not previous["missing_days"]:
+                    yield {"month": month, "resumed": True, "bars": previous["bars"],
+                           "missing_days": previous["missing_days"], "empty_days": previous["empty_days"]}
+                    continue
             folder = source / f"sip-{month[:4]}" / month
             totals = Counter(raw_trades=0, accepted_trades=0, bars=0)
             missing, empty = [], []

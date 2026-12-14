@@ -76,6 +76,8 @@ class SIPTradeBarsTest(unittest.TestCase):
         report = json.loads((self.output / "sip-trade-bars/2019-11.json").read_bytes())
         self.assertEqual(report["empty"], [["EMPTY", "2019-11-29"]])
         self.assertEqual(report["missing"], [["MISSING", "2019-11-29"]])
+        [resumed] = self.load()
+        self.assertEqual((resumed["resumed"], resumed["missing_days"], resumed["empty_days"]), (True, 1, 1))
         bars = ParquetDataCatalog(str(self.output)).bars()
         self.assertEqual(str(bars[0].bar_type), "ABC.SIP-1-MINUTE-LAST-EXTERNAL")
         self.assertEqual([float(getattr(bars[0], field)) for field in ("open", "high", "low", "close")],
@@ -110,6 +112,17 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.output = self.inputs
         with self.assertRaisesRegex(ValueError, "new catalog"):
             self.load()
+
+    def test_resume_retries_missing_input_when_no_bars_were_written(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC"])
+        [missing] = self.load()
+        self.assertEqual((missing["bars"], missing["missing_days"]), (0, 1))
+        self.block("ABC", "20191129T1430-20191129T1800", [sale(day + "T14:30:00")], [day])
+        [restored] = self.load()
+        self.assertEqual((restored["bars"], restored["missing_days"]), (1, 0))
+        self.assertTrue(self.load()[0]["resumed"])
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 1)
 
     def test_receipt_count_mismatch_and_absent_payload(self):
         day = "2019-11-29"

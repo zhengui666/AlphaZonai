@@ -23,6 +23,8 @@ python quant/sip_trade_bars.py --source-root ARCHIVE --output-catalog NEW \
 
 Read `sip-trade-bars/YYYY-MM.json` for selected sessions, sale conditions, missing and empty dates. The observed trade subset produces one-minute LAST bars at minute end with no gap filling. Use time-series research for bar-only inputs. Actual receipt latency, corrections, quotes, equity definitions and historical security eligibility require separate inputs. A download list alone cannot establish membership.
 
+Resuming retries a month with missing inputs if it wrote no bars. For a partial month with bars, import into a new catalog after restoring the missing files.
+
 ### Conditional event rate
 
 ```sh
