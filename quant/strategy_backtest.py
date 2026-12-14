@@ -13,12 +13,40 @@ from nautilus_trader.backtest.config import BacktestRunConfig
 from nautilus_trader.backtest.node import BacktestNode, get_latency_model, is_backtest_force_stop
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
-from nautilus_trader.model.data import Bar
+from nautilus_trader.data.messages import SubscribeData
+from nautilus_trader.model.data import Bar, QuoteTick, TradeTick
 from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
 from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
 from nautilus_trader.persistence.funcs import urisafe_identifier
 
 DAY = 86_400_000_000_000
+
+
+def use_streamed_data(engine, configs):
+    # Nautilus recognizes a stream only after its first chunk. An earlier subscription
+    # would pull it again from the engine catalog without the selector's date bounds.
+    streams = set()
+    for item in configs:
+        kind = item.data_type
+        if kind in (Bar, QuoteTick, TradeTick):
+            ids = replace(item, data_cls=kind).query["identifiers"]
+            if ids:
+                streams.update((kind, str(i)) for i in ids)
+            else:
+                streams.add((kind, None))
+    bus = engine.kernel.msgbus
+    execute = engine.kernel.data_engine.execute
+
+    def dispatch(command):
+        if isinstance(command, SubscribeData):
+            kind = command.data_type.type
+            key = getattr(command, "bar_type", None) if kind is Bar else command.instrument_id
+            if (kind, None) in streams or (kind, str(key)) in streams:
+                command.params["skip_catalog_data"] = True
+        execute(command)
+
+    bus.deregister("DataEngine.execute", execute)
+    bus.register("DataEngine.execute", dispatch)
 
 
 class VenueClock(Actor):
@@ -198,8 +226,11 @@ def main():
                   if v.latency_model and v.latency_model.latency_model_path in (
                       "nautilus_trader.backtest.models:LatencyModel",
                       "nautilus_trader.backtest.models.latency:LatencyModel")}
-        if models or "cash_audit_checkpoints" in request or session_audit is not None:
+        streaming_catalog = config.chunk_size and config.engine.catalogs
+        if models or "cash_audit_checkpoints" in request or session_audit is not None or streaming_catalog:
             node.build()
+        if streaming_catalog:
+            use_streamed_data(node.get_engine(config.id), config.data)
         if models:
             node.get_engine(config.id).add_actor(VenueClock(models, end_ns))
         if "cash_audit_checkpoints" in request:
