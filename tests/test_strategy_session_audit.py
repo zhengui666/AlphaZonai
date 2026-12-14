@@ -9,6 +9,7 @@ import os
 import subprocess
 import sys
 
+from nautilus_trader.backtest.config import BacktestRunConfig
 from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.identifiers import PositionId
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
@@ -61,9 +62,17 @@ def policy(windows, prohibitions=None):
     return result
 
 
+def quote_run(*selectors):
+    return BacktestRunConfig.parse(json.dumps({
+        "venues": [{"name": "XSIM", "oms_type": "NETTING", "account_type": "CASH", "starting_balances": ["1000 USD"]}],
+        "data": [{"catalog_path": "/input/catalog", "data_cls": "nautilus_trader.model.data:QuoteTick", **selector}
+                 for selector in selectors or [{"instrument_id": str(INST.id)}]],
+    }).encode())
+
+
 class SessionPolicyTest(TestCase):
     def test_close_coverage_needs_positive_display_and_allows_a_lock(self):
-        actor = SessionAudit(policy([(0, 4*S)]), T, T+4*S, {INST.id})
+        actor = SessionAudit(policy([(0, 4*S)]), T, T+4*S, quote_run())
         cache = SimpleNamespace(orders=lambda: [], positions_open=lambda: [])
         when = T+4*S-1
         for bid, bid_size, ask_size in [(9.99, 0, 1), (9.99, 1, 0), (10.01, 1, 1)]:
@@ -73,12 +82,32 @@ class SessionPolicyTest(TestCase):
         actor.on_quote_tick(TestDataStubs.quote_tick(INST, 10, 10, 1, 1, when, when))
         self.assertEqual(actor.reconcile(cache)["status"], "reconciled")
 
+    def test_dated_close_coverage_uses_all_active_selectors(self):
+        other = TestInstrumentProvider.equity(symbol="SECOND", venue="XSIM")
+        windows = policy([(0, 4*S), (4*S, 8*S), (8*S, 12*S)])
+        early = {"instrument_id": str(INST.id), "end_time": T+8*S-1}
+        late = {"instrument_ids": [str(other.id)], "start_time": datetime.fromtimestamp(T//S+4, timezone.utc).isoformat()}
+        actor = SessionAudit(windows, T, T+12*S, quote_run(early, late))
+        cache = SimpleNamespace(orders=lambda: [], positions_open=lambda: [])
+        for inst, delta in [(INST, 4*S-1), (other, 8*S-1), (other, 12*S-1), (INST, 8*S)]:
+            actor.on_quote_tick(TestDataStubs.quote_tick(inst, 9, 10, ts_event=T+delta, ts_init=T+delta))
+        with self.assertRaisesRegex(ValueError, "near-close quote"):
+            actor.reconcile(cache)
+        actor.on_quote_tick(TestDataStubs.quote_tick(INST, 9, 10, ts_event=T+8*S-1, ts_init=T+8*S-1))
+        self.assertEqual(actor.reconcile(cache)["sessions"], 3)
+        gap = SessionAudit(windows, T, T+12*S, quote_run(early))
+        gap.quotes = actor.quotes
+        with self.assertRaisesRegex(ValueError, "near-close quote"):
+            gap.reconcile(cache)
+
     def test_geometry_and_half_open_windows(self):
         p = policy([(0, 4*S), (4*S, 8*S)])
         self.assertEqual(len(validate_policy(p, T, T+9*S)), 64)
         for windows in ([(0, 4*S), (3*S, 8*S)], [(0, 9*S+1)], [(0, S//2)]):
             with self.assertRaisesRegex(ValueError, "window geometry"):
                 validate_policy(policy(windows), T, T+9*S)
+        with self.assertRaisesRegex(ValueError, "Invalid session policy"):
+            validate_policy(policy([(i*S, (i+1)*S) for i in range(4097)]), T, T+4097*S)
 
 
     def test_prohibition_geometry_and_digest(self):
@@ -99,7 +128,7 @@ class SessionPolicyTest(TestCase):
                 validate_policy(dict(original, noTrading=invalid), T, T+10*S)
 
     def test_rejects_either_fill_clock_and_preserves_ns(self):
-        actor = SessionAudit(policy([(0,4*S)],[(S,2*S)]),T,T+4*S,{INST.id})
+        actor = SessionAudit(policy([(0,4*S)],[(S,2*S)]),T,T+4*S,quote_run())
         native_order = TestExecStubs.market_order(instrument=INST)
         native = TestEventStubs.order_filled(native_order, INST, position_id=PositionId("P-1"))
         for event, processing in ((S-1,S), (2*S-1,2*S)):
@@ -109,11 +138,14 @@ class SessionPolicyTest(TestCase):
             cache = SimpleNamespace(orders=lambda:[order])
             with self.subTest(event=event, processing=processing), self.assertRaisesRegex(ValueError, "known no-trading"):
                 actor.reconcile(cache)
+            expired = quote_run({"instrument_id": str(INST.id), "end_time": T+event})
+            with self.assertRaisesRegex(ValueError, "outside its quote selectors"):
+                SessionAudit(policy([(0,4*S)]), T, T+4*S, expired).reconcile(cache)
 
 
 @skipUnless(os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
 class NativeSessionAuditTest(TestCase):
-    def backtest(self, buys, sells, windows=None, required=True, quotes=None, cash=False, prohibitions=None, zero=False):
+    def backtest(self, buys, sells, windows=None, required=True, quotes=None, cash=False, prohibitions=None, zero=False, daily=False):
         with TemporaryDirectory() as tmp:
             catalog = ParquetDataCatalog(tmp)
             catalog.write_data([INST])
@@ -130,12 +162,15 @@ class NativeSessionAuditTest(TestCase):
                 profile["session_audit"] = policy(windows, prohibitions)
             if cash:
                 profile["cash_audit_checkpoints"] = [str(T+S//2),str(T+9*S-1)]
+            if daily:
+                profile["cash_audit_daily_closes"] = True
+                profile["cash_audit_checkpoints"] = [str(T+1)] + [str(T+b) for _, b in windows]
             path = Path(tmp) / "profile.json"
             path.write_text(json.dumps(profile))
             def stamp(delta):
                 return datetime.fromtimestamp((T+delta)//S, timezone.utc).isoformat()
             request = {"schema": 3, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
-                       "start": stamp(0), "end": stamp(10*S), "research_end": stamp(-S),
+                       "start": stamp(0), "end": stamp(windows[-1][1]+S if daily else 10*S), "research_end": stamp(-S),
                        "require_session_audit": required, "require_cash_audit": cash,
                        **({"allow_zero_fills": True} if zero else {}),
                        "plan": {"title": "Session audit fixture", "source": SOURCE, "strategyClass": "Fixture",
@@ -151,6 +186,14 @@ class NativeSessionAuditTest(TestCase):
     def reject(self, result, error):
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertEqual(json.loads(result.stderr), {"stage":"backtest", "code":error})
+
+    def test_multi_year_quote_and_cash_coverage(self):
+        day = 86_400*S
+        windows = [(i*day, i*day+4*S) for i in range(4096)]
+        quotes = [0, *(end-1 for _, end in windows), windows[-1][1]]
+        receipt = self.success(self.backtest([], [], windows, quotes=quotes, daily=True, zero=True))
+        self.assertEqual(receipt["sessionAudit"]["sessions"], 4096)
+        self.assertEqual(len(receipt["cashAudit"]["daily"]["samples"]), 4096)
 
     def test_flat_daily_receipt_can_coexist_with_cash_audit(self):
         windows = [(0,4*S),(6*S,9*S)]

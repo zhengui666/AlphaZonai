@@ -123,7 +123,7 @@ def isolated_result(command, payload, seconds):
                             sel.unregister(p.stdout)
                         else:
                             output.extend(chunk)
-                            if len(output) > 1_000_000:
+                            if len(output) > 2 * 1024 * 1024:
                                 raise ValueError("Native backtest exceeded response budget")
             if p.wait(timeout=max(0, deadline - time.monotonic())):
                 try:
@@ -215,7 +215,7 @@ def run_backtest(profile, request, *, deadline=None):
                 payload["allow_zero_fills"] = True
             if audit:
                 payload["cash_audit_checkpoints"] = profile["cash_audit_checkpoints"]
-                if profile.get("cash_audit_daily_closes") is True and not (terminal or settlement):
+                if profile.get("cash_audit_daily_closes") is True:
                     payload["cash_audit_daily_closes"] = True
                     if "cash_audit_quote_age_seconds" in profile:
                         payload["cash_audit_quote_age_seconds"] = profile["cash_audit_quote_age_seconds"]

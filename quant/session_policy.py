@@ -5,6 +5,8 @@ from hashlib import sha256
 import json
 import re
 
+MAX_SESSIONS = 4096
+
 
 def ns(dt):
     delta = dt - datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -26,7 +28,7 @@ def validate_policy(policy, start, end):
             not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}", policy["calendar"]) or
             not isinstance(policy["coverageSha256"], str) or
             not re.fullmatch(r"[0-9a-f]{64}", policy["coverageSha256"]) or
-            not isinstance(policy["windows"], list) or not 1 <= len(policy["windows"]) <= 256):
+            not isinstance(policy["windows"], list) or not 1 <= len(policy["windows"]) <= MAX_SESSIONS):
         raise ValueError("Invalid session policy")
     age = clock(policy["maxCloseQuoteAgeNs"])
     if not 0 < age <= 60_000_000_000:
@@ -46,7 +48,7 @@ def validate_policy(policy, start, end):
         if (not isinstance(prohibition, dict) or set(prohibition) != {"evidenceSha256", "windows"} or
                 not isinstance(prohibition["evidenceSha256"], str) or
                 not re.fullmatch(r"[0-9a-f]{64}", prohibition["evidenceSha256"]) or
-                not isinstance(prohibition["windows"], list) or not 1 <= len(prohibition["windows"]) <= 256):
+                not isinstance(prohibition["windows"], list) or not 1 <= len(prohibition["windows"]) <= MAX_SESSIONS):
             raise ValueError("Invalid no-trading policy")
         opens = [opened for opened, _ in sessions]
         previous = start

@@ -226,10 +226,11 @@ def main():
     engine["strategies"] = [request["strategy"]]
     engine.setdefault("logging", {})["bypass_logging"] = True
     sys.path.insert(0, "/work")
+    config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
     session_audit = None
     if "session_audit" in request:
-        from strategy_session_audit import SessionAudit, audited_instruments
-        session_audit = SessionAudit(request["session_audit"], ns(start), end_ns + 1, audited_instruments(raw))
+        from strategy_session_audit import SessionAudit
+        session_audit = SessionAudit(request["session_audit"], ns(start), end_ns + 1, config)
     settlement = None
     if "settlement_audit" in request:
         from strategy_settlement_audit import validate
@@ -239,7 +240,6 @@ def main():
         policy = request["settlement_audit"]
         rows, digest = validate(policy, request["settlement_audit_sha256"], ns(start), end_ns + 1)
         settlement = (policy, rows, digest)
-    config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
     node_type = DailyCatalogNode if request.get("stream_by_day") else AlignedCatalogNode
     node = node_type([config])
     try:
@@ -309,7 +309,7 @@ if __name__ == "__main__":
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = main()
-        print(json.dumps(result, allow_nan=False))
+        print(json.dumps(result, allow_nan=False, separators=(",", ":")))
     except Exception as exc:
         print(json.dumps({"error": getattr(exc, "code", "STRATEGY_BACKTEST_FAILED")}))
         raise SystemExit(1)

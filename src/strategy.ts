@@ -258,7 +258,7 @@ const backtest=z.looseObject({
         periodsPerYear:z.literal(252),riskFreeRate:z.literal(0),
       }).optional()}).optional(),
     sessionAudit:z.strictObject({...audit,calendar:z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,127}$/),
-      policySha256:hash,coverageSha256:hash,sessions:z.int().min(1).max(256),fills:count}).optional(),
+      policySha256:hash,coverageSha256:hash,sessions:z.int().min(1).max(4096),fills:count}).optional(),
   }),
 });
 

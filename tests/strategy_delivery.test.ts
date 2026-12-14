@@ -146,6 +146,8 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const required={requireCashAudit:true,requireSessionAudit:true};
   const normal={filledOrders:1,statistics};
   check({...normal,cashAudit,sessionAudit},required);
+  check({...normal,cashAudit,sessionAudit:{...sessionAudit,sessions:4096}},required);
+  assert.throws(()=>check({...normal,cashAudit,sessionAudit:{...sessionAudit,sessions:4097}},required),/STRATEGY_RECEIPT_INVALID/);
   const daily={samples:[{atNs:'1',closingCash:'101',netReturn:.01}],mean:.01,sampleStdDev:null,
     annualizedSharpe:null,periodsPerYear:252,riskFreeRate:0};
   check({...normal,cashAudit:{...cashAudit,daily},sessionAudit},required);

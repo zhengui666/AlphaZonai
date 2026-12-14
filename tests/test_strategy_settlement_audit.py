@@ -143,11 +143,12 @@ class SettlementAuditTest(unittest.TestCase):
             ticks += [TestDataStubs.quote_tick(inst, 9.99, 10, 800, 800, ts_event=t, ts_init=t)
                       for t in [START, ts(29, 13), ts(29, 20)]]
             c.write_data([inst] + sorted(ticks, key=lambda q:q.ts_init))
-            checks = [START+1, CLOCKS[1]+1, CLOCKS[-1]+1]
+            checks = [START+1, ts(28, 20), ts(29, 20)]
             p = policy()
             profile = {"catalog": str(catalog), "allow": ["backtest", "stage"], "staging_dir": str(root),
                        "terminal_receipt_source_sha256": sha256(SOURCE.encode()).hexdigest(),
                        "cash_audit_checkpoints": list(map(str, checks)), "settlement_audit": p,
+                       "cash_audit_daily_closes": True, "cash_audit_quote_age_seconds": 1, "allow_terminal_receipt": True,
                        "settlement_audit_sha256": digest(p),
                        "run": {"venues": [{"name":"XSIM","oms_type":"NETTING","account_type":"CASH",
                                            "starting_balances":["5000 USD"],"allow_cash_borrowing":False,
@@ -168,12 +169,16 @@ class SettlementAuditTest(unittest.TestCase):
                                       input=json.dumps(payload),capture_output=True,text=True,timeout=30)
 
             ordinary, audited = call(req), call({**req,"include_settlement_audit":True})
-            for r in (ordinary, audited):
+            terminal = call({**req, "include_terminal_receipt": True})
+            for r in (ordinary, audited, terminal):
                 self.assertEqual(r.returncode,0,r.stderr)
             old, new = json.loads(ordinary.stdout)["metrics"], json.loads(audited.stdout)
             self.assertEqual(old["filledOrders"],8)
             self.assertEqual(new["metrics"]["filledOrders"],8)
             self.assertEqual(new["metrics"]["cashAudit"],old["cashAudit"])
+            self.assertEqual(json.loads(terminal.stdout)["metrics"]["cashAudit"], old["cashAudit"])
+            self.assertEqual(len(old["cashAudit"]["daily"]["samples"]), 2)
+            self.assertEqual(old["cashAudit"]["execution"]["matchedFills"], 8)
             self.assertNotIn("settlementAudit",old)
             self.assertNotIn("statistics",new["metrics"])
             s = new["metrics"]["settlementAudit"]
