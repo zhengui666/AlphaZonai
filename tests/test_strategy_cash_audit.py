@@ -17,6 +17,7 @@ from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import FixedFeeModel
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
+from nautilus_trader.model.instruments import Equity
 from nautilus_trader.model.objects import Money
 from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
@@ -45,20 +46,20 @@ class Fixture(Strategy):
                 INST.id, side, INST.make_qty(10), time_in_force=TimeInForce.IOC))
 
 
-def quotes():
-    return [TestDataStubs.quote_tick(INST, bid_price=9.99, ask_price=10,
+def quotes(bid=9.99, ask=10):
+    return [TestDataStubs.quote_tick(INST, bid_price=bid, ask_price=ask,
                                      ts_event=T + j * S, ts_init=T + j * S)
             for j in range(6)]
 
 
 class CashAuditTest(unittest.TestCase):
-    def exercise(self, offsets, daily_closes=False, trade=True):
+    def exercise(self, offsets, daily_closes=False, trade=True, **prices):
         e = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(e.dispose)
         e.add_venue(INST.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
                     fee_model=FixedFeeModel(Money.from_str("0.12 USD")))
         e.add_instrument(INST)
-        e.add_data(quotes())
+        e.add_data(quotes(**prices))
         end = T + max(5 * S, offsets[-1] + S)
         audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes)
         e.add_actor(audit)
@@ -77,6 +78,13 @@ class CashAuditTest(unittest.TestCase):
         del audit.samples[T + 2 * S]
         with self.assertRaisesRegex(ValueError, "missing checkpoint"):
             audit.reconcile(cache)
+
+    def test_subcent_fills_use_native_currency_rounding(self):
+        equity = Equity.from_dict(dict(Equity.to_dict(INST), price_precision=8, price_increment="0.00000001"))
+        with patch(f"{__name__}.INST", equity):
+            audit, cache = self.exercise([S // 2, 4 * S], daily_closes=True, bid=9.9906, ask=10.0004)
+        day = audit.reconcile(cache)["daily"]["samples"][0]
+        self.assertEqual((day["buyDebit"], day["saleCredit"], day["closingCash"]), ("100.12", "99.79", "999.67"))
 
     def test_daily_closes_include_fees_and_idle_days_only_when_flat(self):
         offsets = [S // 2, 4 * S, DAY + 4 * S]

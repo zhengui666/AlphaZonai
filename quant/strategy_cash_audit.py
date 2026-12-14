@@ -71,19 +71,18 @@ class CashAudit(Actor):
                     raise AuditFailure("STRATEGY_CASH_CHECKPOINT", "Cash audit fill coincides with checkpoint")
                 if not self.checkpoints[0] < t < self.checkpoints[-1]:
                     raise ValueError("Cash audit fill outside checkpoints")
-                qty = e.last_qty.as_decimal()
-                signed_value = qty * e.last_px.as_decimal() * (1 if e.order_side == OrderSide.SELL else -1)
+                # CashAccount rounds each fill's notional to the quote currency.
+                notional = instrument.notional_value(e.last_qty, e.last_px).as_decimal()
                 commission = e.commission.as_decimal()
                 if settlement is not None:
                     if len(settled_fills) >= FILL_LIMIT or e.order_side not in (OrderSide.BUY, OrderSide.SELL):
                         raise ValueError("Settlement audit fill limit or unsupported side")
-                    settled_fills.append((t, e.order_side == OrderSide.BUY,
-                                          qty * e.last_px.as_decimal(), commission))
+                    settled_fills.append((t, e.order_side == OrderSide.BUY, notional, commission))
                 close = self.checkpoints[bisect_right(self.checkpoints, t)]
                 if e.order_side == OrderSide.SELL:
-                    sales[close] += signed_value - commission
+                    sales[close] += notional - commission
                 else:
-                    purchases[close] += commission - signed_value
+                    purchases[close] += notional + commission
                 counts[close] += 1
                 fees += commission
                 fill_count += 1
