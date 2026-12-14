@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"quant"))
-from bridge import return_labels, sandbox_available, score
+from bridge import _wall_seconds, return_labels, sandbox_available, score
 from causal import compile_factor, FactorSyntax
 from factor import evaluate_entry, execute_plan, FactorOutput
 from preflight import preflight, snapshot_facts
@@ -416,6 +416,13 @@ class CandidateRunner(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(json.loads(result.stdout)["plan"]["nativeFields"], ["price"])
 
+    def test_workload_wall_time_only_scales_below_one_cpu(self):
+        for config, seconds in [("max 100000", 37), ("200000 100000", 37), ("61000 100000", 61)]:
+            with self.subTest(config=config), patch.object(Path, "read_text", return_value=config):
+                self.assertEqual(_wall_seconds(37), seconds)
+        with patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertEqual(_wall_seconds(37), 37)
+
     def test_workload_timeout_is_an_evaluator_failure(self):
         timeout = subprocess.TimeoutExpired("trusted factor", 31)
         with tempfile.TemporaryDirectory() as tmp, patch("bridge._run_factor", side_effect=timeout):
@@ -425,7 +432,7 @@ class CandidateRunner(unittest.TestCase):
             frame.rename(columns={"price":"target"}).to_parquet(data / "labels.parquet")
             result = score(data, "def factor(df): return df.price", 0.3, "time_series")
             self.assertEqual(result["failure"], "EVALUATOR_TIMEOUT")
-            self.assertIn("31-second", result["detail"])
+            self.assertIn(f"{_wall_seconds(31)}-second", result["detail"])
 
     @unittest.skipUnless(HAS_FACTOR_SANDBOX, "the local Bubblewrap factor worker is unavailable")
     def test_isolated_runtime_reports_source_errors_without_raw_feature_values(self):

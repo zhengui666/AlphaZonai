@@ -54,7 +54,7 @@ def interrupt_test_kernel(candidate, native, labels, mask):
         writing.replace(ready)
         time.sleep(60)
     if key in ("cancel", "timeout"):
-        time.sleep(15)
+        time.sleep(bridge._wall_seconds(15))
     if key == "exhausted":
         raise MemoryError
     return run_kernel(candidate, native, labels, mask)
@@ -320,7 +320,7 @@ class SharedTimeSeriesScoring(unittest.TestCase):
                 bridge.write_features(native.copy(), data / "features.parquet")
                 labels.to_parquet(data / "labels.parquet", row_group_size=7, index=False)
             cancelled["testCancelMarker"] = str(cancel_dir / cancelled["id"])
-            with patch("batch_score._evaluate_block", interrupt_test_kernel), patch("batch_score.evaluator_deadline", return_value=3), \
+            with patch("batch_score._evaluate_block", interrupt_test_kernel), patch("batch_score.evaluator_deadline", return_value=bridge._wall_seconds(3)), \
                  patch("snapshot_blocks.BATCH_ROWS", 11):
                 cfg = {**request(timeout, cancelled, exhausted, survivor), "cancelDir": str(cancel_dir)}
                 batch = batch_score.score_batch(shared, cfg)

@@ -44,10 +44,20 @@ def _run_factor(script, features, timeout, decisions=None, eligible=None):
                           env={"PATH": os.defpath, "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"})
 
 
+def _wall_seconds(seconds):
+    # A single evaluator under a fractional cgroup CPU quota cannot spend
+    # one second of CPU time per wall second, even on an otherwise idle host.
+    try:
+        quota, period = map(int, Path("/sys/fs/cgroup/cpu.max").read_text().split())
+    except (OSError, ValueError):  # Includes the unrestricted "max" quota.
+        return seconds
+    return (seconds * period + quota - 1) // quota if 0 < quota < period else seconds
+
+
 def evaluator_deadline(features, decisions=None):
     import pyarrow.parquet as pq
     rows = sum(pq.read_metadata(file).num_rows for file in (features, decisions) if file is not None)
-    return 30 + (rows + 49_999) // 50_000
+    return _wall_seconds(30 + (rows + 49_999) // 50_000)
 
 
 def sandbox_available():
