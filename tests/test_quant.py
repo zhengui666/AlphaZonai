@@ -69,18 +69,20 @@ class Metrics(unittest.TestCase):
         from score import _group_statistics
         frame = pd.DataFrame({"a": np.tile([1., 2., 3., 3.], 6), "target": np.arange(24.)})
         frame["b"] = -frame.a * 1e250
-        (a, b), _ = _group_statistics(frame, ["a", "b"])
+        data = frame[["a", "b", "target"]].to_numpy(copy=True)
+        (a, b), _ = _group_statistics(data)
         self.assertAlmostEqual(a[0], frame.a.corr(frame.target))
         self.assertAlmostEqual(a[1], frame.a.rank().corr(frame.target.rank()))
         np.testing.assert_allclose(a, [-b[0], -b[1], b[2]])
-        self.assertIsNone(_group_statistics(frame.assign(b=0), ["a", "b"])[0])
+        data[:, 1] = 0
+        self.assertIsNone(_group_statistics(data)[0])
 
     def test_correlation_is_invariant_to_large_offsets_and_extreme_column_scales(self):
         from score import _group_statistics
         x = np.arange(10_000) % 5
         data = pd.DataFrame({"level": 1e18 + np.spacing(1e18) * x, "target": x})
         for scale in (1., 1e-160, 1e250):
-            stats, _ = _group_statistics(data.assign(other=-x * scale), ["level", "other"])
+            stats, _ = _group_statistics(np.column_stack((data.level, -x * scale, data.target)))
             np.testing.assert_allclose(np.array(stats)[:, :2], [[1., 1.], [-1., -1.]], atol=1e-14, rtol=0)
 
     def test_factor_scoring(self):

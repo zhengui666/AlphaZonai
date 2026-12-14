@@ -176,9 +176,8 @@ def _statistics(data, ranks, with_mi=True):
     return [list(zip(*row)) if ok else None for ok, row in zip(valid, measures)]
 
 
-def _group_statistics(group, columns, minimum=MIN_PAIRS, with_mi=True):
-    data = np.asarray([group[c].to_numpy(dtype=float, copy=False) for c in (*columns, "target")]).T
-    if len(data) < minimum or not np.isfinite(data).all() or (data.min(axis=0) == data.max(axis=0)).any():
+def _group_statistics(data, with_mi=True):
+    if len(data) < MIN_PAIRS or not np.isfinite(data).all() or (data.min(axis=0) == data.max(axis=0)).any():
         return None, None
     ranks = pd.DataFrame(data, copy=False).rank().to_numpy()
     return _statistics(data[:, :, None], ranks[:, :, None], with_mi)[0], ranks
@@ -317,7 +316,8 @@ class _TimeSeriesStats:
         for _, group in _series(frame):
             if not group.ts.is_monotonic_increasing:
                 group = group.sort_values("ts", kind="stable")
-            stats, ranked = _group_statistics(group, self.columns)
+            data = np.asarray([group[c].to_numpy(dtype=float, copy=False) for c in (*self.columns, "target")]).T
+            stats, ranked = _group_statistics(data)
             if stats is None:
                 continue
             size = len(group)
@@ -329,8 +329,7 @@ class _TimeSeriesStats:
             next_start = None
             independent_series = []
             for a, b in zip(edges, edges[1:]):
-                block = group.iloc[a:b]
-                measures = stats if len(edges) == 2 else _group_statistics(block, self.columns, with_mi=False)[0]
+                measures = stats if len(edges) == 2 else _group_statistics(data[a:b], with_mi=False)[0]
                 if measures is not None:
                     valid.append(measures)
                     if next_start is None or int(times[a]) >= next_start:

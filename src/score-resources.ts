@@ -52,8 +52,9 @@ export async function batchWorkingSet(directory: string, snapshot: SnapshotShape
 }
 
 type Reservation = {bytes: number; workers: number; single: boolean};
+type Work = 'score' | 'prepare';
 type WaitingScore = BatchMemory & {
-  limit: () => number; passed: boolean; deadline: number;
+  work: Work; limit: () => number; passed: boolean; deadline: number;
   start: (reservation: Reservation) => void; fail: (error: unknown) => void;
 };
 type Host = {cpus:number; memory?:number; hardLimit?:number};
@@ -85,6 +86,7 @@ export class ScoreResources {
   #reserved = 0;
   #budget = 0;
   #waiting = new Set<WaitingScore>();
+  #last: Work = 'score';
   #resources: () => Host;
   #options: Required<Options>;
   #timer?: ReturnType<typeof setTimeout>;
@@ -95,11 +97,11 @@ export class ScoreResources {
     this.#options = {waitTimeoutMs:60_000,retryMs:500,unknownMemoryBytes:1024 ** 3,...options};
   }
 
-  run<T>(bytes: number, signal: AbortSignal, score: () => Promise<T>): Promise<T> {
-    return this.runBatch({sharedBytes: 0, workerBytes: bytes}, () => 1, signal, score);
+  run<T>(bytes: number, signal: AbortSignal, score: () => Promise<T>, work: Work = 'score'): Promise<T> {
+    return this.runBatch({sharedBytes: 0, workerBytes: bytes}, () => 1, signal, score, work);
   }
 
-  async runBatch<T>(memory: BatchMemory, limit: () => number, signal: AbortSignal, score: (workers: number, single: boolean) => Promise<T>): Promise<T> {
+  async runBatch<T>(memory: BatchMemory, limit: () => number, signal: AbortSignal, score: (workers: number, single: boolean) => Promise<T>, work: Work = 'score'): Promise<T> {
     signal.throwIfAborted();
     const reservation = await new Promise<Reservation>((resolve, reject) => {
       const remove = () => {
@@ -111,7 +113,7 @@ export class ScoreResources {
         this.#dispatch();
       };
       const request: WaitingScore = {
-        ...memory, limit, passed: false, deadline: Date.now() + this.#options.waitTimeoutMs,
+        ...memory, work, limit, passed: false, deadline: Date.now() + this.#options.waitTimeoutMs,
         start: reservation => { remove(); resolve(reservation); },
         fail: error => { remove(); reject(error); },
       };
@@ -144,7 +146,11 @@ export class ScoreResources {
     this.#budget = this.#active ? Math.min(hardLimit, Math.max(this.#budget, free)) : free;
     let available = Math.max(0, Math.min(free, this.#budget - this.#reserved));
     let blocked: WaitingScore | undefined;
-    for (const request of this.#waiting) {
+    // Give the sole snapshot reader a turn between scores, respecting the one-pass memory rule.
+    const waiting = [...this.#waiting], head = waiting[0];
+    const next = waiting.findIndex(request => request.work !== this.#last);
+    if (!head.passed && next > 0) waiting.unshift(...waiting.splice(next, 1));
+    for (const request of waiting) {
       const batchBytes = request.sharedBytes + request.workerBytes;
       const expired = request.deadline <= Date.now();
       // Let active reservations clear before splitting a batch that fits the host.
@@ -165,6 +171,8 @@ export class ScoreResources {
       const workers = single ? 1 : Math.min(capacity - this.#active, byMemory, request.limit());
       if (workers < 1) continue;
       if (blocked) blocked.passed = true;
+      else if (request === waiting[0] && request !== head) head.passed = true;
+      this.#last = request.work;
       const bytes = single ? singleBytes : request.sharedBytes + request.workerBytes * workers;
       this.#active += workers;
       this.#reserved += bytes;

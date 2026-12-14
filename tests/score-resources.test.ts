@@ -9,7 +9,7 @@ import {nautilusDriver} from '../src/driver.ts';
 import {batchWorkingSet, ScoreResources, scoreWorkingSet, prepareWorkingSet} from '../src/score-resources.ts';
 import {TimeSeriesBatches} from '../src/score-batches.ts';
 
-function submit(resources: ScoreResources, name: string, bytes: number, started: string[], signal = new AbortController().signal) {
+function submit(resources: ScoreResources, name: string, bytes: number, started: string[], signal = new AbortController().signal, work?: 'prepare' | 'score') {
   const entered = Promise.withResolvers<void>();
   const finish = Promise.withResolvers<void>();
   const result = resources.run(bytes, signal, async () => {
@@ -17,9 +17,28 @@ function submit(resources: ScoreResources, name: string, bytes: number, started:
     entered.resolve();
     await finish.promise;
     return name;
-  });
+  }, work);
   return {entered: entered.promise, finish: finish.resolve, result};
 }
+
+test('queued preparations alternate with FIFO scores on the next free CPU', async () => {
+  const resources = new ScoreResources(() => ({cpus: 1, memory: 1000}));
+  const started: string[] = [];
+  const busy = submit(resources, 'busy', 100, started);
+  const first = submit(resources, 'first', 100, started);
+  const last = submit(resources, 'last', 100, started);
+  const cancel = new AbortController();
+  const cancelled = submit(resources, 'cancelled', 100, started, cancel.signal, 'prepare');
+  const reader = submit(resources, 'reader', 100, started, undefined, 'prepare');
+  const next = submit(resources, 'next', 100, started, undefined, 'prepare');
+  cancel.abort();
+  await assert.rejects(cancelled.result, {name: 'AbortError'});
+  assert.deepEqual(started, ['busy']);
+  const jobs = [busy, first, last, reader, next];
+  for (const job of jobs) job.finish();
+  await Promise.all(jobs.map(job => job.result));
+  assert.deepEqual(started, ['busy', 'reader', 'first', 'next', 'last']);
+});
 
 test('local scores refill a free CPU while a slower peer is still running', async () => {
   const resources = new ScoreResources(() => ({cpus: 2, memory: 1000}));
@@ -37,13 +56,15 @@ test('local scores refill a free CPU while a slower peer is still running', asyn
   await Promise.all([slow.result, fast.result, next.result]);
 });
 
-test('a large score can lend spare memory while waiting and gets its turn under continuing arrivals', async () => {
+for (const work of ['prepare', 'score'] as const)
+test('a large score can be passed once under continuing arrivals — ' + work, async () => {
   const resources = new ScoreResources(() => ({cpus: 8, memory: 1000}));
   const started: string[] = [];
   const busy = submit(resources, 'busy', 600, started);
   const large = submit(resources, 'large', 800, started);
-  const first = submit(resources, 'small', 100, started);
+  const first = submit(resources, 'small', 100, started, undefined, work);
   const later = Array.from({length: 8}, (_, i) => submit(resources, String(i), 100, started));
+  const reader = submit(resources, 'reader', 100, started, undefined, 'prepare');
   await first.entered;
   assert.deepEqual(started, ['busy', 'small']);
   first.finish();
@@ -53,8 +74,9 @@ test('a large score can lend spare memory while waiting and gets its turn under 
   await large.entered;
   assert.equal(started[2], 'large');
   large.finish();
+  reader.finish();
   for (const job of later) job.finish();
-  await Promise.all([busy.result, large.result, ...later.map(job => job.result)]);
+  await Promise.all([busy.result, large.result, reader.result, ...later.map(job => job.result)]);
 });
 
 test('a reserved worker can finish before another fitting score needs its memory', async () => {

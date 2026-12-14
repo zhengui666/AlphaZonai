@@ -26,6 +26,16 @@ PANEL = "cross_sectional"
 
 
 class LabelAndSupportTests(unittest.TestCase):
+    def test_bar_returns_follow_native_positions_after_filtering(self):
+        frame = pd.DataFrame({"ts": [0, 0, MINUTE], "instrument": ["A", "B", "A"],
+                              "open": [8, 90, 10], "close": [8, 91, 11]}, index=[9, 3, 1])
+        labels = return_labels(frame, 1, "bar.open_to_close", True, 0, label_clock_ns=["0", str(MINUTE)])
+        self.assertTrue(labels.index.equals(frame.index))
+        self.assertEqual(labels.targetTs.loc[9], MINUTE)
+        np.testing.assert_allclose(labels.loc[9, ["target", "gapTarget", "closeToCloseTarget"]].astype(float),
+                                   [.1, .25, .375])
+        self.assertTrue(labels.target.iloc[1:].isna().all())
+
     def test_endpoint_tolerance_is_distinct_from_signal_freshness(self):
         frame = pd.DataFrame({"ts": np.array([0, 1, 3600]) * SECOND, "instrument": "A", "price": [100, 101, 90]})
         labels = return_labels(frame, 5, "price", False)

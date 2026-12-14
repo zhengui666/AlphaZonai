@@ -156,7 +156,7 @@ export function nautilusDriver(workers:Workers):Driver {
           peaks.set(key,preparePeakBytes);
         }
         return coverage;
-      });
+      },'prepare');
     }),
     event:async(c,options,s)=>{
       const directory=snapshotDir(c);

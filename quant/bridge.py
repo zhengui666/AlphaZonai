@@ -307,8 +307,8 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
     # Separate bar streams may publish different prices for the same instrument.
     keys = ["instrument", "bar_type"] if bar_streams and "bar_type" in frame else ["instrument"]
     labels = frame[["ts", *keys]].copy()
-    labels["target"] = np.nan
-    labels["targetTs"] = np.int64(pd.NaT.value)
+    target = np.full(len(frame), np.nan)
+    target_ts = np.full(len(frame), pd.NaT.value, dtype=np.int64)
     labels.attrs["horizonNs"] = horizon * 60_000_000_000
     labels.attrs["targetField"] = target_field
     scheduled = None
@@ -328,7 +328,7 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
         scheduled = pairs.reindex(frame.ts, fill_value=-1).to_numpy()
         labels.attrs["labelClock"] = "next_release"
     if target_field is None or frame.empty:
-        return labels
+        return labels.assign(target=target, targetTs=target_ts)
     if target_field == BAR_RETURN and not bar_streams:
         raise ValueError("bar.open_to_close requires Nautilus Bar data")
     prices = pd.to_numeric(frame[observation_price(target_field)], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
@@ -336,7 +336,8 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
              if target_field == BAR_RETURN else None)
     split_return = opens is not None and max_label_age_seconds == 0
     if split_return:
-        labels["gapTarget"] = labels["closeToCloseTarget"] = np.nan
+        gap_target = np.full(len(frame), np.nan)
+        full_target = np.full(len(frame), np.nan)
     timestamps = frame.ts.to_numpy(dtype=np.int64)
     horizon_ns = horizon * 60_000_000_000
     for indices in frame.groupby(keys, sort=False).indices.values():
@@ -349,6 +350,8 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
             current = indices[scheduled[indices] >= 0]
         if warmup_rows:
             current = current[current >= warmup_rows]
+        if not len(current):
+            continue
         origins = timestamps[current]
         endpoints = origins + horizon_ns if scheduled is None else scheduled[current]
         # Last observed price by the horizon, with actual subsequent data and
@@ -358,7 +361,7 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
         subsequent = times[positions] > origins
         if scheduled is not None:
             subsequent &= times[positions] == endpoints
-        labels.loc[current[subsequent], "targetTs"] = times[positions[subsequent]]
+        target_ts[current[subsequent]] = times[positions[subsequent]]
         base = opens[future] if opens is not None else prices[current]
         later = prices[future]
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
@@ -366,15 +369,20 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
         eligible = subsequent & np.isfinite(base) & (base != 0) & np.isfinite(returns)
         if max_label_age_seconds is not None:
             eligible &= endpoints - times[positions] <= max_label_age_seconds * 1_000_000_000
-        labels.loc[current[eligible], "target"] = returns[eligible]
+        target[current[eligible]] = returns[eligible]
         if split_return:
             # Keep both extra legs in private labels, never in the feature stream.
             with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
                 gap = base / prices[current] - 1
                 full = later / prices[current] - 1
             matched = eligible & np.isfinite(gap) & np.isfinite(full)
-            labels.loc[current[matched], "gapTarget"] = gap[matched]
-            labels.loc[current[matched], "closeToCloseTarget"] = full[matched]
+            gap_target[current[matched]] = gap[matched]
+            full_target[current[matched]] = full[matched]
+    labels["target"] = target
+    labels["targetTs"] = target_ts
+    if split_return:
+        labels["gapTarget"] = gap_target
+        labels["closeToCloseTarget"] = full_target
     return labels
 
 
