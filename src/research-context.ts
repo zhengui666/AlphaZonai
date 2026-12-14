@@ -139,7 +139,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   const catalog=mode?selected:input.fieldCatalog;
   const fields=selected?.native??input.featureColumns;
   const units=input.fieldUnits;
-  const exposed=selected?[...selected.native,...selected.derived.filter(k=>!Object.values(selected.aliases).includes(k))]:fields;
+  const exposed=selected?[...selected.index,...selected.native,...selected.derived.filter(k=>!Object.values(selected.aliases).includes(k))]:fields;
   const fieldUnits=units&&Object.fromEntries((exposed??Object.keys(units)).flatMap(name=>{
     const source=selected?.aliases[name]??name;
     return Object.hasOwn(units,source)?[[name,units[source]]]:[];

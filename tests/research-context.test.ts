@@ -91,6 +91,15 @@ test('each role gets the selected clock and documented units only',()=>{
   assert.match(time,/"targetField":"last"/);
 });
 
+test('selected modes retain index units even in independent reviews',()=>{
+  const fields={index:['ts','instrument'],native:[],aliases:{},derived:[]};
+  const fieldUnits={ts:'UTC ns at decision',instrument:'exchange symbol'};
+  for(const mode of ['time_series','cross_sectional'] as const){
+    const prompt=researchPromptContext({fieldCatalog:{[mode]:fields},fieldUnits},mode,false);
+    assert.deepEqual(JSON.parse(prompt.split('\n')[1]).fieldUnits,fieldUnits);
+  }
+});
+
 test('a single available mode exposes its aliases without moving native units to derived quote fields',()=>{
   const prompt=researchPromptContext({labelRows:0,decisionLabelRows:10,fieldUnits:{quote_mid:'contracts',quote_bid_size:'shares'},fieldCatalog:{
     time_series:{index:['ts'],native:['quote_mid'],aliases:{quote_mid:'quote_mid'},derived:[]},
