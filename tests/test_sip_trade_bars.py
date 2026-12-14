@@ -1,6 +1,7 @@
 from collections import Counter
 from datetime import date, datetime, timezone
 import gzip
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from sip_trade_bars import import_months
+from sip_trade_bars import import_months, update_lines
 from sip_daily_bars import import_daily
 from strategy_statistics import daily_breadth
 
@@ -188,6 +189,51 @@ class SIPTradeBarsTest(unittest.TestCase):
             self.load()
         with self.assertRaisesRegex(ValueError, "only to trades"):
             self.load(quote_snapshots=True, trade_updates="revised")
+
+    def test_trade_update_audit_groups_only_eligible_minutes_without_bars(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC", "MISSING"])
+        rows = [dict(sale("2019-11-27T14:31:00"), u="canceled"),
+                dict(sale(day + "T14:29:59"), u="canceled"), sale(day + "T14:30:00"),
+                dict(sale(day + "T14:30:10"), u="incorrect"),
+                dict(sale(day + "T14:30:10"), u="corrected"),
+                dict(sale(day + "T14:30:11", codes=["@", "I"]), u="canceled"),
+                dict(sale(day + "T14:30:12", size=0), u="canceled"),
+                dict(sale(day + "T14:30:13", price=0), u="incorrect"),
+                dict(sale(day + "T17:59:58", tape="A", codes=[" ", "F"]), u="canceled"),
+                dict(sale(day + "T17:59:59"), u="canceled"),
+                dict(sale(day + "T18:00:00"), u="canceled")]
+        self.block("ABC", "20191127T1430-20191129T2100", rows, ["2019-11-27", day])
+        [summary] = self.load(audit_trade_updates=True, trade_updates="revised")
+        self.assertEqual(summary["block_rows"], len(rows))
+        self.assertEqual(summary["eligible_updates"], {"incorrect": 1, "corrected": 1, "canceled": 2})
+        self.assertEqual(summary["updated_minutes"], 2)
+        report = json.loads((self.output / "sip-trade-updates/2019-11.json").read_bytes())
+        self.assertEqual(report["missing"], [["MISSING", day]])
+        self.assertEqual(report["minutes"], [
+            dict(symbol="ABC", date=day, minute_utc="14:30", flags={"incorrect": 1, "corrected": 1}),
+            dict(symbol="ABC", date=day, minute_utc="17:59", flags={"canceled": 2}),
+        ])
+        self.assertFalse((self.output / "data").exists())
+        with self.assertRaisesRegex(ValueError, "new catalog"):
+            self.load()
+        with self.assertRaisesRegex(ValueError, "only to trades"):
+            self.load(quote_snapshots=True, audit_trade_updates=True)
+        self.block("MISSING", "20191129T1430-20191129T1800", [sale(day + "T14:30:00")], [day])
+        self.assertEqual(self.load(audit_trade_updates=True)[0]["missing_days"], 0)
+        self.assertTrue(self.load(audit_trade_updates=True)[0]["resumed"])
+        self.plan(day, ["ABC"])
+        with self.assertRaisesRegex(ValueError, "Different import"):
+            self.load(audit_trade_updates=True)
+
+    def test_trade_update_chunks_finish_split_keys_and_unterminated_last_line(self):
+        # The first quote of the update key is the last byte of a 1 MiB chunk.
+        prefix = b'{"pad":"' + b'x' * ((1 << 20) - 11) + b'",'
+        first, second = prefix + b'"u":"incorrect"}', b'{"u": "corrected"}'
+        data = first + b'\n{"other":1}\n' + second
+        self.assertEqual(list(update_lines(BytesIO(data), self.source, 3)), [first, second])
+        with self.assertRaisesRegex(ValueError, "counts disagree"):
+            list(update_lines(BytesIO(data), self.source, 4))
 
     def test_split_downloads_resume_and_disjoint_months(self):
         self.plan("2019-10-31", ["ABC"])

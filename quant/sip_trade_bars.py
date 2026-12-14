@@ -29,6 +29,8 @@ SCOPE = ("Observed SIP reports in regular hours. Tape A/B space or C @, alone or
          "No correction lineage, observed arrival times, official consolidated bars or quote data.")
 CONDITIONS = {t: ([m], [m, "F"], ["F", m]) for t, m in {"A": " ", "B": " ", "C": "@"}.items()}
 EXCLUDED_UPDATES = {"reported": (), "original": ("corrected",), "revised": ("incorrect", "canceled")}
+UPDATE_SCOPE = ("Eligible SIP trade update flags before exclusions, grouped by UTC source minute. "
+                "Block row counts include unselected reports. No correction arrival clock.")
 DECODE = msgspec.json.Decoder(float_hook=Decimal).decode
 QUOTE_SCOPE = ("Last SIP update strictly before each observed minute end. Original event ns, "
                "minute-end publication. No carried quotes, arrival measurement or condition model. "
@@ -53,7 +55,7 @@ def endpoint(minute):
     return (int(start.timestamp()) + 60) * 1_000_000_000
 
 
-def select_blocks(directory, sessions):
+def select_blocks(directory, sessions, block_rows=None):
     blocks = []
     for receipt in directory.glob("*.done.json"):
         name = receipt.name.removesuffix(".done.json")
@@ -65,6 +67,8 @@ def select_blocks(directory, sessions):
             raise ValueError(f"Trade file length mismatch: {path}")
         left, right = name.split("-")
         blocks.append((left, right, path, info))
+        if block_rows is not None:
+            block_rows[path] = sum(info["rows_by_day"].values())
     selected = defaultdict(dict)
     missing = []
     for day, (start, end) in sessions.items():
@@ -83,6 +87,25 @@ def select_blocks(directory, sessions):
             for path, left, right, expected in parts:
                 selected[path][day] = (left, right, expected)
     return selected, missing
+
+
+def update_lines(stream, path, expected):
+    # The exporter writes literal JSON keys. Finish each chunk's last line before searching.
+    rows = 0
+    while chunk := stream.read(1 << 20):
+        if not chunk.endswith(b"\n"):
+            chunk += stream.readline()
+        rows += chunk.count(b"\n") + int(not chunk.endswith(b"\n"))
+        cursor = 0
+        while (key := chunk.find(b'"u"', cursor)) >= 0:
+            start = chunk.rfind(b"\n", 0, key) + 1
+            end = chunk.find(b"\n", key)
+            if end < 0:
+                end = len(chunk)
+            yield chunk[start:end]
+            cursor = end + 1
+    if rows != expected:
+        raise ValueError(f"Block report counts disagree with receipt: {path}")
 
 
 def snapshots(symbol, minutes):
@@ -107,7 +130,9 @@ def snapshots(symbol, minutes):
 
 def import_symbol(task):
     source, destination, symbol, sessions, quotes, trade_updates = task
-    blocks, missing = select_blocks(source / symbol / ("quotes" if quotes else "trades"), sessions)
+    audit = destination is None
+    block_rows = {} if audit else None
+    blocks, missing = select_blocks(source / symbol / ("quotes" if quotes else "trades"), sessions, block_rows)
     raw = accepted = 0
     updates = Counter()
     exclude = EXCLUDED_UPDATES[trade_updates]
@@ -118,7 +143,8 @@ def import_symbol(task):
         previous = ""
         prior_minute = None
         with gzip.open(path, "rb") as stream:
-            for line in stream:
+            lines = update_lines(stream, path, block_rows[path]) if audit else stream
+            for line in lines:
                 if quotes:
                     stamp = QUOTE_TIME(line).t
                 else:
@@ -152,8 +178,12 @@ def import_symbol(task):
                 # Historical update flags do not carry a separate correction arrival time.
                 if update := row.get("u"):
                     updates[update] += 1
+                    if audit:
+                        minutes.setdefault((day, stamp[11:16]), Counter())[update] += 1
                     if update in exclude:
                         continue
+                if audit:
+                    continue
                 accepted += 1
                 populated.add(day)
                 if minute in minutes:
@@ -164,8 +194,10 @@ def import_symbol(task):
                     bar[4] += int(size)
                 else:
                     minutes[minute] = [price, price, price, price, int(size)]
-        if any(counts[d] != expected for d, (_, _, expected) in windows.items()):
+        if not audit and any(counts[d] != expected for d, (_, _, expected) in windows.items()):
             raise ValueError(f"Daily report counts disagree with receipt: {path}")
+    if audit:
+        return symbol, sum(block_rows[p] for p in blocks), minutes, missing, updates
     count = len(minutes)
     if quotes:
         ticks = list(snapshots(symbol, minutes))
@@ -208,11 +240,12 @@ def publish(source, target):
 
 
 def import_months(source_root, output_catalog, start_month, end_month, manifest="monthly-admitted",
-                  workers=1, quote_snapshots=False, trade_updates="reported"):
-    if quote_snapshots and trade_updates != "reported":
+                  workers=1, quote_snapshots=False, trade_updates="reported", audit_trade_updates=False):
+    if quote_snapshots and (trade_updates != "reported" or audit_trade_updates):
         raise ValueError("Trade update selection applies only to trades")
     source, output = source_root.resolve(), output_catalog.resolve()
-    reports = output / ("sip-quote-snapshots" if quote_snapshots else "sip-trade-bars")
+    reports = output / ("sip-trade-updates" if audit_trade_updates else
+                        "sip-quote-snapshots" if quote_snapshots else "sip-trade-bars")
     kind = "quote_tick" if quote_snapshots else "bar"
     fields = ("raw_quotes", "invalid_minutes", "quotes") if quote_snapshots else ("raw_trades", "accepted_trades", "bars")
     count_field = fields[-1]
@@ -241,10 +274,15 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
             if report.exists() and report.stat().st_size:
                 previous = json.loads(report.read_bytes())
                 if (previous["manifest"] != manifest or previous["sessions"] != chosen or
-                        previous.get("trade_updates", "reported") != trade_updates):
+                        not audit_trade_updates and previous.get("trade_updates", "reported") != trade_updates):
                     raise ValueError(f"Different import already completed for {month}")
                 # Retry missing inputs only when there are no existing rows to duplicate.
-                if previous[count_field] or not previous["missing_days"]:
+                if audit_trade_updates:
+                    if not previous["missing_days"]:
+                        yield {"month": month, "resumed": True, "eligible_updates": previous["eligible_updates"],
+                               "updated_minutes": previous["updated_minutes"], "missing_days": 0}
+                        continue
+                elif previous[count_field] or not previous["missing_days"]:
                     yield {"month": month, "resumed": True, count_field: previous[count_field],
                            "missing_days": previous["missing_days"], "empty_days": previous["empty_days"]}
                     continue
@@ -252,6 +290,27 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
             totals = Counter(dict.fromkeys(fields, 0))
             updates = Counter()
             missing, empty = [], []
+            if audit_trade_updates:
+                minutes = []
+                scanned = 0
+                tasks = ((folder, None, name, dates, False, "reported") for name, dates in chosen.items())
+                for name, rows, groups, gaps, flags in dispatch(import_symbol, tasks):
+                    scanned += rows
+                    updates.update(flags)
+                    missing.extend([name, day] for day in gaps)
+                    minutes.extend(dict(symbol=name, date=day, minute_utc=clock, flags=counts)
+                                   for (day, clock), counts in sorted(groups.items()))
+                summary = dict(month=month, manifest=manifest, symbol_days=sum(map(len, chosen.values())),
+                               block_rows=scanned, eligible_updates=dict(updates), updated_minutes=len(minutes),
+                               missing_days=len(missing), seconds=round(monotonic() - started, 3))
+                with TemporaryDirectory(dir=reports) as work:
+                    receipt = Path(work) / report.name
+                    receipt.write_text(json.dumps(dict(summary, scope=UPDATE_SCOPE, sessions=chosen,
+                                                       minutes=minutes, missing=missing),
+                                                  separators=(",", ":")))
+                    publish(receipt, report)
+                yield summary
+                continue
             with TemporaryDirectory(dir=reports) as work:
                 tasks = ((folder, work, name, dates, quote_snapshots, trade_updates) for name, dates in chosen.items())
                 for name, raw, middle, count, gaps, filtered, flags in dispatch(import_symbol, tasks):
@@ -287,9 +346,12 @@ if __name__ == "__main__":
     parser.add_argument("--manifest", choices=("monthly-admitted", "monthly-prepared"), default="monthly-admitted")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--quote-snapshots", action="store_true", help="Import minute-end SIP quotes to a separate catalog")
+    parser.add_argument("--audit-trade-updates", action="store_true",
+                        help="Write only eligible trade update counts by symbol and UTC minute to a separate directory")
     parser.add_argument("--trade-updates", choices=EXCLUDED_UPDATES, default="reported",
                         help="Keep all reports, omit replacement prints (original), or use revised trades for retrospective checks")
     args = parser.parse_args()
-    print(json.dumps({"scope": QUOTE_SCOPE if args.quote_snapshots else SCOPE}), flush=True)
+    scope = UPDATE_SCOPE if args.audit_trade_updates else QUOTE_SCOPE if args.quote_snapshots else SCOPE
+    print(json.dumps({"scope": scope}), flush=True)
     for result in import_months(**vars(args)):
         print(json.dumps(result), flush=True)
