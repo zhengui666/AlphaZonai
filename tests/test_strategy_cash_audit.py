@@ -16,6 +16,7 @@ from nautilus_trader.backtest.config import BacktestEngineConfig, BacktestRunCon
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import FixedFeeModel
 from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.data import Bar, QuoteTick
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
 from nautilus_trader.model.instruments import Equity
 from nautilus_trader.model.objects import Money
@@ -158,6 +159,19 @@ class CashAuditTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fill coincides with checkpoint"):
             audit.reconcile(cache)
 
+    def test_daily_files_preserve_native_identifier_and_time_selection(self):
+        with TemporaryDirectory() as tmp:
+            catalog = ParquetDataCatalog(tmp)
+            files = [f"/bar/{name}/2024-01-{dd}T12-00-00-000000000Z_2024-01-{dd}T12-01-00-000000000Z.parquet"
+                     for name, dd in [("A.X", "01"), ("A.X-1-MINUTE-LAST-EXTERNAL", "02"), ("B.X", "02")]]
+            first = 1704067200 * S
+            daily = strategy_backtest.daily_catalog(catalog, first, first + 2 * DAY - 1)
+            noon = first + DAY + 12 * 3600 * S
+            for ids in (["A.X"], ["B.X"], []):
+                for end in (noon - 1, noon):
+                    args = Bar, files, ids, first + DAY, end
+                    self.assertEqual(daily.filter_files(*args), catalog.filter_files(*args))
+
     def test_worker_optional_cash_receipts(self):
         with TemporaryDirectory() as tmp:
             catalog = ParquetDataCatalog(tmp)
@@ -219,10 +233,13 @@ class CashAuditTest(unittest.TestCase):
 
             for by_day, size in ((False, 3), (True, 3), (True, 1)):
                 payload["run"]["chunk_size"] = size
+                listing = ParquetDataCatalog.get_file_list_from_data_cls
                 with patch.object(strategy_backtest, "BacktestRunConfig", SimpleNamespace(parse=parse)), \
+                        patch.object(ParquetDataCatalog, "get_file_list_from_data_cls", autospec=True, side_effect=listing) as scans, \
                         patch.object(Fixture, "on_start", observe), \
                         patch("sys.stdin", StringIO(json.dumps(dict(payload, stream_by_day=by_day)))):
                     result = strategy_backtest.main()
+                self.assertEqual(sum(call.args[-1] is QuoteTick for call in scans.call_args_list), 1)
                 self.assertEqual(result["iterations"], 10)
                 self.assertEqual(result["filledOrders"], 2)
                 results.append(result["cashAudit"])

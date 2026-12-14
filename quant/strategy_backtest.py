@@ -4,6 +4,7 @@ import contextlib
 import sys
 from bisect import bisect_left
 from datetime import datetime, timezone
+from functools import cache
 from operator import attrgetter
 from types import SimpleNamespace
 
@@ -13,6 +14,9 @@ from nautilus_trader.backtest.node import BacktestNode, get_latency_model, is_ba
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
 from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
+from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
+
+DAY = 86_400_000_000_000
 
 
 class VenueClock(Actor):
@@ -71,17 +75,47 @@ class AlignedCatalogNode(BacktestNode):
             engine.end()
 
 
+def daily_catalog(catalog, first, last):
+    """Index the receiver's one read-only catalog for this replay only."""
+    selections = {}
+
+    def filter_files(data_cls, file_paths, identifiers, start, end):
+        key = data_cls, tuple(identifiers or ())
+        if key not in selections:
+            days = selections[key] = {}
+            # Native Bar matching tries exact IDs before prefixes across the entire list.
+            for path in catalog.filter_files(data_cls, file_paths, identifiers, first, last):
+                a, b = _parse_filename_timestamps(path) or (first, last)
+                interval = (a, b, path)
+                for day in range(max(a, first) // DAY, min(b, last) // DAY + 1):
+                    days.setdefault(day, []).append(interval)
+        lo, hi = time_object_to_dt(start).value, time_object_to_dt(end).value
+        return [path for a, b, path in selections[key].get(lo // DAY, ()) if a <= hi and b >= lo]
+
+    return SimpleNamespace(get_file_list_from_data_cls=cache(catalog.get_file_list_from_data_cls),
+                           filter_files=filter_files, backend_session=catalog.backend_session)
+
+
 class DailyCatalogNode(AlignedCatalogNode):
     """Bound native catalog prefetch without restarting the engine or its clock."""
 
     def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
+        if not data_configs:
+            raise ValueError("No data in the requested interval")
+        lo, last = time_object_to_dt(start).value, time_object_to_dt(end).value
+        files = daily_catalog(self.load_catalog(data_configs[0]), lo, last)
+        self.load_catalog = lambda _: files
+        try:
+            self._stream_days(run_config_id, engine, data_configs, chunk_size, start, end, lo, last)
+        finally:
+            del self.load_catalog
+
+    def _stream_days(self, run_config_id, engine, data_configs, chunk_size, start, end, lo, last):
         # Nautilus finalizes the engine after each query. Defer that call until all days are read.
         stream = SimpleNamespace(add_data=engine.add_data, run=engine.run,
                                  clear_data=engine.clear_data, end=lambda: None)
-        day = 86_400_000_000_000
-        lo, last = time_object_to_dt(start).value, time_object_to_dt(end).value
         while lo <= last:
-            hi = min(last, (lo // day + 1) * day - 1)
+            hi = min(last, (lo // DAY + 1) * DAY - 1)
             inputs = []
             for config in data_configs:
                 first = max(config.start_time_nanos, lo)
