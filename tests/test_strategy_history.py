@@ -150,6 +150,17 @@ class HistoryTest(unittest.TestCase):
             self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 3)
 
     @native
+    def test_split_quote_hours_with_one_daily_file(self):
+        with self.replay_data() as (_, profile, request):
+            data = profile["run"]["data"]
+            # The daily Bar selector spans both quote windows, in reverse configuration order.
+            data.append(dict(data[1], start_time=T + 90, end_time=T + 99))
+            request["plan"]["config"]["releases"] = [3, 99, 100, DAY + 3, DAY + 100]
+            metrics = receive(profile, request, "backtest")["metrics"]
+            self.assertEqual(metrics["iterations"], 5)
+            self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 2)
+
+    @native
     def test_preopen_roster_uses_dated_quotes_at_inclusive_open(self):
         with self.replay_data() as (catalog, profile, request):
             # Publish the opening roster before any quote, even for a name with no ticks.

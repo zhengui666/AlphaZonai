@@ -5,6 +5,7 @@ import sys
 from bisect import bisect_left
 from datetime import datetime, timezone
 from functools import cache
+from itertools import pairwise
 from operator import attrgetter
 from types import SimpleNamespace
 
@@ -216,20 +217,24 @@ class DailyCatalogNode(AlignedCatalogNode):
         # Nautilus finalizes the engine after each query. Defer that call until all days are read.
         stream = SimpleNamespace(add_data=engine.add_data, run=engine.run,
                                  clear_data=engine.clear_data, end=lambda: None)
-        while lo <= last:
-            hi = min(last, (lo // DAY + 1) * DAY - 1)
-            inputs = []
-            for config in data_configs:
-                first = max(config.start_time_nanos, lo)
-                final = min(config.end_time_nanos, hi)
-                if first <= final:
-                    # Directory loading registers every partition, even after file filtering.
-                    inputs.append(replace(config, start_time=first, end_time=final, optimize_file_loading=False))
+        # A native session registers each file once. Reopen it when its selector changes,
+        # even if another stream spans the boundary. Keep equal timestamps together.
+        cuts = set(range((lo // DAY + 1) * DAY, last + 1, DAY))
+        windows = []
+        for config in data_configs:
+            first = max(config.start_time_nanos, lo)
+            stop = min(config.end_time_nanos, last) + 1
+            if first < stop:
+                cuts.update((first, stop))
+                windows.append((first, stop, config))
+        for left, right in pairwise(sorted(cuts)):
+            # Directory loading registers every partition, even after file filtering.
+            inputs = [replace(config, start_time=left, end_time=right - 1, optimize_file_loading=False)
+                      for first, stop, config in windows if first <= left < stop]
             if inputs:
                 super()._run_streaming(run_config_id, stream, inputs, chunk_size, start, end)
                 if is_backtest_force_stop():
                     return
-            lo = hi + 1
         if not engine.iteration:
             raise ValueError("No data in the requested interval")
         engine.end()
