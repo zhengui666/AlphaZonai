@@ -10,8 +10,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from nautilus_trader.model.data import QuoteTick
+from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.instruments import Equity
-from nautilus_trader.model.objects import FIXED_PRECISION
+from nautilus_trader.model.objects import Currency, FIXED_PRECISION, Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 
@@ -40,15 +41,24 @@ def copy_quotes(path, destination, identifier, previous_end):
                 writer.write_batch(batch)
         if end == previous_end:
             raise ValueError(f"Empty quote partition: {path}")
-        return quotes.metadata.num_rows, end
+        return quotes.metadata.num_rows, end, int(schema.metadata[b"price_precision"])
 
 
-def import_equity_quotes(source, output, quote_root=None):
+def import_equity_quotes(source, output, quote_root=None, *, assume_equities=None):
     source, output = source.resolve(), output.resolve()
     if output.exists() or source in output.parents or (quote_root and quote_root.resolve() in output.parents):
         raise ValueError("Choose a new output catalog outside the source")
     catalog = ParquetDataCatalog(str(source))
     instruments = {str(item.id) for item in catalog.instruments(Equity)}
+    if assume_equities is not None:
+        if instruments or quote_root:
+            raise ValueError("Assumed equities require a quote-only source without a separate quote root")
+        currency = Currency.from_str(assume_equities, strict=True)
+        if currency is None:
+            raise ValueError(f"Unknown currency: {assume_equities}")
+        instruments = {p.parent.name for p in source.glob("data/quote_tick/*/*.parquet")}
+        if not instruments:
+            raise ValueError("No QuoteTick files in source catalog")
     if not instruments:
         raise ValueError("No Equity instruments in source catalog")
     partitions = defaultdict(list)
@@ -59,7 +69,9 @@ def import_equity_quotes(source, output, quote_root=None):
     rows = 0
     with TemporaryDirectory(dir=output.parent) as work:
         target = Path(work) / "catalog"
-        shutil.copytree(source / "data/equity", target / "data/equity")
+        if assume_equities is None:
+            shutil.copytree(source / "data/equity", target / "data/equity")
+        definitions = []
         for identifier in sorted(instruments):
             directory = Path(catalog._make_path(QuoteTick, identifier))
             files = partitions[directory.name] if quote_root else list(directory.glob("*.parquet"))
@@ -68,17 +80,35 @@ def import_equity_quotes(source, output, quote_root=None):
             destination = target / directory.relative_to(source)
             destination.mkdir(parents=True)
             previous_end = -1
+            precision = None
             for path in sorted(files, key=lambda f: f.name):
-                count, previous_end = copy_quotes(path, destination / path.name, identifier, previous_end)
+                count, previous_end, digits = copy_quotes(path, destination / path.name, identifier, previous_end)
                 rows += count
+                if assume_equities is not None and precision is not None and precision != digits:
+                    raise ValueError(f"Inconsistent price precision for {identifier}")
+                precision = digits
+            if assume_equities is not None:
+                key = InstrumentId.from_str(identifier)
+                # Represent stored prices exactly. This is not a historical exchange tick rule.
+                tick = Price.from_raw(10 ** (FIXED_PRECISION - precision), precision)
+                definitions.append(Equity(key, key.symbol, currency, precision, tick,
+                                          Quantity.from_int(1), 0, 0, info={"source": "assumed_from_quotes"}))
+        if definitions:
+            ParquetDataCatalog(str(target)).write_data(definitions)
         target.rename(output)
-    return {"instruments": len(instruments), "quotes": rows}
+    result = {"instruments": len(instruments), "quotes": rows}
+    if definitions:
+        result["assumedEquityCurrency"] = currency.code
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-catalog", type=Path, required=True)
     parser.add_argument("--quote-root", type=Path, help="Read partitioned QuoteTick catalogs under this directory")
+    parser.add_argument("--assume-equities", metavar="CURRENCY",
+                        help="Research only. Treat a quote-only catalog as whole-share equities in this currency")
     parser.add_argument("--output-catalog", type=Path, required=True)
     args = parser.parse_args()
-    print(json.dumps(import_equity_quotes(args.source_catalog, args.output_catalog, args.quote_root)))
+    print(json.dumps(import_equity_quotes(args.source_catalog, args.output_catalog, args.quote_root,
+                                         assume_equities=args.assume_equities)))

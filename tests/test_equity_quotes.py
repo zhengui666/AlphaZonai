@@ -46,6 +46,37 @@ class EquityQuotesTest(unittest.TestCase):
             import_equity_quotes(self.source, self.output)
         self.assertFalse(self.output.exists())
 
+    def test_quote_only_equity_is_explicit_and_uses_no_future_definition(self):
+        original = self.write("27.00000000")
+        folder = self.source.parent / "quotes"
+        quotes = ParquetDataCatalog(str(folder))
+        quotes.write_data([original])
+        with self.assertRaisesRegex(ValueError, "No Equity"):
+            import_equity_quotes(folder, self.output)
+        with self.assertRaisesRegex(ValueError, "quote-only"):
+            import_equity_quotes(self.source, self.output, assume_equities="USD")
+        report = import_equity_quotes(folder, self.output, assume_equities="USD")
+        self.assertEqual(report, {"instruments": 1, "quotes": 1, "assumedEquityCurrency": "USD"})
+        catalog = ParquetDataCatalog(str(self.output))
+        [equity] = catalog.instruments()
+        [tick] = catalog.quote_ticks()
+        self.assertEqual(equity.info, {"source": "assumed_from_quotes"})
+        self.assertEqual((equity.id, equity.quote_currency.code), (original.instrument_id, "USD"))
+        self.assertEqual((str(equity.price_increment), str(equity.lot_size)), ("0.01", "1"))
+        self.assertEqual((tick.bid_size.precision, tick.ts_init, tick.ts_event), (0, 101, 100))
+        self.assertEqual(quotes.quote_ticks()[0].ask_size.precision, 8)
+
+    def test_quote_only_rejects_inconsistent_price_precision(self):
+        first = self.write("27.00000000")
+        folder = self.source.parent / "quotes"
+        quotes = ParquetDataCatalog(str(folder))
+        quotes.write_data([first])
+        quotes.write_data([QuoteTick(first.instrument_id, Price.from_str("3.090"), Price.from_str("3.100"),
+                                    first.bid_size, first.ask_size, 103, 104)])
+        with self.assertRaisesRegex(ValueError, "Inconsistent price precision"):
+            import_equity_quotes(folder, self.output, assume_equities="USD")
+        self.assertFalse(self.output.exists())
+
     def test_partitioned_quotes_use_only_source_equities_and_preserve_times(self):
         original = self.write("27.00000000")
         root = self.source.parent / "partitions"
