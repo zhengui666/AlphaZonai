@@ -53,7 +53,7 @@ def quotes(bid=9.99, ask=10):
 
 
 class CashAuditTest(unittest.TestCase):
-    def exercise(self, offsets, daily_closes=False, trade=True, **prices):
+    def exercise(self, offsets, daily_closes=False, trade=True, quote_age=None, **prices):
         e = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(e.dispose)
         e.add_venue(INST.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
@@ -61,7 +61,7 @@ class CashAuditTest(unittest.TestCase):
         e.add_instrument(INST)
         e.add_data(quotes(**prices))
         end = T + max(5 * S, offsets[-1] + S)
-        audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes)
+        audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes, quote_age)
         e.add_actor(audit)
         if trade:
             e.add_strategy(Fixture())
@@ -82,9 +82,21 @@ class CashAuditTest(unittest.TestCase):
     def test_subcent_fills_use_native_currency_rounding(self):
         equity = Equity.from_dict(dict(Equity.to_dict(INST), price_precision=8, price_increment="0.00000001"))
         with patch(f"{__name__}.INST", equity):
-            audit, cache = self.exercise([S // 2, 4 * S], daily_closes=True, bid=9.9906, ask=10.0004)
-        day = audit.reconcile(cache)["daily"]["samples"][0]
+            audit, cache = self.exercise([S // 2, 4 * S], daily_closes=True, quote_age=1, bid=9.9906, ask=10.0004)
+        report = audit.reconcile(cache)
+        day = report["daily"]["samples"][0]
         self.assertEqual((day["buyDebit"], day["saleCredit"], day["closingCash"]), ("100.12", "99.79", "999.67"))
+        self.assertEqual(report["execution"]["matchedFills"], 2)
+        self.assertEqual(report["execution"]["pnl"], {
+            "midpoint": "0.0000", "spreadCost": "0.0980", "fillVsQuoteCost": "0.0000",
+            "roundingCost": "-0.0080", "beforeFees": "-0.09", "net": "-0.33"})
+
+    def test_incomplete_submission_quotes_preserve_cash_without_partial_pnl(self):
+        audit, cache = self.exercise([S // 2, 4 * S], daily_closes=True, quote_age=1)
+        audit.submitted.popitem()
+        report = audit.reconcile(cache)
+        self.assertEqual(report["closingCash"], "999.66")
+        self.assertEqual(report["execution"], {"maxQuoteAgeSeconds": 1, "matchedFills": 1})
 
     def test_daily_closes_include_fees_and_idle_days_only_when_flat(self):
         offsets = [S // 2, 4 * S, DAY + 4 * S]
@@ -221,10 +233,12 @@ class CashAuditTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "did not reconcile"):
                     strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"],
                                                     "cash_audit_daily_closes": True, "stream_by_day": True,
+                                                    "cash_audit_quote_age_seconds": 2,
                                                     "run": {"chunk_size": 1000}}, request)
                 self.assertTrue(json.loads(worker.call_args.args[1])["stream_by_day"])
                 self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_checkpoints"], ["1", "2"])
                 self.assertTrue(json.loads(worker.call_args.args[1])["cash_audit_daily_closes"])
+                self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_quote_age_seconds"], 2)
 
     @unittest.skipUnless(os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
     def test_required_audit_through_receiver_sandbox(self):

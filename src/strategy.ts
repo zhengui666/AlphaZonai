@@ -239,6 +239,9 @@ const backtest=z.looseObject({
     disposition:z.literal('completed_no_fills').optional(),terminalReceipt:terminal.optional(),statistics:statistic.optional(),
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
       openingCash:text,closingCash:text,chargedCommission:text,
+      execution:z.strictObject({maxQuoteAgeSeconds:z.int().positive(),matchedFills:count,
+        pnl:z.strictObject({midpoint:text,spreadCost:text,fillVsQuoteCost:text,roundingCost:text,
+          beforeFees:text,net:text}).optional()}).optional(),
       daily:z.strictObject({
         samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number(),
           fills:count.optional(),buyDebit:text.optional(),saleCredit:text.optional()})).min(1).max(4096),
@@ -269,6 +272,9 @@ export function validateReceipt(value:unknown,operation:Operation,id:string,
   if((requireCashAudit&&!cashAudit)||(requireSessionAudit&&!sessionAudit))throw invalid();
   if((cashAudit&&cashAudit.fills<filledOrders)||(sessionAudit&&sessionAudit.fills<filledOrders))throw invalid();
   if(cashAudit?.daily&&cashAudit.daily.samples.length!==cashAudit.checkpoints-1)throw invalid();
+  const execution=cashAudit?.execution;
+  if(execution&&cashAudit&&(execution.matchedFills>cashAudit.fills||
+    (execution.pnl&&(!cashAudit.daily||!cashAudit.fills||execution.matchedFills!==cashAudit.fills))))throw invalid();
   if(!includeTerminalReceipt){
     if(r||!statistics)throw invalid();
     for(const account of statistics.accounts)for(const c of account.currencies){

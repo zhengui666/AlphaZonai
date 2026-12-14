@@ -7,12 +7,13 @@ from statistics import fmean, stdev
 from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.enums import OrderSide
+from nautilus_trader.model.events import OrderSubmitted
 from strategy_fills import order_fills, AuditFailure
 from nautilus_trader.model.instruments import Equity
 
 
 class CashAudit(Actor):
-    def __init__(self, checkpoints, start_ns, end_ns, daily_closes=False):
+    def __init__(self, checkpoints, start_ns, end_ns, daily_closes=False, quote_age_seconds=None):
         super().__init__()
         # Only the profile can designate the checkpoints after opening as daily closes.
         self.report_daily = daily_closes is True
@@ -28,10 +29,29 @@ class CashAudit(Actor):
         if self.report_daily and len({t // 86_400_000_000_000 for t in self.checkpoints[1:]}) != len(checkpoints) - 1:
             raise ValueError("Expected one cash close per UTC day")
         self.samples = {}
+        if quote_age_seconds is not None and (type(quote_age_seconds) is not int or quote_age_seconds <= 0):
+            raise ValueError("Expected a positive whole-second quote age")
+        self.quote_age = quote_age_seconds
+        self.submitted = {}
 
     def on_start(self):
+        if self.quote_age:
+            self.msgbus.subscribe(topic="events.order.*", handler=self.capture_submission)
         for t in self.checkpoints:
             self.clock.set_time_alert_ns(str(t), t, self.sample, allow_past=False)
+
+    def on_stop(self):
+        if self.quote_age:
+            self.msgbus.unsubscribe(topic="events.order.*", handler=self.capture_submission)
+
+    def capture_submission(self, event):
+        if not isinstance(event, OrderSubmitted):
+            return
+        quote = self.cache.quote_tick(event.instrument_id)
+        now = event.ts_event
+        if (quote is not None and now - self.quote_age * 1_000_000_000 <= quote.ts_event <= quote.ts_init <= now
+                and 0 < quote.bid_price <= quote.ask_price and quote.bid_size > 0 and quote.ask_size > 0):
+            self.submitted[event.client_order_id] = (now, quote)
 
     def sample(self, event):
         accounts = self.cache.accounts()
@@ -60,7 +80,10 @@ class CashAudit(Actor):
         settled_fills = []
         if settlement is not None:
             from strategy_settlement_audit import FILL_LIMIT, reconcile
-        for _, _, fills in order_fills(cache.orders()):
+        matched = 0
+        midpoint = spread = execution = rounding = Decimal(0)
+        for order, submissions, fills in order_fills(cache.orders()):
+            mark = self.submitted.get(order.client_order_id) if self.quote_age else None
             for e in fills:
                 instrument = cache.instrument(e.instrument_id)
                 if (e.account_id != account or e.currency != currency or e.commission.currency != currency
@@ -74,6 +97,16 @@ class CashAudit(Actor):
                 # CashAccount rounds each fill's notional to the quote currency.
                 notional = instrument.notional_value(e.last_qty, e.last_px).as_decimal()
                 commission = e.commission.as_decimal()
+                if mark and submissions == [mark[0]] and mark[0] <= t:
+                    # Reprice the same filled shares at the submission quote, including partial exits.
+                    bid, ask = mark[1].bid_price.as_decimal(), mark[1].ask_price.as_decimal()
+                    buy = e.order_side == OrderSide.BUY
+                    signed = e.last_qty.as_decimal() * (1 if buy else -1)
+                    midpoint -= signed * (bid + ask) / 2
+                    spread += abs(signed) * (ask - bid) / 2
+                    execution += signed * (e.last_px.as_decimal() - (ask if buy else bid))
+                    rounding += (notional if buy else -notional) - signed * e.last_px.as_decimal()
+                    matched += 1
                 if settlement is not None:
                     if len(settled_fills) >= FILL_LIMIT or e.order_side not in (OrderSide.BUY, OrderSide.SELL):
                         raise ValueError("Settlement audit fill limit or unsupported side")
@@ -110,4 +143,13 @@ class CashAudit(Actor):
             report["daily"] = {"samples": daily, "mean": mean, "sampleStdDev": deviation,
                                "periodsPerYear": 252, "riskFreeRate": 0,
                                "annualizedSharpe": mean * sqrt(252) / deviation if deviation else None}
+        if self.quote_age:
+            attr = report["execution"] = {"maxQuoteAgeSeconds": self.quote_age, "matchedFills": matched}
+            if matched == fill_count and matched and "daily" in report:
+                net = value - opening
+                gross = net + fees
+                attr["pnl"] = {k: format(v, "f") for k, v in {
+                    "midpoint": midpoint, "spreadCost": spread, "fillVsQuoteCost": execution,
+                    "roundingCost": rounding,
+                    "beforeFees": gross, "net": net}.items()}
         return report

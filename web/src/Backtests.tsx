@@ -175,6 +175,7 @@ function Strategy({run, id}: {run: string; id: string}) {
 function Results({metrics: m}: {metrics: BacktestMetrics}) {
   const {t} = useLang()
   const {statistics: stats, cashAudit: cash, sessionAudit: session, terminalReceipt: terminal} = m
+  const attribution = cash?.execution?.pnl
   const daily = cash?.daily
   return <>
     <section className="bt-summary">
@@ -249,6 +250,18 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
         [t('佣金','Commission'), cash.chargedCommission], [t('成交笔数','Fills'), fmt(cash.fills)],
         [t('核对次数','Checks'), fmt(cash.checkpoints)]
       ]}/>
+      {cash.execution && <>
+        <p>{t('下单时报价匹配的成交','Fills with a submission quote')} {cash.execution.matchedFills}/{cash.fills}
+          {' · '}{t('报价最长间隔','Maximum quote age')} {cash.execution.maxQuoteAgeSeconds}s</p>
+        {attribution && <Metrics items={[
+          [t('按下单时中间价计的盈亏','P&L at submission midpoints'), attribution.midpoint],
+          [t('买卖价差成本','Spread cost'), attribution.spreadCost],
+          [t('成交相对报价的成本','Fill cost vs quote'), attribution.fillVsQuoteCost],
+          [t('金额取整成本','Currency rounding cost'), attribution.roundingCost],
+          [t('佣金前盈亏','P&L before commission'), attribution.beforeFees],
+          [t('净盈亏','Net P&L'), attribution.net]
+        ]}/>}
+      </>}
     </Details>}
     {session && <Details title={t('交易时段核对通过','Sessions reconciled') + ' · ' + session.calendar}>
       <Metrics items={[[t('交易时段数','Sessions'),fmt(session.sessions)], [t('成交笔数','Fills'),fmt(session.fills)]]}/>
