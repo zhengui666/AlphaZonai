@@ -60,6 +60,15 @@ class LabelAndSupportTests(unittest.TestCase):
         self.assertEqual(decisions[["ts", "quote_bid", "quote_ask", "quote_mid"]].values.tolist(),
                          [[3 * MINUTE, 100, 100, 100]])
 
+    def test_withdrawals_and_inverted_clocks_cannot_price_either_end(self):
+        frame = pd.DataFrame({"ts": np.arange(5) * MINUTE, "instrument": "A"})
+        quotes = frame.assign(ts_event=frame.ts, bid_price=99, ask_price=101,
+                              bid_size=[1, 0, 1, 1, 1], ask_size=[1, 1, 0, 1, 1])
+        quotes.loc[3, "ts"] -= SECOND
+        panel, labels = decision_frames(frame, quotes, 0, 5 * MINUTE, 1, 60, 60)
+        self.assertEqual(panel.ts.tolist(), [0, 4 * MINUTE])
+        self.assertTrue(labels[["target", "askToBidTarget"]].isna().all().all())
+
     def test_measured_empty_modes_cannot_be_repaired_by_changing_inputs(self):
         labels = pd.DataFrame({"ts": range(4), "instrument": "A", "target": range(4), "inputEligible": True})
         facts = snapshot_facts(labels, [(SERIES, labels), (PANEL, labels)])

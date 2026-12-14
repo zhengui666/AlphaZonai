@@ -68,7 +68,10 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
         bid = book.bid_price.to_numpy(dtype=float)
         ask = book.ask_price.to_numpy(dtype=float)
         mid = bid / 2 + ask / 2
-        valid = np.isfinite(mid) & (bid > 0) & (ask >= bid)
+        valid = np.isfinite(mid) & (bid > 0) & (ask >= bid) & (exchange <= received)
+        for field in sizes:
+            size = book[field].to_numpy(dtype=float)
+            valid &= np.isfinite(size) & (size > 0)
         event_times = native_ts[rows]
         decisions = _decision_clock(received, max(start_ns, int(event_times[0])),
                                     end_exclusive_ns, interval, max_age)

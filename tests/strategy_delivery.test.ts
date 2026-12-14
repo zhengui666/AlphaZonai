@@ -290,6 +290,7 @@ test('SQLite workflow builds, records one dispatch and returns the same receipt 
       assert.match(prompt,/0@1/);
       assert.match(prompt,/inherited methods.*\b_start\b.*\bon_start\b/);
       assert.match(prompt,/release net sales once.*settlement schedule.*lifetime purchase cap/);
+      assert.deepEqual(JSON.parse(prompt.split('\n').at(-1)!).executionWindow,strategyWindow(run,build));
       return JSON.stringify(plan);
     },async(_settings,_target,operation,payload)=>{
       calls.push(operation);

@@ -95,9 +95,10 @@ Use a distinct prefix such as self._signal_ for strategy state and helpers. Keep
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
 Put those class names in strategyClass and configClass, and encode the config object as a JSON string in configJson. The receiver supplies the module paths.
 
-For multi-session cash accounts, carry actual cash forward. When unsettled proceeds are restricted, debit buys with fees and release net sales once on the supplied settlement schedule. Distinguish a daily allocation from a lifetime purchase cap. Respect explicit turnover limits. If settlement timing is unknown, state the assumption and its effect on buying power.
+Use executionWindow.start inclusive and executionWindow.end exclusive in UTC for the backtest. Account for local session hours and supplied early closes across those dates.
+For multi-session cash accounts, carry actual cash forward. When unsettled proceeds are restricted, debit buys with fees and release net sales once on the supplied settlement schedule. For equities use instrument.notional_value(event.last_qty, event.last_px) and the actual event.commission in the fill ledger. Distinguish a daily allocation from a lifetime purchase cap. Respect explicit turnover limits. If settlement timing is unknown, state the assumption and its effect on buying power.
 
-Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.
+Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Treat discoveryQuality.adjustedGain as a search penalty heuristic. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.
 ${quoteGuidance}`;
 
 export type EvidenceSelector={evaluationMode?:EvaluationMode;signalKind?:'binary'|'continuous'};
@@ -128,6 +129,7 @@ export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},sk
     if(sourceRoom<0){skipped.push({id,reason:'FORMULA_TOO_LONG'});continue;}
     evidence.push({id,revisionId,name,inputs,evaluationMode,signalKind:group.signalKind,rank:rank+1,
       scores:row.scores,direction:row.direction,confirmation:row.confirmation,...factorChecks(run,row),
+      discoveryQuality:row.discoveryBenchmark?.quality,
       ...(row.rawScores&&{rawScores:row.rawScores}),...(row.selectionScores&&{selectionScores:row.selectionScores}),
       ...(row.coverage&&{coverage:row.coverage}),formula,
       ...(code&&[...code].length<=sourceRoom?{source:code}:{omitted:['source']})});

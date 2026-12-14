@@ -251,7 +251,7 @@ export async function submitStrategy({root,ctx,run,raw,settings,model,StrategyBu
   const context=researchPromptContext({...run.input,instruments:coverage?.instruments,featureColumns:coverage?.columns,
     fieldCatalog:coverage?.fieldCatalog,targetField:coverage?.targetField??run.input.targetField},evidence[0].evaluationMode);
   const prompt=[planInstructions,context,'For units in the backtest, follow the operator’s market notes.',
-    JSON.stringify({brief:brief.trim(),marketNotes:selected.marketContext??'',factors:evidence})].join('\n');
+    JSON.stringify({brief:brief.trim(),executionWindow:window,marketNotes:selected.marketContext??'',factors:evidence})].join('\n');
   return root.commit(async tx=>{
     const duplicate=await prior(tx);
     if(duplicate)return duplicate;

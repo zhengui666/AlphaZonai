@@ -430,6 +430,7 @@ test('a discovery winner remains eligible across generations without a second su
   assert.deepEqual(exported.factors.map(f=>f.id),['0.0']);
   assert.deepEqual(exported.factors[0].holdoutChecks?.map(p=>p.referenceId),controls);
   assert.deepEqual(strategyEvidence(run)[0].holdoutChecks,exported.factors[0].holdoutChecks);
+  assert.deepEqual(strategyEvidence(run)[0].discoveryQuality,first.rows[0].discoveryBenchmark?.quality);
   assert.ok(!Object.hasOwn(exported.factors[0],'topLongQuote'));
   assert.deepEqual(exported.benchmarks.at(-1)?.selection,last.selection);
   assert.deepEqual(strategyEvidence(run).map(f=>[f.id,f.rank]),[['0.0',1]]);

@@ -67,7 +67,7 @@ Use `runtime` to check Codex availability. Choose `--connection chatgpt` or `--c
 
 Separate discovery, holdout prediction, paired improvement and review. List the required comparisons and identify any missing evidence. Research ends here. Factor code belongs in the isolated evaluator. A request for research does not authorize trading, a strategy build or deployment.
 
-For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched observations. Each signed standalone factor's `topLongQuote` selects the highest score among at least five eligible names with varying scores before checking outcomes. Compare mean midpoint return with future bid divided by current ask minus one. Decisions have equal weight. Tied leaders share weight and all must have fresh outcomes. Report measured and total decisions. These displayed quotes exclude fees, size, latency and fill risk. Only native account backtests measure cash returns.
+For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched observations. Both endpoints require uncrossed positive quotes, positive displayed sizes when provided, and an event time no later than receipt. Each signed standalone factor's `topLongQuote` selects the highest score among at least five eligible names with varying scores before checking outcomes. Compare mean midpoint return with future bid divided by current ask minus one. Decisions have equal weight. Tied leaders share weight and all must have fresh outcomes. Report measured and total decisions. These displayed quotes exclude fees, order size, latency and fill risk. Only native account backtests measure cash returns.
 
 ## Settings, strategies and performance
 
