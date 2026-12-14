@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -5,13 +6,14 @@ from tempfile import TemporaryDirectory
 import unittest
 
 import pyarrow.parquet as pq
-from nautilus_trader.model.data import QuoteTick
+from nautilus_trader.model.data import Bar, BarType, QuoteTick
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from equity_quotes import import_equity_quotes
+from sip_identity import split_catalog
 
 
 class EquityQuotesTest(unittest.TestCase):
@@ -106,6 +108,49 @@ class EquityQuotesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Inconsistent price precision"):
             import_equity_quotes(folder, self.output, assume_equities="USD")
         self.assertFalse(self.output.exists())
+
+    def test_reused_ticker_splits_native_history_on_session_not_release(self):
+        old = self.write("27.00000000")
+        midnight = int(datetime.fromisoformat("2020-07-21T00:00:00-04:00").timestamp()) * 10**9
+        raw = self.source.parent / "quotes"
+        ticks = [QuoteTick(old.instrument_id, old.bid_price, old.ask_price, old.bid_size, old.ask_size, t, t+2)
+                 for t in (midnight-1, midnight+1)]
+        ParquetDataCatalog(str(raw)).write_data(ticks)
+        import_equity_quotes(raw, self.output, assume_equities="USD")
+        original = str(old.instrument_id)
+        def bar(spec, t):
+            return Bar(BarType.from_str(f"{original}-1-{spec}-LAST-EXTERNAL"),
+                       old.bid_price, old.ask_price, old.bid_price, old.ask_price, old.bid_size, t, t)
+        day = 86_400_000_000_000
+        ParquetDataCatalog(str(self.output)).write_data([bar("DAY", midnight), bar("DAY", midnight+day),
+                                                        bar("MINUTE", midnight+1)])
+        ParquetDataCatalog(str(self.output / "history")).write_data([bar("DAY", midnight-day)])
+        target = self.source.parent / "split"
+        summary = split_catalog(self.output, target, {original: ["2020-07-21"]})
+        new = summary["identifiers"][original]["2020-07-21"]
+        result = ParquetDataCatalog(str(target))
+        self.assertEqual({str(stock.id): str(stock.raw_symbol) for stock in result.instruments()},
+                         {original: "TEST", new: "TEST"})
+        self.assertEqual([(str(q.instrument_id), q.ts_event, q.ts_init) for q in result.quote_ticks()],
+                         [(original, midnight-1, midnight+1), (new, midnight+1, midnight+3)])
+        self.assertEqual([(str(b.bar_type.instrument_id), b.ts_init) for b in result.bars()],
+                         [(original, midnight), (new, midnight+1), (new, midnight+day)])
+        [earlier] = ParquetDataCatalog(str(target / "history")).bars()
+        self.assertEqual(str(earlier.bar_type.instrument_id), original)
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).quote_ticks(instrument_ids=[original])), 2)
+
+    def test_raw_sip_issue_does_not_lose_round_lot_unit(self):
+        q = self.write("27.00000000")
+        raw = self.source.parent / "raw"
+        ParquetDataCatalog(str(raw)).write_data([q])
+        reports = raw / "sip-quote-snapshots"
+        reports.mkdir()
+        (reports / "1970-01.json").write_text('{"month":"1970-01","size_unit":"round_lots"}')
+        split_catalog(raw, self.output, {str(q.instrument_id): ["1970-01-02"]})
+        with self.assertRaisesRegex(ValueError, "round lots"):
+            import_equity_quotes(self.output, self.output.parent / "converted", assume_equities="USD")
+        with self.assertRaisesRegex(ValueError, "actual instrument terms"):
+            split_catalog(self.source, self.source.parent / "actual", {str(q.instrument_id): ["1970-01-02"]})
 
     def test_partitioned_quotes_use_only_source_equities_and_preserve_times(self):
         original = self.write("27.00000000")
