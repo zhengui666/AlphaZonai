@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from causal import is_event_signal
 
 
-FACTOR_RUNTIME_VERSION = "causal-v4"
+FACTOR_RUNTIME_VERSION = "causal-v5"
 MODES = ("time_series", "cross_sectional")
 PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_ts",
                 "quote_bid_size", "quote_ask_size", "event_signal")

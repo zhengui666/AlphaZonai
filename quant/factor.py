@@ -32,7 +32,10 @@ ARITHMETIC = {"add": operator.add, "sub": operator.sub, "mul": operator.mul, "di
               "abs": np.abs, "sqrt": np.sqrt, "log": np.log, "log1p": np.log1p, "sign": np.sign}
 ELEMENTWISE = {"eq": operator.eq, "ne": operator.ne, "lt": operator.lt, "le": operator.le,
                "gt": operator.gt, "ge": operator.ge, "and": operator.and_, "or": operator.or_,
-               "invert": operator.invert, "isfinite": np.isfinite, "notna": pd.notna, "isna": pd.isna}
+               "invert": operator.invert, "isfinite": lambda v: pd.notna(v) & np.isfinite(v),
+               "notna": pd.notna, "isna": pd.isna}
+
+CLOCK_FIELDS = {"ts", "ts_event", "ts_init", "quote_ts", "quote_event_ts"}
 
 
 def fields(steps, stream):
@@ -137,7 +140,11 @@ def evaluate_entry(steps, frame, panel, name):
         if op == "ref":
             return saved[args[0]]
         if op == "field":
-            return frame[args[0]]
+            column = frame[args[0]]
+            # A missing lag would otherwise promote nanosecond clocks to float64.
+            if args[0] in CLOCK_FIELDS and pd.api.types.is_integer_dtype(column.dtype):
+                return column.astype("Int64")
+            return column
         if op == "literal":
             return np.nan if args[0] is None else args[0]
         if op == "history":
@@ -219,8 +226,11 @@ def evaluate_entry(steps, frame, panel, name):
             flags = (flags if ordered else flags.sort_index()).to_numpy(dtype=bool)
         if not isinstance(values, pd.Series):
             raise FactorOutput("OUTPUT_ALIGNMENT_TYPE")
+        values = values if ordered else values.sort_index()
+        if name != "factor" and pd.api.types.is_integer_dtype(values.dtype):
+            return values.array, None
         try:
-            values = (values if ordered else values.sort_index()).to_numpy(dtype=float, na_value=np.nan)
+            values = values.to_numpy(dtype=float, na_value=np.nan)
         except (TypeError, ValueError, OverflowError):
             raise FactorOutput("FACTOR_NONNUMERIC") from None
         if np.isinf(values).any():

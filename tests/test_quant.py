@@ -382,7 +382,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v4")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v5")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}
@@ -527,6 +527,23 @@ class CandidateRunner(unittest.TestCase):
     def test_factor_cannot_merge_native_frequencies_into_one_history(self):
         with self.assertRaisesRegex(FactorSyntax, "instrument and bar type"):
             compile_factor("def factor(df): return df.close.groupby(level='instrument').shift(1)")
+
+    def test_nanosecond_lags_survive_warmup_and_panel_alignment(self):
+        base = 1_800_000_000_000_000_000
+        frame = pd.DataFrame({"ts": [base, base + 1, base + 3], "instrument": ["A", "B", "A"]})
+        with tempfile.TemporaryDirectory() as tmp:
+            events, panel = Path(tmp) / "events.parquet", Path(tmp) / "decisions.parquet"
+            frame.assign(ts_event=frame.ts).to_parquet(events, index=False)
+            frame.assign(source_row=[0, 1, 2]).to_parquet(panel, index=False)
+            plan = compile_factor("def factor(df): return df.ts - lag(df.ts_event, 1)")
+            np.testing.assert_equal(execute_plan(plan, events)[0], [np.nan, np.nan, 3.])
+            plan = compile_factor("def event_signal_prev(e): return lag(e.ts_event, 1)\n"
+                                  "def factor(df): return df.ts - df.event_signal_prev")
+            np.testing.assert_equal(execute_plan(plan, events, panel)[0], [np.nan, np.nan, 3.])
+            plan = compile_factor("def factor(df):\n"
+                                  "    prev = lag(df.ts, 1)\n"
+                                  "    return where(isfinite(prev), df.ts - prev, -1)")
+            np.testing.assert_equal(execute_plan(plan, events, panel)[0], [-1., -1., 3.])
 
     def test_cross_rank_uses_all_native_events_and_checks_both_stages(self):
         s = 1_000_000_000
