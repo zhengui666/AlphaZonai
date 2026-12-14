@@ -243,6 +243,49 @@ test('a fixed revision can be measured without models, survives retries and neve
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
 });
 
+test('failed comparisons keep candidate diagnostics in individual and shared measurements',async t=>{
+  const [sparse,valid]=publicFactorPins;
+  const failure='INSUFFICIENT_SIGNAL_COVERAGE',detail='The factor abstained on 9 eligible rows.',coverage={abstained:9};
+  const calls:number[]=[];
+  const task=createEvaluationTask({
+    keys:[],contract:'',score:async()=>assert.fail('unexpected score'),
+    prepare:async()=>({snapshotId:'snapshot',startNs:'200',endExclusiveNs:'400'}),
+    compare:async factors=>{
+      calls.push(factors.length);
+      return {scope:{},comparisons:[],standalone:factors.map(({id,kind})=>id===sparse.id?
+        {id,kind,failure,detail,coverage}:{id,kind,rawScores:{rank_ic:.1}})};
+    },
+  });
+  const store=new Store(':memory:',[task]);
+  t.after(()=>store.close());
+  await store.commit(async tx=>{for(const factor of [sparse,valid])await saveLibraryRevision(tx,factor);});
+  for(const revisions of [[sparse],[sparse,valid]]){
+    const items=revisions.map(({id})=>({kind:'factor',revisionId:id,id:randomUUID(),start:'200',end:'400'}));
+    const submit=()=>store.commit(async tx=>items.length===1?
+      [await submitEvaluation(tx,task,items[0],'catalog')]:submitEvaluationBatch(tx,task,items,'catalog'));
+    const ids=await submit();
+    const {task:job}=(await store.snapshot(EvaluationRecord,ids[0]))!;
+    store.resume();
+    await store.waitForJob(job,withAbortSignal(AbortSignal.timeout(5000)));
+    const row=(await store.snapshot(EvaluationRecord,ids[0]))!;
+    assert.equal(row.status,'failed');
+    assert.equal(row.error,failure);
+    assert.equal(row.detail,detail);
+    assert.deepEqual(row.coverage,coverage);
+    assert.equal(row.result,undefined);
+    assert.equal(row.exposure,undefined);
+    assert.equal(row.previousMeasurement,undefined);
+    assert.deepEqual(await submit(),ids);
+    if(ids[1]){
+      const other=(await store.snapshot(EvaluationRecord,ids[1]))!;
+      assert.equal(other.status,'completed');
+      assert.equal(other.coverage,undefined);
+      assert.deepEqual(other.exposure?.overlaps,[]);
+    }
+  }
+  assert.deepEqual(calls,[1,2]);
+});
+
 test('a retried batch preserves previous failures, per-item retries and a single market snapshot',async t=>{
   let prepares=0,snapshotId='original';
   const faults:string[]=[];

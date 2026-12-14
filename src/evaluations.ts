@@ -17,8 +17,9 @@ type Request={id:string;scope:Scope}&(
 type FactorResult={rawScores:Scores;rawSelectionScores?:Scores;direction?:SignalDirection;scores?:Scores;
   selectionScores?:Scores;coverage?:Record<string,JsonValue>;comparison:BenchmarkResult;
   overlap:'earlier'|'later'|'overlap'|'unknown';scopeMatch:'same'|'changed'|'unknown';controlDirectionSource?:'original_universe'};
-type Evaluation=Request&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
-  snapshot?:Coverage;exposure?:Exposure;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};result?:FactorResult|EventReport;error?:string;completedAt?:string};
+type Measurement={result?:FactorResult|EventReport;error?:string;detail?:string;coverage?:FactorResult['coverage']};
+type Evaluation=Request&Measurement&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
+  snapshot?:Coverage;exposure?:Exposure;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};completedAt?:string};
 type Summary=Pick<Evaluation,'id'|'created'|'kind'|'status'|'completedAt'|'error'>&{revisionId?:string};
 type Input={request:Request;catalog:string;controlDirections?:Record<string,SignalDirection>;referenceDirections?:Record<string,SignalDirection>;
   changedUniverse?:boolean;directionSourceStart?:string;direction?:SignalDirection;directionSourceEnd?:string;sourceScope?:Record<string,JsonValue>};
@@ -134,7 +135,7 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
   const {id}=request;
   if(existing){
     const prior=await tx.edit(EvaluationRecord,id,null);
-    const {task,status,created,error,completedAt,snapshot,result,exposure,previousMeasurement,...original}=prior;
+    const {task,status,created,error,detail,coverage,completedAt,snapshot,result,exposure,previousMeasurement,...original}=prior;
     if(!isDeepStrictEqual(request,original))
       throw Error('EVALUATION_ID_CONFLICT');
     return id;
@@ -224,7 +225,7 @@ function candidate({id,code,inputs}:FactorEntry,direction?:SignalDirection):Benc
 }
 
 async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,references:FactorEntry[],snapshot:Coverage,config:DriverConfig,signal:AbortSignal,
-  shared?:BenchmarkResult){
+  shared?:BenchmarkResult):Promise<Measurement>{
   const {request,direction,directionSourceEnd}=input;
   if(request.kind==='event'){
     if(!driver.event)throw Error('EVENT_UNAVAILABLE');
@@ -232,7 +233,7 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
     const result=await driver.event(config,options,signal);
     if(!isDeepStrictEqual(result.condition,{...options,horizon:config.horizon,targetField:config.targetField}))
       throw Error('EVENT_CONDITION_MISMATCH');
-    return result;
+    return {result};
   }
   if(!revision||!driver.compare)throw Error('COMPARISON_UNAVAILABLE');
   const problem=insufficientData(snapshot,request.scope.evaluationMode);
@@ -249,23 +250,24 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
   const comparison=shared??await driver.compare([...baselines,candidate(revision,direction)],
     {...config,benchmarkComparisons:'all',directions},signal,evaluationMode);
   const factor=comparison.standalone.find(f=>f.id===id);
-  if(!factor?.rawScores)throw Error(factor?.failure??comparison.failure??'SCORE_UNAVAILABLE');
+  if(!factor?.rawScores)return {error:factor?.failure??comparison.failure??'SCORE_UNAVAILABLE',
+    detail:factor?.detail,coverage:factor?.coverage};
   const {rawScores,rawSelectionScores,coverage}=factor;
   const end=snapshot.queryWindow?.endExclusiveNs??snapshot.endExclusiveNs;
-  return {
+  return {result:{
     rawScores,...(rawSelectionScores&&{rawSelectionScores}),...(direction&&orientScores(rawScores,direction,rawSelectionScores)),
     ...(coverage&&{coverage}),comparison,
     overlap:!start||!directionSourceEnd?'unknown':BigInt(start)>=BigInt(directionSourceEnd)?'later':
       end&&input.directionSourceStart&&BigInt(end)<=BigInt(input.directionSourceStart)?'earlier':'overlap',
     scopeMatch,...(transfer&&{controlDirectionSource:'original_universe'}),
-  } satisfies FactorResult;
+  }};
 }
 
-async function finish(tx:Tx,id:string,now:number,error?:string,result?:Evaluation['result']){
+async function finish(tx:Tx,id:string,now:number,measurement:Measurement){
   const record=await tx.edit(EvaluationRecord,id,null);
+  const {error,result}=measurement;
   record.status=error?'failed':'completed';
-  if(error)record.error=error;
-  if(result)record.result=result;
+  Object.assign(record,measurement);
   const snapshot=record.snapshot;
   const window=snapshot?.queryWindow??(snapshot?.startNs&&snapshot.endExclusiveNs?
     {startNs:snapshot.startNs,endExclusiveNs:snapshot.endExclusiveNs}:undefined);
@@ -291,7 +293,7 @@ export async function reconcileEvaluations(tx:Tx,id?:string){
     const record=await tx.edit(EvaluationRecord,String(row.id),null);
     const task=await tx.job(record.task);
     if(!task||task.state.status==='terminal')await finish(tx,record.id,task?.endedAt??Date.now(),
-      task?'TASK_'+task.state.outcome!.status.toUpperCase():'TASK_ORPHANED');
+      {error:task?'TASK_'+task.state.outcome!.status.toUpperCase():'TASK_ORPHANED'});
   }
 }
 
@@ -351,7 +353,7 @@ export function createEvaluationTask(driver:Driver){
           if(current?.status==='failed')failed??=current.error;
           if(current?.status==='completed'||current?.status==='failed')continue;
           let snapshot:Coverage|undefined;
-          let result:Evaluation['result'],failure:string|undefined;
+          let measurement:Measurement;
           try{
             const revision=request.kind==='factor'?await api.snapshot(FactorRecord,request.revisionId,ctx):undefined;
             const references=request.kind==='factor'?await Promise.all((request.referenceIds??[]).map(async refId=>{
@@ -373,16 +375,18 @@ export function createEvaluationTask(driver:Driver){
             if(!shared.has(key))await compareTogether(index,snapshot,merged);
             const comparison=shared.get(key);
             shared.delete(key);
-            result=await measure(driver,input,revision,references,snapshot,merged,api.signal,comparison);
+            measurement=await measure(driver,input,revision,references,snapshot,merged,api.signal,comparison);
           }catch(error){
             api.signal.throwIfAborted();
-            failure=error instanceof Error?error.message:'EVALUATION_FAILED';
-            const retry=snapshot?key:'prepare';
-            if(failure==='QUANT_WORKER_FAILED'&&!retried.includes(retry))
-              return api.commit(()=>({status:'running',checkpoint:{phase:'measure',retried:[...retried,retry]}}),ctx);
-            failed??=failure;
+            measurement={error:error instanceof Error?error.message:'EVALUATION_FAILED'};
           }
-          await api.transaction(tx=>finish(tx,key,api.now(),failure,result),ctx);
+          if(measurement.error){
+            const retry=snapshot?key:'prepare';
+            if(measurement.error==='QUANT_WORKER_FAILED'&&!retried.includes(retry))
+              return api.commit(()=>({status:'running',checkpoint:{phase:'measure',retried:[...retried,retry]}}),ctx);
+            failed??=measurement.error;
+          }
+          await api.transaction(tx=>finish(tx,key,api.now(),measurement),ctx);
         }
       }finally{
         await driver.release?.(config.id).catch(error=>api.report(error));
@@ -392,7 +396,7 @@ export function createEvaluationTask(driver:Driver){
     abort:(task,api,ctx)=>api.commit(async tx=>{
       for(const {request} of [task.input,...task.input.others??[]]){
         const record=await tx.edit(EvaluationRecord,request.id,null);
-        if(record.status==='queued'||record.status==='running')await finish(tx,request.id,api.now(),'ABORTED');
+        if(record.status==='queued'||record.status==='running')await finish(tx,request.id,api.now(),{error:'ABORTED'});
       }
       return {status:'terminal',outcome:{status:'aborted'}};
     },ctx),

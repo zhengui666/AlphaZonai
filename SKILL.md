@@ -45,7 +45,7 @@ alphazonai factors evaluate --id "$MEASUREMENT_ID" --revision "$REVISION_ID" \
 alphazonai evaluations wait --id "$MEASUREMENT_ID"
 ```
 
-Use the exact library ID. Report the frozen direction if known, raw statistics, support, sample overlap and changes in scope. Both measurement commands use one interval and require no model or web search.
+Use the exact library ID. Report the frozen direction if known, raw statistics, support, sample overlap and changes in scope. Both measurement commands use one interval and require no model or web search. If scoring fails, use `evaluations show --id "$MEASUREMENT_ID"` to inspect `error` and any `detail` and `coverage` returned by the evaluator.
 
 ### Explore new formulas
 
