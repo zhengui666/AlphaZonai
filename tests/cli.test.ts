@@ -371,13 +371,14 @@ test('budget and scope are explicit and no preview silently drops incompatible f
     [...limits,'--evaluation-mode','cross_sectional','--target-field','close'],
     [...limits,'--evaluation-mode','cross_sectional','--max-label-age-seconds','0'],
     [...limits,'--warmup-seconds','60'],
-    [...limits,'--evaluation-mode','cross_sectional','--warmup-seconds','60'],
     [...limits,'--evaluation-mode','time_series','--warmup-seconds','60','--decision-interval-seconds','30'],
     [...limits,'--evaluation-mode','time_series','--max-quote-age-seconds','0']]){
     assert.equal((await invoke([...args,...more])).code,2);
   }
   const warm=await invoke([...args,...limits,'--evaluation-mode','time_series','--warmup-seconds','3600']);
   assert.equal(JSON.parse(warm.out).data.body.warmupSeconds,3600);
+  const panel=await invoke([...args,...limits,'--evaluation-mode','cross_sectional','--warmup-seconds','60','--max-quote-age-seconds','1']);
+  assert.equal(JSON.parse(panel.out).data.body.warmupSeconds,60);
   const joint=await invoke([...args,...limits,'--evaluation-mode','time_series','--decision-interval-seconds','300','--max-quote-age-seconds','60']);
   assert.deepEqual(JSON.parse(joint.out).data.body,{...budget,id:run,preset:'minute',start:'2026-10-01',end:'2026-10-08',
     horizon:5,seed:42,evaluationMode:'time_series',decisionIntervalSeconds:300,maxQuoteAgeSeconds:60,webResearch:false,localFactorSearch:false});

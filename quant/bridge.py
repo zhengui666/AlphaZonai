@@ -427,6 +427,7 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
 
     columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price", "bid_size", "ask_size"]
     if issubclass(data_cls, QuoteTick) and not frame.empty:
+        frame = frame.iloc[frame.ts.searchsorted(start_ns):]
         return frame[["ts", "instrument_id", *columns[2:]]].set_axis(columns, axis=1)
     instruments = frame.instrument.dropna().unique().tolist()
     parts = []
@@ -492,8 +493,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if warmup_seconds is not None:
         if type(warmup_seconds) is not int or warmup_seconds <= 0:
             raise ValueError("warmupSeconds must be a positive integer")
-        if not scheduled_panel and (evaluation_mode != "time_series" or max_quote_age_seconds is not None):
-            raise ValueError("Warm-up requires native time-series scoring or a scheduled Bar panel without a quote clock")
+        if evaluation_mode is None or (evaluation_mode == "time_series" and
+                                       (max_quote_age_seconds is not None or decision_interval_seconds is not None)):
+            raise ValueError("Warm-up requires an explicit evaluation mode without a joint diagnostic")
     catalog = ParquetDataCatalog.from_uri(str(catalog_path))
     query = dict(data or {})
     data_cls = catalog_class(query.pop("data_cls", "Bar"))
@@ -561,10 +563,14 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         mode_labels.append(("cross_sectional", scored))
         snapshots.extend([("decisions", decisions), ("decision_labels", decision_labels)])
     elif evaluation_mode != "time_series" and not conflict:
-        quotes = decision_quotes(catalog, frame, data_cls, max(0, first_ns - age * 1_000_000_000), last_ns)
+        # Keep source_row relative to the full history. Only quote decisions start at the scoring boundary.
+        decision_start = max(first_ns, requested_start.value)
+        quotes = decision_quotes(catalog, frame, data_cls, max(0, decision_start - age * 1_000_000_000), last_ns)
         decisions, decision_labels = decision_frames(
-            frame, quotes, first_ns, last_ns + 1, horizon, decision_interval_seconds, age,
+            frame, quotes, decision_start, last_ns + 1, horizon, decision_interval_seconds, age,
         )
+        if warmup_seconds:
+            scored = decision_labels
         decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),
                              "decisionLabelRows":int(decision_labels.target.count())}
         decision_labels.attrs["quoteRows"] = len(quotes)

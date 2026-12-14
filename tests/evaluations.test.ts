@@ -273,6 +273,11 @@ test('scheduled Bar evaluations preserve the saved panel target and separate dir
   const scope=evaluationScope({...input,evaluationMode:revision.evaluationMode,warmupRows:8},revision);
   assert.equal(scope.warmupRows,8);
   assert.deepEqual(scope.labelClockNs,input.labelClockNs);
+  const quote=evaluationScope({...input,evaluationMode:revision.evaluationMode,labelClockNs:undefined,
+    decisionIntervalSeconds:1,warmupRows:8},revision);
+  assert.equal(quote.targetField,'quote_mid');
+  assert.equal(quote.warmupRows,8);
+  assert.equal(quote.warmupSeconds,60);
   const task=createEvaluationTask({
     keys:[],contract:'',score:async()=>assert.fail('unexpected score'),
     prepare:async c=>({snapshotId:'panel',targetField:c.targetField,decisionLabelRows:10}),
@@ -296,6 +301,8 @@ test('scheduled Bar evaluations preserve the saved panel target and separate dir
   await assert.rejects(submit({directionFrom:id,targetField:'close'}),{reason:'SCOPE_MISMATCH'});
   await assert.rejects(submit({targetField:'open'}),{reason:'BAR_TARGET_REQUIRED'});
   await assert.rejects(submit({maxQuoteAgeSeconds:1}),{reason:'QUOTE_CLOCK_CONFLICT'});
+  const quoted=await submit({targetField:undefined,maxLabelAgeSeconds:undefined,labelClockNs:undefined,decisionIntervalSeconds:1});
+  assert.equal((await store.snapshot(EvaluationRecord,quoted))!.scope.warmupSeconds,60);
 });
 
 test('a preparation memory failure records the requested and available bytes',async t=>{

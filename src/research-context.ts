@@ -58,7 +58,8 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
   const scheduledPanel=mode==='cross_sectional'&&labelClockNs!==undefined;
   const quotes=(!scheduledPanel&&mode!=='time_series')||raw.decisionIntervalSeconds!==undefined||raw.maxQuoteAgeSeconds!==undefined;
   if(scheduledPanel&&quotes)invalid('labelClockNs','QUOTE_CLOCK_CONFLICT');
-  if(quotes)for(const key of ['warmupSeconds','labelClockNs'])if(raw[key]!==undefined)invalid(key,'NATIVE_TIME_SERIES_ONLY');
+  if(quotes&&labelClockNs!==undefined)invalid('labelClockNs','NATIVE_TIME_SERIES_ONLY');
+  if(quotes&&mode!=='cross_sectional'&&raw.warmupSeconds!==undefined)invalid('warmupSeconds','NATIVE_TIME_SERIES_ONLY');
   if(labelClockNs!==undefined){
     const {data_cls='Bar'}=(raw.data??{}) as {data_cls?:string};
     if(!['Bar','bar','nautilus_trader.model.data:Bar'].includes(data_cls))invalid('labelClockNs','BAR_ONLY');
@@ -173,7 +174,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     fieldUnits,
     ...(series&&{labelRows:input.labelRows}),
     ...(native&&{targetField:input.targetField,maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
-    ...(native&&input.warmupSeconds&&{warmupSeconds:input.warmupSeconds,warmupRows:input.warmupRows,inputStartNs:input.inputStartNs}),
+    ...(input.warmupSeconds&&{warmupSeconds:input.warmupSeconds,warmupRows:input.warmupRows,inputStartNs:input.inputStartNs}),
     ...(panel&&!scheduledPanel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds}),
     ...(panel&&{decisionLabelRows:input.decisionLabelRows}),
   };
@@ -189,7 +190,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   if(input.labelClockNs)lines.push((scheduledPanel?'Decisions use exact scheduled Bar releases. ':'Only labels use the exact UTC schedule. ')+
     'A scheduled Bar needs its immediate scheduled successor for the same instrument and bar type within maximumHorizonMinutes. Missing successors stay unpriced. '+
     (scheduledPanel?'The schedule does not specify trades.':'The schedule does not filter inputs or specify trades.'));
-  if(native&&input.warmupSeconds)lines.push('Each scoring window can use up to warmupSeconds of earlier native history for calculations and input eligibility. These earlier rows are unscored. History may be shorter for individual streams.');
+  if(input.warmupSeconds)lines.push('Each scoring window can use up to warmupSeconds of earlier native history for calculations and input eligibility. These earlier rows are unscored. History may be shorter for individual streams.'+
+    (native?'':' Only event_signal_ functions see earlier history. Quote panel lags start with the scoring window.'));
   if(native&&input.targetField==='bar.open_to_close')lines.push('The target is the selected future bar’s close divided by its own open minus one. It excludes the gap from the current close. Current price controls use close. The target is not a feature or an execution price.');
   if(scheduledPanel&&input.targetField==='close')lines.push('The target is the next scheduled close divided by the current close minus one, including any gap.');
   if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). '+

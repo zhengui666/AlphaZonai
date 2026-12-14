@@ -501,6 +501,30 @@ class ResearchCatalog(unittest.TestCase):
         mixed = self.prepare(data, 1, 2, field_units={"bid_price": "USD", "ask_price": "cents"})
         self.assertNotIn("mid", mixed["fieldUnits"])
 
+    def test_bar_warmup_does_not_extend_the_quote_clock(self):
+        day, second = 1440, 1_000_000_000
+        stream = f"{ASSET}-1-MINUTE-LAST-EXTERNAL"
+        self.catalog.write_data([bar(stream, m, 100 + i) for i, m in enumerate((-2 * day, -day, 0, 30))])
+        self.catalog.write_data([quote(ASSET, -2, "90", "92"), quote(ASSET, -1, "99", "101"),
+                                 quote(ASSET, 1, "100", "102"), quote(ASSET, 2, "101", "103", event_second=0),
+                                 quote(ASSET, 1800, "109", "111"), quote(ASSET, 1801, "119", "121")])
+        start = START.value
+        end = start + 30 * MINUTE + second
+        query = {"data_cls": "Bar", "start": str(start - day * MINUTE)}
+        window = {"startNs": str(start), "endExclusiveNs": str(end)}
+        with patch("bridge.decision_quotes", wraps=decision_quotes) as read:
+            result = self.prepare(query, 30, 31, evaluation_mode="cross_sectional", benchmark_window=window,
+                                  decision_interval_seconds=1, max_quote_age_seconds=1, warmup_seconds=2 * 86400)
+        self.assertEqual(read.call_args.args[-2:], (start - second, end - 1))
+        self.assertEqual((result["warmupRows"], result["inputStartNs"], result["queryWindow"]), (1, query["start"], window))
+        self.assertEqual((result["quoteRows"], result["decisionRows"], result["decisionLabelRows"]), (4, 3, 1))
+        panel = pd.read_parquet(self.output / "decisions.parquet")
+        self.assertEqual(panel.ts.tolist(), [start, start + second, start + 30 * MINUTE])
+        self.assertEqual(panel.source_row.tolist(), [1, 1, 2])
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertAlmostEqual(labels.target.iloc[0], 0.10)
+        self.assertTrue(labels.target.iloc[1:].isna().all())
+
     def test_cross_section_uses_selected_instruments_received_quotes_and_keeps_raw_events(self):
         self.catalog.write_data([
             ResearchObservation(instrument_id=InstrumentId.from_str(instrument), reference=value, venue_note="at_open",

@@ -33,7 +33,7 @@ const market={
   'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
 };
 const factorClock={
-  'warmup-seconds':integer('Load earlier history before each scoring window for time-series factors or scheduled Bar panels. Incompatible with quote clocks.'),
+  'warmup-seconds':integer('Load unscored native history before each scoring window. Quote panels use it for event_signal_ functions only.'),
   'label-clock-file':arg('file','JSON array of strictly increasing Unix nanosecond strings. Use --max-label-age-seconds 0 for the exact next Bar within --horizon minutes. Cross-sectional scoring uses simultaneous scheduled releases. Use - for stdin.'),
   'decision-interval-seconds':integer('Decision interval for quote panels or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
@@ -260,9 +260,11 @@ async function requestPlan(name,spec,raw){
     const scheduledPanel=raw['evaluation-mode']==='cross_sectional'&&raw['label-clock-file']!==undefined;
     const quoteClock=body.decisionIntervalSeconds||body.maxQuoteAgeSeconds;
     if(scheduledPanel&&quoteClock)throw usage('Scheduled Bar panels cannot use a quote clock.','label-clock-file','QUOTE_CLOCK_CONFLICT');
-    if((name==='runs start'&&raw['evaluation-mode']!=='time_series'&&!scheduledPanel)||quoteClock)
-      for(const key of ['warmup-seconds','label-clock-file'])if(raw[key]!==undefined)
-        throw usage('--'+key+' requires time-series scoring or a scheduled Bar panel without a quote clock.',key,'NATIVE_TIME_SERIES_ONLY');
+    const implicit=name==='runs start'&&!raw['evaluation-mode'];
+    if(raw['label-clock-file']!==undefined&&(implicit||quoteClock))
+      throw usage('--label-clock-file requires time-series scoring or a scheduled Bar panel without a quote clock.','label-clock-file','NATIVE_TIME_SERIES_ONLY');
+    if(raw['warmup-seconds']!==undefined&&(implicit||(raw['evaluation-mode']==='time_series'&&quoteClock)))
+      throw usage('--warmup-seconds requires an explicit evaluation mode without a joint diagnostic.','warmup-seconds','NATIVE_TIME_SERIES_ONLY');
     if(raw['label-clock-file']!==undefined){
       const {data_cls='Bar'}=body.data??{};
       if(!['Bar','bar','nautilus_trader.model.data:Bar'].includes(data_cls))throw usage('--label-clock-file requires Bar data.','label-clock-file','BAR_ONLY');

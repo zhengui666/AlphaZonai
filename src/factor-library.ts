@@ -113,9 +113,11 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
     if(mode==='cross_sectional'&&!(input.evaluationMode===mode&&scope.labelClockNs)){
       scope.targetField='quote_mid';
       delete scope.maxLabelAgeSeconds;
-      delete scope.warmupSeconds;
-      delete scope.warmupRows;
-      delete scope.inputStartNs;
+      if(input.evaluationMode!==mode){
+        delete scope.warmupSeconds;
+        delete scope.warmupRows;
+        delete scope.inputStartNs;
+      }
       delete scope.labelClockNs;
     }else{
       delete scope.maxQuoteAgeSeconds;
