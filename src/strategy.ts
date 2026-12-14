@@ -95,6 +95,8 @@ Use a distinct prefix such as self._signal_ for strategy state and helpers. Keep
 Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory must be able to load its values from JSON.
 Put those class names in strategyClass and configClass, and encode the config object as a JSON string in configJson. The receiver supplies the module paths.
 
+For multi-session cash accounts, carry actual cash forward. When unsettled proceeds are restricted, debit buys with fees and release net sales once on the supplied settlement schedule. Distinguish a daily allocation from a lifetime purchase cap. Respect explicit turnover limits. If settlement timing is unknown, state the assumption and its effect on buying power.
+
 Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.`;
 
 export type EvidenceSelector={evaluationMode?:EvaluationMode;signalKind?:'binary'|'continuous'};
@@ -237,7 +239,8 @@ const backtest=z.looseObject({
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
       openingCash:text,closingCash:text,chargedCommission:text,
       daily:z.strictObject({
-        samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number()})).min(1).max(4096),
+        samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number(),
+          fills:count.optional(),buyDebit:text.optional(),saleCredit:text.optional()})).min(1).max(4096),
         mean:z.number(),sampleStdDev:z.number().nonnegative().nullable(),annualizedSharpe:z.number().nullable(),
         periodsPerYear:z.literal(252),riskFreeRate:z.literal(0),
       }).optional()}).optional(),

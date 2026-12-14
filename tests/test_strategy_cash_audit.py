@@ -83,8 +83,10 @@ class CashAuditTest(unittest.TestCase):
         audit, cache = self.exercise(offsets, daily_closes=True)
         daily = audit.reconcile(cache)["daily"]
         self.assertEqual(daily["samples"], [
-            {"atNs": str(T + 4 * S), "closingCash": "999.66", "netReturn": -0.00034},
-            {"atNs": str(T + DAY + 4 * S), "closingCash": "999.66", "netReturn": 0}])
+            {"atNs": str(T + 4 * S), "closingCash": "999.66", "netReturn": -0.00034,
+             "fills": 2, "buyDebit": "100.12", "saleCredit": "99.78"},
+            {"atNs": str(T + DAY + 4 * S), "closingCash": "999.66", "netReturn": 0,
+             "fills": 0, "buyDebit": "0", "saleCredit": "0"}])
         self.assertAlmostEqual(daily["mean"], -0.00017)
         self.assertAlmostEqual(daily["sampleStdDev"], 0.00034 / 2**0.5)
         self.assertAlmostEqual(daily["annualizedSharpe"], -(126**0.5))

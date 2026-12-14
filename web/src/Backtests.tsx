@@ -232,7 +232,13 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
       <p className="muted small">{t('按空仓时的现金余额计算，年化按 252 日，无风险利率为零。','Based on flat cash balances, 252 sessions per year and a zero risk-free rate.')}</p>
       <Details title={t('每日收盘明细','Daily closing balances') + ' · UTC · ' + cash.currency}>
         {daily.samples.map(row => <div className="row bt-line" key={row.atNs}>
-          <time>{new Date(Number(BigInt(row.atNs)/1000000n)).toISOString().slice(0,10)}</time>
+          <div>
+            <time>{new Date(Number(BigInt(row.atNs)/1000000n)).toISOString().slice(0,10)}</time>
+            {row.fills !== undefined && <div className="muted small">{fmt(row.fills)} {t('笔成交','fills')}
+              {row.fills > 0 && row.buyDebit && row.saleCredit &&
+                <> · {t('买入支出','Buy debit')} {row.buyDebit} · {t('卖出净额','Net sales')} {row.saleCredit}</>}
+            </div>}
+          </div>
           <span>{row.closingCash}</span><strong>{pct(row.netReturn,4)}</strong>
         </div>)}
       </Details>

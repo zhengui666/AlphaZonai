@@ -1,5 +1,5 @@
 """Opt-in audit of native fill cash, scoped to one simulated equity cash account."""
-from collections import defaultdict
+from bisect import bisect_right
 from decimal import Decimal
 from math import sqrt
 from statistics import fmean, stdev
@@ -52,7 +52,9 @@ class CashAudit(Actor):
         if set(self.samples) != set(self.checkpoints):
             raise ValueError("Cash audit missing checkpoint")
         account, currency, opening, _, _ = self.samples[self.checkpoints[0]]
-        deltas = defaultdict(Decimal)
+        purchases = dict.fromkeys(self.checkpoints, Decimal(0))
+        sales = purchases.copy()
+        counts = dict.fromkeys(self.checkpoints, 0)
         fees = Decimal(0)
         fill_count = 0
         settled_fills = []
@@ -77,23 +79,25 @@ class CashAudit(Actor):
                         raise ValueError("Settlement audit fill limit or unsupported side")
                     settled_fills.append((t, e.order_side == OrderSide.BUY,
                                           qty * e.last_px.as_decimal(), commission))
-                deltas[t] += signed_value - commission
+                close = self.checkpoints[bisect_right(self.checkpoints, t)]
+                if e.order_side == OrderSide.SELL:
+                    sales[close] += signed_value - commission
+                else:
+                    purchases[close] += commission - signed_value
+                counts[close] += 1
                 fees += commission
                 fill_count += 1
-        amounts = iter(sorted(deltas.items()))
-        pending = next(amounts, None)
         value = opening
         daily = []
         for t in self.checkpoints:
             previous = value
-            while pending and pending[0] < t:
-                value += pending[1]
-                pending = next(amounts, None)
+            value += sales[t] - purchases[t]
             aid, ccy, total, free, locked = self.samples[t]
             if aid != account or ccy != currency or value != total or total != free + locked:
                 raise ValueError("Cash audit snapshot does not reconcile")
             if self.report_daily and t != self.checkpoints[0] and previous > 0:
                 daily.append({"atNs": str(t), "closingCash": str(value),
+                              "fills": counts[t], "buyDebit": str(purchases[t]), "saleCredit": str(sales[t]),
                               "netReturn": float((value - previous) / previous)})
         if settlement is not None:
             self.settlement_receipt = reconcile(settlement, opening, settled_fills)

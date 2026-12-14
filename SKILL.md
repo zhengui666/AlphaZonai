@@ -68,6 +68,7 @@ For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched 
 - Daily reporting accepts up to 4,096 sessions. For long native runs, set `ALPHA_BACKTEST_TIMEOUT_SECONDS` on the service and on any remote receiver. The default is 900 seconds.
 - For wide historical catalogs, set `stream_by_day` to true in the receiver profile with a positive `run.chunk_size`. Nautilus reads UTC days separately and preserves one engine, strategy and account for the full run.
 - For flat intraday cash backtests, set `cash_audit_daily_closes` to true in the receiver profile. Supply the opening time and one closing time for every session as UTC nanoseconds in `cash_audit_checkpoints`. Read `metrics.cashAudit.daily` for net returns and Sharpe (252 sessions, zero risk-free rate). Open inventory at a checkpoint prevents this calculation.
+- For multi-session cash strategies, specify when sale proceeds become spendable. Inspect daily `fills`, `buyDebit` including commissions and `saleCredit` after commissions. These record execution cash flows. Settlement timing requires separate information. A flat return alone does not establish an idle session.
 - Use `performance import` for an existing node snapshot, `performance show` for trades, and `performance review --kind fees` for exact fee arithmetic. Use `--kind question` for one answer or `--kind full` for a detailed review. Find scheduled and manual review IDs with `performance review-list`, then read their findings with `performance review-show`.
 
 ## Access and retries

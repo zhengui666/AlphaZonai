@@ -149,6 +149,8 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const daily={samples:[{atNs:'1',closingCash:'101',netReturn:.01}],mean:.01,sampleStdDev:null,
     annualizedSharpe:null,periodsPerYear:252,riskFreeRate:0};
   check({...normal,cashAudit:{...cashAudit,daily},sessionAudit},required);
+  check({...normal,cashAudit:{...cashAudit,daily:{...daily,samples:[
+    {...daily.samples[0],fills:2,buyDebit:'50.10',saleCredit:'51.10'}]}},sessionAudit},required);
   const checkDays=(days:number)=>{
     const samples=Array.from({length:days},(_,i)=>({...daily.samples[0],atNs:String(BigInt(i)*86_400_000_000_000n+1n)}));
     check({...normal,cashAudit:{...cashAudit,checkpoints:days+1,daily:{...daily,samples}}});
@@ -281,6 +283,7 @@ test('SQLite workflow builds, records one dispatch and returns the same receipt 
       calls.push('model');
       assert.match(prompt,/0@1/);
       assert.match(prompt,/inherited methods.*\b_start\b.*\bon_start\b/);
+      assert.match(prompt,/release net sales once.*settlement schedule.*lifetime purchase cap/);
       return JSON.stringify(plan);
     },async(_settings,_target,operation,payload)=>{
       calls.push(operation);
