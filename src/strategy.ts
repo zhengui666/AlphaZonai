@@ -236,6 +236,8 @@ const terminal=z.strictObject({version:z.literal(1),flat:z.boolean(),allOrdersTe
   orders:z.array(z.looseObject({terminal:z.boolean(),fills:z.array(z.unknown())})).max(256)});
 const hash=z.string().regex(/^[0-9a-f]{64}$/);
 const audit={version:z.literal(1),status:z.literal('reconciled')};
+const fillClock=z.string().regex(/^[0-9]{1,20}$/);
+const sideCosts=z.strictObject({spreadCost:text,fillVsQuoteCost:text});
 const backtest=z.looseObject({
   strategy:z.strictObject({strategy_path:text,config_path:text,config:z.looseObject({})}),source:text,
   metrics:z.strictObject({
@@ -244,10 +246,12 @@ const backtest=z.looseObject({
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
       openingCash:text,closingCash:text,chargedCommission:text,
       execution:z.strictObject({maxQuoteAgeSeconds:z.int().positive(),matchedFills:count,
+        bySide:z.strictObject({buy:sideCosts,sell:sideCosts}).optional(),
         pnl:z.strictObject({midpoint:text,spreadCost:text,fillVsQuoteCost:text,roundingCost:text,
           beforeFees:text,net:text}).optional()}).optional(),
       daily:z.strictObject({
-        samples:z.array(z.strictObject({atNs:z.string().regex(/^[0-9]{1,20}$/),closingCash:text,netReturn:z.number(),
+        samples:z.array(z.strictObject({atNs:fillClock,closingCash:text,netReturn:z.number(),
+          fillTimeNs:z.tuple([fillClock,fillClock]).optional(),
           fills:count.optional(),buyDebit:text.optional(),saleCredit:text.optional()})).min(1).max(4096),
         mean:z.number(),sampleStdDev:z.number().nonnegative().nullable(),annualizedSharpe:z.number().nullable(),
         periodsPerYear:z.literal(252),riskFreeRate:z.literal(0),
@@ -276,8 +280,13 @@ export function validateReceipt(value:unknown,operation:Operation,id:string,
   if((requireCashAudit&&!cashAudit)||(requireSessionAudit&&!sessionAudit))throw invalid();
   if((cashAudit&&cashAudit.fills<filledOrders)||(sessionAudit&&sessionAudit.fills<filledOrders))throw invalid();
   if(cashAudit?.daily&&cashAudit.daily.samples.length!==cashAudit.checkpoints-1)throw invalid();
+  cashAudit?.daily?.samples.forEach(({fillTimeNs:range,atNs,fills},i,rows)=>{
+    if(range&&(!fills||BigInt(range[0])>BigInt(range[1])||BigInt(range[1])>=BigInt(atNs)||
+      (i>0&&BigInt(range[0])<=BigInt(rows[i-1].atNs))))throw invalid();
+  });
   const execution=cashAudit?.execution;
   if(execution&&cashAudit&&(execution.matchedFills>cashAudit.fills||
+    (execution.bySide&&!execution.pnl)||
     (execution.pnl&&(!cashAudit.daily||!cashAudit.fills||execution.matchedFills!==cashAudit.fills))))throw invalid();
   if(!includeTerminalReceipt){
     if(r||!statistics)throw invalid();

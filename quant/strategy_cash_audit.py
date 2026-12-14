@@ -75,13 +75,15 @@ class CashAudit(Actor):
         purchases = dict.fromkeys(self.checkpoints, Decimal(0))
         sales = purchases.copy()
         counts = dict.fromkeys(self.checkpoints, 0)
+        first, last = {}, {}
         fees = Decimal(0)
         fill_count = 0
         settled_fills = []
         if settlement is not None:
             from strategy_settlement_audit import FILL_LIMIT, reconcile
         matched = 0
-        midpoint = spread = execution = rounding = Decimal(0)
+        midpoint = rounding = Decimal(0)
+        sides = {side: {"spreadCost": Decimal(0), "fillVsQuoteCost": Decimal(0)} for side in ("buy", "sell")}
         for order, submissions, fills in order_fills(cache.orders()):
             mark = self.submitted.get(order.client_order_id) if self.quote_age else None
             for e in fills:
@@ -103,8 +105,9 @@ class CashAudit(Actor):
                     buy = e.order_side == OrderSide.BUY
                     signed = e.last_qty.as_decimal() * (1 if buy else -1)
                     midpoint -= signed * (bid + ask) / 2
-                    spread += abs(signed) * (ask - bid) / 2
-                    execution += signed * (e.last_px.as_decimal() - (ask if buy else bid))
+                    side = sides["buy" if buy else "sell"]
+                    side["spreadCost"] += abs(signed) * (ask - bid) / 2
+                    side["fillVsQuoteCost"] += signed * (e.last_px.as_decimal() - (ask if buy else bid))
                     rounding += (notional if buy else -notional) - signed * e.last_px.as_decimal()
                     matched += 1
                 if settlement is not None:
@@ -112,6 +115,10 @@ class CashAudit(Actor):
                         raise ValueError("Settlement audit fill limit or unsupported side")
                     settled_fills.append((t, e.order_side == OrderSide.BUY, notional, commission))
                 close = self.checkpoints[bisect_right(self.checkpoints, t)]
+                if self.report_daily:
+                    # Fill events are grouped by order, not sorted across orders.
+                    first[close] = min(t, first.get(close, t))
+                    last[close] = max(t, last.get(close, t))
                 if e.order_side == OrderSide.SELL:
                     sales[close] += notional - commission
                 else:
@@ -131,6 +138,8 @@ class CashAudit(Actor):
                 daily.append({"atNs": str(t), "closingCash": str(value),
                               "fills": counts[t], "buyDebit": str(purchases[t]), "saleCredit": str(sales[t]),
                               "netReturn": float((value - previous) / previous)})
+                if counts[t]:
+                    daily[-1]["fillTimeNs"] = [str(first[t]), str(last[t])]
         if settlement is not None:
             self.settlement_receipt = reconcile(settlement, opening, settled_fills)
         report = {"version": 1, "status": "reconciled", "scope": "simulated_equity_cash",
@@ -148,6 +157,10 @@ class CashAudit(Actor):
             if matched == fill_count and matched and "daily" in report:
                 net = value - opening
                 gross = net + fees
+                attr["bySide"] = {name: {k: format(v, "f") for k, v in costs.items()}
+                                  for name, costs in sides.items()}
+                spread = sum(side["spreadCost"] for side in sides.values())
+                execution = sum(side["fillVsQuoteCost"] for side in sides.values())
                 attr["pnl"] = {k: format(v, "f") for k, v in {
                     "midpoint": midpoint, "spreadCost": spread, "fillVsQuoteCost": execution,
                     "roundingCost": rounding,

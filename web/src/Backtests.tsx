@@ -172,10 +172,13 @@ function Strategy({run, id}: {run: string; id: string}) {
   </article>
 }
 
+const utc = (ns: string) => new Date(Number(BigInt(ns) / 1000000n)).toISOString()
+
 function Results({metrics: m}: {metrics: BacktestMetrics}) {
   const {t} = useLang()
   const {statistics: stats, cashAudit: cash, sessionAudit: session, terminalReceipt: terminal} = m
   const attribution = cash?.execution?.pnl
+  const costs = cash?.execution?.bySide
   const daily = cash?.daily
   return <>
     <section className="bt-summary">
@@ -234,10 +237,13 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
       <Details title={t('每日收盘明细','Daily closing balances') + ' · UTC · ' + cash.currency}>
         {daily.samples.map(row => <div className="row bt-line" key={row.atNs}>
           <div>
-            <time>{new Date(Number(BigInt(row.atNs)/1000000n)).toISOString().slice(0,10)}</time>
+            <time>{utc(row.atNs).slice(0,10)}</time>
             {row.fills !== undefined && <div className="muted small">{fmt(row.fills)} {t('笔成交','fills')}
               {row.fills > 0 && row.buyDebit && row.saleCredit &&
                 <> · {t('买入支出','Buy debit')} {row.buyDebit} · {t('卖出净额','Net sales')} {row.saleCredit}</>}
+            </div>}
+            {row.fillTimeNs && <div className="muted small">
+              {row.fillTimeNs.map(ns => utc(ns).replace('T',' ').slice(0,19)).join(' – ')}
             </div>}
           </div>
           <span>{row.closingCash}</span><strong>{pct(row.netReturn,4)}</strong>
@@ -260,6 +266,12 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
           [t('金额取整成本','Currency rounding cost'), attribution.roundingCost],
           [t('佣金前盈亏','P&L before commission'), attribution.beforeFees],
           [t('净盈亏','Net P&L'), attribution.net]
+        ]}/>}
+        {costs && <Metrics items={[
+          [t('买入价差成本','Buy spread cost'), costs.buy.spreadCost],
+          [t('卖出价差成本','Sell spread cost'), costs.sell.spreadCost],
+          [t('买入成交相对卖价的成本','Buy cost vs ask'), costs.buy.fillVsQuoteCost],
+          [t('卖出成交相对买价的成本','Sell cost vs bid'), costs.sell.fillVsQuoteCost]
         ]}/>}
       </>}
     </Details>}

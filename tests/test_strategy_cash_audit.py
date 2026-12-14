@@ -88,6 +88,8 @@ class CashAuditTest(unittest.TestCase):
         day = report["daily"]["samples"][0]
         self.assertEqual((day["buyDebit"], day["saleCredit"], day["closingCash"]), ("100.12", "99.79", "999.67"))
         self.assertEqual(report["execution"]["matchedFills"], 2)
+        side = {"spreadCost": "0.0490", "fillVsQuoteCost": "0.0000"}
+        self.assertEqual(report["execution"]["bySide"], {"buy": side, "sell": side})
         self.assertEqual(report["execution"]["pnl"], {
             "midpoint": "0.0000", "spreadCost": "0.0980", "fillVsQuoteCost": "0.0000",
             "roundingCost": "-0.0080", "beforeFees": "-0.09", "net": "-0.33"})
@@ -105,7 +107,7 @@ class CashAuditTest(unittest.TestCase):
         daily = audit.reconcile(cache)["daily"]
         self.assertEqual(daily["samples"], [
             {"atNs": str(T + 4 * S), "closingCash": "999.66", "netReturn": -0.00034,
-             "fills": 2, "buyDebit": "100.12", "saleCredit": "99.78"},
+             "fills": 2, "buyDebit": "100.12", "saleCredit": "99.78", "fillTimeNs": [str(T + S), str(T + 3*S)]},
             {"atNs": str(T + DAY + 4 * S), "closingCash": "999.66", "netReturn": 0,
              "fills": 0, "buyDebit": "0", "saleCredit": "0"}])
         self.assertAlmostEqual(daily["mean"], -0.00017)
