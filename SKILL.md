@@ -83,6 +83,8 @@ With `bar.open_to_close` and exact endpoints, `topLongBar` ranks signed scores o
 
 `pairedLeaders` compares each rule's original leaders at shared decision times, without replacing any unpriced name. Check `measured` against `decisions`. All tied winners of both rules need outcomes. The difference is candidate minus reference. The two selected pools can differ from the matched rows used for Rank IC.
 
+Two `topLongQuote` comparisons use the same convention. In `topVsNext`, compare the highest signed tier to the next distinct tier. Entry costs include decisions without exits. Compare the leader count, `referenceMeasured` and joint `measured` for coverage. In `sameExitLaterEntry`, compare the original leaders to the same names entered one decision interval later, retaining the original exit. Both the later entry and exit require fresh updates. This shortens the holding period and does not model order latency.
+
 ## Settings, strategies and performance
 
 - `settings get` reads dashboard settings. `settings set` updates one section from JSON.

@@ -106,7 +106,27 @@ def _marks(means):
     return {col: float(means[col].mean()) if len(means) else None for col in means}
 
 
-def top_long_marks(labels, signals, direction):
+def _later_entry_marks(labels, book, delay_seconds):
+    """Reprice the original exit from the very next decision, privately in the benchmark."""
+    # decision_frames emits one fresh book per instrument and clock in time order.
+    # Shift integer row positions so missing quotes never round nanosecond timestamps.
+    positions = pd.Series(np.arange(len(labels)), index=labels.index)
+    following = positions.groupby(labels.instrument, sort=False).shift(-1, fill_value=-1).to_numpy()
+    ts = labels.ts.to_numpy()
+    later = ts + delay_seconds * 1_000_000_000
+    receipt = book.quote_ts.to_numpy()[following]
+    valid = ((following >= 0) & (ts[following] == later) & (receipt > ts) & (receipt <= later)
+             & (labels.targetTs.to_numpy() > later))
+    marks = {"ts": ts}
+    for target, field in (("target", "quote_mid"), ("askToBidTarget", "quote_ask")):
+        entry = book[field].to_numpy()
+        move = (1 + labels[target].to_numpy()) * entry / entry[following] - 1
+        move[~valid] = np.nan
+        marks[target] = move
+    return pd.DataFrame(marks, index=labels.index, copy=False)
+
+
+def top_long_marks(labels, signals, direction, later_entry=None):
     """Select before observing outcomes. Never replace a missing winner with a runner-up."""
     quote = "askToBidTarget" in labels
     fields = ({"target": "meanMidpoint", "askToBidTarget": "meanAskToBid"} if quote else
@@ -122,13 +142,19 @@ def top_long_marks(labels, signals, direction):
     best, worst = scores.transform("max"), scores.transform("min")
     eligible = (scores.transform("size") >= MIN_PAIRS) & (best > worst)
 
-    def outcomes(mask):
-        group = rows.loc[mask].groupby("ts")[list(fields)]
+    def outcomes(mask, source=rows):
+        group = source.loc[mask, ["ts", *fields]].groupby("ts")
         complete = group.count().eq(group.size(), axis=0).all(axis=1)
         return group.mean().rename(columns=fields).where(complete, axis=0)
 
     # Keep the original leader result even when a peer's exit is unknown.
     winners = eligible & (rows.score == best)
+    del scores, best
+    if quote:
+        # Exclude the entire first tier before selecting the next distinct score.
+        second = rows.score.mask(winners).groupby(rows.ts, sort=False).transform("max")
+        runners = eligible & (rows.score == second)
+        del second
     selected = outcomes(winners)
     top = selected.dropna()
     pool = outcomes(eligible).dropna()
@@ -140,16 +166,29 @@ def top_long_marks(labels, signals, direction):
                        topExcess=_marks(leaders - pool))
     result = {"decisions": len(selected), "measured": len(top), **_marks(top),
               "matchedUniverse": matched}
-    if not quote:
+    if quote:
+        adjacent = outcomes(runners)
+        pair = result["topVsNext"] = paired_leaders(selected, adjacent)
+        pair["referenceMeasured"] = len(adjacent.dropna())
+        if later_entry is not None:
+            delay, marks = later_entry
+            later = outcomes(rows.index[winners], marks)
+            result["sameExitLaterEntry"] = {"delaySeconds": delay, **paired_leaders(selected, later)}
+    else:
         positive = selected.loc[rows.ts[winners & (rows.score > 0)].unique()]
         priced = positive.dropna()
         result["positiveLeaders"] = {"decisions": len(positive), "measured": len(priced), **_marks(priced)}
-    if "entryCost" in rows and winners.any():
+    if quote and "entryCost" in rows and len(selected):
         # Express all legs per dollar at the initial ask, before averaging tied leaders.
         entries = rows.loc[winners, ["ts", "entryCost", "target"]]
         move = entries.target * (1 - entries.entryCost)
         legs = entries.assign(move=move).groupby("ts")[["entryCost", "move"]].mean()
         costs = result["onEntryAsk"] = {"meanEntryCostAll": float(legs.entryCost.mean())}
+        # Entry costs are known on every decision, including clocks with missing exits.
+        next_cost = rows.loc[runners, ["ts", "entryCost"]].groupby("ts").entryCost.mean()
+        pair["candidate"]["meanEntryCostAll"] = costs["meanEntryCostAll"]
+        pair["reference"]["meanEntryCostAll"] = float(next_cost.mean())
+        pair["difference"]["meanEntryCostAll"] = float((legs.entryCost - next_cost).mean())
         if len(top):
             entry, gross = legs.loc[top.index].mean()
             costs.update(meanMidpointMove=float(gross), meanEntryCost=float(entry),
@@ -368,12 +407,18 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     prefix = int(labels.pop("warmup").sum()) if "warmup" in labels else 0
     if prefix:
         labels = labels.iloc[prefix:].reset_index(drop=True)
-    if mode == "cross_sectional" and "askToBidTarget" in labels and len(labels):
-        book = pd.read_parquet(data / "decisions.parquet", columns=["quote_ask", "quote_mid"])
-        labels["entryCost"] = (book.quote_ask - book.quote_mid) / book.quote_ask
-        del book
     if config.get("horizon"):
-        labels.attrs.setdefault("horizonNs", config["horizon"] * 60_000_000_000)
+        labels.attrs.setdefault("horizonNs", config["horizon"] * MINUTE)
+    later_entry = None
+    if mode == "cross_sectional" and "askToBidTarget" in labels and len(labels):
+        delay = config.get("decisionIntervalSeconds", 60)
+        compare_entry = "targetTs" in labels and 0 < delay * 1_000_000_000 < labels.attrs.get("horizonNs", 0)
+        columns = ["quote_ask", "quote_mid"] + (["quote_ts"] if compare_entry else [])
+        book = pd.read_parquet(data / "decisions.parquet", columns=columns)
+        labels["entryCost"] = (book.quote_ask - book.quote_mid) / book.quote_ask
+        if compare_entry:
+            later_entry = delay, _later_entry_marks(labels, book, delay)
+        del book
     labeled = labels.loc[labels.instrument.notna() & labels.target.notna(), ["ts", "instrument"]]
     scoring_rows = len(labeled)
     scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
@@ -442,7 +487,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             definition = [mode, entry["code"], entry.get("inputs") or {}]
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         if frame is not None and result.get("direction") and measure_legs:
-            row[measure_legs], leaders[key] = top_long_marks(labels, frame, result["direction"])
+            row[measure_legs], leaders[key] = top_long_marks(labels, frame, result["direction"], later_entry)
         standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:

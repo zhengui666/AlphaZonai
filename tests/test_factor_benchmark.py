@@ -11,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from benchmark import common_scores, compare_snapshot, delayed_target, paired_leaders, stability_metrics, top_long_marks
 from bridge import prepare, sandbox_available, score_frame
 from rank_stats import DAY, MINUTE
-from score import evaluate
+from score import decision_frames, evaluate
 
 
 class CommonSupport(unittest.TestCase):
@@ -35,6 +35,10 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(costs["meanEntryCost"], .02)
         self.assertAlmostEqual(costs["meanMidpointMove"], (.02 * .99 + .04 * .97) / 2)
         self.assertAlmostEqual(costs["meanExitCost"], .0293)
+        pair = result["topVsNext"]
+        self.assertEqual((pair["decisions"], pair["measured"], pair["referenceMeasured"]), (2, 1, 2))
+        self.assertAlmostEqual(pair["reference"]["meanMidpoint"], .03)
+        self.assertAlmostEqual(pair["difference"]["meanEntryCostAll"], .02)
         matched = result["matchedUniverse"]
         self.assertEqual(matched["measured"], 1)
         self.assertAlmostEqual(matched["top"]["meanMidpoint"], .03)
@@ -45,12 +49,87 @@ class CommonSupport(unittest.TestCase):
         result, _ = top_long_marks(labels, signals, -1)
         self.assertEqual(result["measured"], 1)
         self.assertEqual(result["matchedUniverse"], {"measured": 0})
+        self.assertEqual(result["topVsNext"]["measured"], 1)
         self.assertIsNone(top_long_marks(labels, signals.assign(inputEligible=False), 1)[0]["meanAskToBid"])
         labels.loc[1, "target"] = np.nan
         self.assertEqual(top_long_marks(labels, signals, -1)[0]["onEntryAsk"], {"meanEntryCostAll": .03})
         pair = paired_leaders(selected, selected.loc[[2]])
         self.assertEqual((pair["decisions"], pair["measured"]), (1, 0))
         self.assertIsNone(pair["difference"]["meanAskToBid"])
+
+    def test_adjacent_quote_tiers_weight_clocks_equally_and_keep_unpriced_ties(self):
+        labels = pd.DataFrame({"ts": np.repeat([1, 2, 3, 4], 6), "instrument": list("ABCDEF") * 4,
+                               "target": [.08, .04, .04, .02, .2, -.2] * 4,
+                               "askToBidTarget": [.01, .01, .02, .02, .1, -.3] * 4,
+                               "entryCost": [.06, .02, .01, .03, .04, .07] * 4})
+        signals = pd.DataFrame({"factor": [3, 3, 2, 2, 1, 0] + [3, 2, 2, 1, 0, -1] * 2 + [3, 3, 2, 1, 0, -1]})
+        labels.loc[14, "target"] = np.nan  # Next tier on clock 3.
+        labels.loc[19, "askToBidTarget"] = np.nan  # Top tier on clock 4.
+        result, selected = top_long_marks(labels, signals, 1)
+        pair = result["topVsNext"]
+        self.assertEqual((len(selected), result["measured"], pair["referenceMeasured"]), (4, 3, 3))
+        self.assertEqual((pair["decisions"], pair["measured"]), (4, 2))
+        self.assertAlmostEqual(pair["candidate"]["meanMidpoint"], .07)
+        self.assertAlmostEqual(pair["reference"]["meanMidpoint"], .035)
+        self.assertAlmostEqual(pair["difference"]["meanMidpoint"], .035)
+        self.assertAlmostEqual(pair["difference"]["meanAskToBid"], -.0075)
+        self.assertAlmostEqual(pair["candidate"]["meanEntryCostAll"], .05)
+        self.assertAlmostEqual(pair["reference"]["meanEntryCostAll"], .015)
+        self.assertAlmostEqual(pair["difference"]["meanEntryCostAll"], .035)
+        labels["target"] = np.nan
+        pair = top_long_marks(labels.drop(columns="entryCost"), signals, 1)[0]["topVsNext"]
+        self.assertEqual((pair["decisions"], pair["measured"], pair["referenceMeasured"]), (4, 0, 0))
+        self.assertIsNone(pair["difference"]["meanMidpoint"])
+        self.assertNotIn("meanEntryCostAll", pair["candidate"])
+
+    def test_later_entry_uses_original_tied_names_and_the_same_exit(self):
+        start = 30_000_000 * MINUTE
+        quotes = pd.DataFrame({"ts": np.repeat([start, start + 1, start + MINUTE + 1], 5),
+                               "instrument": list("ABCDE") * 3,
+                               "bid_price": [8, 100, 5, 5, 5, 14, 100, 5, 5, 5, 18, 110, 5, 5, 5],
+                               "ask_price": [12, 100, 5, 5, 5, 18, 100, 5, 5, 5, 22, 110, 5, 5, 5]})
+        quotes["ts_event"] = quotes.ts
+
+        def measure(ticks, horizon=2):
+            panel, labels = decision_frames(ticks, ticks, start, start + 3 * MINUTE, horizon, 60, 60)
+
+            def score(path, code, *args, **kwargs):
+                if code != "leaders":
+                    return {"failure": "FACTOR_INPUT"}, None
+                # No new signals at the later entry. Both original leaders must still be priced.
+                values = panel.instrument.map(dict(zip("ABCDE", [3, 3, 2, 1, 0]))).where(panel.ts == start)
+                return {"scores": {"rank_ic": 1.}}, pd.DataFrame({"factor": values})
+
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)
+                labels.to_parquet(path / "decision_labels.parquet", index=False)
+                panel.to_parquet(path / "decisions.parquet", index=False)
+                result = compare_snapshot(path, {"evaluationMode": "cross_sectional", "nanLimit": .3,
+                    "horizon": horizon, "decisionIntervalSeconds": 60, "factors": [
+                        {"kind": "candidate", "id": "c", "direction": 1, "code": "leaders"}]}, score)
+            self.assertEqual(result["scope"]["scoringRows"], labels.target.count())
+            return next(item["topLongQuote"] for item in result["standalone"] if item["id"] == "c")
+
+        pair = measure(quotes)["sameExitLaterEntry"]
+        self.assertEqual((pair["delaySeconds"], pair["decisions"], pair["measured"]), (60, 1, 1))
+        self.assertAlmostEqual(pair["candidate"]["meanMidpoint"], .55)
+        self.assertAlmostEqual(pair["candidate"]["meanAskToBid"], .30)
+        self.assertAlmostEqual(pair["reference"]["meanMidpoint"], .175)
+        self.assertAlmostEqual(pair["reference"]["meanAskToBid"], .05)
+        self.assertAlmostEqual(pair["difference"]["meanMidpoint"], .375)
+        self.assertAlmostEqual(pair["difference"]["meanAskToBid"], .25)
+        self.assertNotIn("sameExitLaterEntry", measure(quotes, 1))
+
+        stale = quotes.copy()
+        stale.loc[6, "ts_event"] = start - 1  # No fresh book at the next exact decision.
+        reused = quotes.copy()
+        reused.loc[11, ["ts", "ts_event"]] = start + MINUTE  # Exit receipt equals the later entry.
+        for unavailable in (quotes.drop(index=6), stale, reused):
+            result = measure(unavailable)
+            self.assertEqual(result["measured"], 1)
+            pair = result["sameExitLaterEntry"]
+            self.assertEqual((pair["decisions"], pair["measured"]), (1, 0))
+            self.assertIsNone(pair["difference"]["meanAskToBid"])
 
     def test_bar_leaders_preserve_unpriced_ties_and_use_the_same_days_for_comparisons(self):
         labels = pd.DataFrame({"ts": np.repeat([1, 2, 3], 5), "instrument": list("ABCDE") * 3,
@@ -59,6 +138,7 @@ class CommonSupport(unittest.TestCase):
         labels.loc[6, "target"] = np.nan
         signals = pd.DataFrame({"factor": [1, 1, 0, -1, -2] * 2 + [0, 0, -1, -2, -3]})
         summary, a = top_long_marks(labels, signals, 1)
+        self.assertNotIn("topVsNext", summary)
         self.assertEqual((summary["decisions"], summary["measured"]), (3, 2))
         self.assertAlmostEqual(summary["meanOpenToClose"], .02)
         self.assertAlmostEqual(summary["meanGap"], .08)
