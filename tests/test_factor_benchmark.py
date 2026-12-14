@@ -19,6 +19,8 @@ class CommonSupport(unittest.TestCase):
         labels = pd.DataFrame({"ts": np.repeat([1, 2, 3, 4], 6), "instrument": list("ABCDEF") * 4,
                                "target": [0., .02, .04, .03, .01, .06] * 4})
         labels["askToBidTarget"] = labels.target - .05
+        labels["entryCost"] = [.01, .01, .03, .01, .01, .01] * 4
+        labels.loc[[7, 8], "entryCost"] = .04
         signals = pd.DataFrame({"factor": [-4., -3., -3., -2., -1., 0.] * 4,
                                 "abstain": [True, False, False, False, False, False] * 4})
         labels.loc[7, "askToBidTarget"] = np.nan
@@ -28,6 +30,11 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual((result["decisions"], result["measured"]), (2, 1))
         self.assertAlmostEqual(result["meanMidpoint"], .03)
         self.assertAlmostEqual(result["meanAskToBid"], -.02)
+        costs = result["onEntryAsk"]
+        self.assertAlmostEqual(costs["meanEntryCostAll"], .03)
+        self.assertAlmostEqual(costs["meanEntryCost"], .02)
+        self.assertAlmostEqual(costs["meanMidpointMove"], (.02 * .99 + .04 * .97) / 2)
+        self.assertAlmostEqual(costs["meanExitCost"], .0293)
         matched = result["matchedUniverse"]
         self.assertEqual(matched["measured"], 1)
         self.assertAlmostEqual(matched["top"]["meanMidpoint"], .03)
@@ -39,6 +46,8 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(result["measured"], 1)
         self.assertEqual(result["matchedUniverse"], {"measured": 0})
         self.assertIsNone(top_long_quote(labels, signals.assign(inputEligible=False), 1)["meanAskToBid"])
+        labels.loc[1, "target"] = np.nan
+        self.assertEqual(top_long_quote(labels, signals, -1)["onEntryAsk"], {"meanEntryCostAll": .03})
 
     def stability(self, frame, mode, signs, delay):
         result = {}

@@ -73,6 +73,8 @@ For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched 
 
 `topLongQuote.matchedUniverse` measures the long returns of the top, bottom and equally weighted eligible names on decisions with complete outcomes for the entire ranked set. `topExcess` is the top minus this average. Compare its support to the leader-only measure. Incomplete outcomes can select a different subset.
 
+`topLongQuote.onEntryAsk` uses the initial ask as denominator. For measured leaders, `meanMidpointMove` minus `meanEntryCost` minus `meanExitCost` equals `meanAskToBid`. The costs are displayed half-spreads. Compare `meanEntryCostAll` across all chosen leaders, including decisions with missing exits. Only the current spread is known at entry.
+
 ## Settings, strategies and performance
 
 - `settings get` reads dashboard settings. `settings set` updates one section from JSON.

@@ -110,7 +110,7 @@ def top_long_quote(labels, signals, direction):
     if "abstain" in signals:
         valid &= ~signals.abstain.to_numpy()
     rows = labels.loc[valid].assign(score=direction * signals.factor.to_numpy()[valid])
-    rows = decision_rows(rows, ["score"])
+    rows = decision_rows(rows, ["score", "entryCost"] if "entryCost" in rows else ["score"])
     scores = rows.groupby("ts").score
     best, worst = scores.transform("max"), scores.transform("min")
     eligible = (scores.transform("size") >= MIN_PAIRS) & (best > worst)
@@ -124,7 +124,8 @@ def top_long_quote(labels, signals, direction):
                 "meanAskToBid": float(means.askToBidTarget.mean()) if len(means) else None}
 
     # Keep the original leader result even when a peer's exit is unknown.
-    top = complete(eligible & (rows.score == best))
+    winners = eligible & (rows.score == best)
+    top = complete(winners)
     pool = complete(eligible)
     matched = {"measured": len(pool)}
     if len(pool):
@@ -132,8 +133,19 @@ def top_long_quote(labels, signals, direction):
         bottom = complete(eligible & (rows.score == worst)).loc[pool.index]
         matched.update(top=marks(leaders), bottom=marks(bottom), equalWeight=marks(pool),
                        topExcess=marks(leaders - pool))
-    return {"decisions": rows.ts[eligible].nunique(), "measured": len(top), **marks(top),
-            "matchedUniverse": matched}
+    result = {"decisions": rows.ts[eligible].nunique(), "measured": len(top), **marks(top),
+              "matchedUniverse": matched}
+    if "entryCost" in rows and winners.any():
+        # Express all legs per dollar at the initial ask, before averaging tied leaders.
+        selected = rows.loc[winners, ["ts", "entryCost", "target"]]
+        move = selected.target * (1 - selected.entryCost)
+        legs = selected.assign(move=move).groupby("ts")[["entryCost", "move"]].mean()
+        costs = result["onEntryAsk"] = {"meanEntryCostAll": float(legs.entryCost.mean())}
+        if len(top):
+            entry, gross = legs.loc[top.index].mean()
+            costs.update(meanMidpointMove=float(gross), meanEntryCost=float(entry),
+                         meanExitCost=float(gross - entry - result["meanAskToBid"]))
+    return result
 
 
 def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
@@ -335,6 +347,10 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
 
     filename = label_file(mode)
     labels = pd.read_parquet(data / filename)
+    if mode == "cross_sectional" and "askToBidTarget" in labels and len(labels):
+        book = pd.read_parquet(data / "decisions.parquet", columns=["quote_ask", "quote_mid"])
+        labels["entryCost"] = (book.quote_ask - book.quote_mid) / book.quote_ask
+        del book
     if config.get("horizon"):
         labels.attrs.setdefault("horizonNs", config["horizon"] * 60_000_000_000)
     labeled = labels.loc[labels.instrument.notna() & labels.target.notna(), ["ts", "instrument"]]

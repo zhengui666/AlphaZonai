@@ -57,7 +57,7 @@ export function eliteCandidates(run:FactorRun):Candidate[] {
   const rows=new Map(run.generations.flatMap(g=>g.rows.map(row=>[row.id,row] as const)));
   return [...new Set(run.generations.flatMap(g=>g.elites))].map(id=>rows.get(id)).filter(row=>row!==undefined);
 }
-export const quoteGuidance='For topLongQuote, compare measured vs total decisions and meanMidpoint vs meanAskToBid in each window. The highest score already uses discovery direction. Missing outcomes are unknown. In matchedUniverse every scored name has an exit. Compare top, bottom, equalWeight and topExcess (top minus equalWeight) on that subset. All legs are long. Positive Rank IC can coexist with negative ask-to-bid returns. These quotes exclude fees, size, latency and fill risk.';
+export const quoteGuidance='For topLongQuote, compare measured vs total decisions and meanMidpoint vs meanAskToBid in each window. The highest score already uses discovery direction. Missing outcomes are unknown. In onEntryAsk, meanMidpointMove less meanEntryCost and meanExitCost equals meanAskToBid. Only meanEntryCostAll includes missing exits. In matchedUniverse every scored name has an exit. Compare top, bottom, equalWeight and topExcess (top minus equalWeight) on that subset. All legs are long. Positive Rank IC can coexist with negative ask-to-bid returns. These quotes exclude fees, size, latency and fill risk.';
 type SignedCandidate=Pick<Candidate,'id'|'direction'>;
 type MeasuredRun={generations:{benchmarks?:ModeBenchmark[]}[]};
 export function longQuoteChecks(groups:ModeBenchmark[],{id,direction}:SignedCandidate){

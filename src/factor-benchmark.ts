@@ -14,6 +14,7 @@ type Stability={days:number;meanGain:number;standardError?:number;overlappingDay
   delayed?:PairedRanks & {minutes:number};midpoint?:PairedRanks;askToBid?:PairedRanks};
 type QuoteMeans={meanMidpoint:number|null;meanAskToBid:number|null};
 type TopLongQuote=QuoteMeans & {decisions:number;measured:number;
+  onEntryAsk?:{meanEntryCostAll:number;meanMidpointMove?:number;meanEntryCost?:number;meanExitCost?:number};
   matchedUniverse?:{measured:number;top?:QuoteMeans;bottom?:QuoteMeans;equalWeight?:QuoteMeans;topExcess?:QuoteMeans}};
 type Comparison={candidateId:string;diagnostic?:boolean;referenceFormula?:string;stability?:Stability;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores;direction?:SignalDirection};reference?:{scores?:Scores;direction?:SignalDirection};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean;similarity?:Record<string,{rankCorrelation:number;overlap:number;highSimilarity:boolean}>}};
 export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;diagnostic?:boolean;formula?:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string;detail?:string;topLongQuote?:TopLongQuote}[];comparisons:Comparison[];failure?:string};
