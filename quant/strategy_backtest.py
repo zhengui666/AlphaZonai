@@ -2,7 +2,9 @@
 import json
 import contextlib
 import sys
+from bisect import bisect_left
 from datetime import datetime, timezone
+from operator import attrgetter
 from types import SimpleNamespace
 
 from msgspec.structs import replace
@@ -11,7 +13,36 @@ from nautilus_trader.backtest.node import BacktestNode, is_backtest_force_stop
 from nautilus_trader.core.datetime import time_object_to_dt
 
 
-class DailyCatalogNode(BacktestNode):
+class AlignedCatalogNode(BacktestNode):
+    """Keep equal receipt times together when Nautilus splits data by row count."""
+
+    def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
+        pending = []
+
+        def replay(rows):
+            engine.add_data(data=rows, validate=False, sort=True)
+            engine.run(start=start, end=end, run_config_id=run_config_id, streaming=True)
+            engine.clear_data()
+
+        def collect(data, **_):
+            # Nautilus fires same-time timers at the end of every engine.run().
+            pending.extend(data)
+            if pending:
+                boundary = bisect_left(pending, pending[-1].ts_init, key=attrgetter("ts_init"))
+                if boundary:
+                    replay(pending[:boundary])
+                    del pending[:boundary]
+
+        stream = SimpleNamespace(add_data=collect, run=lambda **_: None,
+                                 clear_data=lambda: None, end=lambda: None)
+        super()._run_streaming(run_config_id, stream, data_configs, chunk_size, start, end)
+        if pending and not is_backtest_force_stop():
+            replay(pending)
+        if not is_backtest_force_stop():
+            engine.end()
+
+
+class DailyCatalogNode(AlignedCatalogNode):
     """Bound native catalog prefetch without restarting the engine or its clock."""
 
     def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
@@ -75,7 +106,7 @@ def main():
         rows, digest = validate(policy, request["settlement_audit_sha256"], ns(start), end_ns + 1)
         settlement = (policy, rows, digest)
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
-    node_type = DailyCatalogNode if request.get("stream_by_day") else BacktestNode
+    node_type = DailyCatalogNode if request.get("stream_by_day") else AlignedCatalogNode
     node = node_type([config])
     try:
         audit = None

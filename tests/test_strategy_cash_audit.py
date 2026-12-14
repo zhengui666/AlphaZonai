@@ -162,7 +162,11 @@ class CashAuditTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             catalog = ParquetDataCatalog(tmp)
             catalog.write_data([INST])
-            catalog.write_data(quotes())
+            ticks = quotes()
+            # A timer must see both updates even if the third row ends a catalog chunk.
+            ticks.insert(3, TestDataStubs.quote_tick(INST, bid_price=10, ask_price=10.25,
+                                                     ts_event=T + 2 * S, ts_init=T + 2 * S))
+            catalog.write_data(ticks)
 
             def parse(buf):
                 spec = json.loads(buf)
@@ -204,17 +208,26 @@ class CashAuditTest(unittest.TestCase):
                                 for t in (midnight - 1, midnight, midnight + 2 * DAY, midnight + 4 * DAY)])
             payload["end"] = datetime.fromtimestamp((midnight + 4 * DAY) // S, timezone.utc).isoformat()
             payload["cash_audit_checkpoints"].extend(str(midnight + i * DAY + S) for i in range(4))
-            payload["run"]["chunk_size"] = 3
             payload["run"]["data"][0]["optimize_file_loading"] = True
             results = []
-            for by_day in (False, True):
+            observed = []
+
+            def observe(strategy):
+                strategy.subscribe_quote_ticks(INST.id)
+                strategy.clock.set_time_alert_ns("observe", T + 2 * S, lambda _:
+                    observed.append(strategy.cache.quote_tick(INST.id).ask_price.as_double()))
+
+            for by_day, size in ((False, 3), (True, 3), (True, 1)):
+                payload["run"]["chunk_size"] = size
                 with patch.object(strategy_backtest, "BacktestRunConfig", SimpleNamespace(parse=parse)), \
+                        patch.object(Fixture, "on_start", observe), \
                         patch("sys.stdin", StringIO(json.dumps(dict(payload, stream_by_day=by_day)))):
                     result = strategy_backtest.main()
-                self.assertEqual(result["iterations"], 9)
+                self.assertEqual(result["iterations"], 10)
                 self.assertEqual(result["filledOrders"], 2)
                 results.append(result["cashAudit"])
-            self.assertEqual(*results)
+            self.assertEqual(observed, [10.25] * 3)
+            self.assertEqual(results, [results[0]] * 3)
             self.assertEqual(len(results[1]["daily"]["samples"]), 5)
 
     def test_receiver_rejects_missing_required_audit(self):
