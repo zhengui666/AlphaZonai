@@ -96,6 +96,7 @@ test('scheduled Bar panels compare exact releases without quote clocks or future
   assert.match(prompt,/"targetField":"bar.open_to_close","maxLabelAgeSeconds":0,"warmupSeconds":60/);
   assert.match(prompt,/"decisionLabelRows":20/);
   assert.match(prompt,/ts_init equal to ts/);
+  assert.match(prompt,/Native minHistory is applied before factor/);
   assert.match(prompt,/excludes the gap/);
   assert.match(prompt,/immediate scheduled successor/);
   assert.doesNotMatch(prompt,/179081640|quote_mid|quote_ts|"labelRows"|predictionHorizonMinutes|Only labels use/);
@@ -143,6 +144,7 @@ test('each role gets the selected clock and documented units only',()=>{
   const prompt=researchPromptContext(input,'cross_sectional',false);
   assert.match(prompt,/finite 0 < quote_bid <= quote_ask and quote_mid computed from both/);
   assert.match(prompt,/quote_ts is availability and quote_event_ts is event time/);
+  assert.match(prompt,/n eligible decisions per instrument/);
   assert.match(prompt,/one signal vector/);
   assert.match(prompt,/factor is the sole signal, abstain is a Boolean exclusion mask/);
   assert.match(prompt,/"fieldUnits":\{"volume":"base"\}/);
