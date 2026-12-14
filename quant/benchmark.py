@@ -112,14 +112,28 @@ def top_long_quote(labels, signals, direction):
     rows = labels.loc[valid].assign(score=direction * signals.factor.to_numpy()[valid])
     rows = decision_rows(rows, ["score"])
     scores = rows.groupby("ts").score
-    best = scores.transform("max")
-    chosen = rows[(scores.transform("size") >= MIN_PAIRS) & (best > scores.transform("min")) & (rows.score == best)]
-    # Require fresh outcomes for every tied winner. Each decision has equal weight.
-    by_time = chosen.groupby("ts")[["target", "askToBidTarget"]]
-    means = by_time.mean().loc[by_time.count().eq(by_time.size(), axis=0).all(axis=1)]
-    return {"decisions": by_time.ngroups, "measured": len(means),
-            "meanMidpoint": float(means.target.mean()) if len(means) else None,
-            "meanAskToBid": float(means.askToBidTarget.mean()) if len(means) else None}
+    best, worst = scores.transform("max"), scores.transform("min")
+    eligible = (scores.transform("size") >= MIN_PAIRS) & (best > worst)
+
+    def complete(mask):
+        group = rows.loc[mask].groupby("ts")[["target", "askToBidTarget"]]
+        return group.mean().loc[group.count().eq(group.size(), axis=0).all(axis=1)]
+
+    def marks(means):
+        return {"meanMidpoint": float(means.target.mean()) if len(means) else None,
+                "meanAskToBid": float(means.askToBidTarget.mean()) if len(means) else None}
+
+    # Keep the original leader result even when a peer's exit is unknown.
+    top = complete(eligible & (rows.score == best))
+    pool = complete(eligible)
+    matched = {"measured": len(pool)}
+    if len(pool):
+        leaders = top.loc[pool.index]
+        bottom = complete(eligible & (rows.score == worst)).loc[pool.index]
+        matched.update(top=marks(leaders), bottom=marks(bottom), equalWeight=marks(pool),
+                       topExcess=marks(leaders - pool))
+    return {"decisions": rows.ts[eligible].nunique(), "measured": len(top), **marks(top),
+            "matchedUniverse": matched}
 
 
 def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):

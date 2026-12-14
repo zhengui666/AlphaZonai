@@ -19,6 +19,11 @@ A column expression returns a value aligned to each observation.
   filling a value does not turn a missing input into an observed one.
   `x.astype(float)` and the `float64`, `bool`, `boolean`, and
   `object` casts are recognized. A cast does not supply data.
+- **Clock.** `local_minute("America/New_York")` converts the current row's
+  UTC `ts` to minutes since local midnight (0–1439) in a literal IANA time
+  zone. It uses the native receipt or the decision clock, including daylight
+  saving changes. Check exact spacing separately. Session holidays and
+  early closes require a market calendar.
 - **History:** `lag(x, n)`, `diff(x, n)`, `pct_change(x, n)`, `cumsum(x)`,
   and `rolling_mean`, `rolling_sum`, `rolling_std`, `rolling_min`,
   `rolling_max` with arguments `(x, window[, min_periods])`.

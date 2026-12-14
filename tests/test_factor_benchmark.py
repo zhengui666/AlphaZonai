@@ -28,6 +28,16 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual((result["decisions"], result["measured"]), (2, 1))
         self.assertAlmostEqual(result["meanMidpoint"], .03)
         self.assertAlmostEqual(result["meanAskToBid"], -.02)
+        matched = result["matchedUniverse"]
+        self.assertEqual(matched["measured"], 1)
+        self.assertAlmostEqual(matched["top"]["meanMidpoint"], .03)
+        self.assertAlmostEqual(matched["bottom"]["meanMidpoint"], .06)
+        self.assertAlmostEqual(matched["equalWeight"]["meanMidpoint"], .032)
+        self.assertAlmostEqual(matched["topExcess"]["meanAskToBid"], -.002)
+        labels.loc[5, "target"] = np.nan
+        result = top_long_quote(labels, signals, -1)
+        self.assertEqual(result["measured"], 1)
+        self.assertEqual(result["matchedUniverse"], {"measured": 0})
         self.assertIsNone(top_long_quote(labels, signals.assign(inputEligible=False), 1)["meanAskToBid"])
 
     def stability(self, frame, mode, signs, delay):

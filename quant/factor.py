@@ -6,6 +6,7 @@ from pathlib import Path
 import signal
 import sys
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 
 if __name__ == "__main__":
@@ -147,6 +148,9 @@ def evaluate_entry(steps, frame, panel, name):
             return column
         if op == "literal":
             return np.nan if args[0] is None else args[0]
+        if op == "local_minute":
+            local = pd.to_datetime(frame.ts, unit="ns", utc=True).dt.tz_convert(ZoneInfo(args[1]))
+            return local.dt.hour * 60 + local.dt.minute
         if op == "history":
             method, child, options = args
             if keys is None:

@@ -442,7 +442,7 @@ test('a discovery winner remains eligible across generations without a second su
 });
 
 test('promotion, export and strategy preserve the signed long marks and missing outcomes',async t=>{
-  const discovery={decisions:12,measured:8,meanMidpoint:.001,meanAskToBid:-.002};
+  const discovery={decisions:12,measured:8,meanMidpoint:.001,meanAskToBid:-.002,matchedUniverse:{measured:0}};
   const confirmation={decisions:5,measured:0,meanMidpoint:null,meanAskToBid:null};
   let review='';
   const app=await workflow(t,{describe,prepare:async c=>{

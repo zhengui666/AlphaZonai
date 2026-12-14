@@ -382,7 +382,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v5")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v6")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}
@@ -527,6 +527,20 @@ class CandidateRunner(unittest.TestCase):
     def test_factor_cannot_merge_native_frequencies_into_one_history(self):
         with self.assertRaisesRegex(FactorSyntax, "instrument and bar type"):
             compile_factor("def factor(df): return df.close.groupby(level='instrument').shift(1)")
+
+    def test_local_minute_uses_the_active_clock_across_daylight_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            events, panel = Path(tmp) / "events.parquet", Path(tmp) / "decisions.parquet"
+            times = [pd.Timestamp(t, tz="UTC").value for t in ("2025-03-07 20:00", "2025-03-10 19:00")]
+            frame = pd.DataFrame({"ts": times, "instrument": "A"})
+            frame.assign(ts=frame.ts - 1).to_parquet(events, index=False)
+            frame.assign(source_row=[0, 1]).to_parquet(panel, index=False)
+            plan = compile_factor('def factor(df): return local_minute("America/New_York")')
+            np.testing.assert_equal(execute_plan(plan, events)[0], [899, 899])
+            np.testing.assert_equal(execute_plan(plan, events, panel)[0], [900, 900])
+        for zone in ('"Unknown/Zone"', 'df.instrument', '2'):
+            with self.assertRaises(FactorSyntax):
+                compile_factor(f"def factor(df): return local_minute({zone})")
 
     def test_nanosecond_lags_survive_warmup_and_panel_alignment(self):
         base = 1_800_000_000_000_000_000

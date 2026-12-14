@@ -33,6 +33,8 @@ For raw daily SIP directories with `candidate-symbols.json` and annual `YYYY-NNN
 
 For time-series Bar research, `--target-field bar.open_to_close` uses the open and close of the same future bar selected by the horizon. Choose nonoverlapping bars released at interval end. This excludes the gap since the current close. `--max-label-age-seconds 0` requires the exact endpoint, so weekends and missing bars can reduce coverage. Price controls and event-drop triggers use the current close. The label does not include execution costs.
 
+For an intraday factor, `local_minute("America/New_York")` returns 0–1439 from the current row's UTC receipt or decision time. Use the exchange's IANA zone for daylight saving transitions. This clock does not determine holiday or early-close dates.
+
 ### Conditional event rate
 
 ```sh
@@ -68,6 +70,8 @@ Use `runtime` to check Codex availability. Choose `--connection chatgpt` or `--c
 Separate discovery, holdout prediction, paired improvement and review. List the required comparisons and identify any missing evidence. Research ends here. Factor code belongs in the isolated evaluator. A request for research does not authorize trading, a strategy build or deployment.
 
 For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched observations. Both endpoints require uncrossed positive quotes, positive displayed sizes when provided, and an event time no later than receipt. Each signed standalone factor's `topLongQuote` selects the highest score among at least five eligible names with varying scores before checking outcomes. Compare mean midpoint return with future bid divided by current ask minus one. Decisions have equal weight. Tied leaders share weight and all must have fresh outcomes. Report measured and total decisions. These displayed quotes exclude fees, order size, latency and fill risk. Only native account backtests measure cash returns.
+
+`topLongQuote.matchedUniverse` measures the long returns of the top, bottom and equally weighted eligible names on decisions with complete outcomes for the entire ranked set. `topExcess` is the top minus this average. Compare its support to the leader-only measure. Incomplete outcomes can select a different subset.
 
 ## Settings, strategies and performance
 

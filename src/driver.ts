@@ -129,7 +129,7 @@ export function nautilusDriver(workers:Workers):Driver {
   // Preparation reads a variable-size catalog. Only one reader may materialize a new snapshot at a time.
   return {
     keys:metrics,
-    operatorContract:'Use per-stream row lags, differences, changes, cumulative sums, rolling mean/sum/std/min/max, arithmetic and observed conditions. Only simultaneous decision rows support cs_rank. No future data, arbitrary loops, resampling, or elapsed-time rolling.',
+    operatorContract:'Use per-stream row lags, differences, changes, cumulative sums, rolling mean/sum/std/min/max, arithmetic and observed conditions. local_minute("America/New_York") returns the active clock minute of day in a literal IANA zone. Only simultaneous decision rows support cs_rank. No future data, arbitrary loops, resampling, or elapsed-time rolling.',
     contract:causalOperators+'\nReturn the natural sign. Declare native fields only. minHistory includes the current observation; windowSeconds and maxAgeSeconds are input eligibility rules. Use {} when no declaration is needed.',
     sparseContract:'A known excluded row can abstain even when a different input is missing. Unknown prerequisites alone never justify abstention. Example:\n'+sparseFactorExample,
     describe:async(c,s)=>python<Coverage>((await workers.nautilusSettings()).python,'describe',snapshotDir(c),

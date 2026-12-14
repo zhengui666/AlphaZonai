@@ -3,6 +3,7 @@ import ast
 import json
 import math
 import sys
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 
 class FactorSyntax(ValueError):
@@ -140,6 +141,13 @@ def compile_entry(fn):
             value = expr(receiver if receiver is not None else args[0])
             return temporal(n, op, value, list(map(literal, args if receiver is not None else args[1:])),
                             {k: literal(v) for k, v in kwargs.items()})
+        if method == "local_minute" and receiver is None and len(args) == 1 and not kwargs:
+            zone = literal(args[0])
+            try:
+                ZoneInfo(zone)
+            except (TypeError, ValueError, OSError, ZoneInfoNotFoundError):
+                reject(n, "Use a literal IANA time zone such as America/New_York.")
+            return ["local_minute", ["field", "ts"], zone]
         if method in {"rank", "cs_rank"}:
             if method == "rank":
                 reject(n, "Only the current decision universe can be ranked. Use cs_rank(value).", "LOOKAHEAD")
