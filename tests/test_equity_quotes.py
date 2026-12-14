@@ -1,3 +1,4 @@
+import csv
 from datetime import datetime
 import json
 from pathlib import Path
@@ -9,6 +10,7 @@ import pyarrow.parquet as pq
 from nautilus_trader.model.data import Bar, BarType, QuoteTick
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
+from nautilus_trader.persistence.catalog.parquet import _timestamps_to_filename
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
@@ -97,6 +99,83 @@ class EquityQuotesTest(unittest.TestCase):
         self.assertEqual((str(equity.price_increment), str(equity.lot_size)), ("0.01", "1"))
         self.assertEqual((tick.bid_size.precision, tick.ts_init, tick.ts_event), (0, 101, 100))
         self.assertEqual(quotes.quote_ticks()[0].ask_size.precision, 8)
+
+    def test_dated_lots_select_utc_events_keep_receipts_and_convert_once(self):
+        q = self.write("27.00000000")
+        raw = self.source.parent / "raw"
+        day = 86_400_000_000_000
+        def tick(t):
+            return QuoteTick(q.instrument_id, q.bid_price, q.ask_price, q.bid_size, q.ask_size, t, t + 2)
+        source = ParquetDataCatalog(str(raw))
+        source.write_data([tick(t) for t in (day - 1, day + 1, 2 * day, 2 * day + 10, 3 * day)])
+        source.write_data([tick(35 * day)])  # Unrequested month has no unit receipt.
+        reports = raw / "sip-quote-snapshots"
+        reports.mkdir()
+        (reports / "1970-01.json").write_text('{"month":"1970-01","size_unit":"round_lots"}')
+        lots = self.source.parent / "lots.csv"
+        lots.write_text("date,instrument_id,shares_per_lot\n1970-01-03,TEST.XSIM,40\n"
+                        "1970-01-01,TEST.XSIM,100\n1970-01-05,TEST.XSIM,1\n1970-01-03,MISS.XSIM,10\n")
+        result = import_equity_quotes(raw, self.output, assume_equities="USD", lot_sizes=lots)
+        self.assertEqual((result["instruments"], result["quotes"]), (1, 3))
+        self.assertEqual(result["sipQuoteUnits"], {"sourceUnits": ["round_lots"], "outputUnit": "shares",
+                         "coverageFile": "sip-lot-coverage.csv", "requestedSymbolDays": 4, "convertedSymbolDays": 2})
+        with (self.output / "sip-lot-coverage.csv").open() as stream:
+            coverage = {(r["date"], r["instrument_id"]): int(r["quotes"]) for r in csv.DictReader(stream)}
+        self.assertEqual(coverage, {("1970-01-03", "TEST.XSIM"): 2, ("1970-01-01", "TEST.XSIM"): 1,
+                                    ("1970-01-05", "TEST.XSIM"): 0, ("1970-01-03", "MISS.XSIM"): 0})
+        files = sorted(self.output.glob("data/quote_tick/*/*.parquet"))
+        self.assertEqual([p.name for p in files], [_timestamps_to_filename(day + 1, day + 1),
+                                                    _timestamps_to_filename(2 * day + 2, 2 * day + 12)])
+        for path in files:
+            info = pq.read_schema(path).metadata
+            self.assertEqual(info[b"sip_source_size_unit"], b"round_lots")
+            self.assertEqual(info[b"sip_output_size_unit"], b"shares")
+            self.assertEqual(info[b"sip_lot_conversion"], b"dated")
+            self.assertNotIn(b"assumed_shares_per_round_lot", info)
+        catalog = ParquetDataCatalog(str(self.output))
+        self.assertEqual([s.id for s in catalog.instruments()], [q.instrument_id])
+        ticks = catalog.quote_ticks()
+        for actual, stamp, size in zip(ticks, (day - 1, 2 * day, 2 * day + 10), (100, 40, 40), strict=True):
+            self.assertEqual((actual.ts_event, actual.ts_init), (stamp, stamp + 2))
+            self.assertEqual((actual.bid_price, actual.ask_price), (q.bid_price, q.ask_price))
+            self.assertEqual((actual.bid_size.raw, actual.ask_size.raw), (q.bid_size.raw * size, q.ask_size.raw * size))
+            self.assertEqual((actual.bid_size.precision, actual.ask_size.precision), (0, 0))
+        joined = self.source.parent / "joined"
+        with self.assertRaisesRegex(ValueError, "original SIP round lots"):
+            import_equity_quotes(self.output, joined, lot_sizes=lots)
+        copy = import_equity_quotes(self.output, joined)
+        self.assertEqual(copy["sipQuoteUnits"], {"sourceUnits": ["shares"], "outputUnit": "shares"})
+        for path in joined.glob("data/quote_tick/*/*.parquet"):
+            info = pq.read_schema(path).metadata
+            self.assertEqual((info[b"sip_source_size_unit"], info[b"sip_output_size_unit"]), (b"round_lots", b"shares"))
+        self.assertEqual(ParquetDataCatalog(str(joined)).quote_ticks(), ticks)
+
+    def test_dated_lots_keep_only_covered_equities_and_require_raw_lots(self):
+        q = self.write("1.00000000")
+        self.catalog.write_data([TestInstrumentProvider.equity(symbol="OTHER", venue="XSIM")])
+        lots = self.source.parent / "lots.csv"
+        header = "date,instrument_id,shares_per_lot\n"
+        record = "1970-01-01,TEST.XSIM,10\n"
+        for row in (record + record, "1970-01-01,TEST.XSIM,0\n"):
+            lots.write_text(header + row)
+            with self.assertRaisesRegex(ValueError, "positive lot size"):
+                import_equity_quotes(self.source, self.output, lot_sizes=lots)
+        lots.write_text(header + record)
+        with self.assertRaisesRegex(ValueError, "either"):
+            import_equity_quotes(self.source, self.output, lot_sizes=lots, one_share_per_lot=True)
+        with self.assertRaisesRegex(ValueError, "original SIP round lots"):
+            import_equity_quotes(self.source, self.output, lot_sizes=lots)
+        reports = self.source / "sip-quote-snapshots"
+        reports.mkdir()
+        (reports / "1970-01.json").write_text('{"month":"1970-01","size_unit":"round_lots"}')
+        lots.write_text(header + "1970-01-02,TEST.XSIM,10\n")
+        with self.assertRaisesRegex(ValueError, "No matching dated"):
+            import_equity_quotes(self.source, self.output, lot_sizes=lots)
+        self.assertFalse(self.output.exists())
+        lots.write_text(header + record)
+        import_equity_quotes(self.source, self.output, lot_sizes=lots)
+        [stock] = ParquetDataCatalog(str(self.output)).instruments()
+        self.assertEqual(stock.id, q.instrument_id)
 
     def test_quote_only_rejects_inconsistent_price_precision(self):
         first = self.write("27.00000000")
