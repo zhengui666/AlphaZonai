@@ -34,6 +34,7 @@ const market={
 };
 const factorClock={
   'warmup-seconds':integer('Load earlier input history before each scoring window for time-series factors. Cannot be combined with quote diagnostics.'),
+  'label-clock-file':arg('file','JSON array of strictly increasing Unix nanosecond strings. Time-series Bars only, with --max-label-age-seconds 0. Label the exact next scheduled Bar within --horizon minutes. Use - for stdin.'),
   'decision-interval-seconds':integer('Decision interval for cross-sectional scoring or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
 };
@@ -256,8 +257,21 @@ async function requestPlan(name,spec,raw){
     }
     for(const key of ['instrument-field','target-field','decision-interval-seconds','max-quote-age-seconds','max-label-age-seconds','warmup-seconds'])
       if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
-    if(body.warmupSeconds&&((name==='runs start'&&raw['evaluation-mode']!=='time_series')||body.decisionIntervalSeconds||body.maxQuoteAgeSeconds))
-      throw usage('Warm-up requires time-series scoring without a quote clock.','warmup-seconds','NATIVE_TIME_SERIES_ONLY');
+    if((name==='runs start'&&raw['evaluation-mode']!=='time_series')||body.decisionIntervalSeconds||body.maxQuoteAgeSeconds)
+      for(const key of ['warmup-seconds','label-clock-file'])if(raw[key]!==undefined)
+        throw usage('--'+key+' requires time-series scoring without a quote clock.',key,'NATIVE_TIME_SERIES_ONLY');
+    if(raw['label-clock-file']!==undefined){
+      const {data_cls='Bar'}=body.data??{};
+      if(!['Bar','bar','nautilus_trader.model.data:Bar'].includes(data_cls))throw usage('--label-clock-file requires Bar data.','label-clock-file','BAR_ONLY');
+      if(body.maxLabelAgeSeconds!==0)throw usage('--label-clock-file requires --max-label-age-seconds 0.','max-label-age-seconds','EXACT_LABELS_REQUIRED');
+      const contents=await readText(raw,'label-clock-file');
+      let clock;
+      try{clock=JSON.parse(contents);}catch{}
+      if(!Array.isArray(clock)||clock.length<2||clock.some((t,i)=>typeof t!=='string'||!/^(0|[1-9]\d{0,18})$/.test(t)||
+        BigInt(t)>9223372036854775807n||(i>0&&BigInt(t)<=BigInt(clock[i-1]))))
+        throw usage('--label-clock-file requires a JSON array of at least two increasing Unix nanosecond strings.','label-clock-file','INVALID_LABEL_CLOCK');
+      body.labelClockNs=clock;
+    }
     if(name==='events stats'){
       Object.assign(body,{kind:'event',dropThreshold:raw['drop-threshold'],cooldown:!!raw.cooldown});
     }else if(name==='factors evaluate'){

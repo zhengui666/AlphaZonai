@@ -386,6 +386,22 @@ test('budget and scope are explicit and no preview silently drops incompatible f
     horizon:5,seed:42,serviceTier:null,maxLabelAgeSeconds:0,webResearch:true,localFactorSearch:true});
 });
 
+test('the label clock file carries exact nanosecond strings on native runs and factor evaluations',async()=>{
+  const clock=['1790816400000000001','1790816400000000002'],input=JSON.stringify(clock);
+  const args=['--id',run,...dates,'--dry-run','--label-clock-file','-','--max-label-age-seconds','0'];
+  const start=['runs','start',...limits,...args],factor=['factors','evaluate','--revision','rev-42',...args];
+  for(const command of [[...start,'--evaluation-mode','time_series','--warmup-seconds','60'],factor]){
+    const result=await invoke(command,input);
+    assert.equal(result.code,0,result.err);
+    assert.deepEqual(JSON.parse(result.out).data.body.labelClockNs,clock);
+  }
+  for(const bad of ['[1,2]','["1","1"]','["2","1"]','not JSON'])
+    assert.equal((await invoke(factor,bad)).code,2);
+  for(const command of [start,factor.slice(0,-2),[...factor,'--max-quote-age-seconds','60'],
+    ['events','stats',...args,'--drop-threshold','0.01']])
+    assert.equal((await invoke(command,input)).code,2);
+});
+
 test('measurements and events have separate inputs and share the read command',async()=>{
   const args=['--id',run,...dates,'--max-label-age-seconds','30'];
   const factor=await invoke(['factors','evaluate',...args,'--revision','rev-42','--direction-from',strategy,'--warmup-seconds','600','--dry-run']);

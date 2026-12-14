@@ -34,10 +34,10 @@ export class TimeSeriesBatches {
     this.#invoke = invoke;
   }
 
-  submit(directory: string, executable: string, snapshot: SnapshotShape & {id?:string; snapshotId: string; warmupSeconds?:number; rules: {parallel?: number}}, candidate: Candidate, signal: AbortSignal) {
+  submit(directory: string, executable: string, snapshot: SnapshotShape & {id?:string; snapshotId: string; warmupSeconds?:number; labelClockNs?:string[]; rules: {parallel?: number}}, candidate: Candidate, signal: AbortSignal) {
     signal.throwIfAborted();
     const limit = () => Math.min(maxBatch,(snapshot.id && this.#limits.get(snapshot.id)) || snapshot.rules.parallel || maxBatch);
-    const key = JSON.stringify([directory, snapshot.snapshotId, executable, candidate.nanLimit, candidate.horizon, snapshot.id, snapshot.warmupSeconds]);
+    const key = JSON.stringify([directory, snapshot.snapshotId, executable, candidate.nanLimit, candidate.horizon, snapshot.id, snapshot.warmupSeconds, snapshot.labelClockNs]);
     const existing = this.#groups.get(key);
     const group: Group = existing ?? {directory, executable, ready: new Set<Ready>()};
     const {promise, resolve, reject} = Promise.withResolvers<FactorResult>();

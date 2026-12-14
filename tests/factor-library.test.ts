@@ -54,7 +54,7 @@ test('an exact revision stores its plan, adopted references and fixed comparison
   const definition=localDefinition('run-a',row,0,'300');
   const verdict={status:'supported' as const,detail:'Both windows.'};
   const scope=evaluationScope({targetField:'trade_price',fieldUnits:{volume:'lot'},maxLabelAgeSeconds:8,
-    warmupSeconds:60,warmupRows:12,inputStartNs:'100'},definition);
+    warmupSeconds:60,warmupRows:12,inputStartNs:'100',labelClockNs:['100','200']},definition);
   await session.commit(async tx=>{
     await saveLibraryRevision(tx,definition);
     await setLibraryEvaluation(tx,definition.id,'evaluated',{runId:'run-a',scope,direction:-1,scores:{ic:0.1}});

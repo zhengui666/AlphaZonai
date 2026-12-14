@@ -312,7 +312,8 @@ class _TimeSeriesStats:
         self.binary = True
 
     def update(self, frame, on_group=None):
-        horizon = frame.attrs.get("horizonNs", 1)
+        # Consecutive release pairs can touch, but never overlap at distinct origins.
+        horizon = 1 if frame.attrs.get("labelClock") == "next_release" else frame.attrs.get("horizonNs", 1)
         for _, group in _series(frame):
             if not group.ts.is_monotonic_increasing:
                 group = group.sort_values("ts", kind="stable")

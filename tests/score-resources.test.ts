@@ -290,6 +290,9 @@ process.stdin.on('end', () => {
     const warm = {...native,warmupSeconds:3600};
     assert.equal((await driver.prepare(warm,signal)).warmupSeconds,3600);
     assert.equal((await driver.compare!([],warm,signal,'time_series')).warmupSeconds,3600);
+    const clock = {...warm,maxLabelAgeSeconds:0,labelClockNs:['1790816400000000001','1790816400000000002']};
+    assert.deepEqual((await driver.prepare(clock,signal)).labelClockNs,clock.labelClockNs);
+    assert.deepEqual((await driver.compare!([],clock,signal,'time_series')).labelClockNs,clock.labelClockNs);
     const finished: string[] = [];
     await Promise.all(['evaluation','evaluation','evaluation','confirmation','discovery'].map(async benchmarkPhase => {
       await driver.prepare({...native, benchmarkPhase}, signal);

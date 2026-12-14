@@ -61,6 +61,26 @@ test('only explicit native time series can request earlier unscored history',()=
   assert.doesNotMatch(researchPromptContext(cold),/warmupSeconds/);
 });
 
+test('exact native Bar labels keep the full schedule out of model prompts',()=>{
+  const labelClockNs=['1790816400000000001','1790816400000000002','1791075600000000000'];
+  const params={evaluationMode:'time_series',maxLabelAgeSeconds:0,labelClockNs,horizon:4500};
+  const run=admit({...params,warmupSeconds:60});
+  assert.deepEqual(run.labelClockNs,labelClockNs);
+  assert.ok(sameRunAdmission(run,structuredClone(run)));
+  assert.ok(!sameRunAdmission(run,admit({...run,labelClockNs:labelClockNs.slice(1)})));
+  const prompt=researchPromptContext(run);
+  assert.match(prompt,/"labelClockCount":3,"maximumHorizonMinutes":4500/);
+  assert.match(prompt,/immediate scheduled successor/);
+  assert.doesNotMatch(prompt,/179081640|predictionHorizonMinutes/);
+  for(const bad of [null,[],['0'],[1,2],['1','1'],['2','1'],['01','2'],['1','2.0'],['1','9223372036854775808']])
+    assert.throws(()=>admit({...params,labelClockNs:bad}),{reason:'INVALID_LABEL_CLOCK'});
+  for(const extra of [{evaluationMode:undefined},{evaluationMode:'cross_sectional'},{decisionIntervalSeconds:60},{maxQuoteAgeSeconds:20}])
+    assert.throws(()=>admit({...params,...extra}),{reason:'NATIVE_TIME_SERIES_ONLY'});
+  for(const maxLabelAgeSeconds of [undefined,1])
+    assert.throws(()=>admit({...params,maxLabelAgeSeconds}),{reason:'EXACT_LABELS_REQUIRED'});
+  assert.throws(()=>admit({...params,data:{data_cls:'QuoteTick'}}),{reason:'BAR_ONLY'});
+});
+
 test('catalog scope, order and units belong to the immutable request',()=>{
   const data={data_cls:'nautilus_trader.model.data:TradeTick',start:'1790816400000000001',identifiers:['ONE.VENUE'],metadata:{size:1,venue:'X'}};
   const params={data,targetField:'price',parentRevisionIds:['a','b'],fieldUnits:{volume:' BASE quantity ',size:'contracts'}};

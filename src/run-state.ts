@@ -13,7 +13,7 @@ import {interruptResearchCalls,type ResearchCall} from './provider-timings.ts';
 export type RunInput={
   start:number|string;end:number|string;horizon:number;seed:number;direction:string;
   rules:Rules;webResearch:boolean;localFactorSearch:boolean;parentRevisionIds?:string[];
-  decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;warmupSeconds?:number;
+  decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;warmupSeconds?:number;labelClockNs?:string[];
   data:{data_cls?:string;identifiers?:string[]}&Record<string,JsonValue>;
   evaluationMode?:EvaluationMode;benchmarkComparisons?:'all';fixedReturnControlLag?:number;
   instrumentField?:string;targetField?:string;fieldUnits?:Record<string,string>;

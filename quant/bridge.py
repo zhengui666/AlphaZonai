@@ -302,7 +302,8 @@ def write_features(frame, path):
     pq.write_table(table.replace_schema_metadata(metadata), path)
 
 
-def return_labels(frame, horizon, target_field, bar_streams, max_label_age_seconds=None, *, warmup_rows=0):
+def return_labels(frame, horizon, target_field, bar_streams, max_label_age_seconds=None, *, warmup_rows=0,
+                  label_clock_ns=None):
     # Separate bar streams may publish different prices for the same instrument.
     keys = ["instrument", "bar_type"] if bar_streams and "bar_type" in frame else ["instrument"]
     labels = frame[["ts", *keys]].copy()
@@ -310,6 +311,22 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
     labels["targetTs"] = np.int64(pd.NaT.value)
     labels.attrs["horizonNs"] = horizon * 60_000_000_000
     labels.attrs["targetField"] = target_field
+    scheduled = None
+    if label_clock_ns is not None:
+        if not bar_streams or max_label_age_seconds != 0:
+            raise ValueError("A label clock requires exact Bar endpoints")
+        if (not isinstance(label_clock_ns, list) or len(label_clock_ns) < 2 or
+                any(not isinstance(s, str) or not re.fullmatch(r"0|[1-9][0-9]{0,18}", s)
+                    or int(s) > np.iinfo(np.int64).max for s in label_clock_ns)):
+            raise ValueError("labelClockNs requires at least two Unix nanosecond strings")
+        clock = np.asarray(label_clock_ns, dtype=np.int64)
+        if np.any(clock[1:] <= clock[:-1]):
+            raise ValueError("labelClockNs must be strictly increasing")
+        # Map the common schedule before looking at any individual instrument's gaps.
+        pairs = pd.Series(clock[1:], index=clock[:-1])
+        pairs = pairs[np.diff(clock) <= labels.attrs["horizonNs"]]
+        scheduled = pairs.reindex(frame.ts, fill_value=-1).to_numpy()
+        labels.attrs["labelClock"] = "next_release"
     if target_field is None or frame.empty:
         return labels
     if target_field == BAR_RETURN and not bar_streams:
@@ -324,17 +341,23 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
     horizon_ns = horizon * 60_000_000_000
     for indices in frame.groupby(keys, sort=False).indices.values():
         times = timestamps[indices]
-        if horizon_ns > int(times[-1]) - int(times[0]):
-            continue
-        current = indices[times <= int(times[-1]) - horizon_ns]
+        if scheduled is None:
+            if horizon_ns > int(times[-1]) - int(times[0]):
+                continue
+            current = indices[times <= int(times[-1]) - horizon_ns]
+        else:
+            current = indices[scheduled[indices] >= 0]
         if warmup_rows:
             current = current[current >= warmup_rows]
         origins = timestamps[current]
+        endpoints = origins + horizon_ns if scheduled is None else scheduled[current]
         # Last observed price by the horizon, with actual subsequent data and
         # follow-through to that horizon. Never synthesize a minute grid.
-        positions = times.searchsorted(origins + horizon_ns, side="right") - 1
+        positions = times.searchsorted(endpoints, side="right") - 1
         future = indices[positions]
         subsequent = times[positions] > origins
+        if scheduled is not None:
+            subsequent &= times[positions] == endpoints
         labels.loc[current[subsequent], "targetTs"] = times[positions[subsequent]]
         base = opens[future] if opens is not None else prices[current]
         later = prices[future]
@@ -342,7 +365,7 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
             returns = later / base - 1
         eligible = subsequent & np.isfinite(base) & (base != 0) & np.isfinite(returns)
         if max_label_age_seconds is not None:
-            eligible &= origins + horizon_ns - times[positions] <= max_label_age_seconds * 1_000_000_000
+            eligible &= endpoints - times[positions] <= max_label_age_seconds * 1_000_000_000
         labels.loc[current[eligible], "target"] = returns[eligible]
         if split_return:
             # Keep both extra legs in private labels, never in the feature stream.
@@ -359,8 +382,10 @@ def label_stats(labels, mode, field, horizon, max_age):
     panel = mode == "cross_sectional"
     valid = int(labels.target.count())
     known = labels.targetTs != pd.NaT.value
-    gaps = (labels.ts[known].astype("int64") + horizon * 60_000_000_000 - labels.targetTs[known]) / 1e9
-    return {"targetField": "quote_mid" if panel else field, "clock": "decisions" if panel else "observations",
+    clock = labels.attrs.get("labelClock", "decisions" if panel else "observations")
+    gaps = (pd.Series(0., index=labels.index[known]) if clock == "next_release" else
+            (labels.ts[known].astype("int64") + horizon * 60_000_000_000 - labels.targetTs[known]) / 1e9)
+    return {"targetField": "quote_mid" if panel else field, "clock": clock,
             "horizonMinutes": horizon, "maxAgeSeconds": max_age, "validRows": valid,
             "coverage": valid / len(labels) if len(labels) else None,
             "maxGapSeconds": float(gaps.max()) if len(gaps) else None,
@@ -439,7 +464,7 @@ def window_description(start, end, lo, hi):
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
             decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
-            max_label_age_seconds=None, field_units=None, warmup_seconds=None):
+            max_label_age_seconds=None, field_units=None, warmup_seconds=None, label_clock_ns=None):
     import nautilus_trader
     from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
@@ -459,6 +484,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     catalog = ParquetDataCatalog.from_uri(str(catalog_path))
     query = dict(data or {})
     data_cls = catalog_class(query.pop("data_cls", "Bar"))
+    if label_clock_ns is not None and (evaluation_mode != "time_series" or max_quote_age_seconds is not None):
+        raise ValueError("Label clock requires time-series scoring without a quote clock")
     if benchmark_window:
         start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
     requested_start, end_exclusive, lo, hi = catalog_interval(start, end, query, warmup_seconds)
@@ -493,7 +520,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         prefix = int(frame.ts.searchsorted(requested_start.value))
         warmup = {"warmupSeconds": warmup_seconds, "warmupRows": prefix, "inputStartNs": str(lo.value)}
     labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar), max_label_age_seconds,
-                           warmup_rows=prefix)
+                           warmup_rows=prefix, label_clock_ns=label_clock_ns)
     if prefix:
         # Keep complete native rows for the causal worker. Only private labels mark the boundary.
         labels["warmup"] = labels.ts < requested_start.value
@@ -737,8 +764,9 @@ def _fixed_snapshot_spec(cfg):
         "benchmarkPhase", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
         "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "fixedReturnControlLag",
     )}
-    if cfg.get("warmupSeconds") is not None:
-        spec["warmupSeconds"] = cfg["warmupSeconds"]
+    for field in ("warmupSeconds", "labelClockNs"):
+        if cfg.get(field) is not None:
+            spec[field] = cfg[field]
     return spec
 
 
@@ -804,7 +832,7 @@ if __name__=="__main__":
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
                                    cfg.get("decisionIntervalSeconds",60),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
                                    cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"),
-                                   cfg.get("warmupSeconds"))
+                                   cfg.get("warmupSeconds"),cfg.get("labelClockNs"))
                     if cfg.get("benchmarkWindow"):
                         result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path, result["fieldCatalog"])
                     result["preparePeakBytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024

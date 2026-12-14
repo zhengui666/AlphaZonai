@@ -173,6 +173,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.equal(afterReference.result.comparison.standalone[1].direction,1);
   const event={kind:'event',start:'200',end:'400',dropThreshold:.02,id:randomUUID()};
   await assert.rejects(submit({...event,warmupSeconds:60}),{field:'warmupSeconds',reason:'FACTOR_ONLY'});
+  await assert.rejects(submit({...event,labelClockNs:['1','2']}),{field:'labelClockNs',reason:'FACTOR_ONLY'});
   await assert.rejects(submit({...event,decisionIntervalSeconds:60}),{reason:'CROSS_SECTIONAL_ONLY'});
   assert.equal((await wait(await submit(event))).result.meanReturn,-.03);
   assert.equal((await wait(await submit({...event,id:randomUUID(),dropThreshold:.01}))).error,'EVENT_CONDITION_MISMATCH');
@@ -230,6 +231,14 @@ test('a fixed revision can be measured without models, survives retries and neve
   assert.equal(earlier.result.direction,-1);
   assert.equal(earlier.result.comparison.standalone[0].direction,undefined);
   await assert.rejects(submit({...warm,id:randomUUID(),warmupSeconds:30,directionFrom:warm.id}),{reason:'SCOPE_MISMATCH'});
+  const release={...warm,id:randomUUID(),maxLabelAgeSeconds:0,labelClockNs:['200','250','300']};
+  const different={...release,id:randomUUID(),labelClockNs:['200','260','300']};
+  const clockIds=await root.commit(tx=>submitEvaluationBatch(tx,task,[release,different],'catalog'),ctx);
+  const [sameClock,changedClock]=await Promise.all(clockIds.map(wait));
+  assert.notEqual(sameClock.task,changedClock.task);
+  assert.equal(changedClock.previousMeasurement,undefined);
+  assert.deepEqual(sameClock.scope.labelClockNs,release.labelClockNs);
+  await assert.rejects(submit({...different,id:randomUUID(),directionFrom:release.id}),{reason:'SCOPE_MISMATCH'});
   assert.equal(mid.task,repeatMid.task);
   assert.notEqual(mid.task,native.task);
   assert.equal(mid.previousMeasurement,undefined);

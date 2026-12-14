@@ -119,6 +119,42 @@ class ResearchCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires Nautilus Bar"):
             return_labels(data, 5, target, False)
 
+    def test_release_clock_keeps_weekends_without_skipping_missing_bars(self):
+        day = 1440
+        monday = 3 * day + 60
+        times = [0, monday, monday + day, monday + 2 * day, monday + 3 * day]
+        clock = [str(START.value + n * MINUTE) for n in times]
+        self.catalog.write_data([bar(LAST, n, v) for n, v in
+                                 [(0, 100), (day, 123), (monday, 102), (monday + 2 * day, 103)]])
+        self.catalog.write_data([bar(MID, monday + day, 140)])
+        options = dict(evaluation_mode="time_series", target_field="bar.open_to_close",
+                       max_label_age_seconds=0, label_clock_ns=clock)
+        result = self.prepare({}, 4 * day, times[-1], **options)
+        stats = result["labelStats"]["time_series"]
+        self.assertEqual((stats["clock"], stats["validRows"], stats["maxGapSeconds"]), ("next_release", 1, 0.))
+        labels = pd.read_parquet(self.output / "labels.parquet")
+        self.assertEqual(labels.attrs["labelClock"], "next_release")
+        self.assertEqual(labels.targetTs.iloc[0], int(clock[1]))
+        self.assertAlmostEqual(labels.gapTarget.iloc[0], .02)
+        self.assertAlmostEqual(labels.target.iloc[0], 0)
+        self.assertTrue((labels.targetTs.iloc[1:] == pd.NaT.value).all())
+        self.assertTrue(labels.target.iloc[1:].isna().all())
+        self.assertNotIn("labelClock", self.snapshot())
+        self.assertEqual(self.prepare({}, 3 * day, times[-1], **options)["labelRows"], 0)
+        bounded = self.prepare({}, 4 * day, monday, **options)
+        self.assertEqual(bounded["labelRows"], 0)
+        start = {"startNs": clock[1], "endExclusiveNs": clock[-1]}
+        warm = self.prepare({}, 4 * day, times[-1], warmup_seconds=4 * 86400,
+                            benchmark_window=start, **options)
+        self.assertEqual((warm["warmupRows"], warm["labelRows"]), (2, 0))
+        for invalid in ([], clock[:1], [0, 1], ["0", "0"], ["2", "1"], ["01", "2"], ["0", str(2**63)]):
+            with self.assertRaisesRegex(ValueError, "labelClockNs"):
+                return_labels(labels, day, "close", True, 0, label_clock_ns=invalid)
+        with self.assertRaisesRegex(ValueError, "exact Bar"):
+            return_labels(labels, day, "close", True, label_clock_ns=clock)
+        with self.assertRaisesRegex(ValueError, "time-series"):
+            self.prepare({}, day, times[-1], evaluation_mode="cross_sectional", label_clock_ns=clock)
+
     def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
         self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])
         query = {"start": str(START.value + MINUTE), "end": str(START.value + 3 * MINUTE)}
@@ -169,6 +205,17 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual(result["coverage"]["scoredRows"], 115)
         self.assertEqual((result["topLongBar"]["decisions"], result["topLongBar"]["measured"]), (24, 23))
         self.assertEqual(report, compare_snapshot(self.output, config, score_frame))
+
+        # A long ceiling must not turn disjoint release pairs into overlapping labels.
+        clock = [str(START.value + i * MINUTE) for i in range(40)]
+        self.prepare(query, 40, 40, warmup_seconds=600, label_clock_ns=clock, **kwargs)
+        config.update(horizon=40, labelClockNs=clock)
+        scheduled = compare_snapshot(self.output, config, score_frame, score_batch)
+        self.assertEqual(scheduled["scope"]["labelClockNs"], clock)
+        candidate = next(x for x in scheduled["standalone"] if x["id"] == "c")
+        for key in ("scores", "coverage", "topLongBar"):
+            self.assertEqual(candidate[key], result[key])
+        self.assertEqual(scheduled, compare_snapshot(self.output, config, score_frame))
 
     def split_bar_snapshots(self):
         start = pd.Timestamp("2026-01-31T23:51Z").value
