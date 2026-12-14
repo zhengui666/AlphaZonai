@@ -64,7 +64,7 @@ class SessionAudit(Actor):
         event = tick.ts_event
         if (i is not None and event <= t and self.locate(event) == i and
                 not self.prohibited(event) and not self.prohibited(t) and
-                tick.bid_price > 0 and tick.ask_price > tick.bid_price):
+                0 < tick.bid_price <= tick.ask_price and tick.bid_size > 0 and tick.ask_size > 0):
             self.quotes[i][tick.instrument_id] = max(event, self.quotes[i][tick.instrument_id])
 
     def reconcile(self, cache):

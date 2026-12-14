@@ -41,7 +41,8 @@ def use_streamed_data(engine, configs):
         if isinstance(command, SubscribeData):
             kind = command.data_type.type
             key = getattr(command, "bar_type", None) if kind is Bar else command.instrument_id
-            if (kind, None) in streams or (kind, str(key)) in streams:
+            if ((kind, None) in streams or (kind, str(key)) in streams or
+                    (kind is Bar and key is not None and (Bar, str(key.instrument_id)) in streams)):
                 command.params["skip_catalog_data"] = True
         execute(command)
 

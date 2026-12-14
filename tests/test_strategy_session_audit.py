@@ -62,6 +62,17 @@ def policy(windows, prohibitions=None):
 
 
 class SessionPolicyTest(TestCase):
+    def test_close_coverage_needs_positive_display_and_allows_a_lock(self):
+        actor = SessionAudit(policy([(0, 4*S)]), T, T+4*S, {INST.id})
+        cache = SimpleNamespace(orders=lambda: [], positions_open=lambda: [])
+        when = T+4*S-1
+        for bid, bid_size, ask_size in [(9.99, 0, 1), (9.99, 1, 0), (10.01, 1, 1)]:
+            actor.on_quote_tick(TestDataStubs.quote_tick(INST, bid, 10, bid_size, ask_size, when, when))
+            with self.assertRaisesRegex(ValueError, "near-close quote"):
+                actor.reconcile(cache)
+        actor.on_quote_tick(TestDataStubs.quote_tick(INST, 10, 10, 1, 1, when, when))
+        self.assertEqual(actor.reconcile(cache)["status"], "reconciled")
+
     def test_geometry_and_half_open_windows(self):
         p = policy([(0, 4*S), (4*S, 8*S)])
         self.assertEqual(len(validate_policy(p, T, T+9*S)), 64)

@@ -88,3 +88,10 @@ class HistoryTest(unittest.TestCase):
             metrics = receive(profile, request, "backtest")["metrics"]
             self.assertEqual((metrics["iterations"], metrics["orders"]), (4, 0))
             self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 2)
+
+            # A bare instrument selector streams all its bar types, starting after the first quote.
+            bars = profile["run"]["data"][0]
+            del bars["bar_spec"]
+            bars["start_time"] = T + DAY
+            metrics = receive(profile, request, "backtest")["metrics"]
+            self.assertEqual(metrics["iterations"], 3)

@@ -65,9 +65,16 @@ class EquityQuotesTest(unittest.TestCase):
         self.assertEqual(pq.read_schema(path).metadata[b"sip_source_size_unit"], b"round_lots")
         [tick] = ParquetDataCatalog(str(self.output)).quote_ticks()
         self.assertEqual(tick.ask_size.raw, original.ask_size.raw)
+        joined = self.output.parent / "joined"
+        with self.assertRaisesRegex(ValueError, "round lots"):
+            import_equity_quotes(self.source, joined, self.output)
+        import_equity_quotes(self.source, joined, self.output, one_share_per_lot=True)
+        self.assertEqual(json.loads((joined / "sip-quote-units.json").read_text()), sizes)
+        self.assertEqual(ParquetDataCatalog(str(joined)).quote_ticks(), [tick])
         report.write_text('{"month":"1970-01","size_unit":"shares"}')
         shares = import_equity_quotes(self.source, self.output.parent / "shares")
         self.assertEqual(shares["sipQuoteUnits"], {"sourceUnits": ["shares"], "outputUnit": "shares"})
+        self.assertEqual(import_equity_quotes(self.output.parent / "shares", self.output.parent / "copy"), shares)
 
     def test_quote_only_equity_is_explicit_and_uses_no_future_definition(self):
         original = self.write("27.00000000")

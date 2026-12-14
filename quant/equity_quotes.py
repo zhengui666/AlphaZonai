@@ -16,10 +16,16 @@ from nautilus_trader.model.objects import Currency, FIXED_PRECISION, Price, Quan
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 
-def sip_size_unit(path, units):
+def sip_size_unit(path, units, metadata):
     reports = path.parents[3] / "sip-quote-snapshots"
     if not reports.is_dir():
-        return None
+        # Rejoined Equity partitions carry their original unit in the Parquet schema.
+        tag = metadata.get(b"sip_source_size_unit")
+        if tag is None:
+            return None
+        if tag not in (b"round_lots", b"shares"):
+            raise ValueError(f"Invalid SIP quote units: {path}")
+        return units.setdefault(tag, tag.decode())
     report = reports / (path.name[:7] + ".json")
     if report not in units:
         receipt = json.loads(report.read_bytes())
@@ -29,13 +35,16 @@ def sip_size_unit(path, units):
     return units[report]
 
 
-def copy_quotes(path, destination, identifier, previous_end, size_unit):
+def copy_quotes(path, destination, identifier, previous_end, units, one_share_per_lot):
     if destination.exists():
         raise ValueError(f"Duplicate quote filename for {identifier}: {path.name}")
     with pq.ParquetFile(path) as quotes:
         schema = quotes.schema_arrow
         if schema.metadata[b"instrument_id"].decode() != identifier:
             raise ValueError(f"Expected {identifier} in {path}")
+        size_unit = sip_size_unit(path, units, schema.metadata)
+        if size_unit == "round_lots" and not one_share_per_lot:
+            raise ValueError(f"SIP round lots are not shares: {path}. For a depth sensitivity only, use --one-share-per-lot")
         metadata = {**schema.metadata, b"size_precision": b"0"}
         if size_unit:
             metadata[b"sip_source_size_unit"] = size_unit.encode()
@@ -101,10 +110,8 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
             previous_end = -1
             precision = None
             for path in sorted(files, key=lambda f: f.name):
-                unit = sip_size_unit(path, units)
-                if unit == "round_lots" and not one_share_per_lot:
-                    raise ValueError(f"SIP round lots are not shares: {path}. For a depth sensitivity only, use --one-share-per-lot")
-                count, previous_end, digits = copy_quotes(path, destination / path.name, identifier, previous_end, unit)
+                count, previous_end, digits = copy_quotes(
+                    path, destination / path.name, identifier, previous_end, units, one_share_per_lot)
                 rows += count
                 if assume_equities is not None and precision is not None and precision != digits:
                     raise ValueError(f"Inconsistent price precision for {identifier}")
