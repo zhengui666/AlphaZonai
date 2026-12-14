@@ -108,6 +108,19 @@ def _marks(means):
     return {col: float(means[col].mean()) if len(means) else None for col in means}
 
 
+def _leader_dates(selected, field):
+    """Give each UTC decision date one vote. Keep every selected clock on that date."""
+    groups = selected[field].groupby(selected.index // DAY)
+    daily = groups.mean()[groups.count() == groups.size()]
+    result = {"field": field, "dates": groups.ngroups, "complete": len(daily)}
+    if len(daily):
+        result.update(mean=float(daily.mean()), median=float(daily.median()), positive=int((daily > 0).sum()),
+                      flat=int((daily == 0).sum()), minimum=float(daily.min()), maximum=float(daily.max()))
+    if len(daily) > 1:
+        result["meanWithoutBest"] = float(daily.drop(daily.idxmax()).mean())
+    return result
+
+
 def _later_entry_marks(labels, book, delay_seconds):
     """Reprice the original exit from the very next decision, privately in the benchmark."""
     # decision_frames emits one fresh book per instrument and clock in time order.
@@ -171,6 +184,7 @@ def top_long_marks(labels, signals, direction, later_entry=None):
         matched.update(top=_marks(leaders), bottom=_marks(bottom), equalWeight=_marks(pool),
                        topExcess=_marks(leaders - pool))
     result = {"decisions": len(selected), "measured": len(top), **_marks(top),
+              "byDate": _leader_dates(selected, fields["askToBidTarget" if quote else "target"]),
               "matchedUniverse": matched}
     if quote:
         adjacent = outcomes(runners)

@@ -15,7 +15,9 @@ type Stability={days:number;meanGain:number;standardError?:number;overlappingDay
 type QuoteMeans={meanMidpoint:number|null;meanAskToBid:number|null};
 type BarMeans={meanOpenToClose?:number|null;meanGap?:number|null;meanCloseToClose:number|null};
 type Counted={decisions:number;measured:number};
-type LongMarks<T>=Counted & T & {matchedUniverse?:{measured:number;top?:T;bottom?:T;equalWeight?:T;topExcess?:T}};
+type LeaderDates={field:string;dates:number;complete:number;mean?:number;median?:number;positive?:number;flat?:number;
+  minimum?:number;maximum?:number;meanWithoutBest?:number};
+type LongMarks<T>=Counted & T & {byDate?:LeaderDates;matchedUniverse?:{measured:number;top?:T;bottom?:T;equalWeight?:T;topExcess?:T}};
 type TopLongQuote=LongMarks<QuoteMeans> & {
   onEntryAsk?:{meanEntryCostAll:number;meanMidpointMove?:number;meanEntryCost?:number;meanExitCost?:number}};
 type TopLongBar=LongMarks<BarMeans> & {positiveLeaders?:Counted & BarMeans};

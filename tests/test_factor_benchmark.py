@@ -15,6 +15,21 @@ from score import decision_frames, evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def test_leader_dates_use_crossed_marks_and_keep_missing_clock_days_in_the_count(self):
+        labels = pd.DataFrame({"ts": np.repeat([1, 2, DAY, 2*DAY, 3*DAY, 3*DAY+1], 5),
+                               "instrument": list("ABCDE") * 6, "target": .01,
+                               "askToBidTarget": np.repeat([-.01, -.03, 0., .05, .20, np.nan], 5)})
+        signals = pd.DataFrame({"factor": [1, 1, 0, -1, -2] * 6})
+        summary, _ = top_long_marks(labels, signals, 1)
+        dates = summary["byDate"]
+        self.assertEqual((dates["field"], dates["dates"], dates["complete"]), ("meanAskToBid", 4, 3))
+        self.assertEqual((dates["positive"], dates["flat"], dates["median"]), (1, 1, 0.))
+        self.assertAlmostEqual(dates["mean"], .01)
+        self.assertAlmostEqual(dates["meanWithoutBest"], -.01)
+        self.assertEqual((dates["minimum"], dates["maximum"]), (-.02, .05))
+        one, _ = top_long_marks(labels.iloc[:5], signals.iloc[:5], 1)
+        self.assertNotIn("meanWithoutBest", one["byDate"])
+
     def test_top_long_selects_before_label_availability_and_keeps_ties(self):
         labels = pd.DataFrame({"ts": np.repeat([1, 2, 3, 4], 6), "instrument": list("ABCDEF") * 4,
                                "target": [0., .02, .04, .03, .01, .06] * 4})
@@ -141,6 +156,7 @@ class CommonSupport(unittest.TestCase):
         self.assertNotIn("topVsNext", summary)
         self.assertEqual((summary["decisions"], summary["measured"]), (3, 2))
         self.assertAlmostEqual(summary["meanOpenToClose"], .02)
+        self.assertEqual(summary["byDate"], {"field": "meanOpenToClose", "dates": 1, "complete": 0})
         self.assertAlmostEqual(summary["meanGap"], .08)
         self.assertAlmostEqual(summary["meanCloseToClose"], .1016)
         self.assertEqual(summary["positiveLeaders"]["decisions"], 2)
