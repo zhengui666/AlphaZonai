@@ -16,7 +16,7 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from strategy_backtest import DailyCatalogNode
+from strategy_backtest import DailyCatalogNode, daily_inputs
 from strategy_receiver import receive
 
 START = datetime(2016, 12, 1, tzinfo=timezone.utc)
@@ -75,6 +75,17 @@ native = unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1" or os.getenv(
 
 
 class HistoryTest(unittest.TestCase):
+    def test_daily_inputs_keep_selector_order_across_boundaries(self):
+        start = T + DAY - 5
+        intervals = [(3, 6), (-1, 3), (3, 3), (8, 12), (11, 12)]
+        configs = [BacktestDataConfig(catalog_path="/empty", data_cls="nautilus_trader.model.data:QuoteTick",
+                                      instrument_ids=[f"S{i}.XSIM"], start_time=start + a, end_time=start + b)
+                   for i, (a, b) in enumerate(intervals)]
+        windows = [(rows[0].start_time - start, rows[0].end_time - start, [r.instrument_ids[0] for r in rows])
+                   for rows in daily_inputs(configs, start, start + 9)]
+        self.assertEqual(windows, [(0, 2, ["S1.XSIM"]), (3, 3, ["S0.XSIM", "S1.XSIM", "S2.XSIM"]),
+                                   (4, 4, ["S0.XSIM"]), (5, 6, ["S0.XSIM"]), (8, 9, ["S3.XSIM"])])
+
     def test_dated_selectors_only_request_uncached_instruments(self):
         with TemporaryDirectory() as root:
             a, b, c = [TestInstrumentProvider.equity(symbol=s, venue="XSIM") for s in ("AAA", "BBB", "CCC")]

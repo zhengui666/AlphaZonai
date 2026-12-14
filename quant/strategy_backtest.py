@@ -2,7 +2,8 @@
 import json
 import contextlib
 import sys
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
+from collections import defaultdict
 from datetime import datetime, timezone
 from functools import cache
 from itertools import pairwise
@@ -84,19 +85,22 @@ class SessionSchedule(Actor):
     def __init__(self, sessions, configs, start, end):
         super().__init__()
         self.sessions = {}
-        self.selectors = []
-        for data in configs:
-            if data.data_type is QuoteTick:
-                ids = [data.instrument_id] if data.instrument_id else data.instrument_ids
-                if not ids:
-                    raise ValueError("Session schedule needs explicit quote selectors")
-                self.selectors.append((data.start_time_nanos, data.end_time_nanos, tuple(map(str, ids))))
         for row in sessions:
             at = int(row["at_ns"])
             if start <= at <= end:
                 if not at < int(row["open_ns"]) < int(row["close_ns"]) or at in self.sessions:
                     raise ValueError("Expected distinct pre-open session releases")
                 self.sessions[at] = row
+        opens = sorted({int(row["open_ns"]) for row in self.sessions.values()})
+        self.selectors = defaultdict(list)
+        for data in configs:
+            if data.data_type is QuoteTick:
+                ids = [data.instrument_id] if data.instrument_id else data.instrument_ids
+                if not ids:
+                    raise ValueError("Session schedule needs explicit quote selectors")
+                group = tuple(map(str, ids))
+                for i in range(bisect_left(opens, data.start_time_nanos), bisect_right(opens, data.end_time_nanos)):
+                    self.selectors[opens[i]].append(group)
 
     def on_start(self):
         for at in self.sessions:
@@ -105,7 +109,7 @@ class SessionSchedule(Actor):
     def release(self, event):
         row = self.sessions[event.ts_event]
         opened = int(row["open_ns"])
-        names = {name for lo, hi, ids in self.selectors if lo <= opened <= hi for name in ids}
+        names = {name for ids in self.selectors[opened] for name in ids}
         self.msgbus.publish(topic="alphazonai.session", msg=dict(row, instrument_ids=sorted(names)))
 
 
@@ -178,6 +182,26 @@ def daily_catalog(catalog, first, last):
                            filter_files=filter_files, backend_session=catalog.backend_session)
 
 
+def daily_inputs(configs, lo, last):
+    # Each native session registers a file once. Split at midnight and every selector change.
+    starts, stops = defaultdict(list), defaultdict(list)
+    for i, config in enumerate(configs):
+        first = max(config.start_time_nanos, lo)
+        stop = min(config.end_time_nanos, last) + 1
+        if first < stop:
+            starts[first].append(i)
+            stops[stop].append(i)
+    cuts = set(range((lo // DAY + 1) * DAY, last + 1, DAY))
+    active = set()
+    for left, right in pairwise(sorted(cuts | starts.keys() | stops.keys())):
+        active.difference_update(stops.get(left, ()))
+        active.update(starts.get(left, ()))
+        if active:
+            # Keep native registration order and equal timestamps together.
+            yield [replace(configs[i], start_time=left, end_time=right - 1, optimize_file_loading=False)
+                   for i in sorted(active)]
+
+
 class DailyCatalogNode(AlignedCatalogNode):
     """Bound native catalog prefetch without restarting the engine or its clock."""
 
@@ -217,24 +241,10 @@ class DailyCatalogNode(AlignedCatalogNode):
         # Nautilus finalizes the engine after each query. Defer that call until all days are read.
         stream = SimpleNamespace(add_data=engine.add_data, run=engine.run,
                                  clear_data=engine.clear_data, end=lambda: None)
-        # A native session registers each file once. Reopen it when its selector changes,
-        # even if another stream spans the boundary. Keep equal timestamps together.
-        cuts = set(range((lo // DAY + 1) * DAY, last + 1, DAY))
-        windows = []
-        for config in data_configs:
-            first = max(config.start_time_nanos, lo)
-            stop = min(config.end_time_nanos, last) + 1
-            if first < stop:
-                cuts.update((first, stop))
-                windows.append((first, stop, config))
-        for left, right in pairwise(sorted(cuts)):
-            # Directory loading registers every partition, even after file filtering.
-            inputs = [replace(config, start_time=left, end_time=right - 1, optimize_file_loading=False)
-                      for first, stop, config in windows if first <= left < stop]
-            if inputs:
-                super()._run_streaming(run_config_id, stream, inputs, chunk_size, start, end)
-                if is_backtest_force_stop():
-                    return
+        for inputs in daily_inputs(data_configs, lo, last):
+            super()._run_streaming(run_config_id, stream, inputs, chunk_size, start, end)
+            if is_backtest_force_stop():
+                return
         if not engine.iteration:
             raise ValueError("No data in the requested interval")
         engine.end()
