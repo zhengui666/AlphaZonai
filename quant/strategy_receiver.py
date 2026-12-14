@@ -221,6 +221,8 @@ def run_backtest(profile, request, *, deadline=None):
                     payload["cash_audit_daily_closes"] = True
                     if "cash_audit_quote_age_seconds" in profile:
                         payload["cash_audit_quote_age_seconds"] = profile["cash_audit_quote_age_seconds"]
+                        if profile.get("cash_audit_buy_iocs") is True:
+                            payload["cash_audit_buy_iocs"] = True
             if settlement:
                 payload["settlement_audit"] = settlement_policy
                 payload["settlement_audit_sha256"] = settlement_digest

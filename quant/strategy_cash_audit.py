@@ -6,14 +6,27 @@ from statistics import fmean, stdev
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.common.actor import Actor
-from nautilus_trader.model.enums import OrderSide
+from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
 from nautilus_trader.model.events import OrderFilled, OrderSubmitted
 from strategy_fills import order_fills, AuditFailure
 from nautilus_trader.model.instruments import Equity
 
 
+def buy_ticket(order, submissions, tick):
+    quote = None
+    if tick is not None:
+        quote = {"eventNs": str(tick.ts_event), "receiptNs": str(tick.ts_init),
+                 "bid": str(tick.bid_price.as_decimal()), "ask": str(tick.ask_price.as_decimal()),
+                 "bidSize": str(tick.bid_size.as_decimal()), "askSize": str(tick.ask_size.as_decimal())}
+    return {"instrument": str(order.instrument_id), "orderId": str(order.client_order_id),
+            "createdNs": str(order.ts_init), "submittedNs": str(submissions[0]) if len(submissions) == 1 else None,
+            "status": order.status.name, "terminal": bool(order.is_closed),
+            "quantity": str(order.quantity.as_decimal()), "filled": str(order.filled_qty.as_decimal()),
+            "limit": str(order.price.as_decimal()), "quote": quote}
+
+
 class CashAudit(Actor):
-    def __init__(self, checkpoints, start_ns, end_ns, daily_closes=False, quote_age_seconds=None):
+    def __init__(self, checkpoints, start_ns, end_ns, daily_closes=False, quote_age_seconds=None, buy_iocs=False):
         super().__init__()
         # Only the profile can designate the checkpoints after opening as daily closes.
         self.report_daily = daily_closes is True
@@ -33,6 +46,7 @@ class CashAudit(Actor):
             raise ValueError("Expected a positive whole-second quote age")
         self.quote_age = quote_age_seconds
         self.submitted = {}
+        self.ticket_quotes = {} if buy_iocs else None
         self.fresh_fills = set()
 
     def on_start(self):
@@ -50,6 +64,9 @@ class CashAudit(Actor):
             return
         quote = self.cache.quote_tick(event.instrument_id)
         now = event.ts_event
+        # Retain the book actually seen, including stale observations and tickets with no fills.
+        if self.ticket_quotes is not None and isinstance(event, OrderSubmitted):
+            self.ticket_quotes[event.client_order_id] = quote
         if (quote is not None and now - self.quote_age * 1_000_000_000 <= quote.ts_event <= quote.ts_init <= now
                 and 0 < quote.bid_price <= quote.ask_price and quote.bid_size > 0 and quote.ask_size > 0):
             if isinstance(event, OrderSubmitted):
@@ -88,7 +105,11 @@ class CashAudit(Actor):
         matched = fresh = expired = 0
         midpoint = rounding = Decimal(0)
         sides = {side: {"spreadCost": Decimal(0), "fillVsQuoteCost": Decimal(0)} for side in ("buy", "sell")}
+        tickets = []
         for order, submissions, fills in order_fills(cache.orders()):
+            if (self.ticket_quotes is not None and order.side == OrderSide.BUY
+                    and order.order_type == OrderType.LIMIT and order.time_in_force == TimeInForce.IOC):
+                tickets.append(buy_ticket(order, submissions, self.ticket_quotes.get(order.client_order_id)))
             mark = self.submitted.get(order.client_order_id) if self.quote_age else None
             for e in fills:
                 instrument = cache.instrument(e.instrument_id)
@@ -162,6 +183,8 @@ class CashAudit(Actor):
         if self.quote_age:
             attr = report["execution"] = {"maxQuoteAgeSeconds": self.quote_age, "matchedFills": matched,
                                           "freshAtFill": fresh, "expiredSubmissionQuotes": expired}
+            if self.ticket_quotes is not None:
+                attr["buyIocs"] = sorted(tickets, key=lambda r: (int(r["createdNs"]), r["orderId"]))
             if matched == fill_count and matched and "daily" in report:
                 net = value - opening
                 gross = net + fees

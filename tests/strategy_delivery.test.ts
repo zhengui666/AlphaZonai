@@ -154,6 +154,11 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const execution={maxQuoteAgeSeconds:1,matchedFills:2,pnl:{
     midpoint:'1.3',spreadCost:'0.1',fillVsQuoteCost:'0',roundingCost:'0',beforeFees:'1.2',net:'1'}};
   check({...normal,cashAudit:{...cashAudit,daily,execution}});
+  check({...normal,cashAudit:{...cashAudit,daily,execution:{...execution,buyIocs:[{
+    instrument:'A.XSIM',orderId:'buy',createdNs:'1',submittedNs:'2',terminal:true,
+    quantity:'10',filled:'0',limit:'9.99',status:'CANCELED',
+    quote:{eventNs:'1',receiptNs:'2',bid:'9.98',ask:'10.00',bidSize:'8',askSize:'15'},
+  }]}}});
   check({...normal,cashAudit:{...cashAudit,daily,execution:{...execution,freshAtFill:2,expiredSubmissionQuotes:1}}});
   for(const counts of [{freshAtFill:3},{expiredSubmissionQuotes:2}]){
     assert.throws(()=>check({...normal,cashAudit:{...cashAudit,daily,
