@@ -1,8 +1,10 @@
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+import pyarrow.parquet as pq
 from nautilus_trader.model.data import QuoteTick
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
@@ -45,6 +47,27 @@ class EquityQuotesTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Fractional ask_size"):
             import_equity_quotes(self.source, self.output)
         self.assertFalse(self.output.exists())
+
+    def test_sip_snapshot_round_lots_require_explicit_depth_assumption(self):
+        original = self.write("27.00000000")
+        reports = self.source / "sip-quote-snapshots"
+        reports.mkdir()
+        report = reports / "1970-01.json"
+        report.write_text('{"month":"1970-01","size_unit":"round_lots"}')
+        with self.assertRaisesRegex(ValueError, "round lots"):
+            import_equity_quotes(self.source, self.output)
+        self.assertFalse(self.output.exists())
+        result = import_equity_quotes(self.source, self.output, one_share_per_lot=True)
+        sizes = json.loads((self.output / "sip-quote-units.json").read_text())
+        self.assertEqual(sizes, result["sipQuoteUnits"])
+        self.assertEqual(sizes["assumedSharesPerRoundLot"], 1)
+        [path] = self.output.glob("data/quote_tick/*/*.parquet")
+        self.assertEqual(pq.read_schema(path).metadata[b"sip_source_size_unit"], b"round_lots")
+        [tick] = ParquetDataCatalog(str(self.output)).quote_ticks()
+        self.assertEqual(tick.ask_size.raw, original.ask_size.raw)
+        report.write_text('{"month":"1970-01","size_unit":"shares"}')
+        shares = import_equity_quotes(self.source, self.output.parent / "shares")
+        self.assertEqual(shares["sipQuoteUnits"], {"sourceUnits": ["shares"], "outputUnit": "shares"})
 
     def test_quote_only_equity_is_explicit_and_uses_no_future_definition(self):
         original = self.write("27.00000000")

@@ -16,14 +16,32 @@ from nautilus_trader.model.objects import Currency, FIXED_PRECISION, Price, Quan
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 
-def copy_quotes(path, destination, identifier, previous_end):
+def sip_size_unit(path, units):
+    reports = path.parents[3] / "sip-quote-snapshots"
+    if not reports.is_dir():
+        return None
+    report = reports / (path.name[:7] + ".json")
+    if report not in units:
+        receipt = json.loads(report.read_bytes())
+        if receipt["month"] != report.stem or receipt["size_unit"] not in ("round_lots", "shares"):
+            raise ValueError(f"Invalid SIP quote units: {report}")
+        units[report] = receipt["size_unit"]
+    return units[report]
+
+
+def copy_quotes(path, destination, identifier, previous_end, size_unit):
     if destination.exists():
         raise ValueError(f"Duplicate quote filename for {identifier}: {path.name}")
     with pq.ParquetFile(path) as quotes:
         schema = quotes.schema_arrow
         if schema.metadata[b"instrument_id"].decode() != identifier:
             raise ValueError(f"Expected {identifier} in {path}")
-        schema = schema.with_metadata({**schema.metadata, b"size_precision": b"0"})
+        metadata = {**schema.metadata, b"size_precision": b"0"}
+        if size_unit:
+            metadata[b"sip_source_size_unit"] = size_unit.encode()
+            if size_unit == "round_lots":
+                metadata[b"assumed_shares_per_round_lot"] = b"1"
+        schema = schema.with_metadata(metadata)
         end = previous_end
         with pq.ParquetWriter(destination, schema, compression="zstd") as writer:
             for batch in quotes.iter_batches(use_threads=False):
@@ -44,7 +62,7 @@ def copy_quotes(path, destination, identifier, previous_end):
         return quotes.metadata.num_rows, end, int(schema.metadata[b"price_precision"])
 
 
-def import_equity_quotes(source, output, quote_root=None, *, assume_equities=None):
+def import_equity_quotes(source, output, quote_root=None, *, assume_equities=None, one_share_per_lot=False):
     source, output = source.resolve(), output.resolve()
     if output.exists() or source in output.parents or (quote_root and quote_root.resolve() in output.parents):
         raise ValueError("Choose a new output catalog outside the source")
@@ -67,6 +85,7 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
             partitions[path.parent.name].append(path)
     output.parent.mkdir(parents=True, exist_ok=True)
     rows = 0
+    units = {}
     with TemporaryDirectory(dir=output.parent) as work:
         target = Path(work) / "catalog"
         if assume_equities is None:
@@ -82,7 +101,10 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
             previous_end = -1
             precision = None
             for path in sorted(files, key=lambda f: f.name):
-                count, previous_end, digits = copy_quotes(path, destination / path.name, identifier, previous_end)
+                unit = sip_size_unit(path, units)
+                if unit == "round_lots" and not one_share_per_lot:
+                    raise ValueError(f"SIP round lots are not shares: {path}. For a depth sensitivity only, use --one-share-per-lot")
+                count, previous_end, digits = copy_quotes(path, destination / path.name, identifier, previous_end, unit)
                 rows += count
                 if assume_equities is not None and precision is not None and precision != digits:
                     raise ValueError(f"Inconsistent price precision for {identifier}")
@@ -95,8 +117,15 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
                                           Quantity.from_int(1), 0, 0, info={"source": "assumed_from_quotes"}))
         if definitions:
             ParquetDataCatalog(str(target)).write_data(definitions)
+        if units:
+            sizes = {"sourceUnits": sorted(set(units.values())), "outputUnit": "shares"}
+            if "round_lots" in sizes["sourceUnits"]:
+                sizes["assumedSharesPerRoundLot"] = 1
+            (target / "sip-quote-units.json").write_text(json.dumps(sizes))
         target.rename(output)
     result = {"instruments": len(instruments), "quotes": rows}
+    if units:
+        result["sipQuoteUnits"] = sizes
     if definitions:
         result["assumedEquityCurrency"] = currency.code
     return result
@@ -108,7 +137,9 @@ if __name__ == "__main__":
     parser.add_argument("--quote-root", type=Path, help="Read partitioned QuoteTick catalogs under this directory")
     parser.add_argument("--assume-equities", metavar="CURRENCY",
                         help="Research only. Treat a quote-only catalog as whole-share equities in this currency")
+    parser.add_argument("--one-share-per-lot", action="store_true",
+                        help="Depth sensitivity only. Count one share per historical SIP snapshot round lot")
     parser.add_argument("--output-catalog", type=Path, required=True)
     args = parser.parse_args()
     print(json.dumps(import_equity_quotes(args.source_catalog, args.output_catalog, args.quote_root,
-                                         assume_equities=args.assume_equities)))
+                                         assume_equities=args.assume_equities, one_share_per_lot=args.one_share_per_lot)))
