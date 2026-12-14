@@ -36,8 +36,8 @@ class SIPTradeBarsTest(unittest.TestCase):
         jobs = [dict(symbol=name, date=day, close_et="16:00") for name in names]
         (directory / f"{day[:7]}.json").write_text(json.dumps(dict(jobs=jobs)))
 
-    def block(self, symbol, period, sales, sessions):
-        folder = self.source / f"sip-{period[:4]}" / (period[:4] + "-" + period[4:6]) / symbol / "trades"
+    def block(self, symbol, period, sales, sessions, stream="trades"):
+        folder = self.source / f"sip-{period[:4]}" / (period[:4] + "-" + period[4:6]) / symbol / stream
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / (period + ".jsonl.gz")
         with gzip.open(path, "wt") as stream:
@@ -51,6 +51,27 @@ class SIPTradeBarsTest(unittest.TestCase):
 
     def load(self, start="2019-11", end="2019-11", **options):
         return list(import_months(self.source, self.output, start, end, **options))
+
+    def test_quotes_publish_the_last_report_at_minute_end_and_never_revive_withdrawals(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC", "MISSING"])
+        def quote(t, bid):
+            return {"t": f"{day}T{t}Z", "bp": bid, "ap": 11, "bs": 3, "as": 5}
+        rows = [quote("14:30:00", 8), quote("14:30:59.999999999", 9),
+                quote("14:30:59.999999999", 10), quote("14:31:00", 11),
+                quote("14:32:10.1", 10), quote("14:32:12", 0), quote("14:33:55", 12),
+                quote("14:35:11.023", 10.15), quote("18:00:00", 10)]
+        self.block("ABC", "20191129T1430-20191129T2100", rows, [day], "quotes")
+        [summary] = self.load(quote_snapshots=True)
+        self.assertEqual((summary["raw_quotes"], summary["invalid_minutes"], summary["quotes"]), (8, 2, 3))
+        self.assertEqual((summary["size_unit"], summary["missing_days"]), ("round_lots", 1))
+        ticks = ParquetDataCatalog(str(self.output)).quote_ticks()
+        self.assertEqual([float(q.bid_price) for q in ticks], [10, 11, 10.15])
+        self.assertEqual([q.ts_init - q.ts_event for q in ticks], [1, 60_000_000_000, 48_977_000_000])
+        self.assertEqual([int(q.ask_size) for q in ticks], [5, 5, 5])
+        self.assertTrue(self.load(quote_snapshots=True)[0]["resumed"])
+        with self.assertRaisesRegex(ValueError, "new catalog"):
+            self.load()
 
     def test_native_ohlcv_uses_selected_regular_hours_and_observed_minutes(self):
         self.plan("2019-11-29", ["ABC", "EMPTY", "MISSING"])

@@ -25,6 +25,8 @@ Read `sip-trade-bars/YYYY-MM.json` for selected sessions, sale conditions, missi
 
 Resuming retries a month with missing inputs if it wrote no bars. For a partial month with bars, import into a new catalog after restoring the missing files.
 
+For the corresponding SIP `quotes` folders, use the same command with `--quote-snapshots` and a separate output catalog. Read `sip-quote-snapshots/YYYY-MM.json`. The last update strictly before each observed minute boundary becomes a QuoteTick with the original event time and minute-end availability. Withdrawn or crossed final updates leave the minute empty. Use minute-aligned decisions and a maximum event age of 60 seconds or less. These snapshots do not model intervening ticks, routing or fills. Alpaca SIP sizes remain in raw round lots through October 2025 and shares from November 3, 2025. Do not mix units or infer a share multiplier without dated reference data.
+
 ### Conditional event rate
 
 ```sh

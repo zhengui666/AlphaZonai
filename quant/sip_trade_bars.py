@@ -1,4 +1,4 @@
-"""Import monthly SIP trade archives as observed one-minute LAST bars."""
+"""Import historical SIP minutes as LAST bars or as-of top-of-book observations."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -16,7 +16,8 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 import msgspec
-from nautilus_trader.model.data import Bar, BarType
+from nautilus_trader.model.data import Bar, BarType, QuoteTick
+from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
@@ -27,6 +28,16 @@ SCOPE = ("Observed SIP reports in regular hours. Tape A/B space or C @, alone or
          "No correction lineage, observed arrival times, official consolidated bars or quote data.")
 CONDITIONS = {t: ([m], [m, "F"], ["F", m]) for t, m in {"A": " ", "B": " ", "C": "@"}.items()}
 DECODE = msgspec.json.Decoder(float_hook=Decimal).decode
+QUOTE_SCOPE = ("Last SIP update strictly before each observed minute end. Original event ns, "
+               "minute-end publication. No carried quotes, arrival measurement or condition model. "
+               "Raw feed sizes, not comparable across the November 2025 unit change.")
+
+
+class QuoteTime(msgspec.Struct):
+    t: str
+
+
+QUOTE_TIME = msgspec.json.Decoder(QuoteTime).decode
 
 
 def utc_minute(day, clock):
@@ -72,39 +83,68 @@ def select_blocks(directory, sessions):
     return selected, missing
 
 
+def snapshots(symbol, minutes):
+    identifier = InstrumentId.from_str(f"{symbol}.SIP")
+    for minute, line in sorted(minutes.items()):
+        row = DECODE(line)
+        bid, ask, bid_size, ask_size = row["bp"], row["ap"], row["bs"], row["as"]
+        if not 0 < bid <= ask or min(bid_size, ask_size) <= 0:
+            continue  # A withdrawn or crossed final update invalidates the minute.
+        if int(bid_size) != bid_size or int(ask_size) != ask_size or any(
+                isinstance(x, Decimal) and x.as_tuple().exponent < -8 for x in (bid, ask)):
+            raise ValueError(f"Unsupported quote precision at {row['t']}")
+        end = endpoint(minute)
+        stamp = row["t"]
+        time = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:([0-5]\d)(?:\.(\d{1,9}))?Z", stamp)
+        if not time:
+            raise ValueError(f"Invalid UTC quote timestamp: {stamp}")
+        event = end - (60 - int(time[1])) * 1_000_000_000 + int((time[2] or "").ljust(9, "0"))
+        yield QuoteTick(identifier, Price.from_str(f"{bid:.8f}"), Price.from_str(f"{ask:.8f}"),
+                        Quantity.from_int(int(bid_size)), Quantity.from_int(int(ask_size)), event, end)
+
+
 def import_symbol(task):
-    source, destination, symbol, sessions = task
-    blocks, missing = select_blocks(source / symbol / "trades", sessions)
+    source, destination, symbol, sessions, quotes = task
+    blocks, missing = select_blocks(source / symbol / ("quotes" if quotes else "trades"), sessions)
     raw = accepted = 0
     minutes = {}
     populated = set()
     for path, windows in sorted(blocks.items()):
         counts = Counter()
         previous = ""
+        prior_minute = None
         with gzip.open(path, "rb") as stream:
             for line in stream:
-                row = DECODE(line)
-                stamp = row["t"]
+                if quotes:
+                    stamp = QUOTE_TIME(line).t
+                else:
+                    row = DECODE(line)
+                    stamp = row["t"]
                 day = stamp[:10]
                 if day not in windows:
                     continue
                 counts[day] += 1
                 left, right, _ = windows[day]
-                minute = day.replace("-", "") + stamp[10:16].replace(":", "")
+                if stamp[:16] != prior_minute:
+                    prior_minute = stamp[:16]
+                    minute = prior_minute.replace("-", "").replace(":", "")
                 if not left <= minute < right:
                     continue
                 raw += 1
-                if row.get("c") not in CONDITIONS.get(row["z"], ()):
+                if not quotes and row.get("c") not in CONDITIONS.get(row["z"], ()):
+                    continue
+                clock = stamp[:19] + stamp[20:-1].ljust(9, "0")
+                if not stamp.endswith("Z") or clock < previous:
+                    raise ValueError(f"Expected ordered UTC reports in {path}")
+                previous = clock
+                if quotes:
+                    minutes[minute] = line
                     continue
                 price, size = row["p"], row["s"]
                 if price <= 0 or size <= 0:
                     continue
                 if int(size) != size or (isinstance(price, Decimal) and price.as_tuple().exponent < -8):
                     raise ValueError(f"Unsupported trade precision at {stamp} in {path}")
-                clock = stamp[:19] + stamp[20:-1].ljust(9, "0")
-                if not stamp.endswith("Z") or clock < previous:
-                    raise ValueError(f"Expected ordered UTC trades in {path}")
-                previous = clock
                 accepted += 1
                 populated.add(day)
                 if minute in minutes:
@@ -116,7 +156,14 @@ def import_symbol(task):
                 else:
                     minutes[minute] = [price, price, price, price, int(size)]
         if any(counts[d] != expected for d, (_, _, expected) in windows.items()):
-            raise ValueError(f"Daily trade counts disagree with receipt: {path}")
+            raise ValueError(f"Daily report counts disagree with receipt: {path}")
+    if quotes:
+        ticks = list(snapshots(symbol, minutes))
+        if ticks:
+            ParquetDataCatalog(str(destination)).write_data(ticks)
+        populated = {datetime.fromtimestamp(q.ts_event // 1_000_000_000, timezone.utc).date().isoformat()
+                     for q in ticks}
+        return symbol, raw, len(minutes) - len(ticks), len(ticks), missing, sorted(set(sessions) - populated - set(missing))
     if minutes:
         kind = BarType.from_str(f"{symbol}.SIP-1-MINUTE-LAST-EXTERNAL")
         bars = []
@@ -138,12 +185,16 @@ def month_range(start, end):
         first = first.replace(year=first.year + (first.month == 12), month=first.month % 12 + 1)
 
 
-def import_months(source_root, output_catalog, start_month, end_month, manifest="monthly-admitted", workers=1):
+def import_months(source_root, output_catalog, start_month, end_month, manifest="monthly-admitted",
+                  workers=1, quote_snapshots=False):
     source, output = source_root.resolve(), output_catalog.resolve()
-    reports = output / "sip-trade-bars"
+    reports = output / ("sip-quote-snapshots" if quote_snapshots else "sip-trade-bars")
+    kind = "quote_tick" if quote_snapshots else "bar"
+    fields = ("raw_quotes", "invalid_minutes", "quotes") if quote_snapshots else ("raw_trades", "accepted_trades", "bars")
+    count_field = fields[-1]
     if source == output or source in output.parents or (
             output.exists() and any(output.iterdir()) and not reports.is_dir()):
-        raise ValueError("Choose a new catalog outside the archive or resume a SIP bar import")
+        raise ValueError("Choose a new catalog outside the archive or resume the same SIP import")
     inputs = source / "universe-inputs"
     calendar = {row["date"]: row for row in json.loads((inputs / "alpaca-calendar.json").read_bytes())}
     reports.mkdir(parents=True, exist_ok=True)
@@ -167,30 +218,33 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                 previous = json.loads(report.read_bytes())
                 if previous["manifest"] != manifest or previous["sessions"] != chosen:
                     raise ValueError(f"Different import already completed for {month}")
-                # Retry missing inputs only when there are no existing bars to duplicate.
-                if previous["bars"] or not previous["missing_days"]:
-                    yield {"month": month, "resumed": True, "bars": previous["bars"],
+                # Retry missing inputs only when there are no existing rows to duplicate.
+                if previous[count_field] or not previous["missing_days"]:
+                    yield {"month": month, "resumed": True, count_field: previous[count_field],
                            "missing_days": previous["missing_days"], "empty_days": previous["empty_days"]}
                     continue
             folder = source / f"sip-{month[:4]}" / month
-            totals = Counter(raw_trades=0, accepted_trades=0, bars=0)
+            totals = Counter(dict.fromkeys(fields, 0))
             missing, empty = [], []
             with TemporaryDirectory(dir=reports) as work:
-                tasks = ((folder, work, name, dates) for name, dates in chosen.items())
-                for name, raw, accepted, count, gaps, filtered in dispatch(import_symbol, tasks):
-                    totals.update(raw_trades=raw, accepted_trades=accepted, bars=count)
+                tasks = ((folder, work, name, dates, quote_snapshots) for name, dates in chosen.items())
+                for name, raw, middle, count, gaps, filtered in dispatch(import_symbol, tasks):
+                    totals.update(dict(zip(fields, (raw, middle, count))))
                     missing.extend([name, day] for day in gaps)
                     empty.extend([name, day] for day in filtered)
                 summary = dict(month=month, manifest=manifest, status=plan.get("status"),
                                symbol_days=sum(map(len, chosen.values())), **totals,
                                missing_days=len(missing), empty_days=len(empty),
                                seconds=round(monotonic() - started, 3))
-                for file in Path(work).glob("data/bar/*/*.parquet"):
+                if quote_snapshots:
+                    summary["size_unit"] = "round_lots" if month < "2025-11" else "shares"
+                for file in Path(work).glob(f"data/{kind}/*/*.parquet"):
                     target = output / file.relative_to(work)
                     target.parent.mkdir(parents=True, exist_ok=True)
                     file.replace(target)
                 receipt = Path(work) / report.name
-                receipt.write_text(json.dumps(dict(summary, scope=SCOPE, sessions=chosen, missing=missing, empty=empty)))
+                receipt.write_text(json.dumps(dict(summary, scope=QUOTE_SCOPE if quote_snapshots else SCOPE,
+                                                  sessions=chosen, missing=missing, empty=empty)))
                 receipt.replace(report)
             yield summary
 
@@ -203,7 +257,8 @@ if __name__ == "__main__":
     parser.add_argument("--end-month", required=True, help="Last YYYY-MM to import, inclusive")
     parser.add_argument("--manifest", choices=("monthly-admitted", "monthly-prepared"), default="monthly-admitted")
     parser.add_argument("--workers", type=int, default=1)
+    parser.add_argument("--quote-snapshots", action="store_true", help="Import minute-end SIP quotes to a separate catalog")
     args = parser.parse_args()
-    print(json.dumps({"scope": SCOPE}), flush=True)
+    print(json.dumps({"scope": QUOTE_SCOPE if args.quote_snapshots else SCOPE}), flush=True)
     for result in import_months(**vars(args)):
         print(json.dumps(result), flush=True)
