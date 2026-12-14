@@ -230,6 +230,20 @@ class CashAuditTest(unittest.TestCase):
             self.assertEqual(results, [results[0]] * 3)
             self.assertEqual(len(results[1]["daily"]["samples"]), 5)
 
+            # The next quote is a second away. Orders should reach the venue in 12 ms.
+            request["run"]["venues"][0]["latency_model"] = {
+                "latency_model_path": "nautilus_trader.backtest.models:LatencyModel",
+                "config_path": "nautilus_trader.backtest.config:LatencyModelConfig",
+                "config": {"base_latency_nanos": 10_000_000, "insert_latency_nanos": 2_000_000},
+            }
+            for by_day in (False, True):
+                filled = []
+                with patch.object(strategy_backtest, "BacktestRunConfig", SimpleNamespace(parse=parse)), \
+                        patch.object(Fixture, "on_order_filled", lambda _, event: filled.append(event.ts_event)), \
+                        patch("sys.stdin", StringIO(json.dumps(dict(request, stream_by_day=by_day)))):
+                    strategy_backtest.main()
+                self.assertEqual(filled, [T + S + 12_000_000, T + 3 * S + 12_000_000])
+
     def test_receiver_rejects_missing_required_audit(self):
         source = "class Strategy: pass\nclass Config: pass\n"
         with TemporaryDirectory() as tmp:

@@ -9,8 +9,37 @@ from types import SimpleNamespace
 
 from msgspec.structs import replace
 from nautilus_trader.backtest.config import BacktestRunConfig
-from nautilus_trader.backtest.node import BacktestNode, is_backtest_force_stop
+from nautilus_trader.backtest.node import BacktestNode, get_latency_model, is_backtest_force_stop
+from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
+from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
+
+
+class VenueClock(Actor):
+    """Wake the native venue when a command arrives between market updates."""
+
+    def __init__(self, models, end_ns):
+        super().__init__()
+        self.delays = {}
+        for name, model in models.items():
+            self.delays[name, OrderSubmitted] = model.insert_latency_nanos
+            self.delays[name, OrderPendingUpdate] = model.update_latency_nanos
+            self.delays[name, OrderPendingCancel] = model.cancel_latency_nanos
+        self.end_ns = end_ns
+
+    def on_start(self):
+        self.msgbus.subscribe(topic="events.order.*", handler=self.schedule)
+
+    def on_stop(self):
+        self.msgbus.unsubscribe(topic="events.order.*", handler=self.schedule)
+
+    def schedule(self, event):
+        delay = self.delays.get((event.instrument_id.venue.value, type(event)))
+        if delay:
+            when = event.ts_event + delay
+            if when <= self.end_ns and str(when) not in self.clock.timer_names:
+                # Nautilus drains due commands immediately after a timer callback.
+                self.clock.set_time_alert_ns(str(when), when, lambda _: None, allow_past=False)
 
 
 class AlignedCatalogNode(BacktestNode):
@@ -110,6 +139,14 @@ def main():
     node = node_type([config])
     try:
         audit = None
+        models = {v.name: get_latency_model(v) for v in config.venues
+                  if v.latency_model and v.latency_model.latency_model_path in (
+                      "nautilus_trader.backtest.models:LatencyModel",
+                      "nautilus_trader.backtest.models.latency:LatencyModel")}
+        if models or "cash_audit_checkpoints" in request or session_audit is not None:
+            node.build()
+        if models:
+            node.get_engine(config.id).add_actor(VenueClock(models, end_ns))
         if "cash_audit_checkpoints" in request:
             from strategy_cash_audit import CashAudit
 
@@ -118,11 +155,8 @@ def main():
             audit = CashAudit(request["cash_audit_checkpoints"], ns(start), end_ns,
                               daily_closes=request.get("cash_audit_daily_closes", False),
                               quote_age_seconds=request.get("cash_audit_quote_age_seconds"))
-            node.build()
             node.get_engine(config.id).add_actor(audit)
         if session_audit is not None:
-            if audit is None:
-                node.build()
             node.get_engine(config.id).add_actor(session_audit)
         reports = node.run()
         engine = node.get_engine(config.id)
