@@ -19,13 +19,14 @@ def records(path):
         return list(csv.DictReader(stream))
 
 
-def released_closes(catalog, names, stamps):
+def released_closes(catalog, requested):
     closes = defaultdict(dict)
-    if names and stamps:
-        kinds = sorted(f"{name}-1-DAY-LAST-EXTERNAL" for name in names)
+    stamps = set().union(*requested.values())
+    if stamps:
+        kinds = sorted(f"{name}-1-DAY-LAST-EXTERNAL" for name in requested)
         for bar in catalog.query(Bar, identifiers=kinds, start=min(stamps), end=max(stamps)):
             t, name = bar.ts_init, str(bar.bar_type.instrument_id)
-            if t not in stamps or name not in names:
+            if t not in requested.get(name, ()):
                 continue
             if t in closes[name]:
                 raise ValueError(f"Duplicate daily Bar for {name} at {t}")
@@ -34,7 +35,7 @@ def released_closes(catalog, names, stamps):
     return closes
 
 
-def assess(row, prior, history, closes, lower, upper, max_age):
+def assess(row, prior, history, prices, lower, upper, max_age):
     if row["status"] != "ready":
         return "unresolved"
     if row["instrument_id"] != row["prior_instrument_id"]:
@@ -51,7 +52,6 @@ def assess(row, prior, history, closes, lower, upper, max_age):
         return "invalid_shares"
     if age > max_age:
         return "stale_shares"
-    prices = closes[row["instrument_id"]]
     row["observed_sessions"] = len(prices)
     if stamp not in prices:
         return "missing_close"
@@ -72,17 +72,28 @@ def classify(catalog, sessions, requests, lower, upper, history, max_age):
     groups = defaultdict(list)
     for row in requests:
         groups[int(row["formation_ns"])].append(row)
+    months = defaultdict(list)
     for stamp, group in sorted(groups.items()):
         day = datetime.fromtimestamp(stamp // 10**9, NY).date().isoformat()
         i = positions.get(day, 0)
         prior = calendar[i-1] if i else None
-        names = {r["instrument_id"] for r in group if r["status"] == "ready"}
         stamps = {t for _, t in calendar[max(0, i-history):i] if t < stamp}
-        closes = released_closes(catalog, names, stamps)
-        for request in group:
-            row = request.copy()
-            row["eligibility"] = assess(row, prior, history, closes, lower, upper, max_age)
-            yield row
+        months[day[:7]].append((prior, stamps, group))
+    # Share the catalog read, never the lookback window.
+    for batch in months.values():
+        requested = defaultdict(set)
+        for _, stamps, group in batch:
+            for row in group:
+                if row["status"] == "ready":
+                    requested[row["instrument_id"]].update(stamps)
+        closes = released_closes(catalog, requested)
+        for prior, stamps, group in batch:
+            for request in group:
+                row = request.copy()
+                stream = closes[row["instrument_id"]]
+                prices = {t: stream[t] for t in stamps if t in stream}
+                row["eligibility"] = assess(row, prior, history, prices, lower, upper, max_age)
+                yield row
 
 
 if __name__ == "__main__":

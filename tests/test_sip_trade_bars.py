@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
@@ -113,6 +114,16 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual(result[0]["market_cap"], 150)
         self.assertNotIn("market_cap", result[-1])
         self.assertEqual(next(classify(catalog, days, [r], 100, 150, 2, 180))["eligibility"], "incomplete_history")
+
+        days.append(dict(source_date="2019-11-07", recorded_ts_init_ns=utc(8, 5)))
+        later = dict(r, formation_ns=utc(7, 14), prior_date="2019-11-06", prior_release_ns=utc(7, 5))
+        with patch.object(catalog, "query", wraps=catalog.query) as query:
+            early, missing, late = classify(catalog, days, [later, r, requests[-1]], 100, 150, 2, 180)
+        query.assert_called_once()
+        self.assertEqual([x["observed_sessions"] for x in (early, missing, late)], [1, 1, 1])
+        self.assertEqual([x["eligibility"] for x in (early, missing, late)],
+                         ["incomplete_history", "missing_close", "incomplete_history"])
+        self.assertEqual((early["market_cap"], late["market_cap"]), (150, 999))
 
     def test_daily_archive_uses_the_source_request_size(self):
         (self.inputs / "candidate-symbols.json").write_text('["ABC","DEF"]')
