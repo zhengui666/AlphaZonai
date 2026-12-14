@@ -99,6 +99,8 @@ For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched 
 
 For either leader summary, `byDate` groups decisions by UTC origin date. Compare `complete` with `dates`. Every clock and tied winner on a date needs an outcome. Each complete date gets equal weight. Read the median, positive and flat counts, range and mean without one best date. This uses ask-to-bid for quotes and the selected return for Bars. It omits dates with no decisions and cannot replace account returns.
 
+`tiedDecisions` counts clocks with multiple leaders. For a rule that skips ties and trades once per day, `firstSinglePositive` uses the first clock per UTC origin date with a unique strictly positive signed leader. An unpriced exit remains unmeasured. No later clock replaces it. Check its decision count against `byDate.dates` and the full session calendar before interpreting the mean.
+
 `pairedLeaders` compares each rule's original leaders at shared decision times, without replacing any unpriced name. Check `measured` against `decisions`. All tied winners of both rules need outcomes. The difference is candidate minus reference. The two selected pools can differ from the matched rows used for Rank IC.
 
 Two `topLongQuote` comparisons use the same convention. In `topVsNext`, compare the highest signed tier to the next distinct tier. Entry costs include decisions without exits. Compare the leader count, `referenceMeasured` and joint `measured` for coverage. In `sameExitLaterEntry`, compare the original leaders to the same names entered one decision interval later, retaining the original exit. Both the later entry and exit require fresh updates. This shortens the holding period and does not model order latency.

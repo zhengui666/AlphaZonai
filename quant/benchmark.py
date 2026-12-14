@@ -175,6 +175,12 @@ def top_long_marks(labels, signals, direction, later_entry=None):
         runners = eligible & (rows.score == second)
         del second
     selected = outcomes(winners)
+    # Select on scores alone. A missing exit must not move entry to a later clock.
+    leaders = rows.loc[winners, ["ts", "score"]]
+    tied = leaders.ts.duplicated(keep=False)
+    qualifying = leaders.ts[~tied & (leaders.score > 0)]
+    first = selected.loc[qualifying.groupby(qualifying // DAY).min()]
+    first_priced = first.dropna()
     top = selected.dropna()
     pool = outcomes(eligible).dropna()
     matched = {"measured": len(pool)}
@@ -184,6 +190,8 @@ def top_long_marks(labels, signals, direction, later_entry=None):
         matched.update(top=_marks(leaders), bottom=_marks(bottom), equalWeight=_marks(pool),
                        topExcess=_marks(leaders - pool))
     result = {"decisions": len(selected), "measured": len(top), **_marks(top),
+              "tiedDecisions": len(selected) - int((~tied).sum()),
+              "firstSinglePositive": {"decisions": len(first), "measured": len(first_priced), **_marks(first_priced)},
               "byDate": _leader_dates(selected, fields["askToBidTarget" if quote else "target"]),
               "matchedUniverse": matched}
     if quote:

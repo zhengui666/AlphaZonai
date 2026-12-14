@@ -15,6 +15,17 @@ from score import decision_frames, evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def test_first_single_positive_leader_precedes_exit_availability(self):
+        labels = pd.DataFrame({"ts": np.repeat([1, 3, 2, DAY, DAY+1, 2*DAY], 5),
+                               "instrument": list("ABCDE") * 6, "target": .05,
+                               "askToBidTarget": np.repeat([.04, .12, np.nan, .08, -.02, .11], 5)})
+        signals = pd.DataFrame({"factor": [-1, -1, 0, 1, 2] + [-1, 0, 1, 2, 3] * 2
+                                + [0, 1, 2, 3, 4] + [-1, 0, 1, 2, 3] + [1, 2, 3, 4, 5]})
+        result, _ = top_long_marks(labels, signals, -1)
+        self.assertEqual(result["tiedDecisions"], 1)
+        self.assertEqual(result["firstSinglePositive"], dict(decisions=2, measured=1,
+                                                             meanMidpoint=.05, meanAskToBid=-.02))
+
     def test_leader_dates_use_crossed_marks_and_keep_missing_clock_days_in_the_count(self):
         labels = pd.DataFrame({"ts": np.repeat([1, 2, DAY, 2*DAY, 3*DAY, 3*DAY+1], 5),
                                "instrument": list("ABCDE") * 6, "target": .01,
