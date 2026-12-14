@@ -49,6 +49,7 @@ test('unavailable design, unsupported implementation and runtime fixes share the
 for(const [name,before,after] of [
   ['increase',{fields:['price'],minHistory:2},{fields:['price'],minHistory:5,maxAgeSeconds:15}],
   ['decrease',{fields:['price'],minHistory:5},{fields:['price'],minHistory:2}],
+  ['exact source time',{fields:['price'],maxAgeSeconds:0.001},{fields:['price'],maxAgeSeconds:0}],
   ['remove an erroneous field',{fields:['price','high']},{fields:['price']}],
 ] as const)test('a reviewed declaration reaches preflight, scoring and storage unchanged — '+name,async t=>{
   const checks:unknown[]=[],scored:unknown[]=[],reviews:string[]=[];

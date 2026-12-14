@@ -204,8 +204,11 @@ def request_problem(spec):
             or type(inputs.get("minHistory", 1)) is not int or not 0 < inputs.get("minHistory", 1) <= 2**53 - 1):
         return {"failure": "FACTOR_INPUT", "detail": "Use native field names and a positive integer minHistory."}
     for name in ("maxAgeSeconds", "windowSeconds"):
-        if name in inputs and (type(inputs[name]) not in (float, int) or not 0 < inputs[name] < math.inf):
-            return {"failure": "FACTOR_INPUT", "detail": f"Use a positive finite duration for {name}."}
+        if name not in inputs:
+            continue
+        value = inputs[name]
+        if type(value) not in (float, int) or not 0 <= value < math.inf or (name == "windowSeconds" and value == 0):
+            return {"failure": "FACTOR_INPUT", "detail": "Use a positive finite windowSeconds and a nonnegative finite maxAgeSeconds."}
     return None
 
 

@@ -11,11 +11,12 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from batch_score import request_problem
 from batch_workers import worker_limit, Workers
 from benchmark import controls, common_scores, compare_snapshot, delayed_target, market_control
 from bridge import event_statistics, label_stats, return_labels, sandbox_available, score_frame, snapshot_digest
 from factor_plan import field_catalog, inspect_source
-from preflight import preflight, snapshot_facts
+from preflight import block_eligibility, preflight, snapshot_facts
 from score import evaluate, decision_frames
 from score_cache import cache_path
 
@@ -46,6 +47,17 @@ class LabelAndSupportTests(unittest.TestCase):
         stats = label_stats(stale, SERIES, "price", 5, 30)
         self.assertEqual((stats["maxGapSeconds"], stats["validRows"], stats["maxAgeSeconds"]), (299, 0, 30))
         self.assertEqual(return_labels(frame, 5, "price", False, 299).target.count(), 1)
+
+    def test_zero_source_age_requires_exact_event_and_decision_clocks(self):
+        request = {"code": "def factor(df): return df.close", "evaluationMode": SERIES, "nanLimit": .3}
+        exact = {"maxAgeSeconds": 0}
+        self.assertIsNone(request_problem(dict(request, inputs=exact)))
+        for inputs in ({"windowSeconds": 0}, {"maxAgeSeconds": -1}, {"maxAgeSeconds": False}):
+            self.assertEqual(request_problem(dict(request, inputs=inputs))["failure"], "FACTOR_INPUT")
+        native = pd.DataFrame({"instrument": "A", "ts": [10, 11, 12], "ts_event": [10, 10, 12]})
+        decisions = pd.DataFrame({"ts": [10, 11, 13]})
+        self.assertEqual(block_eligibility(native, decisions, exact).tolist(), [True, False, False])
+        self.assertTrue(block_eligibility(native, decisions, {}).all())
 
     def test_panel_midpoint_and_ambiguous_streams(self):
         frame = pd.DataFrame({"ts": [0, MINUTE], "instrument": "A", "bar_type": "1m", "close": [100, 102]})

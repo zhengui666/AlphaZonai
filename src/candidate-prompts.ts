@@ -102,7 +102,7 @@ export async function designPrompt(input:CandidateInput,driver:Driver,key:string
       ...(parents.length&&{parents}),benchmarkParents})].filter(Boolean).join('\n');
 }
 
-const nativeInputs='inputs.fields names physical native columns only (values of fieldCatalog.aliases). Index and derived decision fields need no declaration. minHistory counts required native observations including the current one. Account for nested lags and full native windows. Decision-row history is separate.';
+const nativeInputs='inputs.fields names physical native columns only (values of fieldCatalog.aliases). Index and derived decision fields need no declaration. minHistory counts required native observations including the current one. Account for nested lags and full native windows. Decision-row history is separate. windowSeconds must be positive. Set maxAgeSeconds to 0 to require the source event at the observation or decision time, or null for no age limit. maxLabelAgeSeconds applies only to the target.';
 export async function implementationPrompt(input:CandidateInput,driver:Driver,design:Design,objection?:Objection,previous?:Revision){
   const sparse=design.sparse||previous?.code.includes('abstain');
   return [driver.contract,

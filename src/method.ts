@@ -31,10 +31,9 @@ export type EvaluationMode = 'time_series'|'cross_sectional';
 export type Scores = Record<string,number|null>;
 export type SignalDirection = 1|-1;
 export type DiscoveryGain={trials:number;minGain:number;adjustedGain?:number};
-const seconds=z.number().positive().optional();
 export const factorInputs=z.strictObject({
   fields:z.array(z.string().min(1)).optional(),minHistory:z.int().positive().optional(),
-  windowSeconds:seconds,maxAgeSeconds:seconds,
+  windowSeconds:z.number().positive().optional(),maxAgeSeconds:z.number().nonnegative().optional(),
 });
 export type FactorInputs=z.infer<typeof factorInputs>;
 export type CandidateTimings = Partial<Record<'queue'|'generation'|'preflightWait'|'preflight'|'review'|'repair'|'reviewRepair'|'factorScoring',number>>;

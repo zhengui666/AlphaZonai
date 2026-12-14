@@ -117,7 +117,7 @@ export function nautilusDriver(workers:Workers):Driver {
     if(phase==='score'&&evaluationMode==='time_series'&&c.snapshotId)
       return batches.submit(directory,settings.python,{...c,snapshotId:c.snapshotId},{...body,evaluationMode},signal);
     const quick=phase==='preflight'&&c.preflightFacts?.supportedModes.includes(evaluationMode)&&
-      (inputs?.minHistory??1)===1&&!inputs?.windowSeconds&&!inputs?.maxAgeSeconds&&
+      (inputs?.minHistory??1)===1&&inputs?.windowSeconds===undefined&&inputs?.maxAgeSeconds===undefined&&
       (inputs?.fields??[]).every(field=>c.preflightFacts!.completeFields.includes(field));
     const memory=!quick&&phase==='preflight'&&evaluationMode==='time_series'?await batchWorkingSet(directory,c):null;
     const bytes=quick?256*MiB:memory?memory.sharedBytes+memory.workerBytes:await scoreWorkingSet(directory,c,evaluationMode==='cross_sectional');
