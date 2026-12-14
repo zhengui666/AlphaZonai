@@ -86,6 +86,9 @@ class SettlementAuditTest(unittest.TestCase):
         self.assertEqual(summary["shortfalls"], {})
         self.assertEqual(summary["outsideSessions"], ["2031-05-30"])
         self.assertEqual((summary["closingSettledCash"], summary["unsettledSales"]), ("0", "100"))
+        later = daily_funding(metrics, sessions, "UTC", after_settlement=True)
+        self.assertEqual(later["release"], "first_open_after_settlement_date")
+        self.assertEqual(later["shortfalls"], {"2031-05-30": "100"})
         sessions.pop()
         with self.assertRaisesRegex(ValueError, "calendar"):
             daily_funding(metrics, sessions, "UTC")
@@ -94,6 +97,7 @@ class SettlementAuditTest(unittest.TestCase):
         cash["checkpoints"] = 3
         metrics["endExclusive"] = "2031-06-01T00:00:00Z"
         self.assertEqual(daily_funding(metrics, sessions, "UTC")["shortfalls"], {})
+        self.assertEqual(daily_funding(metrics, sessions, "UTC", after_settlement=True)["shortfalls"], {})
         del rows[0]["saleCredit"]
         with self.assertRaisesRegex(ValueError, "saleCredit"):
             daily_funding(metrics, sessions, "UTC")
