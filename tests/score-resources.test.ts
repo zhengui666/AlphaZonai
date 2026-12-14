@@ -116,7 +116,10 @@ test('memory estimates account for compressed inputs and the files each scoring 
     assert.ok(current.sharedBytes < old.sharedBytes);
     assert.ok(current.workerBytes < old.workerBytes);
     assert.ok(current.workerBytes >= 128 * 1024 ** 2 + 310_000 * 8 * 40);
+    const packed = await batchWorkingSet(dir, {...shape, maxInstrumentRows: 58});
+    assert.equal(packed.workerBytes, 128 * 1024 ** 2 + 65_536 * 8 * 40);
     const small = await batchWorkingSet(dir, {rows: 2000, maxInstrumentRows: 100});
+    assert.equal(small.workerBytes, 128 * 1024 ** 2 + 2000 * 8 * 40);
     const host = new ScoreResources(() => ({cpus: 8, memory: 1024 ** 3}));
     const active = Promise.withResolvers<number>(), finish = Promise.withResolvers<void>();
     const signal = new AbortController().signal;

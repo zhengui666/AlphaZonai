@@ -162,15 +162,26 @@ class CashAuditTest(unittest.TestCase):
     def test_daily_files_preserve_native_identifier_and_time_selection(self):
         with TemporaryDirectory() as tmp:
             catalog = ParquetDataCatalog(tmp)
-            files = [f"/bar/{name}/2024-01-{dd}T12-00-00-000000000Z_2024-01-{dd}T12-01-00-000000000Z.parquet"
-                     for name, dd in [("A.X", "01"), ("A.X-1-MINUTE-LAST-EXTERNAL", "02"), ("B.X", "02")]]
+            files = [f"/bar/{name}/2024-01-{a}T12-00-00-000000000Z_2024-01-{b}T12-01-00-000000000Z.parquet"
+                     for name, a, b in [("A.X", "01", "01"), ("A.X-1-MINUTE-LAST-EXTERNAL", "02", "02"),
+                                        ("B.X", "01", "02"), ("C.X-1-MINUTE-LAST-EXTERNAL", "02", "02")]]
+            files.append("/bar/AB.X/snapshot.parquet")
             first = 1704067200 * S
             daily = strategy_backtest.daily_catalog(catalog, first, first + 2 * DAY - 1)
             noon = first + DAY + 12 * 3600 * S
-            for ids in (["A.X"], ["B.X"], []):
-                for end in (noon - 1, noon):
-                    args = Bar, files, ids, first + DAY, end
-                    self.assertEqual(daily.filter_files(*args), catalog.filter_files(*args))
+            parser = strategy_backtest._parse_filename_timestamps
+            with patch.object(strategy_backtest, "_parse_filename_timestamps", wraps=parser) as parsed:
+                for ids in ("B.X", ["A.X"], ["A.X", "B.X"], ["C.X"], ["B.X", "C.X"], ["A/B.X", "B.X", "B.X"], []):
+                    for start, end in ((first, first + DAY - 1), (first + DAY, noon - 1), (first + DAY, noon)):
+                        args = Bar, files, ids, start, end
+                        self.assertEqual(daily.filter_files(*args), catalog.filter_files(*args))
+                self.assertCountEqual([call.args[0] for call in parsed.call_args_list], files)
+
+            self.assertEqual(daily.filter_files(QuoteTick, files, ["C.X"], first + DAY, noon), [])
+            args = Bar, files[1:], ["A.X"], first + DAY, noon
+            self.assertEqual(daily.filter_files(*args), catalog.filter_files(*args))
+            remote = SimpleNamespace(fs_protocol="s3")
+            self.assertIs(strategy_backtest.daily_catalog(remote, first, noon), remote)
 
     def test_worker_optional_cash_receipts(self):
         with TemporaryDirectory() as tmp:

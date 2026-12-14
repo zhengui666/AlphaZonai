@@ -488,8 +488,7 @@ class TimeSeriesScore:
         self.expected += int(active.sum())
         self.produced += int(paired.sum())
         self.active.update(frame, active)
-        # Input has exactly one complete instrument. Rank and divide each complete
-        # bar stream into its chronological IR windows only after applying its mask.
+        # Rank and divide each complete bar stream into IR windows only after applying its mask.
         eligible = frame.loc[paired].assign(_ordinal=frame.groupby("instrument", sort=False).cumcount()[paired])
         self.paired.update(eligible)
         self.stats.update(eligible)

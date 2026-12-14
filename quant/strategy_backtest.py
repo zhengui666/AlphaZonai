@@ -13,8 +13,10 @@ from nautilus_trader.backtest.config import BacktestRunConfig
 from nautilus_trader.backtest.node import BacktestNode, get_latency_model, is_backtest_force_stop
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
+from nautilus_trader.model.data import Bar
 from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
 from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
+from nautilus_trader.persistence.funcs import urisafe_identifier
 
 DAY = 86_400_000_000_000
 
@@ -77,20 +79,39 @@ class AlignedCatalogNode(BacktestNode):
 
 def daily_catalog(catalog, first, last):
     """Index the receiver's one read-only catalog for this replay only."""
-    selections = {}
+    if catalog.fs_protocol != "file":
+        return catalog
+    indexes = {}
 
     def filter_files(data_cls, file_paths, identifiers, start, end):
-        key = data_cls, tuple(identifiers or ())
-        if key not in selections:
-            days = selections[key] = {}
+        if data_cls not in indexes or indexes[data_cls][0] is not file_paths:
+            pending = {}
+            for i, path in enumerate(file_paths):
+                pending.setdefault(path.rsplit("/", 2)[-2], []).append((i, path))
+            indexes[data_cls] = file_paths, frozenset(pending), pending, {}
+        _, names, pending, days = indexes[data_cls]
+        selected = names
+        if identifiers:
+            if not isinstance(identifiers, list):
+                identifiers = [identifiers]
+            requested = {urisafe_identifier(i) for i in identifiers}
+            selected = names & requested
             # Native Bar matching tries exact IDs before prefixes across the entire list.
-            for path in catalog.filter_files(data_cls, file_paths, identifiers, first, last):
+            if not selected and data_cls in [Bar, *Bar.__subclasses__()]:
+                prefixes = tuple(i + "-" for i in requested)
+                selected = {name for name in names if name.startswith(prefixes)}
+
+        # Dated selectors share intervals. Load each name once and retain catalog order.
+        for name in pending.keys() & selected:
+            for i, path in pending.pop(name):
                 a, b = _parse_filename_timestamps(path) or (first, last)
-                interval = (a, b, path)
+                interval = (i, path, name, a, b)
                 for day in range(max(a, first) // DAY, min(b, last) // DAY + 1):
                     days.setdefault(day, []).append(interval)
         lo, hi = time_object_to_dt(start).value, time_object_to_dt(end).value
-        return [path for a, b, path in selections[key].get(lo // DAY, ()) if a <= hi and b >= lo]
+        matches = ((i, path) for i, path, name, a, b in days.get(lo // DAY, ())
+                   if name in selected and a <= hi and b >= lo)
+        return [path for _, path in sorted(matches)]
 
     return SimpleNamespace(get_file_list_from_data_cls=cache(catalog.get_file_list_from_data_cls),
                            filter_files=filter_files, backend_session=catalog.backend_session)

@@ -20,6 +20,7 @@ sys.path.insert(0, str(QUANT))
 import bridge
 import batch_score
 from benchmark import compare_snapshot, controls
+from snapshot_blocks import instrument_blocks
 
 
 SECOND = 1_000_000_000
@@ -93,6 +94,25 @@ def standalone(data, entry):
 
 def compare(data, **phase):
     return compare_snapshot(data, {**CONFIG, "factors": [INSTRUMENT, ROLLING], **phase}, bridge.score_frame)
+
+
+class InstrumentBlocks(unittest.TestCase):
+    def test_short_histories_share_a_block_without_splitting_long_ones(self):
+        native = pd.DataFrame({"instrument": list("ABCABCCCCD"), "ts": np.arange(10) // 2,
+                               "sequence": np.arange(10, dtype=np.uint64) + np.uint64(2**62)})
+        labels = native[["instrument", "ts"]].assign(target=np.arange(10, dtype=float))
+        with TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            native.to_parquet(data / "features.parquet", index=False, row_group_size=3)
+            labels.to_parquet(data / "labels.parquet", index=False, row_group_size=2)
+            for limit, expected in [(4, [[0, 3, 1, 4], [2, 5, 6, 7, 8], [9]]),
+                                    (10, [[0, 3, 1, 4, 2, 5, 6, 7, 8, 9]])]:
+                with self.subTest(limit=limit), patch("snapshot_blocks.BATCH_ROWS", limit):
+                    blocks = list(instrument_blocks(data, ["sequence"], data))
+                    self.assertEqual([positions.tolist() for positions, _, _ in blocks], expected)
+                    for positions, features, targets in blocks:
+                        pd.testing.assert_series_equal(features.sequence, native.sequence.iloc[positions].reset_index(drop=True))
+                        pd.testing.assert_frame_equal(targets, labels.iloc[positions].reset_index(drop=True))
 
 
 class SharedTimeSeriesScoring(unittest.TestCase):

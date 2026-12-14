@@ -80,7 +80,7 @@ def _partition(features, labels, native_names, label_names, scratch, checkpoint,
         slices = _instrument_slices(native, label, offset)
         if total <= BATCH_ROWS:
             for name, part in slices:
-                blocks.setdefault(name, []).append(part)
+                blocks.setdefault(name, []).append((len(part), part))
         else:
             # One uncompressed IPC file per input chunk bounds open descriptors,
             # even when thousands of instrument histories are interleaved.
@@ -90,12 +90,30 @@ def _partition(features, labels, native_names, label_names, scratch, checkpoint,
             first_name, first = next(slices)
             with pa.OSFile(str(path), "wb") as out, pa.ipc.new_file(out, first.schema) as writer:
                 writer.write_batch(first)
-                blocks.setdefault(first_name, []).append((path, 0))
+                blocks.setdefault(first_name, []).append((len(first), (path, 0)))
                 for record, (name, part) in enumerate(slices, 1):
                     writer.write_batch(part)
-                    blocks.setdefault(name, []).append((path, record))
+                    blocks.setdefault(name, []).append((len(part), (path, record)))
         offset += len(native)
     return blocks
+
+
+def _worker_blocks(blocks, checkpoint):
+    # Pack whole histories before reading spilled data. Oversized instruments run alone.
+    pending = []
+    rows = 0
+    for parts in blocks.values():
+        size = sum(count for count, _ in parts)
+        if pending and rows + size > BATCH_ROWS:
+            yield pending
+            pending = []
+            rows = 0
+        if checkpoint is not None:
+            checkpoint()
+        pending.extend(part for _, part in parts)
+        rows += size
+    if pending:
+        yield pending
 
 
 def _read_chunk(location, reader):
@@ -121,7 +139,7 @@ def _block_frames(parts, native_names, native_metadata, label_schema, reader):
 
 
 def instrument_blocks(data, columns, scratch, *, checkpoint=None, diagnostics=None):
-    """Yield (original ordinals, projected native frame, private label frame) per instrument."""
+    """Yield original ordinals, native data and private labels for complete instruments."""
     columns = set(columns) | {"ts", "instrument", "bar_type"}
     feature_path = data / "features.parquet"
     available = pq.read_schema(feature_path).names
@@ -141,9 +159,7 @@ def instrument_blocks(data, columns, scratch, *, checkpoint=None, diagnostics=No
         # Each IPC chunk contains many instruments. Limit open readers per invocation.
         reader = lru_cache(maxsize=64)(pa.ipc.open_file)
         try:
-            for parts in blocks.values():
-                if checkpoint is not None:
-                    checkpoint()
+            for parts in _worker_blocks(blocks, checkpoint):
                 yield _block_frames(parts, native_names, native_schema.metadata, label_schema, reader)
         finally:
             if diagnostics is not None:

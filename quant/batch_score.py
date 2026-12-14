@@ -83,7 +83,7 @@ class Declaration:
 
     def block_mask(self, offset):
         # Only the admitted workers map the masks they need. Multiple factors
-        # with one declaration share the same file pages for the current instrument.
+        # with one declaration share the same file pages for the current block.
         if self.cached_mask is not None:
             return self.block_path, 0
         if self.inputs and not self.known:

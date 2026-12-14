@@ -39,13 +39,12 @@ type BatchMemory = {sharedBytes: number; workerBytes: number; singleBytes?: () =
 export async function batchWorkingSet(directory: string, snapshot: SnapshotShape, singleReady?: () => boolean): Promise<BatchMemory> {
   const full = await scoreWorkingSet(directory, snapshot, false) - pythonRuntimeBytes;
   const rows = snapshot.rows ?? snapshot.labelRows ?? 0;
-  // Without a tighter bound the whole population may belong to one instrument.
-  const largest = snapshot.maxInstrumentRows ?? rows;
+  // snapshot_blocks.py packs complete histories up to BATCH_ROWS. Larger instruments run alone.
+  const largest = Math.max(snapshot.maxInstrumentRows ?? rows, Math.min(rows, 65_536));
   const portion = (n: number) => rows ? Math.ceil(full * Math.min(n, rows) / rows) : full;
   return {
     singleBytes: singleReady && (() => singleReady() ? full + pythonRuntimeBytes : undefined),
-    // Blocks of up to 65,536 rows are repartitioned before loading one complete instrument.
-    sharedBytes: pythonRuntimeBytes + portion(Math.max(largest, 65_536)),
+    sharedBytes: pythonRuntimeBytes + portion(largest),
     // Each spawned interpreter loads pandas/Arrow and needs private rolling, rank and mask arrays.
     // The evaluator refines this estimate using the compiled plan and the current block in worker_limit.
     workerBytes: 128 * 1024 ** 2 + Math.max(portion(largest), largest * 8 * 40),

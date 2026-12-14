@@ -1,4 +1,4 @@
-"""Supervise individual calculations over one private read-only mapping per instrument."""
+"""Supervise individual calculations over one private read-only mapping per block."""
 import ctypes
 from collections import deque
 from contextlib import contextmanager
@@ -57,7 +57,7 @@ class Calculation:
 
 
 def _merge_instrument(total, block):
-    """Each worker saw one whole instrument; the coordinator keeps previous instruments."""
+    """Each block contains complete instruments, so their summaries are disjoint."""
     total.total += block.total
     total.available += block.available
     total.expected += block.expected
@@ -214,9 +214,8 @@ class Workers:
             hard = diagnostics["hardLimitBytes"]
             needed = diagnostics["workerBytes"]
             if (hard is not None and needed > hard) or time.monotonic() >= deadline:
-                # The coordinator has already reduced the block to one full instrument.
                 # Never truncate a rolling history to fit the remaining memory.
-                detail = (f"One full instrument needs about {needed} bytes per worker. "
+                detail = (f"The current block needs about {needed} bytes per worker. "
                           f"Available: {diagnostics['availableBytes']}, hard limit: {hard}.")
                 for candidate in pending:
                     candidate.failure = {"failure": "EVALUATOR_RESOURCE", "detail": detail}
