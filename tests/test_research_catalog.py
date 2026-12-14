@@ -19,7 +19,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from bridge import catalog_interval, feature_frame, research_features, prepare, return_labels, sandbox_available, score, score_frame, window_description
+from bridge import catalog_interval, decision_quotes, feature_frame, research_features, prepare, return_labels, sandbox_available, score, score_frame, window_description
 
 
 MINUTE = 60_000_000_000
@@ -175,6 +175,19 @@ class ResearchCatalog(unittest.TestCase):
             expected = feature_frame(rows, None)
             actual = research_features([rows[:1], rows[1:]], None, START.value, START.value + MINUTE, kind)
             pd.testing.assert_frame_equal(actual, expected, check_exact=True)
+
+    def test_fixed_point_fields_round_only_after_scaling(self):
+        ts = START.value
+        tick = QuoteTick(InstrumentId.from_str(ASSET), Price.from_str("59031.25"), Price.from_str("59032.00"),
+                         Quantity.from_str("59031.000"), Quantity.from_str("59031.125"), ts, ts)
+        self.catalog.write_data([tick])
+        bars = research_features([[bar(MID, 1, "59031.25")]], None, ts, ts + MINUTE, Bar)
+        self.assertEqual(bars.close.item(), 59031.25)
+        for frame in (feature_frame([tick], None), research_features([[tick]], None, ts, ts, QuoteTick),
+                      decision_quotes(self.catalog, bars, Bar, ts, ts + MINUTE)):
+            self.assertEqual(frame.bid_price.item(), 59031.25)
+            self.assertEqual(frame.bid_size.item(), 59031)
+            self.assertEqual(frame.ask_size.item(), 59031.125)
 
     def test_unsigned_native_sequences_keep_their_precision_across_batches(self):
         sequences = [1, 2, 3, 2**63 + 1]

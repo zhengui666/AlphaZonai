@@ -151,14 +151,25 @@ def native_field(name):
     return name
 
 
+def _fixed_scale():
+    from nautilus_trader.model.objects import FIXED_PRECISION
+
+    # Integer division operands avoid rounding the large fixed-point numerator first.
+    return 10 ** FIXED_PRECISION
+
+
+def _quote_values(tick, scale):
+    return (tick.bid_price.raw / scale, tick.ask_price.raw / scale,
+            tick.bid_size.raw / scale, tick.ask_size.raw / scale)
+
+
 def _feature_batch(observations, instrument_field, data_cls=None):
     from nautilus_trader.model.data import Bar, QuoteTick, CustomData
     from nautilus_trader.model.identifiers import Identifier, InstrumentId
     from nautilus_trader.model.objects import Price, Quantity
     from nautilus_trader.serialization.arrow.serializer import ArrowSerializer
 
-    # The native catalog already supplied typed prices. Avoid formatting each one
-    # to a decimal string before immediately converting its original value to float.
+    scale = _fixed_scale()
     if instrument_field is None and data_cls is Bar:
         names = {}
         def bar_rows():
@@ -167,14 +178,13 @@ def _feature_batch(observations, instrument_field, data_cls=None):
                 if key not in names:
                     names[key] = (str(key), str(key.instrument_id))
                 stream, instrument = names[key]
-                yield ("Bar", stream, float(bar.open), float(bar.high), float(bar.low), float(bar.close),
-                       float(bar.volume), bar.ts_event, bar.ts_init, bar.ts_init, instrument)
+                yield ("Bar", stream, bar.open.raw / scale, bar.high.raw / scale, bar.low.raw / scale,
+                       bar.close.raw / scale, bar.volume.raw / scale, bar.ts_event, bar.ts_init, bar.ts_init, instrument)
         return pd.DataFrame.from_records(bar_rows(), columns=[
             "type", "bar_type", "open", "high", "low", "close", "volume", "ts_event", "ts_init", "ts", "instrument"])
     if instrument_field is None and data_cls is QuoteTick:
         quotes = pd.DataFrame.from_records(
-            (("QuoteTick", str(q.instrument_id), float(q.bid_price), float(q.ask_price),
-              float(q.bid_size), float(q.ask_size), q.ts_event, q.ts_init) for q in observations),
+            (("QuoteTick", str(q.instrument_id), *_quote_values(q, scale), q.ts_event, q.ts_init) for q in observations),
             columns=["type", "instrument_id", "bid_price", "ask_price", "bid_size", "ask_size", "ts_event", "ts_init"])
         return quotes.assign(ts=quotes.ts_init, instrument=quotes.instrument_id)
 
@@ -190,7 +200,9 @@ def _feature_batch(observations, instrument_field, data_cls=None):
         # typed attributes for arithmetic while keeping identifiers and text intact.
         for key, value in row.items():
             attr = getattr(record, key, None)
-            if isinstance(attr, (Price, Quantity, Decimal)):
+            if isinstance(attr, (Price, Quantity)):
+                row[key] = attr.raw / scale
+            elif isinstance(attr, Decimal):
                 row[key] = float(attr)
             elif isinstance(value, Decimal):
                 row[key] = float(value)
@@ -369,10 +381,10 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     instruments = frame.instrument.dropna().unique().tolist()
     parts = []
     if instruments:
+        scale = _fixed_scale()
         for ticks in catalog_batches(catalog, QuoteTick, identifiers=instruments, start=start_ns, end=end_ns):
             part = pd.DataFrame.from_records(
-                ((tick.ts_init, str(tick.instrument_id), tick.ts_event, float(tick.bid_price), float(tick.ask_price),
-                  float(tick.bid_size), float(tick.ask_size))
+                ((tick.ts_init, str(tick.instrument_id), tick.ts_event, *_quote_values(tick, scale))
                  for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
             )
             del ticks
