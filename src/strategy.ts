@@ -96,6 +96,7 @@ Subclass nautilus_trader.config.StrategyConfig for the config. StrategyFactory m
 Put those class names in strategyClass and configClass, and encode the config object as a JSON string in configJson. The receiver supplies the module paths.
 
 Use executionWindow.start inclusive and executionWindow.end exclusive in UTC for the backtest. Account for local session hours and supplied early closes across those dates.
+When the brief spans several replays, let the receiver bound each replay. A fixed date filter for the first window would discard later sessions. Keep trading holidays separate from settlement holidays. An open exchange session can be a non-settlement date.
 For multi-session cash accounts, carry actual cash forward. When unsettled proceeds are restricted, debit buys with fees and release net sales once on the supplied settlement schedule. For equities use instrument.notional_value(event.last_qty, event.last_px) and the actual event.commission in the fill ledger. Distinguish a daily allocation from a lifetime purchase cap. Respect explicit turnover limits. If settlement timing is unknown, state the assumption and its effect on buying power.
 
 Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Treat discoveryQuality.adjustedGain as a search penalty heuristic. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.

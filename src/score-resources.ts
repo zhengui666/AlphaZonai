@@ -151,7 +151,8 @@ export class ScoreResources {
       const singleBytes = request.singleBytes?.(batchBytes > this.#budget || (expired && batchBytes > available));
       const single = singleBytes !== undefined && (singleBytes <= available || singleBytes < batchBytes);
       const required = single ? singleBytes : batchBytes;
-      if (required > hardLimit || (required > available && expired)) {
+      // A fitting job may still be waiting for another worker to release its reservation.
+      if (required > hardLimit || (required > this.#budget && expired)) {
         request.fail(new ScoreResourceError(required,available,hardLimit,unknown));
         continue;
       }

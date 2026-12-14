@@ -302,7 +302,7 @@ def write_features(frame, path):
     pq.write_table(table.replace_schema_metadata(metadata), path)
 
 
-def return_labels(frame, horizon, target_field, bar_streams, max_label_age_seconds=None):
+def return_labels(frame, horizon, target_field, bar_streams, max_label_age_seconds=None, *, warmup_rows=0):
     # Separate bar streams may publish different prices for the same instrument.
     keys = ["instrument", "bar_type"] if bar_streams and "bar_type" in frame else ["instrument"]
     labels = frame[["ts", *keys]].copy()
@@ -327,6 +327,8 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
         if horizon_ns > int(times[-1]) - int(times[0]):
             continue
         current = indices[times <= int(times[-1]) - horizon_ns]
+        if warmup_rows:
+            current = current[current >= warmup_rows]
         origins = timestamps[current]
         # Last observed price by the horizon, with actual subsequent data and
         # follow-through to that horizon. Never synthesize a minute grid.
@@ -408,7 +410,7 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     return _concat_frames(parts) if parts else pd.DataFrame(columns=columns)
 
 
-def catalog_interval(start, end, query):
+def catalog_interval(start, end, query, warmup_seconds=None):
     from nautilus_trader.core.datetime import time_object_to_dt
 
     def timestamp(value):
@@ -421,6 +423,8 @@ def catalog_interval(start, end, query):
     lo, hi = requested_start, end_exclusive - pd.Timedelta(1, unit="ns")
     if lo > hi:
         raise ValueError("Research end must be later than start")
+    if warmup_seconds:
+        lo = timestamp(max(0, lo.value - warmup_seconds * 1_000_000_000))
     if query.get("start") is not None:
         lo = max(lo, timestamp(query["start"]))
     if query.get("end") is not None:
@@ -435,7 +439,7 @@ def window_description(start, end, lo, hi):
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
             decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
-            max_label_age_seconds=None, field_units=None):
+            max_label_age_seconds=None, field_units=None, warmup_seconds=None):
     import nautilus_trader
     from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
@@ -447,12 +451,17 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         raise ValueError("Unknown evaluation mode")
     if max_label_age_seconds is not None and (type(max_label_age_seconds) is not int or max_label_age_seconds < 0):
         raise ValueError("maxLabelAgeSeconds must be a non-negative integer")
+    if warmup_seconds is not None:
+        if type(warmup_seconds) is not int or warmup_seconds <= 0:
+            raise ValueError("warmupSeconds must be a positive integer")
+        if evaluation_mode != "time_series" or max_quote_age_seconds is not None:
+            raise ValueError("Warm-up requires native time-series scoring without a quote clock")
     catalog = ParquetDataCatalog.from_uri(str(catalog_path))
     query = dict(data or {})
     data_cls = catalog_class(query.pop("data_cls", "Bar"))
     if benchmark_window:
         start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
-    requested_start, end_exclusive, lo, hi = catalog_interval(start, end, query)
+    requested_start, end_exclusive, lo, hi = catalog_interval(start, end, query, warmup_seconds)
     query.update(start=lo, end=hi)
     if query.get("filter_expr") is not None:
         query["filter_expr"] = parse_filters_expr(query["filter_expr"])
@@ -478,11 +487,21 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         values = pd.to_numeric(frame[target_field], errors="coerce")
         if values.notna().equals(frame[target_field].notna()):
             frame[target_field] = values
-    labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar), max_label_age_seconds)
-    step = typical_step_ns(labels) if len(labels) else None
+    warmup = {}
+    prefix = 0
+    if warmup_seconds:
+        prefix = int(frame.ts.searchsorted(requested_start.value))
+        warmup = {"warmupSeconds": warmup_seconds, "warmupRows": prefix, "inputStartNs": str(lo.value)}
+    labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar), max_label_age_seconds,
+                           warmup_rows=prefix)
+    if prefix:
+        # Keep complete native rows for the causal worker. Only private labels mark the boundary.
+        labels["warmup"] = labels.ts < requested_start.value
+    scored = labels.iloc[prefix:] if prefix else labels
+    step = typical_step_ns(scored) if len(scored) else None
     labels.attrs["typicalStepNs"] = step
     snapshots = [("features",frame), ("labels",labels)]
-    mode_labels = [] if evaluation_mode == "cross_sectional" else [("time_series", labels)]
+    mode_labels = [] if evaluation_mode == "cross_sectional" else [("time_series", scored)]
     decision_coverage = {}
     age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
     conflict = ambiguous_streams(frame) if evaluation_mode != "time_series" else None
@@ -512,7 +531,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         mode_labels.append(("cross_sectional", decision_labels))
         snapshots.extend([("decisions",decisions), ("decision_labels",decision_labels)])
         del quotes
-    ts = pd.to_datetime(frame.ts, unit="ns", utc=True)
+    ts = pd.to_datetime(scored.ts, unit="ns", utc=True)
     out.mkdir(parents=True,exist_ok=True)
     for name,df in snapshots:
         tmp = out / (name + ".tmp")
@@ -538,12 +557,14 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     fields = {mode: field_catalog(frame.columns, mode) for mode, _ in mode_labels}
     stats = {mode: label_stats(table, mode, target_field, horizon, age if mode == "cross_sectional" else max_label_age_seconds)
              for mode, table in mode_labels}
+    if warmup_seconds:
+        stats["time_series"]["rows"] = len(scored)
     provenance = {"runtime": FACTOR_RUNTIME_VERSION, "nautilus": nautilus_trader.__version__,
                   "dataClass": data_cls.__module__ + ":" + data_cls.__name__,
                   "timezone": "UTC", "order": "ts_init,instrument,source-order",
                   "queryDigest": sha256(json.dumps(data or {}, default=str, sort_keys=True).encode()).hexdigest()}
     # A narrower catalog selection still reserves the whole research interval for discovery.
-    instruments = frame.instrument.dropna().unique()
+    instruments = scored.instrument.dropna().unique()
     sizes = frame.groupby("instrument", sort=False, dropna=False).size()
     return {"rows":len(frame), "medianPositiveNativeGapSeconds":step / 1e9 if step else None,
             "maxInstrumentRows":int(sizes.max()) if len(sizes) else 0,
@@ -551,7 +572,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
             "from":str(ts.min()) if len(ts) else None, "through":str(ts.max()) if len(ts) else None,
             "observedTimestamps":ts.nunique(), "columns":frame.columns.drop(["ts","instrument"]).tolist(),
             "targetField":target_field, "instrumentField":instrument_field, "fieldUnits":clock_units,
-            "labelRows":int(labels.target.count()), **decision_coverage, **window_description(requested_start, end_exclusive, lo, hi),
+            "labelRows":int(labels.target.count()), **decision_coverage, **warmup,
+            **window_description(requested_start, end_exclusive, max(lo, requested_start), hi),
             "snapshotId":snapshot_digest(snapshots), "provenance":provenance, "fieldCatalog":fields, "labelStats":stats}
 
 def factor_failure(process, source):
@@ -711,10 +733,13 @@ def event_statistics(data, config):
 
 
 def _fixed_snapshot_spec(cfg):
-    return {name: cfg.get(name) for name in (
+    spec = {name: cfg.get(name) for name in (
         "benchmarkPhase", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
         "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "fixedReturnControlLag",
     )}
+    if cfg.get("warmupSeconds") is not None:
+        spec["warmupSeconds"] = cfg["warmupSeconds"]
+    return spec
 
 
 def _fixed_snapshot_hash(path, spec, modes):
@@ -778,7 +803,8 @@ if __name__=="__main__":
                     result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
                                    cfg.get("decisionIntervalSeconds",60),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
-                                   cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"))
+                                   cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"),
+                                   cfg.get("warmupSeconds"))
                     if cfg.get("benchmarkWindow"):
                         result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path, result["fieldCatalog"])
                     result["preparePeakBytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024

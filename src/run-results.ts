@@ -13,7 +13,7 @@ import {researchDataSource} from './research-context.ts';
 
 type Windows=Partial<NonNullable<RunRecordData['benchmarkWindows']>>;
 export function insufficientData(coverage:Coverage,mode?:EvaluationMode){
-  if(coverage.rows===0)return 'NO_RESEARCH_OBSERVATIONS';
+  if(coverage.rows===(coverage.warmupRows??0))return 'NO_RESEARCH_OBSERVATIONS';
   const modes:EvaluationMode[]=mode?[mode]:['time_series','cross_sectional'];
   if(modes.every(m=>(m==='time_series'?coverage.labelRows:coverage.decisionLabelRows)===0))return 'NO_RESEARCH_LABELS';
   if(modes.every(m=>coverage.preflightFacts?.modes[m]?.status==='insufficient'||

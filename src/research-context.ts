@@ -32,7 +32,7 @@ export function researchDirection(raw:unknown){
 }
 
 export const scopeFields=['start','end','horizon','data','fieldUnits','instrumentField','targetField',
-  'decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds'] as const;
+  'decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','warmupSeconds'] as const;
 const runFields=new Set<string>([...scopeFields,'id','preset','direction','seed','generations','parallel','plateauWindow',
   'maxCandidates','maxModelCalls','localFactorSearch','webResearch','parentRevisionIds','evaluationMode',
   'benchmarkComparisons','fixedReturnControlLag','singleModel','model','connection','effort','serviceTier']);
@@ -55,6 +55,7 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
     }
   }
   const quotes=mode!=='time_series'||raw.decisionIntervalSeconds!==undefined||raw.maxQuoteAgeSeconds!==undefined;
+  if(raw.warmupSeconds!==undefined&&quotes)invalid('warmupSeconds','NATIVE_TIME_SERIES_ONLY');
   const interval=raw.decisionIntervalSeconds===undefined?60:integer(raw.decisionIntervalSeconds,'decisionIntervalSeconds');
   return {
     start:timestamp('start'),end:timestamp('end'),horizon:integer(raw.horizon===undefined?5:raw.horizon,'horizon'),
@@ -65,6 +66,7 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
     ...(quotes&&{decisionIntervalSeconds:interval,
       maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds===undefined?interval:integer(raw.maxQuoteAgeSeconds,'maxQuoteAgeSeconds')}),
     ...(raw.maxLabelAgeSeconds!==undefined&&{maxLabelAgeSeconds:integer(raw.maxLabelAgeSeconds,'maxLabelAgeSeconds',0)}),
+    ...(raw.warmupSeconds!==undefined&&{warmupSeconds:integer(raw.warmupSeconds,'warmupSeconds')}),
   };
 }
 
@@ -125,6 +127,7 @@ type PromptInputs={
   medianPositiveNativeGapSeconds?:number|null;discoveryControls?:DiscoveryControl[];preflightFacts?:Coverage['preflightFacts'];
   featureColumns?:string[];fieldUnits?:Record<string,string>;fieldCatalog?:Coverage['fieldCatalog'];instrumentField?:unknown;targetField?:unknown;
   evaluationMode?:EvaluationMode;decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;
+  warmupSeconds?:number;warmupRows?:number;inputStartNs?:string;
   instruments?:number;labelRows?:number;decisionLabelRows?:number;discoveryWindow?:{startNs:string;endExclusiveNs:string};
 };
 
@@ -151,6 +154,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     instruments:input.instruments,medianPositiveNativeGapSeconds:input.medianPositiveNativeGapSeconds,...(catalog?{fieldCatalog:catalog}:{featureColumns:fields}),instrumentField:input.instrumentField,
     fieldUnits,
     ...(series&&{labelRows:input.labelRows,targetField:input.targetField,maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
+    ...(series&&input.warmupSeconds&&{warmupSeconds:input.warmupSeconds,warmupRows:input.warmupRows,inputStartNs:input.inputStartNs}),
     ...(panel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds,
       decisionLabelRows:input.decisionLabelRows}),
   };
@@ -162,6 +166,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     'Discovery-only controls with raw signs. Try an omitted source of information at this same decision time. Explain why its effect might last beyond the first price update. The evaluator checks delay separately. Do not copy, flip or tune a control to these scores.',
     JSON.stringify({discoveryControls:controls}));
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
+  if(series&&input.warmupSeconds)lines.push('Each scoring window can use up to warmupSeconds of earlier native history for calculations and input eligibility. These earlier rows are unscored. History may be shorter for individual streams.');
   if(series&&input.targetField==='bar.open_to_close')lines.push('The target is the selected future bar’s close divided by its own open minus one. It excludes the gap from the current close. Current price controls use close. The target is not a feature or an execution price.');
   if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each decision row pairs the latest native features with a fresh quote. The three prices are always present together: finite 0 < quote_bid <= quote_ask and quote_mid computed from both. Invalid quotes omit the row. Displayed quote_bid_size and quote_ask_size come from the same snapshot when available. Lags can be missing during warm-up. quote_ts is availability and quote_event_ts is event time (UTC ns). Snapshots do not show intervening order flow. Quote freshness does not imply native feature freshness. Returns use fresh midpoints. For separate native histories define event_signal_<name>(events) functions. Read each latest value as df.event_signal_<name> at decisions. List the source fields only.');
   lines.push('Use only observations available then. Lags count available rows. A typical positive native gap is descriptive. Tied timestamps and session gaps preclude exact conversions to elapsed time. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');

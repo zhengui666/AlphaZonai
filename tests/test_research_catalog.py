@@ -127,6 +127,49 @@ class ResearchCatalog(unittest.TestCase):
         result = self.prepare(query, 1, 5, evaluation_mode="time_series")
         self.assertEqual({name: result[name] for name in span}, span)
 
+    @unittest.skipUnless(sandbox_available(), "the local Bubblewrap factor worker is unavailable")
+    def test_history_supplies_rolling_inputs_but_never_labels_ranks_or_leader_dates(self):
+        from benchmark import compare_snapshot
+        from batch_score import score_batch
+
+        for i in range(5):
+            stream = BarType.from_str(f"N{i}.SIM-1-MINUTE-LAST-EXTERNAL")
+            rows = []
+            for j in range(40):
+                ts = START.value + j * MINUTE
+                close = 100 + 10 * i + j
+                prices = [Price.from_str(str(v)) for v in (close - 1, close, close - 2, close)]
+                rows.append(Bar(stream, *prices, Quantity.from_int(1), ts, ts))
+            self.catalog.write_data(rows)
+        lo, hi = START.value + 10 * MINUTE, START.value + 34 * MINUTE
+        window = {"startNs": str(lo), "endExclusiveNs": str(hi)}
+        query = {"data_cls": "Bar", "start": str(lo - 6 * MINUTE)}
+        kwargs = dict(evaluation_mode="time_series", target_field="bar.open_to_close",
+                      max_label_age_seconds=0, benchmark_window=window)
+        cold = self.prepare(query, 1, 40, **kwargs)
+        warm = self.prepare(query, 1, 40, warmup_seconds=600, **kwargs)
+        self.assertEqual((warm["warmupRows"], warm["inputStartNs"]), (30, query["start"]))
+        self.assertEqual(warm["queryWindow"], window)
+        for name in ("from", "through", "observedTimestamps", "labelRows"):
+            self.assertEqual(cold[name], warm[name])
+        self.assertEqual(warm["labelStats"]["time_series"], {**cold["labelStats"]["time_series"], "rows": 120})
+        self.assertNotIn("warmup", self.snapshot())
+        labels = pd.read_parquet(self.output / "labels.parquet")
+        history = labels.loc[labels.warmup]
+        self.assertEqual(len(history), 30)
+        self.assertTrue(history[["target", "gapTarget", "closeToCloseTarget"]].isna().all().all())
+        self.assertTrue((history.targetTs == pd.NaT.value).all())
+        config = dict(evaluationMode="time_series", benchmarkPhase="confirmation", nanLimit=.3,
+                      horizon=1, warmupSeconds=600, targetField="bar.open_to_close", maxLabelAgeSeconds=0,
+                      factors=[dict(kind="candidate", id="c", direction=1, inputs={"fields": ["close"], "minHistory": 5},
+                                    code="def factor(df): return rolling_mean(df.close, 5)")])
+        report = compare_snapshot(self.output, config, score_frame, score_batch)
+        self.assertEqual((report["scope"]["observations"], report["scope"]["firstTsNs"]), (120, str(lo)))
+        result = next(x for x in report["standalone"] if x["id"] == "c")
+        self.assertEqual(result["coverage"]["scoredRows"], 115)
+        self.assertEqual((result["topLongBar"]["decisions"], result["topLongBar"]["measured"]), (24, 23))
+        self.assertEqual(report, compare_snapshot(self.output, config, score_frame))
+
     def split_bar_snapshots(self):
         start = pd.Timestamp("2026-01-31T23:51Z").value
         bars = []

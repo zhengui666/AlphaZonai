@@ -11,6 +11,7 @@ import {registerWindow} from '../src/run-state.ts';
 import {FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
 import type {Driver} from '../src/driver.ts';
+import {ScoreResourceError} from '../src/score-resources.ts';
 
 test('reconciling one evaluation keeps the other pending and preserves admission order',async t=>{
   const store=new Store(':memory:');
@@ -54,7 +55,8 @@ test('a fixed revision can be measured without models, survives retries and neve
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
     prepare:async c=>{prepares++;assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
       assert.equal(c.evaluationMode,'time_series');
-      return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,...(c.start==='900'&&{rows:0})};},
+      return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,
+        ...(c.start==='900'&&(c.warmupSeconds?{rows:3,warmupRows:3}:{rows:0}))};},
     score:async()=>assert.fail('unexpected extra measurement'),
     compare:async(factors,config,signal,mode)=>{
       assert.equal(mode,'time_series');
@@ -170,6 +172,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   const afterReference=await wait(await submit({...compared,id:randomUUID(),start:'250'}));
   assert.equal(afterReference.result.comparison.standalone[1].direction,1);
   const event={kind:'event',start:'200',end:'400',dropThreshold:.02,id:randomUUID()};
+  await assert.rejects(submit({...event,warmupSeconds:60}),{field:'warmupSeconds',reason:'FACTOR_ONLY'});
   await assert.rejects(submit({...event,decisionIntervalSeconds:60}),{reason:'CROSS_SECTIONAL_ONLY'});
   assert.equal((await wait(await submit(event))).result.meanReturn,-.03);
   assert.equal((await wait(await submit({...event,id:randomUUID(),dropThreshold:.01}))).error,'EVENT_CONDITION_MISMATCH');
@@ -191,6 +194,8 @@ test('a fixed revision can be measured without models, survives retries and neve
   const empty=await wait(await submit({...base,id:randomUUID(),start:'900',end:'950'}));
   assert.equal(empty.error,'NO_RESEARCH_OBSERVATIONS');
   assert.equal(empty.snapshot.rows,0);
+  const onlyHistory=await wait(await submit({...base,id:randomUUID(),start:'900',end:'950',warmupSeconds:60}));
+  assert.equal(onlyHistory.error,'NO_RESEARCH_OBSERVATIONS');
   assert.equal(measurements,calls);
   await root.commit(async tx=>{
     await saveLibraryRevision(tx,crossover);
@@ -212,9 +217,19 @@ test('a fixed revision can be measured without models, survives retries and neve
   }
   const pool={...base,start:'500',end:'600',data:bars('BBB')};
   const joint={...base,id:randomUUID(),decisionIntervalSeconds:300,maxQuoteAgeSeconds:60};
-  const paired=[joint,{...joint,id:randomUUID()},{...base,id:randomUUID()}];
+  const warm={...base,id:randomUUID(),warmupSeconds:60};
+  await assert.rejects(submit({...joint,warmupSeconds:60}),{field:'warmupSeconds',reason:'NATIVE_TIME_SERIES_ONLY'});
+  const paired=[joint,{...joint,id:randomUUID()},{...base,id:randomUUID()},warm,{...warm,id:randomUUID()}];
   const ids=await root.commit(tx=>submitEvaluationBatch(tx,task,paired,'catalog'),ctx);
-  const [mid,repeatMid,native]=await Promise.all(ids.map(wait));
+  const [mid,repeatMid,native,earlier,repeatEarlier]=await Promise.all(ids.map(wait));
+  assert.notEqual(earlier.task,native.task);
+  assert.equal(earlier.task,repeatEarlier.task);
+  assert.equal(earlier.previousMeasurement,undefined);
+  assert.equal(repeatEarlier.previousMeasurement.id,earlier.id);
+  assert.equal(earlier.result.scopeMatch,'changed');
+  assert.equal(earlier.result.direction,-1);
+  assert.equal(earlier.result.comparison.standalone[0].direction,undefined);
+  await assert.rejects(submit({...warm,id:randomUUID(),warmupSeconds:30,directionFrom:warm.id}),{reason:'SCOPE_MISMATCH'});
   assert.equal(mid.task,repeatMid.task);
   assert.notEqual(mid.task,native.task);
   assert.equal(mid.previousMeasurement,undefined);
@@ -233,7 +248,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   const repeat=await wait(await submit({...pool,id:randomUUID(),directionFrom:transfer.id}));
   assert.equal(repeat.result.controlDirectionSource,'original_universe');
   await assert.rejects(submit({...pool,id:randomUUID(),directionFrom:transfer.id,data:bars('CCC')}),{reason:'SCOPE_MISMATCH'});
-  for(const change of [{horizon:10},{maxLabelAgeSeconds:30},{data:{...pool.data,filter:'custom'}},
+  for(const change of [{horizon:10},{maxLabelAgeSeconds:30},{warmupSeconds:60},{data:{...pool.data,filter:'custom'}},
     {data:{identifiers:['BBB.SIP-5-MINUTE-LAST-EXTERNAL']}},{data:{identifiers:['BBB.OTHER-1-MINUTE-LAST-EXTERNAL']}}]){
     const other=await wait(await submit({...pool,...change,id:randomUUID()}));
     assert.equal(other.result.scopeMatch,'changed');
@@ -241,6 +256,21 @@ test('a fixed revision can be measured without models, survives retries and neve
     assert.equal(other.result.comparison.standalone[0].direction,undefined);
   }
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
+});
+
+test('a preparation memory failure records the requested and available bytes',async t=>{
+  const error=new ScoreResourceError(500,200,400,false);
+  const task=createEvaluationTask({prepare:async()=>{throw error;}} as unknown as Driver);
+  const store=new Store(':memory:',[task]);
+  t.after(()=>store.close());
+  const item={kind:'event',start:'200',end:'400',id:randomUUID(),dropThreshold:.01};
+  await store.commit(tx=>submitEvaluation(tx,task,item,'catalog'));
+  const job=(await store.snapshot(EvaluationRecord,item.id))!.task;
+  store.resume();
+  await store.waitForJob(job,withAbortSignal(AbortSignal.timeout(5000)));
+  const row=(await store.snapshot(EvaluationRecord,item.id))!;
+  assert.equal(row.error,'EVALUATOR_RESOURCE');
+  assert.deepEqual(row.coverage,error.coverage);
 });
 
 test('failed comparisons keep candidate diagnostics in individual and shared measurements',async t=>{

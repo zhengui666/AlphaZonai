@@ -13,7 +13,7 @@ import {interruptResearchCalls,type ResearchCall} from './provider-timings.ts';
 export type RunInput={
   start:number|string;end:number|string;horizon:number;seed:number;direction:string;
   rules:Rules;webResearch:boolean;localFactorSearch:boolean;parentRevisionIds?:string[];
-  decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;
+  decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;warmupSeconds?:number;
   data:{data_cls?:string;identifiers?:string[]}&Record<string,JsonValue>;
   evaluationMode?:EvaluationMode;benchmarkComparisons?:'all';fixedReturnControlLag?:number;
   instrumentField?:string;targetField?:string;fieldUnits?:Record<string,string>;
@@ -25,6 +25,7 @@ export type RunConfig=RunInput & ModelChoice & {
   featureColumns?:string[];preflightFacts?:Coverage['preflightFacts'];fieldCatalog?:Coverage['fieldCatalog'];
   medianPositiveNativeGapSeconds?:number|null;discoveryControls?:DiscoveryControl[];confirmationStartNs?:string;labelStats?:Coverage['labelStats'];snapshotId?:string;preparedBenchmarkReceipt?:Coverage['preparedBenchmarkReceipt'];
   rows?:number;maxInstrumentRows?:number;decisionRows?:number;instruments?:number;labelRows?:number;
+  warmupRows?:number;inputStartNs?:string;
   decisionLabelRows?:number;instrumentExamples?:string[];
 };
 

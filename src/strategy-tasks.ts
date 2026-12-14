@@ -249,6 +249,7 @@ export async function submitStrategy({root,ctx,run,raw,settings,model,StrategyBu
   const tracked=await model();
   const coverage=run.discoveryCoverage??run.coverage;
   const context=researchPromptContext({...run.input,instruments:coverage?.instruments,featureColumns:coverage?.columns,
+    warmupRows:coverage?.warmupRows,inputStartNs:coverage?.inputStartNs,
     fieldCatalog:coverage?.fieldCatalog,targetField:coverage?.targetField??run.input.targetField},evidence[0].evaluationMode);
   const prompt=[planInstructions,context,'For units in the backtest, follow the operator’s market notes.',
     JSON.stringify({brief:brief.trim(),executionWindow:window,marketNotes:selected.marketContext??'',factors:evidence})].join('\n');

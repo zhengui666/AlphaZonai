@@ -44,3 +44,5 @@ class SealedFixedBenchmark(unittest.TestCase):
             self.assertEqual(_fixed_verify_receipt(config, path), config["preparedBenchmarkReceipt"])
             with self.assertRaisesRegex(RuntimeError, "BENCHMARK_SNAPSHOT_MISMATCH"):
                 _fixed_verify_receipt(config | {"maxLabelAgeSeconds": None}, path)
+            with self.assertRaisesRegex(RuntimeError, "BENCHMARK_SNAPSHOT_MISMATCH"):
+                _fixed_verify_receipt(config | {"warmupSeconds": 60}, path)

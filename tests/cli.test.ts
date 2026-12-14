@@ -370,9 +370,14 @@ test('budget and scope are explicit and no preview silently drops incompatible f
   for(const more of [[],limits.slice(0,2),[...limits,'--generations','0'],[...limits,'--seed-only'],
     [...limits,'--evaluation-mode','cross_sectional','--target-field','close'],
     [...limits,'--evaluation-mode','cross_sectional','--max-label-age-seconds','0'],
+    [...limits,'--warmup-seconds','60'],
+    [...limits,'--evaluation-mode','cross_sectional','--warmup-seconds','60'],
+    [...limits,'--evaluation-mode','time_series','--warmup-seconds','60','--decision-interval-seconds','30'],
     [...limits,'--evaluation-mode','time_series','--max-quote-age-seconds','0']]){
     assert.equal((await invoke([...args,...more])).code,2);
   }
+  const warm=await invoke([...args,...limits,'--evaluation-mode','time_series','--warmup-seconds','3600']);
+  assert.equal(JSON.parse(warm.out).data.body.warmupSeconds,3600);
   const joint=await invoke([...args,...limits,'--evaluation-mode','time_series','--decision-interval-seconds','300','--max-quote-age-seconds','60']);
   assert.deepEqual(JSON.parse(joint.out).data.body,{...budget,id:run,preset:'minute',start:'2026-10-01',end:'2026-10-08',
     horizon:5,seed:42,evaluationMode:'time_series',decisionIntervalSeconds:300,maxQuoteAgeSeconds:60,webResearch:false,localFactorSearch:false});
@@ -383,9 +388,9 @@ test('budget and scope are explicit and no preview silently drops incompatible f
 
 test('measurements and events have separate inputs and share the read command',async()=>{
   const args=['--id',run,...dates,'--max-label-age-seconds','30'];
-  const factor=await invoke(['factors','evaluate',...args,'--revision','rev-42','--direction-from',strategy,'--dry-run']);
+  const factor=await invoke(['factors','evaluate',...args,'--revision','rev-42','--direction-from',strategy,'--warmup-seconds','600','--dry-run']);
   assert.deepEqual(JSON.parse(factor.out).data.body,{id:run,start:'2026-10-01',end:'2026-10-08',kind:'factor',revisionId:'rev-42',
-    horizon:5,directionFrom:strategy,maxLabelAgeSeconds:30});
+    horizon:5,directionFrom:strategy,maxLabelAgeSeconds:30,warmupSeconds:600});
   await fixture(async(req,res)=>{
     if(req.method==='POST'){
       assert.equal(req.url,'/api/evaluations');

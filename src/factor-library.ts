@@ -96,7 +96,8 @@ export function localDefinition(runId:string,row:Candidate,index:number,sourceEn
 export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revision,'evaluationMode'>):FactorEvaluation['scope']{
   const scope:FactorEvaluation['scope']={};
   for(const key of ['start','end','horizon','discoveryWindow','instrumentField','targetField',
-    'evaluationMode','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','fieldUnits','snapshotId','featureColumns']){
+    'evaluationMode','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','fieldUnits','snapshotId','featureColumns',
+    'warmupSeconds','warmupRows','inputStartNs']){
     if(input[key]!==undefined)scope[key]=input[key] as JsonValue;
   }
   // The evaluation's runId locates its full catalog query, including long file lists.
@@ -112,6 +113,9 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
     if(mode==='cross_sectional'){
       scope.targetField='quote_mid';
       delete scope.maxLabelAgeSeconds;
+      delete scope.warmupSeconds;
+      delete scope.warmupRows;
+      delete scope.inputStartNs;
     }else{
       delete scope.maxQuoteAgeSeconds;
       delete scope.decisionIntervalSeconds;

@@ -32,7 +32,8 @@ const market={
   'target-field':arg('string','Time-series price field, or bar.open_to_close for the future bar’s own open-to-close return.'),
   'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
 };
-const panelClock={
+const factorClock={
+  'warmup-seconds':integer('Load earlier input history before each scoring window for time-series factors. Cannot be combined with quote diagnostics.'),
   'decision-interval-seconds':integer('Decision interval for cross-sectional scoring or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
 };
@@ -69,7 +70,7 @@ const commands={
   'factors evaluate':{description:'Measure a saved revision once over the entire period, without a model.',method:'POST',path:'/api/evaluations',auth:'agent',options:{
     id:evaluationId,revision:arg('string','Exact revision ID from factors show.',true),
     'reference-revisions':arg('string','JSON array of up to 32 reference revision IDs in the same scoring mode.'),
-    'direction-from':arg('uuid','Earlier measurement that fixed the direction.'),...market,...panelClock,'field-units':units,
+    'direction-from':arg('uuid','Earlier measurement that fixed the direction.'),...market,...factorClock,'field-units':units,
   }},
   'events stats':{description:'Count price drops and measure returns at the requested horizon, without a model.',method:'POST',path:'/api/evaluations',auth:'agent',options:{
     id:evaluationId,...market,'drop-threshold':arg('number','Strict drop threshold as a fraction (0.02 for 2%).',true,{exclusiveMin:0,exclusiveMax:1}),
@@ -83,7 +84,7 @@ const commands={
   'evaluations wait':{description:'Wait for a measurement.',method:'GET',path:'/api/evaluations/:id',options:{id:evaluationId,...waiting}},
   'runs list':{description:'List research runs.',method:'GET',path:'/api/runs',options:{}},
   'runs start':{description:'Explore factors within explicit candidate and model submission limits.',method:'POST',path:'/api/runs',auth:'agent',options:{
-    id:arg('uuid','New run UUID from alphazonai id.',true),...market,...panelClock,
+    id:arg('uuid','New run UUID from alphazonai id.',true),...market,...factorClock,
     'max-candidates':integer('Candidate limit across all generations.',1,Number.MAX_SAFE_INTEGER,true),
     'max-model-calls':integer('Limit on logical model submissions including reviews and repairs.',1,Number.MAX_SAFE_INTEGER,true),
     'single-model':arg('boolean','Use the selected run model for all roles without changing saved profiles.'),
@@ -253,8 +254,10 @@ async function requestPlan(name,spec,raw){
         throw usage('--field-units must be a JSON object with a nonempty unit per field.');
       body.fieldUnits=units;
     }
-    for(const key of ['instrument-field','target-field','decision-interval-seconds','max-quote-age-seconds','max-label-age-seconds'])
+    for(const key of ['instrument-field','target-field','decision-interval-seconds','max-quote-age-seconds','max-label-age-seconds','warmup-seconds'])
       if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
+    if(body.warmupSeconds&&((name==='runs start'&&raw['evaluation-mode']!=='time_series')||body.decisionIntervalSeconds||body.maxQuoteAgeSeconds))
+      throw usage('Warm-up requires time-series scoring without a quote clock.','warmup-seconds','NATIVE_TIME_SERIES_ONLY');
     if(name==='events stats'){
       Object.assign(body,{kind:'event',dropThreshold:raw['drop-threshold'],cooldown:!!raw.cooldown});
     }else if(name==='factors evaluate'){

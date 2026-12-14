@@ -45,6 +45,22 @@ test('time-series midpoint diagnostics require an explicit clock and never enabl
   assert.deepEqual(availableModes({...joint,labelRows:100,decisionLabelRows:100}),['time_series']);
 });
 
+test('only explicit native time series can request earlier unscored history',()=>{
+  const native={evaluationMode:'time_series' as const};
+  const cold=admit(native),warm=admit({...native,warmupSeconds:3600});
+  assert.ok(!Object.hasOwn(cold,'warmupSeconds'));
+  assert.deepEqual(warm,{...cold,warmupSeconds:3600});
+  assert.ok(!sameRunAdmission(cold,warm));
+  for(const extra of [{},{evaluationMode:'cross_sectional'},{...native,decisionIntervalSeconds:60},{...native,maxQuoteAgeSeconds:30}])
+    assert.throws(()=>admit({...extra,warmupSeconds:1}),{field:'warmupSeconds',reason:'NATIVE_TIME_SERIES_ONLY'});
+  for(const value of [0,-1,0.5,'60',null])
+    assert.throws(()=>admit({...native,warmupSeconds:value}),{field:'warmupSeconds',reason:'INVALID_INTEGER'});
+  const prompt=researchPromptContext({...warm,warmupRows:17,inputStartNs:'100'});
+  assert.match(prompt,/"warmupSeconds":3600,"warmupRows":17,"inputStartNs":"100"/);
+  assert.match(prompt,/earlier rows are unscored/);
+  assert.doesNotMatch(researchPromptContext(cold),/warmupSeconds/);
+});
+
 test('catalog scope, order and units belong to the immutable request',()=>{
   const data={data_cls:'nautilus_trader.model.data:TradeTick',start:'1790816400000000001',identifiers:['ONE.VENUE'],metadata:{size:1,venue:'X'}};
   const params={data,targetField:'price',parentRevisionIds:['a','b'],fieldUnits:{volume:' BASE quantity ',size:'contracts'}};

@@ -57,6 +57,21 @@ test('a large score can lend spare memory while waiting and gets its turn under 
   await Promise.all([busy.result, large.result, ...later.map(job => job.result)]);
 });
 
+test('a reserved worker can finish before another fitting score needs its memory', async () => {
+  for (const cpus of [1,2]) {
+    const resources = new ScoreResources(() => ({cpus, memory:1000}), {waitTimeoutMs:0});
+    const started:string[] = [];
+    const busy = submit(resources,'busy',700,started);
+    await busy.entered;
+    const next = submit(resources,'next',600,started);
+    assert.deepEqual(started,['busy']);
+    busy.finish();
+    next.finish();
+    await Promise.all([busy.result,next.result]);
+    assert.deepEqual(started,['busy','next']);
+  }
+});
+
 test('known zero waits, unknown runs conservatively, hard limits reject before starting', async () => {
   let memory: number | undefined = 0;
   const resources = new ScoreResources(() => ({cpus: 8, memory, hardLimit:1000}), {waitTimeoutMs:20,retryMs:2,unknownMemoryBytes:400});
@@ -272,6 +287,9 @@ process.stdin.on('end', () => {
     const base = {id: 'run', horizon: 1, rules: {nanLimit: 0.3}}, discovery = {...base, benchmarkPhase: 'discovery', snapshotId: 'd'};
     const native = {...base, evaluationMode:'time_series'};
     assert.equal((await driver.prepare(native, signal)).evaluationMode, 'time_series');
+    const warm = {...native,warmupSeconds:3600};
+    assert.equal((await driver.prepare(warm,signal)).warmupSeconds,3600);
+    assert.equal((await driver.compare!([],warm,signal,'time_series')).warmupSeconds,3600);
     const finished: string[] = [];
     await Promise.all(['evaluation','evaluation','evaluation','confirmation','discovery'].map(async benchmarkPhase => {
       await driver.prepare({...native, benchmarkPhase}, signal);
@@ -287,10 +305,11 @@ process.stdin.on('end', () => {
     const scores = await Promise.all([
       driver.score('a', discovery, signal, 'time_series'), driver.score('b', discovery, signal, 'time_series'),
       driver.score('c', {...discovery, snapshotId: 'h', benchmarkPhase: 'confirmation'}, signal, 'time_series'),
+      driver.score('warm', {...discovery,warmupSeconds:3600}, signal, 'time_series'),
       driver.score('cross', discovery, signal, 'cross_sectional'),
       driver.score('unnamed', base, signal, 'time_series'),
     ]);
-    assert.deepEqual(scores.map(value => value.phase), ['score-batch', 'score-batch', 'score', 'score', 'score']);
+    assert.deepEqual(scores.map(value => value.phase), ['score-batch', 'score-batch', 'score', 'score', 'score', 'score']);
     assert.deepEqual(scores.slice(0, 3).map(value => value.all), [['a', 'b'], ['a', 'b'], undefined]);
   } finally {
     await rm(dir, {recursive: true, force: true});

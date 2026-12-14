@@ -1,4 +1,5 @@
 import {insufficientData} from './run-results.ts';
+import {ScoreResourceError} from './score-resources.ts';
 import {registerWindow,type Exposure} from './run-state.ts';
 import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
@@ -43,6 +44,7 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
   for(const k of Object.keys(raw))if(!fields.has(k))invalid(k,'UNKNOWN_FIELD');
   const base=researchScope(raw,mode);
   if(kind==='event'){
+    if(base.warmupSeconds!==undefined)invalid('warmupSeconds','FACTOR_ONLY');
     for(const k of ['decisionIntervalSeconds','maxQuoteAgeSeconds'])if(raw[k]!==undefined)invalid(k,'CROSS_SECTIONAL_ONLY');
   }else if(mode==='cross_sectional'){
     if(base.targetField)invalid('targetField','TIME_SERIES_ONLY');
@@ -65,9 +67,9 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
 }
 
 function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope.data??scope.dataSource){
-  const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds}=scope;
+  const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds,warmupSeconds}=scope;
   return {horizon,instrumentField:instrumentField??null,targetField:evaluationMode==='cross_sectional'?'quote_mid':targetField,
-    evaluationMode,data,maxLabelAgeSeconds,...(evaluationMode==='cross_sectional'&&{
+    evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,...(evaluationMode==='cross_sectional'&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
 }
 // A midpoint diagnostic changes the snapshot, but leaves native signal and control directions intact.
@@ -378,7 +380,8 @@ export function createEvaluationTask(driver:Driver){
             measurement=await measure(driver,input,revision,references,snapshot,merged,api.signal,comparison);
           }catch(error){
             api.signal.throwIfAborted();
-            measurement={error:error instanceof Error?error.message:'EVALUATION_FAILED'};
+            measurement={error:error instanceof Error?error.message:'EVALUATION_FAILED',
+              ...(error instanceof ScoreResourceError&&{coverage:error.coverage})};
           }
           if(measurement.error){
             const retry=snapshot?key:'prepare';

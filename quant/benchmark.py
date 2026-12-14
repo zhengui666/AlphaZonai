@@ -365,6 +365,9 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
 
     filename = label_file(mode)
     labels = pd.read_parquet(data / filename)
+    prefix = int(labels.pop("warmup").sum()) if "warmup" in labels else 0
+    if prefix:
+        labels = labels.iloc[prefix:].reset_index(drop=True)
     if mode == "cross_sectional" and "askToBidTarget" in labels and len(labels):
         book = pd.read_parquet(data / "decisions.parquet", columns=["quote_ask", "quote_mid"])
         labels["entryCost"] = (book.quote_ask - book.quote_mid) / book.quote_ask
@@ -374,7 +377,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     labeled = labels.loc[labels.instrument.notna() & labels.target.notna(), ["ts", "instrument"]]
     scoring_rows = len(labeled)
     scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
-                                    "maxQuoteAgeSeconds", "maxLabelAgeSeconds") if k in config}
+                                    "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "warmupSeconds") if k in config}
     scope.update(evaluationMode=mode, targetField="quote_mid" if mode == "cross_sectional" else config.get("targetField"),
                  observations=len(labels), scoringRows=scoring_rows, labeledRows=len(labeled),
                  instruments=labeled.instrument.nunique(), firstTsNs=str(labeled.ts.min()) if len(labeled) else None,
@@ -410,6 +413,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         else:
             try:
                 result, frame = score_frame(data, entry["code"], max_nan, mode, entry.get("inputs"), rows="signals", horizon=config.get("horizon"))
+                if prefix and frame is not None:
+                    frame = frame.iloc[prefix:].reset_index(drop=True)
             except pa.ArrowException:
                 # Native snapshot/cache I/O errors belong to the evaluator.
                 raise

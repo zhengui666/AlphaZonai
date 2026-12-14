@@ -110,6 +110,7 @@ test('both windows must match their own receipts, reference set, directions and 
   assert.equal(check(confirmation).status,'supported');
   for(const mutate of [
     (r:BenchmarkResult)=>{r.scope.verifiedBenchmarkReceipt=prepared.discovery;},
+    (r:BenchmarkResult)=>{r.scope.warmupSeconds=3600;},
     (r:BenchmarkResult)=>{r.standalone=r.standalone.filter(f=>f.id!==controls[0]);r.comparisons=r.comparisons.filter(p=>p.referenceId!==controls[0]);},
     (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===fixedId)!.version='1';},
     (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===controls[0])!.code='drift';},
@@ -174,6 +175,31 @@ test('a fixed control never promotes a discovery-only gain, and holdout is only 
     assert.deepEqual(record?.confirmation,row.confirmation);
     assert.equal(record?.sourceEndNs,span.endExclusiveNs);
   }
+});
+
+test('native warm-up keeps the discovery and confirmation scoring boundaries',async t=>{
+  const app=await workflow(t,{describe,prepare:async c=>{
+    const data=await prepare(c);
+    assert.equal(c.warmupSeconds,60);
+    data.preparedBenchmarkReceipt.spec.warmupSeconds=c.warmupSeconds;
+    return {...data,warmupSeconds:c.warmupSeconds,warmupRows:3,inputStartNs:String(BigInt(c.benchmarkWindow!.startNs)-60_000_000_000n)};
+  },compare:async(...args)=>{
+    const result=await compare(...args);
+    result.scope.warmupSeconds=args[1].warmupSeconds!;
+    return result;
+  }});
+  await app.wait(await app.start(runConfig('test',{warmupSeconds:60})));
+  const run=await app.read(),row=run.generations[0].rows[0];
+  assert.deepEqual(run.benchmarkWindows,windows);
+  assert.notEqual(run.confirmationCoverage?.inputStartNs,run.discoveryCoverage?.inputStartNs);
+  assert.equal(row.confirmation?.status,'passed');
+  const saved=await app.h.snapshot(FactorRecord,row.revisions.at(-1)!.libraryId!,ctx);
+  assert.equal(saved?.evaluation?.scope.start,windows.discovery.startNs);
+  assert.equal(saved?.evaluation?.scope.end,windows.discovery.endExclusiveNs);
+  assert.equal(saved?.evaluation?.scope.warmupSeconds,60);
+  assert.equal(saved?.evaluation?.scope.warmupRows,3);
+  assert.equal(saved?.evaluation?.scope.inputStartNs,run.discoveryCoverage?.inputStartNs);
+  assert.equal(saved?.sourceEndNs,span.endExclusiveNs);
 });
 
 test('a strong discovery direction cannot flip on holdout, and vetoes cannot backfill discovery losers',async t=>{

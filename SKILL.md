@@ -33,6 +33,8 @@ For raw daily SIP directories with `candidate-symbols.json` and annual `YYYY-NNN
 
 For time-series Bar research, `--target-field bar.open_to_close` uses the open and close of the same future bar selected by the horizon. Choose nonoverlapping bars released at interval end. This excludes the gap since the current close. `--max-label-age-seconds 0` requires the exact endpoint, so weekends and missing bars can reduce coverage. Price controls and event-drop triggers use the current close. The label does not include execution costs.
 
+For rolling time-series factors, `--warmup-seconds N` on `runs start --evaluation-mode time_series` or `factors evaluate` loads up to N earlier seconds of released features before each scoring window. Keep quote-clock diagnostics separate. Explicit catalog bounds still apply. Check `inputStartNs` and `warmupRows` for available history. Total input rows include that history. Labels, ranks and leader decisions exclude it. Without this option each window starts with empty history.
+
 For an intraday factor, `local_minute("America/New_York")` returns 0–1439 from the current row's UTC receipt or decision time. Use the exchange's IANA zone for daylight saving transitions. This clock does not determine holiday or early-close dates.
 
 ### Conditional event rate
