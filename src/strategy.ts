@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType as JsonValue} from 'zod';
 import type {Candidate,EvaluationMode,FrozenSelection} from './method.ts';
 import type {RunRecordData} from './run-state.ts';
-import {holdoutChecks} from './evolution.ts';
+import {factorChecks,quoteGuidance} from './evolution.ts';
 import type {ModeBenchmark} from './factor-benchmark.ts';
 
 export type StrategyPlan={title:string;source:string;strategyClass:string;configClass:string;config:Record<string,JsonValue>};
@@ -97,7 +97,8 @@ Put those class names in strategyClass and configClass, and encode the config ob
 
 For multi-session cash accounts, carry actual cash forward. When unsettled proceeds are restricted, debit buys with fees and release net sales once on the supplied settlement schedule. Distinguish a daily allocation from a lifetime purchase cap. Respect explicit turnover limits. If settlement timing is unknown, state the assumption and its effect on buying power.
 
-Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.`;
+Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.
+${quoteGuidance}`;
 
 export type EvidenceSelector={evaluationMode?:EvaluationMode;signalKind?:'binary'|'continuous'};
 export type Omission={id:string;reason:'FORMULA_TOO_LONG'|'MISSING_REVISION'|'MISSING_EVIDENCE'};
@@ -126,7 +127,7 @@ export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},sk
     const sourceRoom=13_500-[...formula].length;
     if(sourceRoom<0){skipped.push({id,reason:'FORMULA_TOO_LONG'});continue;}
     evidence.push({id,revisionId,name,inputs,evaluationMode,signalKind:group.signalKind,rank:rank+1,
-      scores:row.scores,direction:row.direction,confirmation:row.confirmation,holdoutChecks:holdoutChecks(run,id),
+      scores:row.scores,direction:row.direction,confirmation:row.confirmation,...factorChecks(run,row),
       ...(row.rawScores&&{rawScores:row.rawScores}),...(row.selectionScores&&{selectionScores:row.selectionScores}),
       ...(row.coverage&&{coverage:row.coverage}),formula,
       ...(code&&[...code].length<=sourceRoom?{source:code}:{omitted:['source']})});

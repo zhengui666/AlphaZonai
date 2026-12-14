@@ -57,11 +57,25 @@ export function eliteCandidates(run:FactorRun):Candidate[] {
   const rows=new Map(run.generations.flatMap(g=>g.rows.map(row=>[row.id,row] as const)));
   return [...new Set(run.generations.flatMap(g=>g.elites))].map(id=>rows.get(id)).filter(row=>row!==undefined);
 }
-export function holdoutChecks(run:{generations:{benchmarks?:ModeBenchmark[]}[]},id:string){
+export const quoteGuidance='For topLongQuote, compare measured vs total decisions and meanMidpoint vs meanAskToBid in each window. The highest score already uses discovery direction. Missing outcomes are unknown. Positive Rank IC can coexist with negative ask-to-bid returns. These quotes exclude fees, size, latency and fill risk.';
+type SignedCandidate=Pick<Candidate,'id'|'direction'>;
+type MeasuredRun={generations:{benchmarks?:ModeBenchmark[]}[]};
+export function longQuoteChecks(groups:ModeBenchmark[],{id,direction}:SignedCandidate){
+  if(!direction)return {};
+  // An earlier finalist can also appear as a baseline in a later generation.
+  const mark=(phase:'discovery'|'confirmation')=>groups.flatMap(b=>b[phase]?.standalone??[])
+    .find(f=>f.kind==='candidate'&&f.id===id&&f.direction===direction)?.topLongQuote;
+  const discovery=mark('discovery'),confirmation=mark('confirmation');
+  return discovery||confirmation?{topLongQuote:{...(discovery&&{discovery}),...(confirmation&&{confirmation})}}:{};
+}
+export function holdoutChecks(run:MeasuredRun,id:string){
   const pairs=run.generations.flatMap(g=>g.benchmarks?.flatMap(b=>b.confirmation?.comparisons.filter(p=>p.candidateId===id)??[])??[]);
   if(!pairs.length)return;
   return pairs.map(({referenceId,diagnostic,status,delta,stability})=>
     ({referenceId,diagnostic,status,rankGain:delta?.rank_ic,stability}));
+}
+export function factorChecks(run:MeasuredRun,row:SignedCandidate){
+  return {holdoutChecks:holdoutChecks(run,row.id),...longQuoteChecks(run.generations.flatMap(g=>g.benchmarks??[]),row)};
 }
 export function factorExport(run:FactorRun & {id:string}) {
   const rows=run.generations.flatMap(g=>g.rows);
@@ -72,7 +86,7 @@ export function factorExport(run:FactorRun & {id:string}) {
     return {...revision,origin:'local' as const,runId:run.id,libraryId,parentLibraryIds,
       ...(row.parentFallback&&{parentFallback:row.parentFallback})};
   }
-  const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,...recordedScores(row),holdoutChecks:holdoutChecks(run,row.id),
+  const factors=eliteCandidates(run).map(row=>({id:row.id,parents:row.parents,...recordedScores(row),...factorChecks(run,row),
     ...(row.confirmation&&{confirmation:row.confirmation}),...(row.discoveryBenchmark&&{discoveryBenchmark:row.discoveryBenchmark}),
     ...(row.fixedControlRequired&&{fixedControlRequired:true}),...(row.baselineId&&{baselineId:row.baselineId}),...(row.benchmark&&{benchmark:row.benchmark}),
     ...(row.coverage&&{coverage:row.coverage}),...(row.revisions.length?linked(row,row.revisions.length-1):{})}));

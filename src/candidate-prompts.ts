@@ -3,7 +3,7 @@ import {factorInputs,type EvaluationMode,type FactorInputs,type Revision} from '
 import {invalidReply,object,strings,searchInstructions} from './agent.ts';
 import type {ResearchSource} from './research-tools.ts';
 import {researchPromptContext} from './research-context.ts';
-import {loadOperator,operatorFor} from './evolution.ts';
+import {loadOperator,operatorFor,quoteGuidance} from './evolution.ts';
 import type {Driver,FactorResult} from './driver.ts';
 import type {Branch} from './planning.ts';
 import type {ResearchEvaluationPlan} from './design-feasibility.ts';
@@ -129,6 +129,7 @@ export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:Factor
 export function promotionPrompt(context:string,revision:Revision,prediction:unknown,increment:unknown){
   return ['Independently check the code against the formula and the claim against the measurements. Compare discovery and confirmation coverage. Check the raw association against expectedDirection. Exploratory direction is chosen once on discovery and cannot establish a prespecified prediction.',
     increment&&'Check every required control and parent on common observations. A diagnostic compares a simple market mechanism on its own paired rows. Matching it can replicate a known effect. Do not claim novelty or added value without beating it. Compare gains, UTC-day clustered standard errors and same-row current vs delayed Rank IC. A gain lost after one step cannot support persistence. If midpoint is present, compare native and quote-midpoint targets on identical clocks. Limit conclusions to the price basis supported. Treat adjustedGain as a discovery ranking heuristic. Reused dates and multiple trials weaken claims of independent replication. Reject claims exceeding the measurements.',
+    revision.evaluationMode==='cross_sectional'&&quoteGuidance,
     revision.code.includes('abstain')&&sparseReview,verdictFormat,context,JSON.stringify({revision,prediction,increment},function(key,value){
       // Totals already describe the all-supported case. Keep per-name exceptions for review.
       if(key==='instrumentSupport'&&this.supportedSeries===this.series)return;

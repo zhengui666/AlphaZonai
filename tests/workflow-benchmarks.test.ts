@@ -430,6 +430,7 @@ test('a discovery winner remains eligible across generations without a second su
   assert.deepEqual(exported.factors.map(f=>f.id),['0.0']);
   assert.deepEqual(exported.factors[0].holdoutChecks?.map(p=>p.referenceId),controls);
   assert.deepEqual(strategyEvidence(run)[0].holdoutChecks,exported.factors[0].holdoutChecks);
+  assert.ok(!Object.hasOwn(exported.factors[0],'topLongQuote'));
   assert.deepEqual(exported.benchmarks.at(-1)?.selection,last.selection);
   assert.deepEqual(strategyEvidence(run).map(f=>[f.id,f.rank]),[['0.0',1]]);
   assert.equal(first.benchmarks?.[0].confirmation?.comparisons[0].candidateId,'0.0');
@@ -437,6 +438,38 @@ test('a discovery winner remains eligible across generations without a second su
   const entry=await app.h.snapshot(FactorRecord,first.rows[0].revisions.at(-1)!.libraryId!,ctx);
   assert.equal(entry?.validation,'eligible');
   assert.equal(entry?.benchmark?.status,'supported');
+});
+
+test('promotion, export and strategy preserve the signed long marks and missing outcomes',async t=>{
+  const discovery={decisions:12,measured:8,meanMidpoint:.001,meanAskToBid:-.002};
+  const confirmation={decisions:5,measured:0,meanMidpoint:null,meanAskToBid:null};
+  let review='';
+  const app=await workflow(t,{describe,prepare:async c=>{
+    const data=await prepare(c);
+    data.preparedBenchmarkReceipt.modes=['cross_sectional'];
+    return {...data,fieldCatalog:{cross_sectional:prepared.fieldCatalog.time_series}};
+  },score:async()=>({scores:scores(-.2)}),compare:async(...args)=>{
+    const result=await compare(...args);
+    const item=result.standalone.find(f=>f.kind==='candidate')!;
+    item.direction=-1;
+    item.rawScores=scores(-.2);
+    item.topLongQuote=args[1].benchmarkPhase==='discovery'?discovery:confirmation;
+    for(const pair of result.comparisons)pair.candidate!.direction=-1;
+    return result;
+  }},async(...args)=>{
+    if(args[2].endsWith(':promotion'))review=args[3];
+    return success(...args);
+  });
+  await app.wait(await app.start(runConfig('test',{evaluationMode:'cross_sectional'})));
+  const run=await app.read();
+  assert.match(review,/meanMidpoint vs meanAskToBid/);
+  const {prediction}=JSON.parse(review.split('\n').at(-1)!);
+  assert.equal(prediction.direction,-1);
+  assert.deepEqual(prediction.topLongQuote,{discovery,confirmation});
+  assert.deepEqual(factorExport(run).factors[0].topLongQuote,prediction.topLongQuote);
+  assert.deepEqual(strategyEvidence(run)[0].topLongQuote,prediction.topLongQuote);
+  run.generations[0].benchmarks![0].confirmation!.standalone.find(f=>f.kind==='candidate')!.direction=1;
+  assert.deepEqual(strategyEvidence(run)[0].topLongQuote,{discovery});
 });
 
 test('a finalist and its parent keep separate comparisons when both reach the holdout',async t=>{
