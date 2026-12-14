@@ -16,7 +16,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 QUANT = Path(__file__).resolve().parents[1] / "quant"
 sys.path.insert(0, str(QUANT))
-from strategy_settlement_audit import reconcile, validate
+from strategy_settlement_audit import daily_funding, reconcile, validate
 
 S = 10**9
 def ts(day, hour, minute=0):
@@ -64,6 +64,40 @@ def diagnostic(p, fills):
 
 
 class SettlementAuditTest(unittest.TestCase):
+    def test_daily_funding_withholds_sales_and_keeps_idle_and_early_closes(self):
+        sessions = [{"date": f"2031-05-{day}", "open": "13:30", "close": "17:00",
+                     "settlement_date": "2031-05-30" if day < 30 else "2031-06-02"}
+                    for day in (28, 29, 30)]
+        rows = [{"atNs": str(ts(day, 16, 55)), "closingCash": "100", "buyDebit": str(cost),
+                 "saleCredit": str(cost), "fills": 2 if cost else 0}
+                for day, cost in [(28, 80), (29, 30), (30, 0)]]
+        rows[0]["fillTimeNs"] = [str(ts(28, 14)), str(ts(28, 15))]
+        cash = {"daily": {"samples": rows}, "openingCash": "100", "closingCash": "100",
+                "currency": "USD", "status": "reconciled", "checkpoints": 4}
+        metrics = {"first": "2031-05-28T12:00:00Z", "endExclusive": "2031-05-31T00:00:00Z", "cashAudit": cash}
+        summary = daily_funding(metrics, sessions, "UTC")
+        self.assertEqual(summary["shortfalls"], {"2031-05-29": "10"})
+        self.assertEqual(summary["untimedSessions"], ["2031-05-29"])
+        self.assertEqual((summary["sessions"], summary["closingSettledCash"]), (3, "100"))
+        rows[1]["saleCredit"] = rows[1]["buyDebit"] = "20"
+        rows[2].update(fills=2, buyDebit="100", saleCredit="100",
+                       fillTimeNs=[str(ts(30, 14)), str(ts(30, 17))])
+        summary = daily_funding(metrics, sessions, "UTC")
+        self.assertEqual(summary["shortfalls"], {})
+        self.assertEqual(summary["outsideSessions"], ["2031-05-30"])
+        self.assertEqual((summary["closingSettledCash"], summary["unsettledSales"]), ("0", "100"))
+        sessions.pop()
+        with self.assertRaisesRegex(ValueError, "calendar"):
+            daily_funding(metrics, sessions, "UTC")
+        sessions[1].update(date="2031-05-31", settlement_date="2031-06-03")
+        rows[1:] = [dict(atNs=str(ts(31, 16)), closingCash="100", buyDebit="100", saleCredit="100", fills=2)]
+        cash["checkpoints"] = 3
+        metrics["endExclusive"] = "2031-06-01T00:00:00Z"
+        self.assertEqual(daily_funding(metrics, sessions, "UTC")["shortfalls"], {})
+        del rows[0]["saleCredit"]
+        with self.assertRaisesRegex(ValueError, "saleCredit"):
+            daily_funding(metrics, sessions, "UTC")
+
     def test_exposure_bounds_and_same_clock_grouping(self):
         fixture = [(t, j % 2 == 0, D(4990 if j < 2 else 10), D(".35")) for j, t in enumerate(CLOCKS)]
         fixed = diagnostic(policy(), fixture)

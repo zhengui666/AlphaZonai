@@ -2,13 +2,13 @@
 from bisect import bisect_right
 from collections import defaultdict
 from decimal import Decimal
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 import re
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from session_policy import clock
+from session_policy import clock, ns
 
 FILL_LIMIT = 8192
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -101,3 +101,71 @@ def reconcile(evidence, opening, fills):
     return {"version": 1, "scope": "simulated_settled_cash_diagnostic", "status": status,
             "policySha256": digest, "buyGroups": len(buys), "coveredGroups": covered,
             "insufficientGroups": insufficient, "unresolvedGroups": unresolved}
+
+
+def daily_funding(metrics, sessions, calendar_zone):
+    """Review a flat daily receipt assuming settled opening cash and release before the due date's open."""
+    cash = metrics["cashAudit"]
+    samples = cash.get("daily", {}).get("samples")
+    if (cash["status"] != "reconciled" or not samples or len(samples) + 1 != cash["checkpoints"]
+            or Decimal(samples[-1]["closingCash"]) != Decimal(cash["closingCash"])):
+        raise ValueError("Expected a reconciled daily cash receipt")
+    if any(not {"fills", "buyDebit", "saleCredit"} <= sample.keys() for sample in samples):
+        raise ValueError("Daily funding requires per-session fills, buyDebit and saleCredit")
+    zone = ZoneInfo(calendar_zone)
+    start, end = (ns(datetime.fromisoformat(metrics[k])) for k in ("first", "endExclusive"))
+    settled = Decimal(cash["openingCash"])
+    pending = defaultdict(Decimal)
+    shortfalls, untimed, outside = {}, [], []
+    i = 0
+    for session in sessions:
+        day = session["date"]
+        opened, closed = (ns(datetime.fromisoformat(day + "T" + session[k]).replace(tzinfo=zone))
+                          for k in ("open", "close"))
+        if opened >= end or closed <= start:
+            continue
+        if i >= len(samples) or not opened <= clock(samples[i]["atNs"]) <= closed:
+            raise ValueError(f"Daily receipt does not match calendar at {day}")
+        row = samples[i]
+        i += 1
+        if row["fills"]:
+            if "fillTimeNs" in row:
+                first, last = map(clock, row["fillTimeNs"])
+                if not opened <= first <= last < closed or last > clock(row["atNs"]):
+                    outside.append(day)
+            else:
+                untimed.append(day)
+        today, due = map(date.fromisoformat, (day, session["settlement_date"]))
+        if due <= today:
+            raise ValueError(f"Expected a later settlement date for {day}")
+        # Settlement days can fall between two market sessions.
+        for release in list(pending):
+            if release <= today:
+                settled += pending.pop(release)
+        debit, credit = Decimal(row["buyDebit"]), Decimal(row["saleCredit"])
+        if debit < 0 or credit < 0:
+            raise ValueError("Expected nonnegative daily purchases and sale proceeds")
+        if debit and debit > settled:
+            shortfalls[day] = str(debit - settled)
+        settled -= debit
+        pending[due] += credit
+        if settled + sum(pending.values()) != Decimal(row["closingCash"]):
+            raise ValueError(f"Daily cash does not reconcile at {day}")
+    if i != len(samples):
+        raise ValueError("Incomplete trading calendar for daily receipt")
+    return {"sessions": i, "currency": cash["currency"], "release": "before_settlement_date_open",
+            "closingSettledCash": str(settled), "unsettledSales": str(sum(pending.values())),
+            "shortfalls": shortfalls, "untimedSessions": untimed, "outsideSessions": outside}
+
+
+if __name__ == "__main__":
+    import argparse
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description=daily_funding.__doc__)
+    parser.add_argument("--receipt", required=True, type=Path)
+    parser.add_argument("--sessions", required=True, type=Path)
+    parser.add_argument("--timezone", required=True)
+    args = parser.parse_args()
+    print(json.dumps(daily_funding(json.loads(args.receipt.read_bytes())["metrics"],
+                                   json.loads(args.sessions.read_bytes()), args.timezone)))
