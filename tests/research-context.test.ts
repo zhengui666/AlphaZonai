@@ -79,6 +79,7 @@ test('every research role distinguishes the discovery sample from signal eligibi
 test('each role gets the selected clock and documented units only',()=>{
   const input={...admit({direction:'untrusted',fieldUnits:{volume:'base',size:'contracts'},targetField:'last'}),featureColumns:['volume']};
   const prompt=researchPromptContext(input,'cross_sectional',false);
+  assert.match(prompt,/finite 0 < quote_bid <= quote_ask and quote_mid computed from both/);
   assert.match(prompt,/quote_ts is availability and quote_event_ts is event time/);
   assert.match(prompt,/one signal vector/);
   assert.match(prompt,/factor is the sole signal, abstain is a Boolean exclusion mask/);

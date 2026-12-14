@@ -113,7 +113,7 @@ export async function implementationPrompt(input:CandidateInput,driver:Driver,de
 }
 
 const verdictFormat='Give separate codeQuality and logic verdicts. Set pass=true and reason="" for acceptance and null for unused fields. For each rejection set pass=false and give a reason identifying the expression or assumption and when it fails.';
-const sparseReview='Trace warm-up, a known exclusion with another input missing, and an unknown input with no known exclusion.';
+const sparseReview='Trace warm-up, a known exclusion with another input missing, and an unknown input with no known exclusion. Use only cases possible under the stated input guarantees.';
 export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:FactorResult['plan'],inputChange?:InputChange,evidence?:FactorResult,unread?:string[]){
   return ['Check codeQuality against the formula, prediction time, actual field use and declared requirements. Check logic separately. Does expectedDirection match the hypothesis and raw formula? Can this measurement answer the hypothesis? An implementation error alone leaves the design intact.',
     'You may give a minimal counterexample in codeQuality.counterexample. For a declaration-only defect, give the entire corrected inputs object in codeQuality.inputCorrection. Preserve real requirements. If a missing unit blocks the verdict, reject and identify the field in missingUnit.',

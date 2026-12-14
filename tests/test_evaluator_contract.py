@@ -53,6 +53,13 @@ class LabelAndSupportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "1h, 1m"):
                 decision_frames(order, quotes, 0, 2 * MINUTE, 1, 60, 15)
 
+    def test_panel_skips_incomplete_or_crossed_quotes_and_keeps_locked_quotes(self):
+        frame = pd.DataFrame({"ts": np.arange(4) * MINUTE, "instrument": "A", "close": 100})
+        quotes = frame.assign(ts_event=frame.ts, bid_price=[np.nan, 99, 101, 100], ask_price=[101, np.nan, 100, 100])
+        decisions, _ = decision_frames(frame, quotes, 0, 4 * MINUTE, 1, 60, 15)
+        self.assertEqual(decisions[["ts", "quote_bid", "quote_ask", "quote_mid"]].values.tolist(),
+                         [[3 * MINUTE, 100, 100, 100]])
+
     def test_measured_empty_modes_cannot_be_repaired_by_changing_inputs(self):
         labels = pd.DataFrame({"ts": range(4), "instrument": "A", "target": range(4), "inputEligible": True})
         facts = snapshot_facts(labels, [(SERIES, labels), (PANEL, labels)])
