@@ -165,6 +165,30 @@ class SIPTradeBarsTest(unittest.TestCase):
             ns = int(datetime.fromisoformat(f"2019-11-29T{clock}").replace(tzinfo=timezone.utc).timestamp()) * 10**9
             self.assertEqual((bar.ts_event, bar.ts_init), (ns, ns))
 
+    def test_trade_update_views_keep_original_reports_separate_from_revisions(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC"])
+        rows = [sale(day + "T14:30:00", 10),
+                dict(sale(day + "T14:30:10", 18), u="incorrect"),
+                dict(sale(day + "T14:30:10", 11), u="corrected"),
+                dict(sale(day + "T14:31:00", 9), u="canceled"),
+                dict(sale(day + "T18:00:00", 9), u="canceled")]
+        self.block("ABC", "20191129T1430-20191129T1800", rows, [day])
+        for view, prices, shares in [("reported", [11, 9], [300, 100]),
+                                     ("original", [18, 9], [200, 100]),
+                                     ("revised", [11], [200])]:
+            self.output = self.source.parent / view
+            [result] = self.load(trade_updates=view)
+            self.assertEqual(result["eligible_updates"], {"incorrect": 1, "corrected": 1, "canceled": 1})
+            self.assertEqual(result["trade_updates"], view)
+            bars = ParquetDataCatalog(str(self.output)).bars()
+            self.assertEqual([float(b.close) for b in bars], prices)
+            self.assertEqual([int(b.volume) for b in bars], shares)
+        with self.assertRaisesRegex(ValueError, "Different import"):
+            self.load()
+        with self.assertRaisesRegex(ValueError, "only to trades"):
+            self.load(quote_snapshots=True, trade_updates="revised")
+
     def test_split_downloads_resume_and_disjoint_months(self):
         self.plan("2019-10-31", ["ABC"])
         self.plan("2019-11-29", ["ABC"])
