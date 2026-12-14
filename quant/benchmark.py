@@ -8,7 +8,7 @@ import pyarrow as pa
 
 from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, decision_terms, equal_assets, groups,
                         shifted_ns, streams, typical_step_ns)
-from score import _correlations, decision_rows, grouped_scores
+from score import MIN_PAIRS, _correlations, decision_rows, grouped_scores
 from score_cache import label_file
 
 
@@ -102,6 +102,26 @@ def delayed_target(labels, config):
     return delay / MINUTE, shifted_ns(labels, target, delay)
 
 
+def top_long_quote(labels, signals, direction):
+    """Select before observing future quotes. Never replace a missing winner with a runner-up."""
+    valid = np.isfinite(signals.factor.to_numpy())
+    if "inputEligible" in signals:
+        valid &= signals.inputEligible.to_numpy()
+    if "abstain" in signals:
+        valid &= ~signals.abstain.to_numpy()
+    rows = labels.loc[valid].assign(score=direction * signals.factor.to_numpy()[valid])
+    rows = decision_rows(rows, ["score"])
+    scores = rows.groupby("ts").score
+    best = scores.transform("max")
+    chosen = rows[(scores.transform("size") >= MIN_PAIRS) & (best > scores.transform("min")) & (rows.score == best)]
+    # Require fresh outcomes for every tied winner. Each decision has equal weight.
+    by_time = chosen.groupby("ts")[["target", "askToBidTarget"]]
+    means = by_time.mean().loc[by_time.count().eq(by_time.size(), axis=0).all(axis=1)]
+    return {"decisions": by_time.ngroups, "measured": len(means),
+            "meanMidpoint": float(means.target.mean()) if len(means) else None,
+            "meanAskToBid": float(means.askToBidTarget.mean()) if len(means) else None}
+
+
 def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
     """Compare all required references on the same supported observations."""
     candidate, *references = columns
@@ -116,6 +136,8 @@ def stability_metrics(frame, columns, directions, panel, delayed, scores, residu
         alternatives["delayed"] = delayed[1]
     if "midpointTarget" in frame:
         alternatives["midpoint"] = frame.midpointTarget
+    if panel and "askToBidTarget" in frame:
+        alternatives["askToBid"] = frame.askToBidTarget
     matched = {}
     for name, target in alternatives.items():
         values = frame[["target", *columns.values()]]
@@ -361,6 +383,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         elif isinstance(entry.get("code"), str):
             definition = [mode, entry["code"], entry.get("inputs") or {}]
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
+        if frame is not None and result.get("direction") and "askToBidTarget" in labels:
+            row["topLongQuote"] = top_long_quote(labels, frame, result["direction"])
         standalone.append({**row, **result})
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:

@@ -277,6 +277,10 @@ class Metrics(unittest.TestCase):
         self.assertEqual(current.quote_ask_size.tolist(), [11, 14])
         self.assertEqual(current.loc["A", "source_row"], 4)
         self.assertNotIn("target", panel)
+        self.assertNotIn("askToBidTarget", panel)
+        quoted = labels[labels.ts == t].set_index("instrument").askToBidTarget
+        self.assertAlmostEqual(quoted["A"], 119 / 101 - 1)
+        self.assertTrue(np.isnan(quoted["B"]))
         returns = labels[labels.ts == t].set_index("instrument").target
         self.assertAlmostEqual(returns["A"], 0.2)
         self.assertTrue(np.isnan(returns["B"]))

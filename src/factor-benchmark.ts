@@ -11,9 +11,10 @@ export type BenchmarkFactor={id:string;kind:'baseline'|'candidate';code:string;i
 export type BenchmarkReceipt={schema:1;spec:Record<string,JsonValue>;modes:EvaluationMode[];digest:string};
 type PairedRanks={groups:number;candidate:number;reference:number;currentCandidate:number;currentReference:number};
 type Stability={days:number;meanGain:number;standardError?:number;overlappingDays?:boolean;
-  delayed?:PairedRanks & {minutes:number};midpoint?:PairedRanks};
+  delayed?:PairedRanks & {minutes:number};midpoint?:PairedRanks;askToBid?:PairedRanks};
+type TopLongQuote={decisions:number;measured:number;meanMidpoint:number|null;meanAskToBid:number|null};
 type Comparison={candidateId:string;diagnostic?:boolean;referenceFormula?:string;stability?:Stability;referenceId:string;referenceKind:'baseline'|'control';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores;direction?:SignalDirection};reference?:{scores?:Scores;direction?:SignalDirection};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean;similarity?:Record<string,{rankCorrelation:number;overlap:number;highSimilarity:boolean}>}};
-export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;diagnostic?:boolean;formula?:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string}[];comparisons:Comparison[];failure?:string};
+export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;diagnostic?:boolean;formula?:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string;topLongQuote?:TopLongQuote}[];comparisons:Comparison[];failure?:string};
 export type ModeBenchmark={required?:Record<string,string[]>;evaluationMode:EvaluationMode;discovery:BenchmarkResult;confirmation?:BenchmarkResult;prepared?:Partial<Record<'discovery'|'confirmation',BenchmarkReceipt>>};
 type Windows={discovery?:Window;confirmation?:Window;confirmationFailure?:string};
 

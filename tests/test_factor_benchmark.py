@@ -8,13 +8,28 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from benchmark import common_scores, compare_snapshot, delayed_target, stability_metrics
+from benchmark import common_scores, compare_snapshot, delayed_target, stability_metrics, top_long_quote
 from bridge import prepare, sandbox_available, score_frame
 from rank_stats import DAY, MINUTE
 from score import evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def test_top_long_selects_before_label_availability_and_keeps_ties(self):
+        labels = pd.DataFrame({"ts": np.repeat([1, 2, 3, 4], 6), "instrument": list("ABCDEF") * 4,
+                               "target": [0., .02, .04, .03, .01, .06] * 4})
+        labels["askToBidTarget"] = labels.target - .05
+        signals = pd.DataFrame({"factor": [-4., -3., -3., -2., -1., 0.] * 4,
+                                "abstain": [True, False, False, False, False, False] * 4})
+        labels.loc[7, "askToBidTarget"] = np.nan
+        signals.loc[13, "abstain"] = True
+        signals.loc[18:, "factor"] = 2.
+        result = top_long_quote(labels, signals, -1)
+        self.assertEqual((result["decisions"], result["measured"]), (2, 1))
+        self.assertAlmostEqual(result["meanMidpoint"], .03)
+        self.assertAlmostEqual(result["meanAskToBid"], -.02)
+        self.assertIsNone(top_long_quote(labels, signals.assign(inputEligible=False), 1)["meanAskToBid"])
+
     def stability(self, frame, mode, signs, delay):
         result = {}
 
@@ -33,6 +48,7 @@ class CommonSupport(unittest.TestCase):
                               "target": x * np.repeat([1, -1, 1, -1, 1], 5)})
         frame["signal"] = -frame.target
         frame["reference"] = frame.target.where(frame.ts == DAY, -frame.target)
+        frame["askToBidTarget"] = -frame.target
         delay = delayed_target(frame, {"evaluationMode": "cross_sectional", "decisionIntervalSeconds": 30})
         matched = self.stability(frame, "cross_sectional", {"c": -1, "r": 1}, delay)
         item = matched["r"]
@@ -40,6 +56,9 @@ class CommonSupport(unittest.TestCase):
         # Four decisions gain two each, one gains zero. The centered day totals are +/−0.32.
         self.assertAlmostEqual(item["meanGain"], 1.6)
         self.assertAlmostEqual(item["standardError"], .64)
+        self.assertEqual(item["askToBid"]["groups"], 5)
+        self.assertAlmostEqual(item["askToBid"]["candidate"], -1.)
+        self.assertAlmostEqual(item["askToBid"]["currentCandidate"], 1.)
         self.assertEqual(item["delayed"], {"minutes": .5, "groups": 1, "currentCandidate": 1.,
                                             "currentReference": -1., "candidate": -1., "reference": 1.})
         frame.loc[frame.ts == 9 * step, "ts"] = DAY - step
