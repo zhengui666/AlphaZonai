@@ -131,8 +131,12 @@ def _later_entry_marks(labels, book, delay_seconds):
 def top_long_marks(labels, signals, direction, later_entry=None):
     """Select before observing outcomes. Never replace a missing winner with a runner-up."""
     quote = "askToBidTarget" in labels
-    fields = ({"target": "meanMidpoint", "askToBidTarget": "meanAskToBid"} if quote else
-              {"target": "meanOpenToClose", "gapTarget": "meanGap", "closeToCloseTarget": "meanCloseToClose"})
+    if quote:
+        fields = {"target": "meanMidpoint", "askToBidTarget": "meanAskToBid"}
+    elif "gapTarget" in labels:
+        fields = {"target": "meanOpenToClose", "gapTarget": "meanGap", "closeToCloseTarget": "meanCloseToClose"}
+    else:
+        fields = {"target": "meanCloseToClose"}
     valid = np.isfinite(signals.factor.to_numpy())
     if "inputEligible" in signals:
         valid &= signals.inputEligible.to_numpy()
@@ -443,7 +447,11 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     signals = {}
     leaders = {}
     measure_legs = "topLongQuote" if "askToBidTarget" in labels else None
-    if "gapTarget" in labels and not ambiguous_streams(labels) and not labels.duplicated(DECISION_KEYS).any():
+    scheduled_close = (mode == "cross_sectional" and config.get("labelClockNs") is not None
+                       and config.get("maxLabelAgeSeconds") == 0 and config.get("targetField") == "close"
+                       and labels.attrs.get("labelClock") == "next_release" and labels.attrs.get("targetField") == "close")
+    if (("gapTarget" in labels or scheduled_close) and not ambiguous_streams(labels)
+            and not labels.duplicated(DECISION_KEYS).any()):
         measure_legs = "topLongBar"
     abstentions = {}
     eligibility = {}

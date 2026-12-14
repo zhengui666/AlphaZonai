@@ -58,7 +58,7 @@ export function eliteCandidates(run:FactorRun):Candidate[] {
   return [...new Set(run.generations.flatMap(g=>g.elites))].map(id=>rows.get(id)).filter(row=>row!==undefined);
 }
 export const quoteGuidance='For topLongQuote, compare measured vs total decisions and meanMidpoint vs meanAskToBid in each window. The highest score already uses discovery direction. Missing outcomes are unknown. In onEntryAsk, meanMidpointMove less meanEntryCost and meanExitCost equals meanAskToBid. Only meanEntryCostAll includes missing exits. In matchedUniverse every scored name has an exit. Compare top, bottom, equalWeight and topExcess (top minus equalWeight) on that subset. All legs are long. Positive Rank IC can coexist with negative ask-to-bid returns. These quotes exclude fees, size, latency and fill risk.';
-export const barGuidance='For topLongBar, compare meanOpenToClose with meanGap and meanCloseToClose. Only the future bar itself is the target. Check whether the scores are comparable across names and whether positiveLeaders have enough measured outcomes. Price marks exclude order costs.';
+export const barGuidance='For topLongBar with a scheduled close target, meanCloseToClose measures the current close to the next scheduled close. For bar.open_to_close, compare the future bar target meanOpenToClose with meanGap and meanCloseToClose. Check whether the scores are comparable across names and whether positiveLeaders have enough measured outcomes. Price marks exclude order costs.';
 type SignedCandidate=Pick<Candidate,'id'|'direction'>;
 type MeasuredRun={generations:{benchmarks?:ModeBenchmark[]}[]};
 export function leaderChecks(groups:ModeBenchmark[],{id,direction}:SignedCandidate){

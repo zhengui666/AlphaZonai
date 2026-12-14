@@ -255,6 +255,21 @@ class IsolatedEvaluationTests(unittest.TestCase):
             self.assertEqual(row["coverage"]["independentBlocks"], 6)
             self.assertEqual((row["topLongBar"]["decisions"], row["topLongBar"]["measured"]), (7, 6))
 
+        config["targetField"] = "close"
+        labels = return_labels(frame, config["horizon"], "close", True, 0, warmup_rows=6, label_clock_ns=clock)
+        labels["warmup"] = frame.ts == 0
+        labels.to_parquet(self.path / "decision_labels.parquet", index=False)
+        report = compare_snapshot(self.path, config, score_frame)
+        top = next(row["topLongBar"] for row in report["standalone"] if row["id"] == "c")
+        self.assertEqual(set(top), {"decisions", "measured", "meanCloseToClose", "positiveLeaders", "matchedUniverse"})
+        self.assertEqual((top["decisions"], top["measured"]), (7, 6))
+        self.assertAlmostEqual(top["meanCloseToClose"], labels.loc[labels.instrument == "F", "target"].mean())
+        self.assertEqual(top["positiveLeaders"], dict(decisions=7, measured=6, meanCloseToClose=top["meanCloseToClose"]))
+        self.assertEqual(top["matchedUniverse"]["top"], {"meanCloseToClose": top["meanCloseToClose"]})
+        pair = next(r["pairedLeaders"] for r in report["comparisons"] if r["referenceId"] == "control:price-level")
+        self.assertEqual((pair["decisions"], pair["measured"]), (7, 6))
+        self.assertEqual(pair["difference"], {"meanCloseToClose": 0.})
+
     def test_market_diagnostic_has_separate_support_and_never_learns_from_a_retest(self):
         data = "nautilus_trader.model.data:QuoteTick"
         self.assertIsNone(market_control(PANEL, data, {"bid_size": "lots", "ask_size": "shares"}))

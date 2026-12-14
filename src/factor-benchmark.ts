@@ -13,7 +13,7 @@ type PairedRanks={groups:number;candidate:number;reference:number;currentCandida
 type Stability={days:number;meanGain:number;standardError?:number;overlappingDays?:boolean;
   delayed?:PairedRanks & {minutes:number};midpoint?:PairedRanks;askToBid?:PairedRanks};
 type QuoteMeans={meanMidpoint:number|null;meanAskToBid:number|null};
-type BarMeans={meanOpenToClose:number|null;meanGap:number|null;meanCloseToClose:number|null};
+type BarMeans={meanOpenToClose?:number|null;meanGap?:number|null;meanCloseToClose:number|null};
 type Counted={decisions:number;measured:number};
 type LongMarks<T>=Counted & T & {matchedUniverse?:{measured:number;top?:T;bottom?:T;equalWeight?:T;topExcess?:T}};
 type TopLongQuote=LongMarks<QuoteMeans> & {
