@@ -14,6 +14,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from sip_trade_bars import import_months, update_lines
 from sip_daily_bars import import_daily
+from sip_capitalization import classify
 from strategy_statistics import daily_breadth
 
 
@@ -84,6 +85,34 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual(result["groups"]["unclassified"]["idle"], 1)
         self.assertEqual(result["groups"]["declining"]["mean"], -.02)
         self.assertEqual((result["all"]["sessions"], result["all"]["median"]), (3, 0))
+
+    def test_cap_uses_the_exact_previous_session_and_known_shares(self):
+        from nautilus_trader.model.data import Bar, BarType
+        from nautilus_trader.model.objects import Price, Quantity
+
+        def utc(day, hour):
+            return int(datetime(2019, 11, day, hour, tzinfo=timezone.utc).timestamp()) * 10**9
+
+        days = [dict(source_date=f"2019-11-{d:02}", recorded_ts_init_ns=utc(d+1, 5)) for d in (4, 5, 6)]
+        catalog = ParquetDataCatalog(str(self.output))
+        kind = BarType.from_str("ABC.SIP-1-DAY-LAST-EXTERNAL")
+        for d, value in [(5, "1.50"), (7, "9.99")]:
+            price, t = Price.from_str(value), utc(d, 5)
+            catalog.write_data([Bar(kind, price, price, price, price, Quantity.from_int(5), t, t)])
+        r = dict(instrument_id="ABC.SIP", prior_instrument_id="ABC.SIP", formation_ns=utc(5, 14),
+                 prior_release_ns=utc(5, 5), prior_date="2019-11-04", available_ns=utc(5, 13),
+                 shares="100", as_of="2019-11-01", status="ready")
+        requests = [r, dict(r, shares="101"), dict(r, available_ns=utc(5, 14)), dict(r, status="unknown"),
+                    dict(r, prior_instrument_id="OLD.SIP"), dict(r, as_of="2019-01-01"),
+                    dict(r, formation_ns=utc(6, 14)), dict(r, formation_ns=utc(6, 14),
+                                                         prior_date="2019-11-05", prior_release_ns=utc(6, 5))]
+        result = list(classify(catalog, days, requests, 100, 150, 1, 180))
+        self.assertEqual([x["eligibility"] for x in result],
+                         ["in_range", "outside_range", "unavailable", "unresolved",
+                          "issue_change", "stale_shares", "calendar_mismatch", "missing_close"])
+        self.assertEqual(result[0]["market_cap"], 150)
+        self.assertNotIn("market_cap", result[-1])
+        self.assertEqual(next(classify(catalog, days, [r], 100, 150, 2, 180))["eligibility"], "incomplete_history")
 
     def test_daily_archive_uses_the_source_request_size(self):
         (self.inputs / "candidate-symbols.json").write_text('["ABC","DEF"]')
