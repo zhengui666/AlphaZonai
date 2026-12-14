@@ -31,10 +31,12 @@ T, DAY = {T}, {DAY}
 
 class Config(StrategyConfig, frozen=True):
     bar_type: str
+    releases: list[int]
 
 class Probe(Strategy):
     def on_start(self):
         self.history = []
+        self.releases = iter(self.config.releases)
         kind = BarType.from_str(self.config.bar_type)
         self.request_bars(kind, unix_nanos_to_dt(T - 2 * DAY), unix_nanos_to_dt(T - 1))
         self.subscribe_bars(kind)
@@ -46,10 +48,10 @@ class Probe(Strategy):
 
     def on_bar(self, bar):
         assert self.history == [T - DAY + 1, T - 1]
-        assert self.clock.timestamp_ns() == bar.ts_init
+        assert self.clock.timestamp_ns() == bar.ts_init == T + next(self.releases)
 
     def on_quote_tick(self, tick):
-        assert self.clock.timestamp_ns() == tick.ts_init == tick.ts_event + 1
+        assert self.clock.timestamp_ns() == tick.ts_init == tick.ts_event + 1 == T + next(self.releases)
 """
 
 
@@ -87,7 +89,7 @@ class HistoryTest(unittest.TestCase):
             catalog = ParquetDataCatalog(root)
             catalog.write_data([inst, bar(T + 3), bar(T + DAY + 3)])
             catalog.write_data([TestDataStubs.quote_tick(inst, 9.99, 10, ts_event=t - 1, ts_init=t)
-                                for t in (T + 99, T + 100, T + DAY + 100, T + DAY + 101)])
+                                for t in (T + 99, T + 100, T + DAY + 100, T + DAY + 101, T + 2 * DAY + 100)])
             # Subscriptions absent from the first chunk must still respect run.data bounds.
             catalogs = [{"path": "/input/catalog/history"}, {"path": "/input/catalog"}]
             profile = {"catalog": root, "allow": ["backtest"], "stream_by_day": True,
@@ -105,14 +107,21 @@ class HistoryTest(unittest.TestCase):
                        "start": START.isoformat(), "research_end": START.isoformat(), "end": "2030-01-04T00:00:00Z",
                        "allow_zero_fills": True, "require_cash_audit": True,
                        "plan": {"title": "History", "source": SOURCE, "strategyClass": "Probe",
-                                "configClass": "Config", "config": {"bar_type": str(kind)}}}
+                                "configClass": "Config", "config": {"bar_type": str(kind),
+                                                                    "releases": [3, 100, DAY + 3, DAY + 100]}}}
             metrics = receive(profile, request, "backtest")["metrics"]
             self.assertEqual((metrics["iterations"], metrics["orders"]), (4, 0))
             self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 2)
 
-            # A bare instrument selector streams all its bar types, starting after the first quote.
-            bars = profile["run"]["data"][0]
+            # The bare Bar selector keeps the intervening release while quotes skip a day and resume.
+            bars, quotes = profile["run"]["data"]
             del bars["bar_spec"]
             bars["start_time"] = T + DAY
+            quotes["end_time"] = T + DAY - 1
+            profile["run"]["data"].append(dict(quotes, start_time=T + 2 * DAY, end_time=T + 3 * DAY - 1))
+            profile["cash_audit_checkpoints"].append(str(T + 2 * DAY + 300))
+            request["end"] = "2030-01-05T00:00:00Z"
+            request["plan"]["config"]["releases"] = [100, DAY + 3, 2 * DAY + 100]
             metrics = receive(profile, request, "backtest")["metrics"]
             self.assertEqual(metrics["iterations"], 3)
+            self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 3)

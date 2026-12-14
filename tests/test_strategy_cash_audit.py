@@ -14,7 +14,7 @@ import unittest
 
 from nautilus_trader.backtest.config import BacktestEngineConfig, BacktestRunConfig
 from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import FixedFeeModel
+from nautilus_trader.backtest.models import FixedFeeModel, LatencyModel
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.model.data import Bar, QuoteTick
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
@@ -54,14 +54,16 @@ def quotes(bid=9.99, ask=10):
 
 
 class CashAuditTest(unittest.TestCase):
-    def exercise(self, offsets, daily_closes=False, trade=True, quote_age=None, **prices):
+    def exercise(self, offsets, daily_closes=False, trade=True, quote_age=None, latency=None, **prices):
         e = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(e.dispose)
         e.add_venue(INST.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
-                    fee_model=FixedFeeModel(Money.from_str("0.12 USD")))
+                    fee_model=FixedFeeModel(Money.from_str("0.12 USD")), latency_model=latency)
         e.add_instrument(INST)
         e.add_data(quotes(**prices))
         end = T + max(5 * S, offsets[-1] + S)
+        if latency:
+            e.add_actor(strategy_backtest.VenueClock({INST.id.venue.value: latency}, end))
         audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes, quote_age)
         e.add_actor(audit)
         if trade:
@@ -99,7 +101,19 @@ class CashAuditTest(unittest.TestCase):
         audit.submitted.popitem()
         report = audit.reconcile(cache)
         self.assertEqual(report["closingCash"], "999.66")
-        self.assertEqual(report["execution"], {"maxQuoteAgeSeconds": 1, "matchedFills": 1})
+        self.assertEqual(report["execution"], {"maxQuoteAgeSeconds": 1, "matchedFills": 1,
+                                               "freshAtFill": 2, "expiredSubmissionQuotes": 0})
+
+    def test_exit_quote_expires_during_latency(self):
+        ticks = quotes()
+        ticks[3:5] = [TestDataStubs.quote_tick(INST, 9.99, 10, ts_event=T + 3*S, ts_init=T + 4*S)]
+        with patch(f"{__name__}.quotes", return_value=ticks):
+            audit, cache = self.exercise([S // 2, 6*S], daily_closes=True, quote_age=1,
+                                         latency=LatencyModel(base_latency_nanos=10_000_000))
+        execution = audit.reconcile(cache)["execution"]
+        self.assertEqual(execution["matchedFills"], 2)
+        self.assertEqual(execution["freshAtFill"], 1)
+        self.assertEqual(execution["expiredSubmissionQuotes"], 1)
 
     def test_daily_closes_include_fees_and_idle_days_only_when_flat(self):
         offsets = [S // 2, 4 * S, DAY + 4 * S]

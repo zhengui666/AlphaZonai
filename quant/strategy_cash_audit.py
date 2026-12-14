@@ -7,7 +7,7 @@ from statistics import fmean, stdev
 from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.events import OrderSubmitted
+from nautilus_trader.model.events import OrderFilled, OrderSubmitted
 from strategy_fills import order_fills, AuditFailure
 from nautilus_trader.model.instruments import Equity
 
@@ -33,25 +33,29 @@ class CashAudit(Actor):
             raise ValueError("Expected a positive whole-second quote age")
         self.quote_age = quote_age_seconds
         self.submitted = {}
+        self.fresh_fills = set()
 
     def on_start(self):
         if self.quote_age:
-            self.msgbus.subscribe(topic="events.order.*", handler=self.capture_submission)
+            self.msgbus.subscribe(topic="events.order.*", handler=self.capture_quote)
         for t in self.checkpoints:
             self.clock.set_time_alert_ns(str(t), t, self.sample, allow_past=False)
 
     def on_stop(self):
         if self.quote_age:
-            self.msgbus.unsubscribe(topic="events.order.*", handler=self.capture_submission)
+            self.msgbus.unsubscribe(topic="events.order.*", handler=self.capture_quote)
 
-    def capture_submission(self, event):
-        if not isinstance(event, OrderSubmitted):
+    def capture_quote(self, event):
+        if not isinstance(event, (OrderSubmitted, OrderFilled)):
             return
         quote = self.cache.quote_tick(event.instrument_id)
         now = event.ts_event
         if (quote is not None and now - self.quote_age * 1_000_000_000 <= quote.ts_event <= quote.ts_init <= now
                 and 0 < quote.bid_price <= quote.ask_price and quote.bid_size > 0 and quote.ask_size > 0):
-            self.submitted[event.client_order_id] = (now, quote)
+            if isinstance(event, OrderSubmitted):
+                self.submitted[event.client_order_id] = (now, quote)
+            else:
+                self.fresh_fills.add(event.id)
 
     def sample(self, event):
         accounts = self.cache.accounts()
@@ -81,7 +85,7 @@ class CashAudit(Actor):
         settled_fills = []
         if settlement is not None:
             from strategy_settlement_audit import FILL_LIMIT, reconcile
-        matched = 0
+        matched = fresh = expired = 0
         midpoint = rounding = Decimal(0)
         sides = {side: {"spreadCost": Decimal(0), "fillVsQuoteCost": Decimal(0)} for side in ("buy", "sell")}
         for order, submissions, fills in order_fills(cache.orders()):
@@ -99,7 +103,10 @@ class CashAudit(Actor):
                 # CashAccount rounds each fill's notional to the quote currency.
                 notional = instrument.notional_value(e.last_qty, e.last_px).as_decimal()
                 commission = e.commission.as_decimal()
+                fresh += e.id in self.fresh_fills
                 if mark and submissions == [mark[0]] and mark[0] <= t:
+                    # The original quote may have expired even if the cache has a new one.
+                    expired += t - mark[1].ts_event > self.quote_age * 1_000_000_000
                     # Reprice the same filled shares at the submission quote, including partial exits.
                     bid, ask = mark[1].bid_price.as_decimal(), mark[1].ask_price.as_decimal()
                     buy = e.order_side == OrderSide.BUY
@@ -153,7 +160,8 @@ class CashAudit(Actor):
                                "periodsPerYear": 252, "riskFreeRate": 0,
                                "annualizedSharpe": mean * sqrt(252) / deviation if deviation else None}
         if self.quote_age:
-            attr = report["execution"] = {"maxQuoteAgeSeconds": self.quote_age, "matchedFills": matched}
+            attr = report["execution"] = {"maxQuoteAgeSeconds": self.quote_age, "matchedFills": matched,
+                                          "freshAtFill": fresh, "expiredSubmissionQuotes": expired}
             if matched == fill_count and matched and "daily" in report:
                 net = value - opening
                 gross = net + fees

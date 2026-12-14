@@ -259,6 +259,12 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
       {cash.execution && <>
         <p>{t('下单时报价匹配的成交','Fills with a submission quote')} {cash.execution.matchedFills}/{cash.fills}
           {' · '}{t('报价最长间隔','Maximum quote age')} {cash.execution.maxQuoteAgeSeconds}s</p>
+        {cash.execution.freshAtFill != null && <p>
+          {t('成交时缓存报价有效','Fresh cached quote at fill')} {cash.execution.freshAtFill}/{cash.fills}
+          {cash.execution.expiredSubmissionQuotes != null && <>
+            {' · '}{t('成交时下单报价已过期','Submission quote expired by fill')} {cash.execution.expiredSubmissionQuotes}/{cash.execution.matchedFills}
+          </>}
+        </p>}
         {attribution && <Metrics items={[
           [t('按下单时中间价计的盈亏','P&L at submission midpoints'), attribution.midpoint],
           [t('买卖价差成本','Spread cost'), attribution.spreadCost],

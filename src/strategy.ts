@@ -246,6 +246,7 @@ const backtest=z.looseObject({
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
       openingCash:text,closingCash:text,chargedCommission:text,
       execution:z.strictObject({maxQuoteAgeSeconds:z.int().positive(),matchedFills:count,
+        freshAtFill:count.optional(),expiredSubmissionQuotes:count.optional(),
         bySide:z.strictObject({buy:sideCosts,sell:sideCosts}).optional(),
         pnl:z.strictObject({midpoint:text,spreadCost:text,fillVsQuoteCost:text,roundingCost:text,
           beforeFees:text,net:text}).optional()}).optional(),
@@ -286,6 +287,7 @@ export function validateReceipt(value:unknown,operation:Operation,id:string,
   });
   const execution=cashAudit?.execution;
   if(execution&&cashAudit&&(execution.matchedFills>cashAudit.fills||
+    (execution.freshAtFill??0)>cashAudit.fills||(execution.expiredSubmissionQuotes??0)>execution.matchedFills||
     (execution.bySide&&!execution.pnl)||
     (execution.pnl&&(!cashAudit.daily||!cashAudit.fills||execution.matchedFills!==cashAudit.fills))))throw invalid();
   if(!includeTerminalReceipt){
