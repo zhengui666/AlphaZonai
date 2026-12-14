@@ -2,7 +2,7 @@ import {readFile} from 'node:fs/promises';
 import type {Candidate,FactorOperator,FrozenSelection} from './method.ts';
 import type {FactorLibrary} from './factor-discovery.ts';
 import type {ResearchSearch,WebSearch} from './public-research.ts';
-import type {ModeBenchmark,Window} from './factor-benchmark.ts';
+import type {BenchmarkResult,ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {FactorEntry} from './factor-library.ts';
 
 export function operatorFor(stage:string,operation:string):FactorOperator {
@@ -68,11 +68,14 @@ export function longQuoteChecks(groups:ModeBenchmark[],{id,direction}:SignedCand
   const discovery=mark('discovery'),confirmation=mark('confirmation');
   return discovery||confirmation?{topLongQuote:{...(discovery&&{discovery}),...(confirmation&&{confirmation})}}:{};
 }
+export function comparisonSummary({referenceId,referenceKind,reference,diagnostic,status,reason,delta,coverage,stability}:BenchmarkResult['comparisons'][number]){
+  return {referenceId,referenceKind,referenceDirection:reference?.direction,diagnostic,status,reason,rankGain:delta?.rank_ic,
+    pairedRows:coverage?.pairedRows,scoredRows:coverage?.scoredRows,stability};
+}
 export function holdoutChecks(run:MeasuredRun,id:string){
   const pairs=run.generations.flatMap(g=>g.benchmarks?.flatMap(b=>b.confirmation?.comparisons.filter(p=>p.candidateId===id)??[])??[]);
   if(!pairs.length)return;
-  return pairs.map(({referenceId,diagnostic,status,delta,stability})=>
-    ({referenceId,diagnostic,status,rankGain:delta?.rank_ic,stability}));
+  return pairs.map(comparisonSummary);
 }
 export function factorChecks(run:MeasuredRun,row:SignedCandidate){
   return {holdoutChecks:holdoutChecks(run,row.id),...longQuoteChecks(run.generations.flatMap(g=>g.benchmarks??[]),row)};

@@ -81,17 +81,19 @@ export function readLead(answer:string,plan:LeadBranch[]){
     const {branchId,hypothesis,componentBranchIds}=object(item);
     if(typeof branchId!=='string'||!remaining.delete(branchId))invalidReply('Use each requested branchId once.');
     if(typeof hypothesis==='string'&&hypothesis.trim())valid[branchId]=hypothesis.trim();
-    if(componentBranchIds!==undefined)components.set(branchId,strings(componentBranchIds,'componentBranchIds'));
+    if(componentBranchIds!==undefined&&valid[branchId]){
+      const ids=[...new Set(strings(componentBranchIds,'componentBranchIds'))];
+      if(ids.length)components.set(branchId,ids);
+    }
   }
   const briefs={...valid};
   for(const [branch,ids] of components){
-    if(!valid[branch])continue;
     for(const id of ids){
       if(id===branch||!Object.hasOwn(valid,id))invalidReply('Reference only other defined branches in this reply.');
       briefs[branch]+='\nComponent '+id+' — '+valid[id];
     }
   }
-  return {briefs,sourceIds:reply.sourceIds===undefined?[]:strings(reply.sourceIds,'sourceIds')};
+  return {briefs,components:Object.fromEntries(components),sourceIds:reply.sourceIds===undefined?[]:strings(reply.sourceIds,'sourceIds')};
 }
 
 export const Calls=tableRecord<{byKey:Record<string,string>;charged:Record<string,true>}>({

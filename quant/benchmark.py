@@ -367,7 +367,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         if sum(map(len, ids)) <= 8192:
             scope["instrumentIds"] = ids
     del labeled
-    standalone = []
+    standalone = {}
     results = {}
     signals = {}
     abstentions = {}
@@ -416,7 +416,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         if frame is not None and result.get("direction") and "askToBidTarget" in labels:
             row["topLongQuote"] = top_long_quote(labels, frame, result["direction"])
-        standalone.append({**row, **result})
+        standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:
             if "inputEligible" in frame and not frame.inputEligible.all():
@@ -429,9 +429,17 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         measure(reference)
     delayed = delayed_target(labels, config) if signals and candidates else None
     comparisons = []
+    # Shared hypotheses are diagnostics. Do not expand the confirmation shortlist
+    # or let a component's coverage change any required parent/control comparison.
+    components = {c["id"]: c.get("componentBranchIds", []) for c in candidates} if all_references else {}
+    peers = {c["id"]: c for c in candidates}
+    last_use = {i: c["id"] for c in candidates for i in [c["id"], *components.get(c["id"], [])]}
     for candidate in candidates:
-        measure(candidate)
         key = candidate["id"]
+        siblings = components.get(key, [])
+        for i in [key, *siblings]:
+            if i in peers and i not in results:
+                measure(peers[i])
         family = [*parents(candidate), *(control["id"] for control in simple if not control.get("diagnostic"))]
         for parent in parents(candidate):
             if parent in results:
@@ -451,16 +459,20 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             signs = {i: results[i].get("direction") for i in columns}
             stability.update(stability_metrics(frame, columns, signs, mode == "cross_sectional", delayed, scores, residuals))
 
-        for reference in references:
+        extra = [{"id": i, "kind": "component", "diagnostic": True} for i in siblings]
+        for reference in [*references, *extra]:
             rid = reference["id"]
             if not all_references and rid not in family and not reference.get("diagnostic"):
                 continue
             comparison = {"candidateId": key, "referenceId": rid, "referenceKind": reference["kind"]}
             if reference.get("diagnostic"):
                 comparison["diagnostic"] = True
-                comparison["referenceFormula"] = reference["formula"]
+                if "formula" in reference:
+                    comparison["referenceFormula"] = reference["formula"]
             problems = [f"{i}: {results[i]['failure']}. {results[i].get('detail', '')}".rstrip()
-                        for i in (key, rid) if "failure" in results[i]]
+                        for i in (key, rid) if "failure" in results.get(i, {})]
+            if rid not in results:
+                problems.append("The component was not measured in this phase and scoring mode.")
             if key not in signals or rid not in signals:
                 comparison.update(status="unavailable", reason=" ".join(problems) or "Insufficient independent time blocks.",
                                   coverage={"factorIds": [key, rid], "scoringRows": scoring_rows,
@@ -507,8 +519,9 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             else:
                 comparison.update(status="no_gain", reason="The common-support signed Rank IC gain does not exceed the minimum.")
             comparisons.append(comparison)
-        # Large snapshots retain only the small reference set across candidates.
-        signals.pop(key, None)
-        abstentions.pop(key, None)
-        eligibility.pop(key, None)
-    return {"scope": scope, "standalone": standalone, "comparisons": comparisons}
+        for i in [key, *siblings]:
+            if last_use[i] == key:
+                signals.pop(i, None)
+                abstentions.pop(i, None)
+                eligibility.pop(i, None)
+    return {"scope": scope, "standalone": [standalone[f["id"]] for f in [*references, *candidates]], "comparisons": comparisons}

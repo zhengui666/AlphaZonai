@@ -23,12 +23,13 @@ const describe=async()=>({...span,queryWindow:span});
 test('a crossover compares both direct parents and only adds unrelated references on request',async()=>{
   const revision={...parent,stage:'generation'};
   const parents=['old-a','old-b','unused'].map(id=>({id,revisions:[revision]}));
-  const row={id:'child',parents:['old-a','old-b'],revisions:[revision],direction:-1} as Candidate;
+  const row={id:'child',parents:['old-a','old-b'],componentBranchIds:['peer'],revisions:[revision],direction:-1} as Candidate;
   const batches:string[][]=[];
   const driver={compare:async(factors,c)=>{
     batches.push(factors.map(f=>f.id));
     const child=factors.find(f=>f.id===row.id)!;
     assert.deepEqual(child.parentIds,row.parents);
+    assert.deepEqual(child.componentBranchIds,c.benchmarkComparisons==='all'?['peer']:undefined);
     assert.equal(child.direction,-1);
     return {scope:{},standalone:[],comparisons:[]};
   }} as Driver;
@@ -439,6 +440,38 @@ test('a discovery winner remains eligible across generations without a second su
   const entry=await app.h.snapshot(FactorRecord,first.rows[0].revisions.at(-1)!.libraryId!,ctx);
   assert.equal(entry?.validation,'eligible');
   assert.equal(entry?.benchmark?.status,'supported');
+});
+
+test('review and strategy keep supported raw scores separate from all-stream scores and paired gains',async t=>{
+  let review='';
+  const stability={days:57,meanGain:.08};
+  const app=await workflow(t,{describe,prepare,score:async()=>({scores:scores(.1),selectionScores:scores(-.2)}),
+    compare:async(...args)=>{
+      const result=await compare(...args);
+      const item=result.standalone.find(f=>f.kind==='candidate')!;
+      Object.assign(item,{direction:-1,rawScores:scores(.1),rawSelectionScores:scores(-.2)});
+      for(const pair of result.comparisons)pair.candidate!.direction=-1;
+      result.comparisons.push({candidateId:item.id,referenceId:'control:displayed-imbalance',referenceKind:'control',
+        diagnostic:true,status:'unavailable',reason:'No supported direction',reference:{direction:-1},
+        coverage:{pairedRows:360,scoredRows:356},delta:{rank_ic:.08},stability});
+      return result;
+    }},async(...args)=>{
+      if(args[2].endsWith(':promotion'))review=args[3];
+      return success(...args);
+    });
+  await app.wait(await app.start(runConfig()));
+  const run=await app.read(),strategy=strategyEvidence(run)[0];
+  const {prediction}=JSON.parse(review.split('\n').at(-1)!);
+  for(const row of [prediction,strategy]){
+    assert.equal(row.rawScores.rank_ic,.1);
+    assert.equal(row.rawSelectionScores.rank_ic,-.2);
+    assert.equal(row.selectionScores.rank_ic,.2);
+    assert.equal(row.direction,-1);
+  }
+  const diagnostic={referenceId:'control:displayed-imbalance',referenceKind:'control',diagnostic:true,status:'unavailable',reason:'No supported direction',
+    referenceDirection:-1,rankGain:.08,pairedRows:360,scoredRows:356,stability};
+  assert.deepEqual(strategy.holdoutChecks?.at(-1),diagnostic);
+  assert.deepEqual(run.generations[0].feedback.sample.positive[0].comparisons.at(-1),diagnostic);
 });
 
 test('promotion, export and strategy preserve the signed long marks and missing outcomes',async t=>{

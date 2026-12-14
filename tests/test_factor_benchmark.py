@@ -265,7 +265,8 @@ class CommonSupport(unittest.TestCase):
             {"id": "partial", "kind": "baseline", "code": f"def factor(df): return df.raw.mask(df.index.get_level_values('ts') < {20 * minute})"},
             {"id": "copy", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return (2 * df.raw).mask(df.quiet)"},
             {"id": "reverse", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return -df.raw"},
-            {"id": "derived", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return df.edge"},
+            {"id": "derived", "kind": "candidate", "parentId": "parent", "code": "def factor(df): return df.edge",
+             "componentBranchIds": ["copy", "narrow", "unreviewed", "absent"]},
             {"id": "narrow", "kind": "candidate", "parentId": "partial",
              "code": f"def factor(df): return df.edge.mask(df.index.get_level_values('ts') >= {80 * minute})"},
             {"id": "unreviewed", "kind": "candidate", "parentId": "parent",
@@ -304,6 +305,18 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(copy["coverage"]["scoredRows"], 85)
         self.assertEqual(pairs["reverse", "parent"]["status"], "recycled")
         self.assertEqual(pairs["derived", "missing"]["status"], "unavailable")
+        self.assertEqual(len(rows), len(result["standalone"]))
+        self.assertEqual([r["id"] for r in result["standalone"] if r["kind"] == "candidate"],
+                         [r["id"] for r in definitions if r["kind"] == "candidate"])
+        self.assertNotIn(("copy", "derived"), pairs)
+        self.assertEqual(pairs["derived", "copy"]["coverage"]["scoredRows"], 85)
+        self.assertEqual(pairs["derived", "narrow"]["coverage"]["scoredRows"], 80)
+        self.assertEqual(pairs["derived", "parent"]["coverage"]["scoredRows"], 99)
+        self.assertEqual(pairs["derived", "copy"]["referenceKind"], "component")
+        self.assertTrue(pairs["derived", "copy"]["diagnostic"])
+        self.assertIn("stability", pairs["derived", "copy"])
+        self.assertEqual(pairs["derived", "unreviewed"]["status"], "unavailable")
+        self.assertIn("not measured", pairs["derived", "absent"]["reason"])
         self.assertNotIn("stability", pairs["derived", "partial"])
         self.assertEqual(pairs["unreviewed", "parent"]["status"], "unavailable")
         self.assertEqual(pairs["narrow", "partial"]["coverage"]["scoredRows"], 60)

@@ -35,7 +35,7 @@ export type RunProgress={
   promotionReserve?:number;priorContenders?:number;unscored?:number;
   promotion?:{completed:number;total:number};
 };
-export type Lead={briefs:Record<string,string>;sessionId?:string;sources?:{id:string;title:string;url?:string}[]};
+export type Lead={briefs:Record<string,string>;components?:Record<string,string[]>;sessionId?:string;sources?:{id:string;title:string;url?:string}[]};
 export type Shortlist={id:string;revisionId:string;direction?:1|-1}[];
 type Example=Pick<Candidate,'id'|'direction'|'failure'|'detail'|'scores'|'reviews'|'discoveryBenchmark'>&{revisionId?:string;hypothesis?:string;formula?:string;reason?:string};
 export type Feedback={sample:{positive:Example[];negative:Example[];unscored:Example[]}};

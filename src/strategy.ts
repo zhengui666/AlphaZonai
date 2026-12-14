@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType as JsonValue} from 'zod';
 import type {Candidate,EvaluationMode,FrozenSelection} from './method.ts';
 import type {RunRecordData} from './run-state.ts';
-import {factorChecks,quoteGuidance} from './evolution.ts';
+import {factorChecks,quoteGuidance,recordedScores} from './evolution.ts';
 import type {ModeBenchmark} from './factor-benchmark.ts';
 
 export type StrategyPlan={title:string;source:string;strategyClass:string;configClass:string;config:Record<string,JsonValue>};
@@ -128,9 +128,8 @@ export function strategyEvidence(run:EvidenceRun,selector:EvidenceSelector={},sk
     const sourceRoom=13_500-[...formula].length;
     if(sourceRoom<0){skipped.push({id,reason:'FORMULA_TOO_LONG'});continue;}
     evidence.push({id,revisionId,name,inputs,evaluationMode,signalKind:group.signalKind,rank:rank+1,
-      scores:row.scores,direction:row.direction,confirmation:row.confirmation,...factorChecks(run,row),
+      ...recordedScores(row),confirmation:row.confirmation,...factorChecks(run,row),
       discoveryQuality:row.discoveryBenchmark?.quality,
-      ...(row.rawScores&&{rawScores:row.rawScores}),...(row.selectionScores&&{selectionScores:row.selectionScores}),
       ...(row.coverage&&{coverage:row.coverage}),formula,
       ...(code&&[...code].length<=sourceRoom?{source:code}:{omitted:['source']})});
     if(evidence.length===8)break;

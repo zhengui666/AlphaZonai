@@ -341,7 +341,10 @@ test('a partial Lead retry fills only missing hypotheses, then the candidate cap
       const {briefs}=JSON.parse(await success(...args));
       const names=briefs.map(({branchId})=>branchId);
       planned.push(names);
-      if(planned.length===1)briefs.splice(1,1);
+      if(planned.length===1){
+        briefs.splice(1,1);
+        briefs[1].componentBranchIds=[names[0]];
+      }
       return JSON.stringify({briefs});
     }
     return success(...args);
@@ -353,6 +356,9 @@ test('a partial Lead retry fills only missing hypotheses, then the candidate cap
   assert.equal(planned.length,2);
   assert.equal(planned[0].length,3);
   assert.deepEqual(planned[1],[planned[0][1]]);
+  const blend=run.generations[0].rows.find(row=>row.id===planned[0][2])!;
+  assert.deepEqual(blend.componentBranchIds,[planned[0][0]]);
+  assert.deepEqual(blend.parents,[]);
   assert.equal(run.generations.length,1);
   assert.equal(run.candidateSubmissions,3);
   assert.equal(run.stopReason,'CANDIDATE_BUDGET_EXHAUSTED');

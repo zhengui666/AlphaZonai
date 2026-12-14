@@ -4,7 +4,7 @@ import type {Coverage,Driver,FactorResult} from './driver.ts';
 import {orientScores,predictiveKeys,rng,select,shuffle,signedSupport,type Candidate,type EvaluationMode} from './method.ts';
 import {benchmarkGeneration,benchmarkParents,discoveryQuality,needsComparison,improvementVerdict,incrementalEvidence,type ModeBenchmark} from './factor-benchmark.ts';
 import {independentSources,type DiscoveredFactor} from './factor-discovery.ts';
-import {revisionId} from './evolution.ts';
+import {comparisonSummary,revisionId} from './evolution.ts';
 import type {ParentSource} from './planning.ts';
 import type {Feedback,GenerationRecord,RunConfig,RunRecordData,Shortlist} from './run-state.ts';
 import {saveLibraryBenchmark,saveLibraryConfirmation,setLibraryEvaluation} from './factor-library.ts';
@@ -63,7 +63,7 @@ export function feedback(selection:ReturnType<typeof select>,seed:number,groups:
     const reason=selection.reasons[id];
     const group=groups.find(g=>g.required?.[id]);
     const comparisons=group?.discovery.comparisons.filter(p=>p.candidateId===id&&(p.diagnostic||group.required?.[id]?.includes(p.referenceId)))
-      .map(({referenceId,status,delta,stability,diagnostic})=>({referenceId,status,rankGain:delta?.rank_ic,stability,diagnostic}));
+      .map(comparisonSummary);
     return {id,...(revision&&{revisionId:revision.revisionId,hypothesis:revision.hypothesis,formula:revision.formula}),
       ...(failure&&{failure}),...(detail&&{detail}),...(reason&&{reason}),...(direction&&{direction}),...(scores&&{scores}),
       ...(a.discoveryBenchmark&&{discoveryBenchmark:a.discoveryBenchmark}),...(comparisons?.length&&{comparisons}),

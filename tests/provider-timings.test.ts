@@ -179,8 +179,9 @@ test('a parallel blend receives only the definitions it names, regardless of rep
     {branchId:'0.1',hypothesis:'B = prior return'},
     {branchId:'0.0',hypothesis:'A = depth imbalance'},
     {branchId:'0.5',hypothesis:'unrelated'},
-  ]}),['0.0','0.1','0.2','0.5'].map(id=>({id}))).briefs;
-  const briefs=read(['0.0','0.1']);
+  ]}),['0.0','0.1','0.2','0.5'].map(id=>({id})));
+  const {briefs,components}=read(['0.0','0.1','0.0']);
+  assert.deepEqual(components,{'0.2':['0.0','0.1']});
   assert.equal(briefs['0.2'],'0.5 * A + 0.5 * B\nComponent 0.0 — A = depth imbalance\nComponent 0.1 — B = prior return');
   assert.equal(briefs['0.1'],'B = prior return');
   for(const id of ['0.2','missing','constructor'])assert.throws(()=>read([id]),/MODEL_FORMAT/);

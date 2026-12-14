@@ -11,7 +11,7 @@ import {FactorRecord,type FactorEntry} from './factor-library.ts';
 import {discoverFactors,pinDiscoveredFactors,type DiscoveredFactor} from './factor-discovery.ts';
 import {benchmarkParents,incrementalEvidence,researchExamples,splitBenchmarkWindow,type ModeBenchmark} from './factor-benchmark.ts';
 import {researchPromptContext} from './research-context.ts';
-import {longQuoteChecks} from './evolution.ts';
+import {longQuoteChecks,recordedScores} from './evolution.ts';
 import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
 import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,registerWindow,
   type RunConfig,type DiscoveryControl,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
@@ -26,7 +26,7 @@ type Round={
 };
 type Discover=Round & {phase:'discover';lead?:Lead;entries?:PublicSearchEntry[];parentDefinitions?:FactorEntry[]};
 type Boundary=Round & {phase:'boundary';lead?:Lead};
-type Plan=Round & {phase:'lead';lead?:Lead;branches:LeadBranch[];briefs:Lead['briefs'];attempt:number;correction?:string;sourceIds:string[]};
+type Plan=Round & {phase:'lead';lead?:Lead;branches:LeadBranch[];briefs:Lead['briefs'];components?:Lead['components'];attempt:number;correction?:string;sourceIds:string[]};
 type Measured=Round & {lead:Lead;terminal:boolean;rows:Candidate[];selection:FrozenSelection;shortlist:Shortlist;benchmarks:ModeBenchmark[]};
 type Promote=Measured & {phase:'promote';pending:Record<string,JobId<PromotionDecision>>;reviews:Record<string,PromotionDecision>};
 type RunState={phase:'prepare'}|Discover|Boundary|Plan|
@@ -234,7 +234,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         return {status:'waiting',checkpoint:{...st,phase:'benchmark',child,lead,terminal:final},on:[child],policy:'allSettled'};
       },ctx),
       lead:async(task,api,ctx)=>{
-        const {branches,briefs,sourceIds,attempt,correction,...st}=task.state.checkpoint;
+        const {branches,briefs,components,sourceIds,attempt,correction,...st}=task.state.checkpoint;
         const c={...task.input,...st.dataContext,...(st.lead&&{webResearch:false})};
         const run=(await api.snapshot(RunRecord,c.id,ctx,true))!;
         const examples=researchExamples(run.factorLibrary,run.benchmarkWindows?.confirmation,c,run.webSearches?.at(-1)?.urls);
@@ -259,13 +259,14 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           const sources=ids.length&&sessionId?(await resolveSources(tx,sessionId,ids))?.sources:undefined;
           const invalidSource=ids.length&&!sources;
           const accepted=invalidSource?briefs:{...briefs,...reply?.briefs};
+          const shared={...st.lead?.components,...components,...(!invalidSource&&reply?.components)};
           const omitted=branches.filter(branch=>!accepted[branch.id]);
           if(omitted.length||invalidSource){
             if(attempt>=formatCorrections)return fail('MODEL_FORMAT');
             const correction=invalidSource?'Only cite source IDs from your search results.':issue??'Missing hypotheses for '+omitted.map(branch=>branch.id).join(', ')+'.';
-            return next({...st,phase:'lead',branches,briefs:accepted,attempt:attempt+1,sourceIds:invalidSource?sourceIds:ids,correction});
+            return next({...st,phase:'lead',branches,briefs:accepted,components:shared,attempt:attempt+1,sourceIds:invalidSource?sourceIds:ids,correction});
           }
-          const lead:Lead={briefs:accepted,...(sessionId&&{sessionId}),...(sources&&{sources})};
+          const lead:Lead={briefs:accepted,...(Object.keys(shared).length&&{components:shared}),...(sessionId&&{sessionId}),...(sources&&{sources})};
           const entries=c.webResearch&&sessionId?await leadSearches(tx,sessionId):[];
           finishLeadTiming((await editRun(tx,c.id)).progress,api.now());
           return entries.length?next({...st,phase:'discover',lead,entries}):next({...st,phase:'boundary',lead});
@@ -280,8 +281,10 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const windows:Partial<NonNullable<RunRecordData['benchmarkWindows']>>=run.benchmarkWindows??{};
         const rows=await api.transaction(tx=>Promise.all(generation.result.map(async id=>{
           const child=(await tx.job(id))!;
-          return child.state.outcome?.status==='completed'?child.state.outcome.result:
+          const row:Candidate=child.state.outcome?.status==='completed'?child.state.outcome.result:
             {...initialCandidate(child.input as CandidateInput),failure:'CANDIDATE_INTERRUPTED'};
+          const componentBranchIds=st.lead.components?.[row.id];
+          return componentBranchIds?{...row,componentBranchIds}:row;
         })));
         const frozen=await freezeSelection(driver,c,rows,run.factorLibrary?.selected??[],parentsOf(st),windows,api.signal,st.terminal,run.generations);
         return api.commit(async tx=>{
@@ -356,7 +359,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
         const slots=Math.max(0,(runParallel(run,c.rules.parallel)??rows.length)-inFlight);
         const baselines=run.factorLibrary?.selected??[],parents=parentsOf(st);
         for(const row of unchecked.slice(0,slots)){
-          const {id,revisions,direction,rawScores,scores,selectionScores,coverage,confirmation}=row;
+          const {id,revisions,coverage,confirmation}=row;
           const revision=revisions.at(-1)!;
           const ids=benchmarkParents(row,baselines);
           const group=st.benchmarks.find(b=>b.required?.[id]);
@@ -367,7 +370,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           });
           const increment=group&&row.benchmark&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,
             ...incrementalEvidence(row,group,ids)};
-          const prediction={direction,rawScores,scores,selectionScores,coverage,confirmation,...longQuoteChecks(st.benchmarks,row),discoveryQuality:row.discoveryBenchmark?.quality,
+          const prediction={...recordedScores(row),coverage,confirmation,...longQuoteChecks(st.benchmarks,row),discoveryQuality:row.discoveryBenchmark?.quality,
             previousOverlaps:run.exposure&&{time:run.exposure.overlaps.length,
               sameQuery:run.exposure.overlaps.filter(item=>item.query==='same').length}};
           pending[id]=await tx.enqueue(PromotionTask,{id,revision,context:researchPromptContext(c,revision.evaluationMode,false),

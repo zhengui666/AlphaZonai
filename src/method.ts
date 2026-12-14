@@ -50,7 +50,7 @@ export type Candidate = {
   id:string; parents:string[]; operation:string; parentFallback?:string; role:string; mode:string; brief?:string; sessions?:Partial<Record<'research'|'coder'|'reviewer',string>>;
   revisions:Revision[]; reviews:{stage:string; reason:string; pass:boolean; revisionId?:string}[];
   promotion?:{status:'confirmed'|'rejected'|'unconfirmed';sessionId?:string;detail?:string};
-  duplicateOf?:string;baselineId?:string;fixedControlRequired?:boolean;
+  duplicateOf?:string;baselineId?:string;componentBranchIds?:string[];fixedControlRequired?:boolean;
   discoveryBenchmark?:Candidate['benchmark'] & {quality?:DiscoveryGain};
   benchmark?:{status:'supported'|'unsupported'|'unconfirmed';detail:string};
   scores?:Scores; rawScores?:Scores;rawSelectionScores?:Scores;selectionScores?:Scores; direction?:SignalDirection;
