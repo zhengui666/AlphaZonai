@@ -27,6 +27,10 @@ Resuming with unchanged inputs rebuilds months with a blank report after interru
 
 For the corresponding SIP `quotes` folders, use the same command with `--quote-snapshots` and a separate output catalog. Read `sip-quote-snapshots/YYYY-MM.json`. The last update strictly before each observed minute boundary becomes a QuoteTick with the original event time and minute-end availability. Withdrawn or crossed final updates leave the minute empty. Use minute-aligned decisions and a maximum event age of 60 seconds or less. These snapshots do not model intervening ticks, routing or fills. Alpaca SIP sizes remain in raw round lots through October 2025 and shares from November 3, 2025. Do not mix units or infer a share multiplier without dated reference data.
 
+### Historical SIP daily archives
+
+For raw daily SIP directories with `candidate-symbols.json` and annual `YYYY-NNN.jsonl.gz` blocks of 30 requested names with corresponding `.jsonl.done` byte counts, use `python quant/sip_daily_bars.py --input-dir DIRECTORY --output-catalog NEW --start YYYY-MM-DD --end YYYY-MM-DD`. Repeat `--input-dir` for disjoint symbol lists. Bounds are New York source dates, end exclusive. The source labels each day at its start. The importer publishes positive-volume `1-DAY-LAST-EXTERNAL` bars at the following New York midnight. Check `sip-daily-bars.json` for dates, symbols and excluded zero-activity rows. Use publication time to set the UTC research window. A daily close-to-close return includes overnight moves.
+
 ### Conditional event rate
 
 ```sh

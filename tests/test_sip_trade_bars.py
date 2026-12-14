@@ -1,5 +1,5 @@
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import gzip
 import json
 from pathlib import Path
@@ -11,6 +11,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from sip_trade_bars import import_months
+from sip_daily_bars import import_daily
 
 
 def sale(stamp, price=10, size=100, tape="C", codes=None):
@@ -51,6 +52,28 @@ class SIPTradeBarsTest(unittest.TestCase):
 
     def load(self, start="2019-11", end="2019-11", **options):
         return list(import_months(self.source, self.output, start, end, **options))
+
+    def test_daily_archive_releases_observed_prices_after_the_labeled_day(self):
+        (self.inputs / "candidate-symbols.json").write_text('["ABC"]')
+        path = self.inputs / "2019-000.jsonl.gz"
+        with gzip.open(path, "wt") as stream:
+            for t, qty in [("10-31T04", 2), ("11-01T04", 0), ("11-04T05", 7), ("11-05T05", 3)]:
+                row = dict(o=1, h=2, l=0.74665, c=1.5, v=qty, n=int(qty > 0), t=f"2019-{t}:00:00Z")
+                stream.write(json.dumps(["ABC", row]) + "\n")
+        receipt = path.with_suffix(".done")
+        receipt.write_text("0")
+        bounds = date(2019, 10, 31), date(2019, 11, 5)
+        with self.assertRaisesRegex(ValueError, "Incomplete daily block"):
+            import_daily([self.inputs], self.output, *bounds)
+        self.assertFalse(self.output.exists())
+        receipt.write_text(str(path.stat().st_size))
+        summary = import_daily([self.inputs], self.output, *bounds)
+        self.assertEqual((summary["bars"], summary["empty_rows"]), (2, 1))
+        bars = ParquetDataCatalog(str(self.output)).bars()
+        self.assertEqual([float(b.low) for b in bars], [0.74665, 0.74665])
+        self.assertEqual([int(b.volume) for b in bars], [2, 7])
+        self.assertEqual([datetime.fromtimestamp(b.ts_init // 10**9, timezone.utc) for b in bars],
+                         [datetime(2019, 11, 1, 4, tzinfo=timezone.utc), datetime(2019, 11, 5, 5, tzinfo=timezone.utc)])
 
     def test_quotes_publish_the_last_report_at_minute_end_and_never_revive_withdrawals(self):
         day = "2019-11-29"
