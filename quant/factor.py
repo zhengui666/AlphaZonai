@@ -265,7 +265,7 @@ def execute_plan(plan, features, decisions=None, eligible=None):
     events = {name: steps for name, steps in plan.items() if name != "factor"}
     native_names = pq.read_schema(features).names
     decision_names = set(pq.read_schema(decisions).names) - {"source_row"}
-    aliases = field_catalog(native_names, "cross_sectional")["aliases"]
+    aliases = field_catalog(native_names, "cross_sectional", quote_panel="quote_mid" in decision_names)["aliases"]
     needed = {name: aliases[name] for name in requested if name in aliases}
     columns = set(needed.values())
     for steps in events.values():

@@ -46,9 +46,6 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
   const base=researchScope(raw,mode);
   if(kind==='event'){
     for(const k of ['decisionIntervalSeconds','maxQuoteAgeSeconds'])if(raw[k]!==undefined)invalid(k,'CROSS_SECTIONAL_ONLY');
-  }else if(mode==='cross_sectional'){
-    if(base.targetField)invalid('targetField','TIME_SERIES_ONLY');
-    if(base.maxLabelAgeSeconds!==undefined)invalid('maxLabelAgeSeconds','TIME_SERIES_ONLY');
   }
   const scope={...base,evaluationMode:mode,data:{data_cls:'nautilus_trader.model.data:Bar',...base.data}};
   if(kind==='event'){
@@ -68,8 +65,9 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
 
 function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope.data??scope.dataSource){
   const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds,warmupSeconds,labelClockNs}=scope;
-  return {horizon,instrumentField:instrumentField??null,targetField:evaluationMode==='cross_sectional'?'quote_mid':targetField,
-    evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,labelClockNs,...(evaluationMode==='cross_sectional'&&{
+  const quotes=evaluationMode==='cross_sectional'&&!labelClockNs;
+  return {horizon,instrumentField:instrumentField??null,targetField:quotes?'quote_mid':targetField,
+    evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,labelClockNs,...(quotes&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
 }
 // A midpoint diagnostic changes the snapshot, but leaves native signal and control directions intact.

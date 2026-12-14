@@ -110,7 +110,7 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
     scope.evaluationMode=mode;
     const labels=(input.labelStats as Partial<Record<EvaluationMode,JsonValue>>|undefined)?.[mode];
     if(labels)scope.labels=labels;
-    if(mode==='cross_sectional'){
+    if(mode==='cross_sectional'&&!(input.evaluationMode===mode&&scope.labelClockNs)){
       scope.targetField='quote_mid';
       delete scope.maxLabelAgeSeconds;
       delete scope.warmupSeconds;

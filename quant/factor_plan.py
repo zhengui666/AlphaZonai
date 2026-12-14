@@ -14,12 +14,14 @@ PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_
                 "quote_bid_size", "quote_ask_size", "event_signal")
 
 
-def field_catalog(columns, mode):
+def field_catalog(columns, mode, *, quote_panel=True):
     """Map exposed names to native snapshot fields, reserving panel names even before compilation."""
     if mode not in MODES:
         raise ValueError("Specify time_series or cross_sectional")
     index = ["ts", "instrument"]
-    derived = list(PANEL_FIELDS) if mode == "cross_sectional" else []
+    derived = []
+    if mode == "cross_sectional":
+        derived = list(PANEL_FIELDS) if quote_panel else ["event_signal"]
     aliases = {}
     for column in columns:
         if column in index:
@@ -100,7 +102,7 @@ def inspect_source(source, mode, catalog):
                     if field not in plan:
                         return {"failure": "FACTOR_INPUT", "detail": f"factor line {line}: define {field}(events)."}
                     continue
-                if panel and field in PANEL_FIELDS:
+                if panel and field in PANEL_FIELDS and (not catalog or field in catalog.get("derived", PANEL_FIELDS)):
                     continue
                 actual = field
                 if catalog:

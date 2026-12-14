@@ -120,7 +120,10 @@ def scoring_inputs(data, max_nan, evaluation_mode, inputs, *, with_labels=True):
         if not with_labels and evaluation_mode == "time_series":
             return None, {}, _time_series_preflight(data, path, max_nan, inputs)
         labels = pd.read_parquet(data / label_file(evaluation_mode))
-        coverage = {"decisionRows": len(labels), "decisionLabelRows": int(labels.target.count()), **labels.attrs} if decisions else {}
+        coverage = {}
+        if decisions:
+            warmup = int(labels.warmup.sum()) if "warmup" in labels else 0
+            coverage = {"decisionRows": len(labels) - warmup, "decisionLabelRows": int(labels.target.count()), **labels.attrs}
         columns = {}
         if inputs and not labels.empty:
             columns["inputEligible"] = input_eligibility(data / "features.parquet", inputs, labels, decisions)
@@ -163,7 +166,9 @@ def preflight(data, source, max_nan, evaluation_mode, inputs=None, facts=None, c
             return infeasible
     if catalog is None and (data / "features.parquet").exists():
         import pyarrow.parquet as pq
-        catalog = field_catalog(pq.read_schema(data / "features.parquet").names, evaluation_mode)
+        decisions = data / "decisions.parquet"
+        quote_panel = evaluation_mode == "cross_sectional" and decisions.exists() and "quote_mid" in pq.read_schema(decisions).names
+        catalog = field_catalog(pq.read_schema(data / "features.parquet").names, evaluation_mode, quote_panel=quote_panel)
     return inspect_source(source, evaluation_mode, catalog)
 
 

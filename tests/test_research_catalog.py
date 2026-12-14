@@ -155,6 +155,39 @@ class ResearchCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "time-series"):
             self.prepare({}, day, times[-1], evaluation_mode="cross_sectional", label_clock_ns=clock)
 
+    def test_bar_panel_uses_exact_releases_without_quotes_or_future_membership(self):
+        day = 1440
+        clock = [str(START.value + j * day * MINUTE) for j in (0, 3, 4, 5)]
+        second = LAST.replace(ASSET, "ETH.SIM")
+        self.catalog.write_data([bar(LAST, j * day, 100 + j) for j in (0, 1, 3, 4, 5)])
+        self.catalog.write_data([bar(second, j * day, 200 + j) for j in (0, 3, 5)])
+        options = dict(evaluation_mode="cross_sectional", target_field="bar.open_to_close",
+                       max_label_age_seconds=0, label_clock_ns=clock, warmup_seconds=4 * 86400,
+                       benchmark_window={"startNs": clock[1], "endExclusiveNs": str(int(clock[-1]) + 1)})
+        with patch("bridge.decision_quotes", side_effect=AssertionError):
+            result = self.prepare({}, 4 * day, 6 * day, **options)
+        self.assertEqual((result["rows"], result["warmupRows"]), (8, 3))
+        self.assertEqual(result["decisionInputRows"], 7)
+        self.assertEqual((result["decisionRows"], result["decisionLabelRows"]), (5, 2))
+        stats = result["labelStats"]["cross_sectional"]
+        self.assertEqual((stats["clock"], stats["targetField"], stats["maxAgeSeconds"], stats["rows"]),
+                         ("next_release", "bar.open_to_close", 0, 5))
+        self.assertEqual(result["fieldCatalog"]["cross_sectional"]["derived"], ["event_signal"])
+        panel = pd.read_parquet(self.output / "decisions.parquet")
+        self.assertEqual(list(panel), ["ts", "instrument", "source_row"])
+        self.assertEqual(panel.source_row.tolist(), [0, 1, 3, 4, 5, 6, 7])
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertEqual(labels.warmup.sum(), 2)
+        self.assertEqual(labels.target.notna().tolist(), [False, False, True, False, True, False, False])
+        for extra in ({"decision_interval_seconds": 60}, {"max_quote_age_seconds": 5}, {"target_field": "high"}):
+            with self.assertRaisesRegex(ValueError, "quote clock"):
+                self.prepare({}, 4 * day, 6 * day, **(options | extra))
+        options["target_field"] = "close"
+        self.assertEqual(self.prepare({}, 4 * day, 6 * day, **options)["decisionLabelRows"], 2)
+        self.catalog.write_data([bar(MID, 3 * day, 10)])
+        with self.assertRaisesRegex(ValueError, "single bar stream"):
+            self.prepare({}, 4 * day, 6 * day, **options)
+
     def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
         self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])
         query = {"start": str(START.value + MINUTE), "end": str(START.value + 3 * MINUTE)}

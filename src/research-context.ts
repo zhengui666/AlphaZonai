@@ -54,9 +54,11 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
       fieldUnits[field]=text(unit,'fieldUnits');
     }
   }
-  const quotes=mode!=='time_series'||raw.decisionIntervalSeconds!==undefined||raw.maxQuoteAgeSeconds!==undefined;
-  if(quotes)for(const key of ['warmupSeconds','labelClockNs'])if(raw[key]!==undefined)invalid(key,'NATIVE_TIME_SERIES_ONLY');
   const {labelClockNs}=raw;
+  const scheduledPanel=mode==='cross_sectional'&&labelClockNs!==undefined;
+  const quotes=(!scheduledPanel&&mode!=='time_series')||raw.decisionIntervalSeconds!==undefined||raw.maxQuoteAgeSeconds!==undefined;
+  if(scheduledPanel&&quotes)invalid('labelClockNs','QUOTE_CLOCK_CONFLICT');
+  if(quotes)for(const key of ['warmupSeconds','labelClockNs'])if(raw[key]!==undefined)invalid(key,'NATIVE_TIME_SERIES_ONLY');
   if(labelClockNs!==undefined){
     const {data_cls='Bar'}=(raw.data??{}) as {data_cls?:string};
     if(!['Bar','bar','nautilus_trader.model.data:Bar'].includes(data_cls))invalid('labelClockNs','BAR_ONLY');
@@ -65,13 +67,19 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
       typeof t!=='string'||!/^(0|[1-9]\d{0,18})$/.test(t)||BigInt(t)>9223372036854775807n||
       (i>0&&BigInt(t)<=BigInt(labelClockNs[i-1]))))invalid('labelClockNs','INVALID_LABEL_CLOCK');
   }
+  const targetField=raw.targetField===undefined?undefined:text(raw.targetField,'targetField');
+  if(scheduledPanel){
+    if(targetField!=='close'&&targetField!=='bar.open_to_close')invalid('targetField','BAR_TARGET_REQUIRED');
+  }else if(mode==='cross_sectional'){
+    for(const key of ['targetField','maxLabelAgeSeconds'])if(raw[key]!==undefined)invalid(key,'TIME_SERIES_ONLY');
+  }
   const interval=raw.decisionIntervalSeconds===undefined?60:integer(raw.decisionIntervalSeconds,'decisionIntervalSeconds');
   return {
     start:timestamp('start'),end:timestamp('end'),horizon:integer(raw.horizon===undefined?5:raw.horizon,'horizon'),
     ...(raw.data!==undefined&&{data:raw.data as Record<string,JsonValue>}),
     ...(Object.keys(fieldUnits).length>0&&{fieldUnits}),
     ...(raw.instrumentField!==undefined&&{instrumentField:text(raw.instrumentField,'instrumentField')}),
-    ...(raw.targetField!==undefined&&{targetField:text(raw.targetField,'targetField')}),
+    ...(targetField!==undefined&&{targetField}),
     ...(quotes&&{decisionIntervalSeconds:interval,
       maxQuoteAgeSeconds:raw.maxQuoteAgeSeconds===undefined?interval:integer(raw.maxQuoteAgeSeconds,'maxQuoteAgeSeconds')}),
     ...(raw.maxLabelAgeSeconds!==undefined&&{maxLabelAgeSeconds:integer(raw.maxLabelAgeSeconds,'maxLabelAgeSeconds',0)}),
@@ -95,9 +103,6 @@ export function runAdmission(raw:Record<string,unknown>){
     invalid('parentRevisionIds','INVALID_REVISION_IDS');
   if(raw.connection!==undefined&&raw.model===undefined)invalid('connection','MODEL_REQUIRED');
   const scope=researchScope(raw,evaluationMode);
-  if(evaluationMode==='cross_sectional'){
-    for(const key of ['targetField','maxLabelAgeSeconds'])if(raw[key]!==undefined)invalid(key,'TIME_SERIES_ONLY');
-  }
   return {
     id,preset,...scope,data:{data_cls:'nautilus_trader.model.data:Bar',...scope.data},
     direction:researchDirection(raw.direction),seed:integer(seed,'seed',Number.MIN_SAFE_INTEGER),
@@ -148,6 +153,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     if(modes.length===1)mode=modes[0];
   }
   const series=mode!=='cross_sectional',panel=mode!=='time_series';
+  const scheduledPanel=mode==='cross_sectional'&&!!input.labelClockNs;
+  const native=series||scheduledPanel;
   const selected=mode&&input.fieldCatalog?.[mode];
   const catalog=mode?selected:input.fieldCatalog;
   const fields=selected?.native??input.featureColumns;
@@ -159,28 +166,36 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   }));
   const context={
     ...(includeDirection&&{researchDirection:researchDirection(input.direction)||null}),
-    evaluationMode:mode,...(series&&input.labelClockNs?{labelClockCount:input.labelClockNs.length,
+    evaluationMode:mode,...(input.labelClockNs?{labelClockCount:input.labelClockNs.length,
       maximumHorizonMinutes:input.horizon}:{predictionHorizonMinutes:input.horizon}),discoveryWindow:input.discoveryWindow,
     catalogQuery:input.dataSource??(input.data&&researchDataSource(input.data)),
     instruments:input.instruments,medianPositiveNativeGapSeconds:input.medianPositiveNativeGapSeconds,...(catalog?{fieldCatalog:catalog}:{featureColumns:fields}),instrumentField:input.instrumentField,
     fieldUnits,
-    ...(series&&{labelRows:input.labelRows,targetField:input.targetField,maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
-    ...(series&&input.warmupSeconds&&{warmupSeconds:input.warmupSeconds,warmupRows:input.warmupRows,inputStartNs:input.inputStartNs}),
-    ...(panel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds,
-      decisionLabelRows:input.decisionLabelRows}),
+    ...(series&&{labelRows:input.labelRows}),
+    ...(native&&{targetField:input.targetField,maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
+    ...(native&&input.warmupSeconds&&{warmupSeconds:input.warmupSeconds,warmupRows:input.warmupRows,inputStartNs:input.inputStartNs}),
+    ...(panel&&!scheduledPanel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds}),
+    ...(panel&&{decisionLabelRows:input.decisionLabelRows}),
   };
   const lines=[researchInputs,JSON.stringify(context)];
   if(input.discoveryWindow)lines.push(
     'The platform applies discoveryWindow when selecting data and runs the same formula on later dates. Never use the discovery boundaries as signal inputs or eligibility cutoffs. Keep recurring session rules and explicitly requested calendar exceptions. Reject a formula or implementation that would abstain simply because discovery ended.');
   const controls=includeDirection&&input.discoveryControls?.filter(c=>!mode||c.mode===mode);
   if(controls&&controls.length)lines.push(
-    'Discovery-only controls with raw signs. Try an omitted source of information at this same decision time. Explain why its effect might last beyond the first price update. The evaluator checks delay separately. Do not copy, flip or tune a control to these scores.',
+    'Discovery-only controls with raw signs. Try an omitted source of information at this same decision time. Explain why its effect might last beyond the first price update.'+
+    (scheduledPanel?'':' The evaluator checks delay separately.')+' Do not copy, flip or tune a control to these scores.',
     JSON.stringify({discoveryControls:controls}));
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
-  if(series&&input.labelClockNs)lines.push('Only labels use the exact UTC schedule. A scheduled Bar needs its immediate scheduled successor for the same instrument and bar type within maximumHorizonMinutes. Missing successors stay unpriced. The schedule does not filter inputs or specify trades.');
-  if(series&&input.warmupSeconds)lines.push('Each scoring window can use up to warmupSeconds of earlier native history for calculations and input eligibility. These earlier rows are unscored. History may be shorter for individual streams.');
-  if(series&&input.targetField==='bar.open_to_close')lines.push('The target is the selected future bar’s close divided by its own open minus one. It excludes the gap from the current close. Current price controls use close. The target is not a feature or an execution price.');
-  if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). Each decision row pairs the latest native features with a fresh quote. The three prices are always present together: finite 0 < quote_bid <= quote_ask and quote_mid computed from both. Invalid quotes omit the row. Displayed quote_bid_size and quote_ask_size come from the same snapshot when available. Lags can be missing during warm-up. quote_ts is availability and quote_event_ts is event time (UTC ns). Snapshots do not show intervening order flow. Quote freshness does not imply native feature freshness. Returns use fresh midpoints. For separate native histories define event_signal_<name>(events) functions. Read each latest value as df.event_signal_<name> at decisions. List the source fields only.');
+  if(input.labelClockNs)lines.push((scheduledPanel?'Decisions use exact scheduled Bar releases. ':'Only labels use the exact UTC schedule. ')+
+    'A scheduled Bar needs its immediate scheduled successor for the same instrument and bar type within maximumHorizonMinutes. Missing successors stay unpriced. '+
+    (scheduledPanel?'The schedule does not specify trades.':'The schedule does not filter inputs or specify trades.'));
+  if(native&&input.warmupSeconds)lines.push('Each scoring window can use up to warmupSeconds of earlier native history for calculations and input eligibility. These earlier rows are unscored. History may be shorter for individual streams.');
+  if(native&&input.targetField==='bar.open_to_close')lines.push('The target is the selected future bar’s close divided by its own open minus one. It excludes the gap from the current close. Current price controls use close. The target is not a feature or an execution price.');
+  if(scheduledPanel&&input.targetField==='close')lines.push('The target is the next scheduled close divided by the current close minus one, including any gap.');
+  if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). '+
+    (scheduledPanel?'Only Bars with ts_init equal to ts participate. Missing releases are never carried forward. Rank before checking future availability. Panel lags count each instrument’s eligible scheduled releases. Native histories can include off-schedule Bars. The fixed-minute delay check is unavailable.':
+    'Each decision row pairs the latest native features with a fresh quote. The three prices are always present together: finite 0 < quote_bid <= quote_ask and quote_mid computed from both. Invalid quotes omit the row. Displayed quote_bid_size and quote_ask_size come from the same snapshot when available. Lags can be missing during warm-up. quote_ts is availability and quote_event_ts is event time (UTC ns). Snapshots do not show intervening order flow. Quote freshness does not imply native feature freshness. Returns use fresh midpoints.')+
+    ' For separate native histories define event_signal_<name>(events) functions. Read each latest value as df.event_signal_<name> at decisions. List the source fields only.');
   lines.push('Use only observations available then. Lags count available rows. A typical positive native gap is descriptive. Tied timestamps and session gaps preclude exact conversions to elapsed time. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');
   return lines.join('\n');
 }

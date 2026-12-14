@@ -6,11 +6,20 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from diagnose import DAY, MINUTE, clocks, diagnose, family_test, near_duplicates, shifted
+from diagnose import DAY, MINUTE, clocks, controls, diagnose, family_test, near_duplicates, shifted
 from rank_stats import BATCH_ROWS, groups, typical_step_ns
 
 
 class Diagnostics(unittest.TestCase):
+    def test_release_reversal_uses_each_instruments_own_previous_close(self):
+        labels = pd.DataFrame({"ts": [0, 0, DAY, DAY], "instrument": list("ABAB"),
+                               "target": [0., 0., np.nan, np.nan], "targetTs": [DAY, DAY, 0, 0]})
+        labels.attrs.update(labelClock="next_release", horizonNs=4 * DAY)
+        source = labels.assign(close=[10., 40., 9., 44.])
+        self.assertNotIn("shortHorizon", clocks(labels, source, labels, 1, None))
+        np.testing.assert_allclose(controls(labels, source, labels, True, 1)["reversalRows"],
+                                   [np.nan, np.nan, .1, -.1])
+
     def test_rank_batches_keep_interleaved_groups_and_ties_intact(self):
         i = np.arange(BATCH_ROWS + 11)
         keys = pd.Series(np.array(["B", "A", "D", "C"])[i % 4])

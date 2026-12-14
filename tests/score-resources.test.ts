@@ -148,6 +148,8 @@ test('memory estimates account for compressed inputs and the files each scoring 
     const native = await scoreWorkingSet(dir, shape, false);
     assert.ok(native - base >= 4 * 97 * 1024 ** 2);
     assert.ok(await scoreWorkingSet(dir, shape, true) > native);
+    const warm = {...shape, decisionRows: 50, decisionInputRows: 1_400_000};
+    assert.equal(await scoreWorkingSet(dir, warm, true), await scoreWorkingSet(dir, {...shape, decisionRows: warm.decisionInputRows}, true));
     const current = await batchWorkingSet(dir, {...shape, maxInstrumentRows: 310_000});
     const old = await batchWorkingSet(dir, shape);
     assert.ok(current.sharedBytes < old.sharedBytes);

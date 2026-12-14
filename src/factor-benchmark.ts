@@ -112,12 +112,14 @@ export function discoveryQuality(row:Candidate,group:ModeBenchmark,trials:number
   const pairs=indexed(group.discovery).pairs;
   const gains:number[]=[],adjusted:number[]=[];
   const penalty=Math.sqrt(2*Math.log(trials));
+  const {horizon,labelClockNs}=group.discovery.scope;
+  const scheduledPanel=group.evaluationMode==='cross_sectional'&&Array.isArray(labelClockNs);
   for(const id of required){
     const pair=pairs.get(JSON.stringify([row.id,id]));
     const gain=pair?.delta?.rank_ic,days=pair?.stability;
     if(gain==null||!Number.isFinite(gain))return;
     gains.push(gain);
-    if(days?.standardError!=null&&Number(group.discovery.scope.horizon)<1440)
+    if(days?.standardError!=null&&(scheduledPanel ? !days.overlappingDays : Number(horizon)<1440))
       adjusted.push(gain-penalty*days.standardError);
   }
   const minGain=Math.min(...gains);

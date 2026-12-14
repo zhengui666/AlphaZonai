@@ -29,13 +29,13 @@ const market={
   horizon:integer('Forward-return horizon in minutes (default 5).'),
   'data-file':arg('file','Native Nautilus catalog query as JSON. Use - for stdin.'),
   'instrument-field':arg('string','Source column identifying each instrument.'),
-  'target-field':arg('string','Time-series price field, or bar.open_to_close for the future bar’s own open-to-close return.'),
+  'target-field':arg('string','Time-series price field or bar.open_to_close for the future bar’s own return. Scheduled Bar panels require close or bar.open_to_close.'),
   'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
 };
 const factorClock={
-  'warmup-seconds':integer('Load earlier input history before each scoring window for time-series factors. Cannot be combined with quote diagnostics.'),
-  'label-clock-file':arg('file','JSON array of strictly increasing Unix nanosecond strings. Time-series Bars only, with --max-label-age-seconds 0. Label the exact next scheduled Bar within --horizon minutes. Use - for stdin.'),
-  'decision-interval-seconds':integer('Decision interval for cross-sectional scoring or optional time-series midpoint diagnostics (default 60 seconds).'),
+  'warmup-seconds':integer('Load earlier history before each scoring window for time-series factors or scheduled Bar panels. Incompatible with quote clocks.'),
+  'label-clock-file':arg('file','JSON array of strictly increasing Unix nanosecond strings. Use --max-label-age-seconds 0 for the exact next Bar within --horizon minutes. Cross-sectional scoring uses simultaneous scheduled releases. Use - for stdin.'),
+  'decision-interval-seconds':integer('Decision interval for quote panels or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
 };
 const units=arg('string','JSON object of verified units by field name, scoped to this catalog selection.');
@@ -257,9 +257,12 @@ async function requestPlan(name,spec,raw){
     }
     for(const key of ['instrument-field','target-field','decision-interval-seconds','max-quote-age-seconds','max-label-age-seconds','warmup-seconds'])
       if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
-    if((name==='runs start'&&raw['evaluation-mode']!=='time_series')||body.decisionIntervalSeconds||body.maxQuoteAgeSeconds)
+    const scheduledPanel=raw['evaluation-mode']==='cross_sectional'&&raw['label-clock-file']!==undefined;
+    const quoteClock=body.decisionIntervalSeconds||body.maxQuoteAgeSeconds;
+    if(scheduledPanel&&quoteClock)throw usage('Scheduled Bar panels cannot use a quote clock.','label-clock-file','QUOTE_CLOCK_CONFLICT');
+    if((name==='runs start'&&raw['evaluation-mode']!=='time_series'&&!scheduledPanel)||quoteClock)
       for(const key of ['warmup-seconds','label-clock-file'])if(raw[key]!==undefined)
-        throw usage('--'+key+' requires time-series scoring without a quote clock.',key,'NATIVE_TIME_SERIES_ONLY');
+        throw usage('--'+key+' requires time-series scoring or a scheduled Bar panel without a quote clock.',key,'NATIVE_TIME_SERIES_ONLY');
     if(raw['label-clock-file']!==undefined){
       const {data_cls='Bar'}=body.data??{};
       if(!['Bar','bar','nautilus_trader.model.data:Bar'].includes(data_cls))throw usage('--label-clock-file requires Bar data.','label-clock-file','BAR_ONLY');
@@ -282,8 +285,10 @@ async function requestPlan(name,spec,raw){
       }
     }else{
       if(raw.connection&&!raw.model)throw usage('--connection requires --model.','connection','MODEL_REQUIRED');
-      if(raw['evaluation-mode']==='cross_sectional'&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
-        throw usage('Cross-sectional returns use quote midpoints and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
+      if(scheduledPanel&&body.targetField!=='close'&&body.targetField!=='bar.open_to_close')
+        throw usage('Scheduled Bar panels require --target-field close or bar.open_to_close.','target-field','BAR_TARGET_REQUIRED');
+      if(raw['evaluation-mode']==='cross_sectional'&&!scheduledPanel&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
+        throw usage('Without --label-clock-file, cross-sectional returns use quote midpoints and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
       const direction=raw.direction??await readText(raw,'direction-file');
       if(direction!==undefined&&direction.length>4000)throw usage('Research direction cannot exceed 4000 characters.','direction','INVALID_TEXT');
       Object.assign(body,{preset:'minute',seed:raw.seed??42,generations:raw.generations??3,direction:direction?.trim(),

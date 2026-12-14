@@ -614,7 +614,7 @@ def grouped_scores(eligible, coverage, evaluation_mode, columns, min_assets=5, m
         return stats.result(coverage)
     if evaluation_mode != "cross_sectional":
         raise ValueError("Unknown factor evaluation mode")
-    horizon = eligible.attrs.get("horizonNs", 1)
+    horizon = 1 if eligible.attrs.get("labelClock") == "next_release" else eligible.attrs.get("horizonNs", 1)
     periods = []
     independent = []
     next_start = None

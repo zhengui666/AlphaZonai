@@ -184,7 +184,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           findings:entries.flatMap(entry=>entry.findings),previous,confirmationStartNs:run.benchmarkWindows?.confirmation?.startNs,
           signal:api.signal,python:(await workers.nautilusSettings()).python,check:checkDefinition(driver,c,api.signal),
           ...(parentDefinitions&&{parents:{entries:parentDefinitions,modesById,scope:{start:task.input.start,end:task.input.end,
-            horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds}}})});
+            horizon:c.horizon,scheduled:!!c.labelClockNs,decisionIntervalSeconds:c.decisionIntervalSeconds}}})});
         return api.commit(async tx=>{
           const record=await editRun(tx,c.id);
           const pinned=await pinDiscoveredFactors(tx,library);

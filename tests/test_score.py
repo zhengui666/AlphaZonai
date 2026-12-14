@@ -54,3 +54,6 @@ class DecisionRanks(unittest.TestCase):
         self.assertEqual(together, separate)
         self.assertEqual(together["coverage"]["miPeriods"], 8)
         self.assertEqual(together["coverage"]["independentBlocks"], 5)
+        frame.attrs["labelClock"] = "next_release"
+        scheduled = grouped_scores(frame, {}, "cross_sectional", ["a", "b"])
+        self.assertEqual(scheduled["coverage"]["independentBlocks"], len(sizes))

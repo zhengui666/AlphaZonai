@@ -225,7 +225,9 @@ export function parseManifest(body:string):ManifestRow[]{
     if(nonempty(source))definition.source=source;
     const market=record?.originalMarket??record?.market??manifest.market;
     if(nonempty(market))definition.originalMarket=market;
-    const horizon=record?.originalHorizon??record?.horizon??manifest.input?.horizon;
+    const bound=manifest.input?.horizon;
+    const horizon=record?.originalHorizon??record?.horizon??
+      (bound&&manifest.input?.labelClockNs?`next scheduled release within ${bound} minutes`:bound);
     if(horizon)definition.originalHorizon=typeof horizon==='number'?horizon+' minutes':String(horizon);
     return {definition,origin,version:version(record?.revision)??version(record?.revisionId)??version(record?.version)??manifestRevision};
   });
@@ -301,11 +303,12 @@ function prepareEntry({record,source,aliases=[],canDerive=false,requested,adapta
 }
 
 type RequestedParents={entries:readonly FactorEntry[];modesById:Record<string,EvaluationMode[]>;
-  scope?:{start?:string|number;end?:string|number;decisionIntervalSeconds?:number;horizon?:number}};
+  scope?:{start?:string|number;end?:string|number;decisionIntervalSeconds?:number;horizon?:number;scheduled?:boolean}};
 function libraryEntry(entry:FactorEntry,requested:boolean,scope?:RequestedParents['scope']):Entry{
   const adaptation=entry.operator==='public-import'?
     `Local translation of the daily formula. Applied to ${entry.evaluationMode}`+
-      (scope?.horizon?` with a ${scope.horizon}-minute horizon.`:'.'):entry.adaptation;
+      (scope?.scheduled?` for the next scheduled release within ${scope.horizon} minutes.`:
+        scope?.horizon?` with a ${scope.horizon}-minute horizon.`:'.'):entry.adaptation;
   const source=entrySource(entry,{...(entry.sourceProvenance??{
     kind:entry.runId?'run':entry.origin,location:entry.runId??entry.source?.url??entry.id,
     ...(entry.source?.url&&{reference:entry.source.url}),factorId:entry.candidateId??entry.id,revision:entry.source?.version??entry.revisionId,

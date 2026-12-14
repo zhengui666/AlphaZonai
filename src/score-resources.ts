@@ -5,14 +5,14 @@ import {join} from 'node:path';
 // The trusted bridge and the isolated worker each load pandas and Arrow.
 const pythonRuntimeBytes = 256 * 1024 ** 2;
 
-export type SnapshotShape = {rows?: number; maxInstrumentRows?: number; decisionRows?: number; featureColumns?: string[]; labelRows?: number; decisionLabelRows?: number};
+export type SnapshotShape = {rows?: number; maxInstrumentRows?: number; decisionRows?: number; decisionInputRows?: number; featureColumns?: string[]; labelRows?: number; decisionLabelRows?: number};
 
 // Cold estimates include the native object conversion, sort, labels and optional quotes.
 // For repeated windows the bridge reports its observed high-water RSS on Linux.
 export function prepareWorkingSet(snapshot: SnapshotShape, panel: boolean, streams?: number, lastPeak?: number) {
   const width = (snapshot.featureColumns?.length ?? 9) + 2;
   const rows = snapshot.rows ?? (streams === undefined ? 1_600_000 : Math.min(streams * 12_000, 1_600_000));
-  const decoded = rows * width * 8 * 5 + (panel ? (snapshot.decisionRows ?? rows) * 256 : 0);
+  const decoded = rows * width * 8 * 5 + (panel ? (snapshot.decisionInputRows ?? snapshot.decisionRows ?? rows) * 256 : 0);
   const initial = pythonRuntimeBytes + decoded;
   return Math.max(512 * 1024 ** 2, lastPeak ? Math.ceil(lastPeak * 1.1) : initial);
 }
@@ -27,7 +27,7 @@ export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape
   const snapshotBytes = sizes.reduce((total, size) => total + size, 0);
   const width = (snapshot.featureColumns?.length ?? 0) + 2; // Timestamp and instrument form the index.
   const rows = snapshot.rows ?? snapshot.labelRows ?? 0;
-  const decisionRows = snapshot.decisionRows ?? snapshot.decisionLabelRows ?? 0;
+  const decisionRows = snapshot.decisionInputRows ?? snapshot.decisionRows ?? snapshot.decisionLabelRows ?? 0;
   const labeledCells = crossSectional ? decisionRows * (width + 4 + 3) : rows * 3;
   const decodedBytes = (rows * width + labeledCells) * 8;
   // Grouped correlations and ranks need working arrays alongside the aligned columns.

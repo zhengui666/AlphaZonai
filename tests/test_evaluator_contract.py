@@ -12,9 +12,9 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from batch_workers import worker_limit, Workers
-from benchmark import controls, common_scores, compare_snapshot, market_control
+from benchmark import controls, common_scores, compare_snapshot, delayed_target, market_control
 from bridge import event_statistics, label_stats, return_labels, sandbox_available, score_frame, snapshot_digest
-from factor_plan import field_catalog
+from factor_plan import field_catalog, inspect_source
 from preflight import preflight, snapshot_facts
 from score import evaluate, decision_frames
 from score_cache import cache_path
@@ -217,6 +217,31 @@ class IsolatedEvaluationTests(unittest.TestCase):
         np.testing.assert_equal(output.abstain.to_numpy(), (frame.groupby("instrument").cumcount() < 2).to_numpy())
         self.assertEqual(result["coverage"]["abstained"], 12)
         self.assertEqual(result["coverage"]["outputMissing"], 0)
+
+    def test_scheduled_bar_panel_keeps_native_controls_and_unpriced_leaders(self):
+        catalog = field_catalog(["close", "open"], PANEL, quote_panel=False)
+        no_quote = inspect_source("def factor(df): return df.quote_mid", PANEL, catalog)
+        self.assertEqual(no_quote["failure"], "FACTOR_INPUT")
+        clock = [str(day * 1440 * MINUTE) for day in (0, 1, 2, 5, 6, 7, 8, 9)]
+        frame = pd.DataFrame([(int(t), asset, 100., 100. + step * i)
+                              for step, t in enumerate(clock, 1) for i, asset in enumerate("ABCDEF", 1)],
+                             columns=["ts", "instrument", "open", "close"])
+        frame.to_parquet(self.path / "features.parquet", index=False)
+        frame[["ts", "instrument"]].assign(source_row=frame.index).to_parquet(self.path / "decisions.parquet", index=False)
+        config = {"evaluationMode": PANEL, "dataClass": "Bar", "targetField": "bar.open_to_close",
+                  "labelClockNs": clock, "horizon": 3 * 1440, "maxLabelAgeSeconds": 0, "nanLimit": .3,
+                  "factors": [{"id": "c", "kind": "candidate", "code": "def factor(df): return cs_rank(df.close)"}]}
+        labels = return_labels(frame, config["horizon"], config["targetField"], True, 0, warmup_rows=6, label_clock_ns=clock)
+        labels["warmup"] = frame.ts == 0
+        labels.to_parquet(self.path / "decision_labels.parquet", index=False)
+        self.assertIsNone(delayed_target(labels, config))
+        report = compare_snapshot(self.path, config, score_frame)
+        self.assertEqual(report["scope"]["targetField"], "bar.open_to_close")
+        self.assertEqual([row["id"] for row in report["standalone"]],
+                         ["control:price-level", "control:one-step-return", "control:bar-return", "c"])
+        for row in report["standalone"]:
+            self.assertEqual(row["coverage"]["independentBlocks"], 6)
+            self.assertEqual((row["topLongBar"]["decisions"], row["topLongBar"]["measured"]), (7, 6))
 
     def test_market_diagnostic_has_separate_support_and_never_learns_from_a_retest(self):
         data = "nautilus_trader.model.data:QuoteTick"

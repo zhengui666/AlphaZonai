@@ -8,7 +8,7 @@ import {ctx,withAbortSignal} from '../src/store.ts';
 import {Store} from '../src/store.ts';
 import {EvaluationIndex,EvaluationRecord,createEvaluationTask,reconcileEvaluations,submitEvaluation,submitEvaluationBatch} from '../src/evaluations.ts';
 import {registerWindow} from '../src/run-state.ts';
-import {FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
+import {evaluationScope,FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
 import type {Driver} from '../src/driver.ts';
 import {ScoreResourceError} from '../src/score-resources.ts';
@@ -265,6 +265,37 @@ test('a fixed revision can be measured without models, survives retries and neve
     assert.equal(other.result.comparison.standalone[0].direction,undefined);
   }
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
+});
+
+test('scheduled Bar evaluations preserve the saved panel target and separate directions by return leg',async t=>{
+  const revision={...publicFactorPins.find(f=>f.evaluationMode==='cross_sectional')!,runId:'r'};
+  const input={targetField:'bar.open_to_close',maxLabelAgeSeconds:0,warmupSeconds:60,labelClockNs:['200','300'],horizon:5,data:{data_cls:'Bar'}};
+  const scope=evaluationScope({...input,evaluationMode:revision.evaluationMode,warmupRows:8},revision);
+  assert.equal(scope.warmupRows,8);
+  assert.deepEqual(scope.labelClockNs,input.labelClockNs);
+  const task=createEvaluationTask({
+    keys:[],contract:'',score:async()=>assert.fail('unexpected score'),
+    prepare:async c=>({snapshotId:'panel',targetField:c.targetField,decisionLabelRows:10}),
+    compare:async()=>({scope:{},comparisons:[],standalone:[{id:revision.id,kind:'candidate',rawScores:{rank_ic:.1}}]}),
+  });
+  const store=new Store(':memory:',[task]);
+  t.after(()=>store.close());
+  await store.commit(async tx=>{
+    await saveLibraryRevision(tx,revision);
+    await setLibraryEvaluation(tx,revision.id,'evaluated',{runId:'r',scope,direction:1});
+  });
+  const submit=(extra:Record<string,unknown>={})=>store.commit(tx=>submitEvaluation(tx,task,
+    {id:randomUUID(),kind:'factor',revisionId:revision.id,start:'200',end:'400',...input,...extra},'catalog'));
+  const id=await submit();
+  const item=(await store.snapshot(EvaluationRecord,id))!;
+  assert.deepEqual(item.scope,{...input,start:'200',end:'400',evaluationMode:'cross_sectional'});
+  store.resume();
+  await store.waitForJob(item.task,withAbortSignal(AbortSignal.timeout(5000)));
+  const result=(await store.snapshot(EvaluationRecord,id))!.result;
+  assert.ok(result&&'scopeMatch' in result&&result.scopeMatch==='same');
+  await assert.rejects(submit({directionFrom:id,targetField:'close'}),{reason:'SCOPE_MISMATCH'});
+  await assert.rejects(submit({targetField:'open'}),{reason:'BAR_TARGET_REQUIRED'});
+  await assert.rejects(submit({maxQuoteAgeSeconds:1}),{reason:'QUOTE_CLOCK_CONFLICT'});
 });
 
 test('a preparation memory failure records the requested and available bytes',async t=>{

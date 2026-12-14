@@ -87,6 +87,9 @@ def clocks(labels, source, current, lag, metadata):
               "nonForward": count(duration <= 0), "shortHorizon": count(duration < horizon),
               "longHorizon": count(duration > horizon), "lagRows": lag, "lagAvailable": count(past.notna()),
               "lagBeyondHorizon": count(ts - past > horizon), "lagCrossDay": count(ts // DAY != past // DAY)}
+    if labels.attrs.get("labelClock") == "next_release":
+        report.pop("shortHorizon")  # The horizon bounds an irregular release interval.
+        report["labelClock"] = "next_release"
     if "ts_event" in source:
         report["futureEvent"] = count(source.ts_event > ts)
     if "quote_ts" in current:
@@ -98,6 +101,9 @@ def clocks(labels, source, current, lag, metadata):
 
 
 def controls(labels, source, current, panel, lag):
+    if panel and labels.attrs.get("labelClock") == "next_release":
+        price = source.close
+        return {"reversalRows": 1 - price / price.groupby(streams(labels), sort=False).shift(lag)}
     if panel and {"bid_size", "ask_size"} <= set(source):
         bid, ask = source.bid_size, source.ask_size
         imbalance = (bid - ask) / (bid + ask).where(bid + ask > 0)
@@ -187,10 +193,12 @@ def run(path, exports, mode, lag, delay, metadata):
     current = pd.read_parquet(path / "decisions.parquet") if panel else source
     if panel:
         source = source.iloc[current.source_row.to_numpy()].reset_index(drop=True)
+        if labels.attrs.get("labelClock") == "next_release":
+            delay = None
     report = {"mode": mode, "horizonMinutes": horizon, "delayMinutes": delay,
               "clock": clocks(labels, source, current, lag, metadata), "candidates": {}}
     baselines = controls(labels, source, current, panel, lag)
-    delayed = shifted(labels, labels.target, delay)
+    delayed = shifted(labels, labels.target, delay) if delay is not None else None
     signals, daily = {}, {}
     for export in exports:
         run = json.loads(export.read_text())
@@ -212,6 +220,8 @@ def run(path, exports, mode, lag, delay, metadata):
                     report["candidates"][key] = {"failure": result["failure"]}
                     continue
                 eligible = rows.get("inputEligible", pd.Series(True, index=rows.index))
+                if "warmup" in labels:
+                    eligible = eligible & ~labels.warmup
                 abstain = rows.get("abstain", pd.Series(False, index=rows.index))
                 signal = direction * rows.factor.where(eligible & ~abstain)
                 signals[key] = signal.where(labels.target.notna())

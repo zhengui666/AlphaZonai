@@ -45,7 +45,7 @@ test('time-series midpoint diagnostics require an explicit clock and never enabl
   assert.deepEqual(availableModes({...joint,labelRows:100,decisionLabelRows:100}),['time_series']);
 });
 
-test('only explicit native time series can request earlier unscored history',()=>{
+test('without a release clock only explicit native time series can request earlier unscored history',()=>{
   const native={evaluationMode:'time_series' as const};
   const cold=admit(native),warm=admit({...native,warmupSeconds:3600});
   assert.ok(!Object.hasOwn(cold,'warmupSeconds'));
@@ -74,11 +74,34 @@ test('exact native Bar labels keep the full schedule out of model prompts',()=>{
   assert.doesNotMatch(prompt,/179081640|predictionHorizonMinutes/);
   for(const bad of [null,[],['0'],[1,2],['1','1'],['2','1'],['01','2'],['1','2.0'],['1','9223372036854775808']])
     assert.throws(()=>admit({...params,labelClockNs:bad}),{reason:'INVALID_LABEL_CLOCK'});
-  for(const extra of [{evaluationMode:undefined},{evaluationMode:'cross_sectional'},{decisionIntervalSeconds:60},{maxQuoteAgeSeconds:20}])
+  for(const extra of [{evaluationMode:undefined},{decisionIntervalSeconds:60},{maxQuoteAgeSeconds:20}])
     assert.throws(()=>admit({...params,...extra}),{reason:'NATIVE_TIME_SERIES_ONLY'});
   for(const maxLabelAgeSeconds of [undefined,1])
     assert.throws(()=>admit({...params,maxLabelAgeSeconds}),{reason:'EXACT_LABELS_REQUIRED'});
   assert.throws(()=>admit({...params,data:{data_cls:'QuoteTick'}}),{reason:'BAR_ONLY'});
+});
+
+test('scheduled Bar panels compare exact releases without quote clocks or future eligibility',()=>{
+  const labelClockNs=['1790816400000000001','1791075600000000000'];
+  const params={evaluationMode:'cross_sectional',maxLabelAgeSeconds:0,labelClockNs,horizon:4500,targetField:'bar.open_to_close'};
+  const panel=admit({...params,warmupSeconds:60});
+  assert.equal(panel.decisionIntervalSeconds,undefined);
+  assert.equal(panel.maxQuoteAgeSeconds,undefined);
+  assert.ok(!sameRunAdmission(panel,admit({...panel,targetField:'close'})));
+  const prompt=researchPromptContext({...panel,decisionLabelRows:20,labelRows:90});
+  assert.match(prompt,/"labelClockCount":2,"maximumHorizonMinutes":4500/);
+  assert.match(prompt,/"targetField":"bar.open_to_close","maxLabelAgeSeconds":0,"warmupSeconds":60/);
+  assert.match(prompt,/"decisionLabelRows":20/);
+  assert.match(prompt,/ts_init equal to ts/);
+  assert.match(prompt,/excludes the gap/);
+  assert.match(prompt,/immediate scheduled successor/);
+  assert.doesNotMatch(prompt,/179081640|quote_mid|quote_ts|"labelRows"|predictionHorizonMinutes|Only labels use/);
+  for(const targetField of [undefined,'open','quote_mid'])
+    assert.throws(()=>admit({...params,targetField}),{field:'targetField',reason:'BAR_TARGET_REQUIRED'});
+  for(const extra of [{decisionIntervalSeconds:60},{maxQuoteAgeSeconds:20}])
+    assert.throws(()=>admit({...params,...extra}),{field:'labelClockNs'});
+  assert.throws(()=>admit({...params,maxLabelAgeSeconds:1}),{reason:'EXACT_LABELS_REQUIRED'});
+  assert.throws(()=>admit({...params,data:{data_cls:'TradeTick'}}),{reason:'BAR_ONLY'});
 });
 
 test('catalog scope, order and units belong to the immutable request',()=>{

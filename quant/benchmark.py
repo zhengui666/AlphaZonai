@@ -91,6 +91,8 @@ def delayed_target(labels, config):
     """Move the start and end of the return by one exact observation interval."""
     target = labels.target
     if config["evaluationMode"] == "cross_sectional":
+        if config.get("labelClockNs") is not None:
+            return None  # Scheduled releases have no fixed decision interval.
         delay = config.get("decisionIntervalSeconds", 60) * 1_000_000_000
         labels, repeated = _panel_labels(labels)
         if repeated:
@@ -364,11 +366,14 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
     source, units = config.get("dataClass", ""), config.get("fieldUnits", {})
     price_field = observation_price(config.get("targetField"))
-    diagnostics = [market_control(mode, source, units, price_field)]
-    if mode == "cross_sectional" and source.removeprefix("nautilus_trader.model.data:") in ("Bar", "TradeTick"):
+    # Scheduled Bar panels use native-price controls, still scored across instruments.
+    quote_panel = mode == "cross_sectional" and config.get("labelClockNs") is None
+    control_mode = "cross_sectional" if quote_panel else "time_series"
+    diagnostics = [market_control(control_mode, source, units, price_field)]
+    if quote_panel and source.removeprefix("nautilus_trader.model.data:") in ("Bar", "TradeTick"):
         diagnostics.append(market_control(mode, source, units, panel_sizes=True))
     retest = config.get("benchmarkPhase") == "evaluation"
-    simple = controls(mode, price_field, lag,
+    simple = controls(control_mode, price_field, lag,
                       [d for d in diagnostics if d and (not retest or d["id"] in directions)])
     references.extend(simple)
 
@@ -410,7 +415,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     if config.get("horizon"):
         labels.attrs.setdefault("horizonNs", config["horizon"] * MINUTE)
     later_entry = None
-    if mode == "cross_sectional" and "askToBidTarget" in labels and len(labels):
+    if quote_panel and "askToBidTarget" in labels and len(labels):
         delay = config.get("decisionIntervalSeconds", 60)
         compare_entry = "targetTs" in labels and 0 < delay * 1_000_000_000 < labels.attrs.get("horizonNs", 0)
         columns = ["quote_ask", "quote_mid"] + (["quote_ts"] if compare_entry else [])
@@ -423,7 +428,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     scoring_rows = len(labeled)
     scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
                                     "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "warmupSeconds", "labelClockNs") if k in config}
-    scope.update(evaluationMode=mode, targetField="quote_mid" if mode == "cross_sectional" else config.get("targetField"),
+    scope.update(evaluationMode=mode, targetField="quote_mid" if quote_panel else config.get("targetField"),
                  observations=len(labels), scoringRows=scoring_rows, labeledRows=len(labeled),
                  instruments=labeled.instrument.nunique(), firstTsNs=str(labeled.ts.min()) if len(labeled) else None,
                  lastTsNs=str(labeled.ts.max()) if len(labeled) else None,

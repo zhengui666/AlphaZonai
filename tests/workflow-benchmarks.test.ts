@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {test} from 'node:test';
 import {ctx} from '../src/store.ts';
-import {benchmarkGeneration,improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult,type BenchmarkReceipt,type Window} from '../src/factor-benchmark.ts';
+import {benchmarkGeneration,discoveryQuality,improvementVerdict,researchExamples,splitBenchmarkWindow,type BenchmarkResult,type BenchmarkReceipt,type Window} from '../src/factor-benchmark.ts';
 import type {Driver,DriverConfig} from '../src/driver.ts';
 import type {DiscoveredFactor} from '../src/factor-discovery.ts';
 import {FactorRecord} from '../src/factor-library.ts';
@@ -346,6 +346,24 @@ test('open research sees discovery controls, compares seeds by default, and cann
   assert.deepEqual(run.confirmationShortlist,[]);
   assert.equal(run.confirmationCoverage,undefined);
   assert.ok(!prompts.has('0.0:promotion'));
+});
+
+test('scheduled panel penalties use measured overlap across days regardless of the maximum horizon',async()=>{
+  const row={id:'child'} as Candidate;
+  const discovery=await compare([{id:row.id,kind:'candidate',code:'child'}],runConfig(),new AbortController().signal,'cross_sectional');
+  for(const pair of discovery.comparisons)pair.stability={days:20,meanGain:.125,standardError:.01};
+  const group={evaluationMode:'cross_sectional' as const,required:{child:controls},discovery};
+  const adjusted=()=>discoveryQuality(row,group,4)?.adjustedGain;
+  discovery.scope.horizon=1440;
+  assert.equal(adjusted(),undefined);
+  discovery.scope.labelClockNs=['100','200'];
+  assert.equal(discoveryQuality(row,{...group,evaluationMode:'time_series'},4)?.adjustedGain,undefined);
+  const gain=adjusted();
+  assert.equal(gain,.125-.01*Math.sqrt(2*Math.log(4)));
+  discovery.scope.horizon=1439;
+  assert.equal(adjusted(),gain);
+  discovery.comparisons[0].stability!.overlappingDays=true;
+  assert.equal(adjusted(),undefined);
 });
 
 test('the weakest daily control gain ranks seeds across directions, and a holdout loss removes the winner',async t=>{

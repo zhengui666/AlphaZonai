@@ -387,7 +387,7 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
 
 
 def label_stats(labels, mode, field, horizon, max_age):
-    panel = mode == "cross_sectional"
+    panel = mode == "cross_sectional" and labels.attrs.get("labelClock") != "next_release"
     valid = int(labels.target.count())
     known = labels.targetTs != pd.NaT.value
     clock = labels.attrs.get("labelClock", "decisions" if panel else "observations")
@@ -471,7 +471,7 @@ def window_description(start, end, lo, hi):
 
 
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
-            decision_interval_seconds=60, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
+            decision_interval_seconds=None, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
             max_label_age_seconds=None, field_units=None, warmup_seconds=None, label_clock_ns=None):
     import nautilus_trader
     from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
@@ -484,16 +484,19 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         raise ValueError("Unknown evaluation mode")
     if max_label_age_seconds is not None and (type(max_label_age_seconds) is not int or max_label_age_seconds < 0):
         raise ValueError("maxLabelAgeSeconds must be a non-negative integer")
+    scheduled_panel = evaluation_mode == "cross_sectional" and label_clock_ns is not None
+    if label_clock_ns is not None and (evaluation_mode is None or max_quote_age_seconds is not None or
+                                       decision_interval_seconds is not None or
+                                       (scheduled_panel and target_field not in ("close", BAR_RETURN))):
+        raise ValueError("Label clock requires time-series scoring or an explicit close or bar.open_to_close panel without a quote clock")
     if warmup_seconds is not None:
         if type(warmup_seconds) is not int or warmup_seconds <= 0:
             raise ValueError("warmupSeconds must be a positive integer")
-        if evaluation_mode != "time_series" or max_quote_age_seconds is not None:
-            raise ValueError("Warm-up requires native time-series scoring without a quote clock")
+        if not scheduled_panel and (evaluation_mode != "time_series" or max_quote_age_seconds is not None):
+            raise ValueError("Warm-up requires native time-series scoring or a scheduled Bar panel without a quote clock")
     catalog = ParquetDataCatalog.from_uri(str(catalog_path))
     query = dict(data or {})
     data_cls = catalog_class(query.pop("data_cls", "Bar"))
-    if label_clock_ns is not None and (evaluation_mode != "time_series" or max_quote_age_seconds is not None):
-        raise ValueError("Label clock requires time-series scoring without a quote clock")
     if benchmark_window:
         start, end = int(benchmark_window["startNs"]), int(benchmark_window["endExclusiveNs"])
     requested_start, end_exclusive, lo, hi = catalog_interval(start, end, query, warmup_seconds)
@@ -538,11 +541,26 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     snapshots = [("features",frame), ("labels",labels)]
     mode_labels = [] if evaluation_mode == "cross_sectional" else [("time_series", scored)]
     decision_coverage = {}
+    if decision_interval_seconds is None:
+        decision_interval_seconds = 60
     age = decision_interval_seconds if max_quote_age_seconds is None else max_quote_age_seconds
     conflict = ambiguous_streams(frame) if evaluation_mode != "time_series" else None
     if conflict and evaluation_mode == "cross_sectional":
         raise ValueError(conflict)
-    if evaluation_mode != "time_series" and not conflict:
+    if scheduled_panel:
+        # Membership depends only on this release. Keep unpriced and final decisions in the panel.
+        rows = np.flatnonzero(frame.ts.isin(np.asarray(label_clock_ns, dtype=np.int64)))
+        decisions = frame.iloc[rows][["ts", "instrument"]].reset_index(drop=True)
+        if decisions.duplicated().any():
+            raise ValueError("A scheduled Bar panel requires one row per instrument and release")
+        decisions["source_row"] = rows
+        decision_labels = labels.iloc[rows].reset_index(drop=True)
+        scored = decision_labels.iloc[rows.searchsorted(prefix):]
+        decision_coverage = {"decisionInputRows": len(decisions), "decisionRows": len(scored),
+                             "decisionLabelRows": int(scored.target.count())}
+        mode_labels.append(("cross_sectional", scored))
+        snapshots.extend([("decisions", decisions), ("decision_labels", decision_labels)])
+    elif evaluation_mode != "time_series" and not conflict:
         quotes = decision_quotes(catalog, frame, data_cls, max(0, first_ns - age * 1_000_000_000), last_ns)
         decisions, decision_labels = decision_frames(
             frame, quotes, first_ns, last_ns + 1, horizon, decision_interval_seconds, age,
@@ -589,11 +607,12 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     facts = snapshot_facts(frame, mode_labels)
     if conflict:
         facts["modes"]["cross_sectional"] = {"status": "insufficient", "detail": conflict}
-    fields = {mode: field_catalog(frame.columns, mode) for mode, _ in mode_labels}
-    stats = {mode: label_stats(table, mode, target_field, horizon, age if mode == "cross_sectional" else max_label_age_seconds)
+    fields = {mode: field_catalog(frame.columns, mode, quote_panel=not scheduled_panel) for mode, _ in mode_labels}
+    stats = {mode: label_stats(table, mode, target_field, horizon,
+                               age if mode == "cross_sectional" and not scheduled_panel else max_label_age_seconds)
              for mode, table in mode_labels}
     if warmup_seconds:
-        stats["time_series"]["rows"] = len(scored)
+        stats[evaluation_mode]["rows"] = len(scored)
     provenance = {"runtime": FACTOR_RUNTIME_VERSION, "nautilus": nautilus_trader.__version__,
                   "dataClass": data_cls.__module__ + ":" + data_cls.__name__,
                   "timezone": "UTC", "order": "ts_init,instrument,source-order",
@@ -838,7 +857,7 @@ if __name__=="__main__":
                     import resource
                     result=prepare(cfg["catalog"],cfg["start"],cfg["end"],cfg["horizon"],
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
-                                   cfg.get("decisionIntervalSeconds",60),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
+                                   cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
                                    cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"),
                                    cfg.get("warmupSeconds"),cfg.get("labelClockNs"))
                     if cfg.get("benchmarkWindow"):
