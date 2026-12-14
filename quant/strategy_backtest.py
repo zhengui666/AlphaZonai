@@ -149,6 +149,27 @@ def daily_catalog(catalog, first, last):
 class DailyCatalogNode(AlignedCatalogNode):
     """Bound native catalog prefetch without restarting the engine or its clock."""
 
+    def _create_engine(self, run_config_id):
+        # Nautilus reads every dated selector, then discards definitions already in the engine.
+        load = self.load_catalog
+
+        def catalog(config):
+            def instruments(instrument_ids):
+                if instrument_ids:
+                    cache = self.get_engine(run_config_id).cache
+                    instrument_ids = [i for i in instrument_ids if cache.instrument(i) is None]
+                    if not instrument_ids:
+                        return []
+                return load(config).instruments(instrument_ids=instrument_ids)
+
+            return SimpleNamespace(instruments=instruments)
+
+        self.load_catalog = catalog
+        try:
+            return super()._create_engine(run_config_id)
+        finally:
+            del self.load_catalog
+
     def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
         if not data_configs:
             raise ValueError("No data in the requested interval")
