@@ -317,6 +317,9 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
     prices = pd.to_numeric(frame[observation_price(target_field)], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     opens = (pd.to_numeric(frame["open"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
              if target_field == BAR_RETURN else None)
+    split_return = opens is not None and max_label_age_seconds == 0
+    if split_return:
+        labels["gapTarget"] = labels["closeToCloseTarget"] = np.nan
     timestamps = frame.ts.to_numpy(dtype=np.int64)
     horizon_ns = horizon * 60_000_000_000
     for indices in frame.groupby(keys, sort=False).indices.values():
@@ -339,6 +342,14 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
         if max_label_age_seconds is not None:
             eligible &= origins + horizon_ns - times[positions] <= max_label_age_seconds * 1_000_000_000
         labels.loc[current[eligible], "target"] = returns[eligible]
+        if split_return:
+            # Keep both extra legs in private labels, never in the feature stream.
+            with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
+                gap = base / prices[current] - 1
+                full = later / prices[current] - 1
+            matched = eligible & np.isfinite(gap) & np.isfinite(full)
+            labels.loc[current[matched], "gapTarget"] = gap[matched]
+            labels.loc[current[matched], "closeToCloseTarget"] = full[matched]
     return labels
 
 

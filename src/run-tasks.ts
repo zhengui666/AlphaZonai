@@ -11,7 +11,7 @@ import {FactorRecord,type FactorEntry} from './factor-library.ts';
 import {discoverFactors,pinDiscoveredFactors,type DiscoveredFactor} from './factor-discovery.ts';
 import {benchmarkParents,incrementalEvidence,researchExamples,splitBenchmarkWindow,type ModeBenchmark} from './factor-benchmark.ts';
 import {researchPromptContext} from './research-context.ts';
-import {longQuoteChecks,recordedScores} from './evolution.ts';
+import {leaderChecks,recordedScores} from './evolution.ts';
 import {freezeLocalFactors,visibleFactors,leadSearches,resolveSources,type PublicSearchEntry} from './research-tools.ts';
 import {RunRecord,closeRun,terminal as isTerminal,confirmCleanup,editRun,indexRun,runParallel,finishTiming,finishLeadTiming,markExposure,registerWindow,
   type RunConfig,type DiscoveryControl,type Lead,type Feedback,type Shortlist,type RunRecordData} from './run-state.ts';
@@ -370,7 +370,7 @@ export function createRunTasks(workers:Workers,driver:Driver,ask:Ask){
           });
           const increment=group&&row.benchmark&&{parents:definitions,assessment:row.benchmark,windows:run.benchmarkWindows,
             ...incrementalEvidence(row,group,ids)};
-          const prediction={...recordedScores(row),coverage,confirmation,...longQuoteChecks(st.benchmarks,row),discoveryQuality:row.discoveryBenchmark?.quality,
+          const prediction={...recordedScores(row),coverage,confirmation,...leaderChecks(st.benchmarks,row),discoveryQuality:row.discoveryBenchmark?.quality,
             previousOverlaps:run.exposure&&{time:run.exposure.overlaps.length,
               sameQuery:run.exposure.overlaps.filter(item=>item.query==='same').length}};
           pending[id]=await tx.enqueue(PromotionTask,{id,revision,context:researchPromptContext(c,revision.evaluationMode,false),

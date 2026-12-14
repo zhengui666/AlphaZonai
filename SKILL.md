@@ -77,6 +77,10 @@ For quote panels, compare midpoint Rank IC with `stability.askToBid` on matched 
 
 `topLongQuote.onEntryAsk` uses the initial ask as denominator. For measured leaders, `meanMidpointMove` minus `meanEntryCost` minus `meanExitCost` equals `meanAskToBid`. The costs are displayed half-spreads. Compare `meanEntryCostAll` across all chosen leaders, including decisions with missing exits. Only the current spread is known at entry.
 
+With `bar.open_to_close` and exact endpoints, `topLongBar` ranks signed scores on shared native timestamps with a single, unambiguous observation stream per name. Use only on comparable scores and synchronized bar definitions. Compare the future bar's return with the change from current close to its open and the full close-to-close return. The means are not additive. `positiveLeaders` retains only strictly positive winning scores. These are gross price marks, separate from within-stock Rank IC and actual fills.
+
+`pairedLeaders` compares each rule's original leaders at shared decision times, without replacing any unpriced name. Check `measured` against `decisions`. All tied winners of both rules need outcomes. The difference is candidate minus reference. The two selected pools can differ from the matched rows used for Rank IC.
+
 ## Settings, strategies and performance
 
 - `settings get` reads dashboard settings. `settings set` updates one section from JSON.

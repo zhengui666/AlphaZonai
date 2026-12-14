@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from benchmark import common_scores, compare_snapshot, delayed_target, stability_metrics, top_long_quote
+from benchmark import common_scores, compare_snapshot, delayed_target, paired_leaders, stability_metrics, top_long_marks
 from bridge import prepare, sandbox_available, score_frame
 from rank_stats import DAY, MINUTE
 from score import evaluate
@@ -26,7 +26,7 @@ class CommonSupport(unittest.TestCase):
         labels.loc[7, "askToBidTarget"] = np.nan
         signals.loc[13, "abstain"] = True
         signals.loc[18:, "factor"] = 2.
-        result = top_long_quote(labels, signals, -1)
+        result, selected = top_long_marks(labels, signals, -1)
         self.assertEqual((result["decisions"], result["measured"]), (2, 1))
         self.assertAlmostEqual(result["meanMidpoint"], .03)
         self.assertAlmostEqual(result["meanAskToBid"], -.02)
@@ -42,12 +42,34 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(matched["equalWeight"]["meanMidpoint"], .032)
         self.assertAlmostEqual(matched["topExcess"]["meanAskToBid"], -.002)
         labels.loc[5, "target"] = np.nan
-        result = top_long_quote(labels, signals, -1)
+        result, _ = top_long_marks(labels, signals, -1)
         self.assertEqual(result["measured"], 1)
         self.assertEqual(result["matchedUniverse"], {"measured": 0})
-        self.assertIsNone(top_long_quote(labels, signals.assign(inputEligible=False), 1)["meanAskToBid"])
+        self.assertIsNone(top_long_marks(labels, signals.assign(inputEligible=False), 1)[0]["meanAskToBid"])
         labels.loc[1, "target"] = np.nan
-        self.assertEqual(top_long_quote(labels, signals, -1)["onEntryAsk"], {"meanEntryCostAll": .03})
+        self.assertEqual(top_long_marks(labels, signals, -1)[0]["onEntryAsk"], {"meanEntryCostAll": .03})
+        pair = paired_leaders(selected, selected.loc[[2]])
+        self.assertEqual((pair["decisions"], pair["measured"]), (1, 0))
+        self.assertIsNone(pair["difference"]["meanAskToBid"])
+
+    def test_bar_leaders_preserve_unpriced_ties_and_use_the_same_days_for_comparisons(self):
+        labels = pd.DataFrame({"ts": np.repeat([1, 2, 3], 5), "instrument": list("ABCDE") * 3,
+                               "target": [.01, .03, .02, .05, -.02] * 3, "gapTarget": .08,
+                               "closeToCloseTarget": [.0908, .1124, .1016, .134, .0584] * 3})
+        labels.loc[6, "target"] = np.nan
+        signals = pd.DataFrame({"factor": [1, 1, 0, -1, -2] * 2 + [0, 0, -1, -2, -3]})
+        summary, a = top_long_marks(labels, signals, 1)
+        self.assertEqual((summary["decisions"], summary["measured"]), (3, 2))
+        self.assertAlmostEqual(summary["meanOpenToClose"], .02)
+        self.assertAlmostEqual(summary["meanGap"], .08)
+        self.assertAlmostEqual(summary["meanCloseToClose"], .1016)
+        self.assertEqual(summary["positiveLeaders"]["decisions"], 2)
+        self.assertEqual(summary["positiveLeaders"]["measured"], 1)
+        self.assertEqual(summary["matchedUniverse"]["measured"], 2)
+        _, b = top_long_marks(labels, signals.assign(inputEligible=labels.ts < 3), -1)
+        pair = paired_leaders(a, b)
+        self.assertEqual((pair["decisions"], pair["measured"]), (2, 1))
+        self.assertAlmostEqual(pair["difference"]["meanOpenToClose"], .04)
 
     def stability(self, frame, mode, signs, delay):
         result = {}

@@ -8,7 +8,7 @@ import pyarrow as pa
 
 from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, decision_terms, equal_assets, groups,
                         shifted_ns, streams, typical_step_ns)
-from score import MIN_PAIRS, _correlations, decision_rows, grouped_scores, observation_price
+from score import MIN_PAIRS, _correlations, ambiguous_streams, decision_rows, grouped_scores, observation_price
 from score_cache import label_file
 
 
@@ -102,8 +102,15 @@ def delayed_target(labels, config):
     return delay / MINUTE, shifted_ns(labels, target, delay)
 
 
-def top_long_quote(labels, signals, direction):
-    """Select before observing future quotes. Never replace a missing winner with a runner-up."""
+def _marks(means):
+    return {col: float(means[col].mean()) if len(means) else None for col in means}
+
+
+def top_long_marks(labels, signals, direction):
+    """Select before observing outcomes. Never replace a missing winner with a runner-up."""
+    quote = "askToBidTarget" in labels
+    fields = ({"target": "meanMidpoint", "askToBidTarget": "meanAskToBid"} if quote else
+              {"target": "meanOpenToClose", "gapTarget": "meanGap", "closeToCloseTarget": "meanCloseToClose"})
     valid = np.isfinite(signals.factor.to_numpy())
     if "inputEligible" in signals:
         valid &= signals.inputEligible.to_numpy()
@@ -115,37 +122,48 @@ def top_long_quote(labels, signals, direction):
     best, worst = scores.transform("max"), scores.transform("min")
     eligible = (scores.transform("size") >= MIN_PAIRS) & (best > worst)
 
-    def complete(mask):
-        group = rows.loc[mask].groupby("ts")[["target", "askToBidTarget"]]
-        return group.mean().loc[group.count().eq(group.size(), axis=0).all(axis=1)]
-
-    def marks(means):
-        return {"meanMidpoint": float(means.target.mean()) if len(means) else None,
-                "meanAskToBid": float(means.askToBidTarget.mean()) if len(means) else None}
+    def outcomes(mask):
+        group = rows.loc[mask].groupby("ts")[list(fields)]
+        complete = group.count().eq(group.size(), axis=0).all(axis=1)
+        return group.mean().rename(columns=fields).where(complete, axis=0)
 
     # Keep the original leader result even when a peer's exit is unknown.
     winners = eligible & (rows.score == best)
-    top = complete(winners)
-    pool = complete(eligible)
+    selected = outcomes(winners)
+    top = selected.dropna()
+    pool = outcomes(eligible).dropna()
     matched = {"measured": len(pool)}
     if len(pool):
         leaders = top.loc[pool.index]
-        bottom = complete(eligible & (rows.score == worst)).loc[pool.index]
-        matched.update(top=marks(leaders), bottom=marks(bottom), equalWeight=marks(pool),
-                       topExcess=marks(leaders - pool))
-    result = {"decisions": rows.ts[eligible].nunique(), "measured": len(top), **marks(top),
+        bottom = outcomes(eligible & (rows.score == worst)).loc[pool.index]
+        matched.update(top=_marks(leaders), bottom=_marks(bottom), equalWeight=_marks(pool),
+                       topExcess=_marks(leaders - pool))
+    result = {"decisions": len(selected), "measured": len(top), **_marks(top),
               "matchedUniverse": matched}
+    if not quote:
+        positive = selected.loc[rows.ts[winners & (rows.score > 0)].unique()]
+        priced = positive.dropna()
+        result["positiveLeaders"] = {"decisions": len(positive), "measured": len(priced), **_marks(priced)}
     if "entryCost" in rows and winners.any():
         # Express all legs per dollar at the initial ask, before averaging tied leaders.
-        selected = rows.loc[winners, ["ts", "entryCost", "target"]]
-        move = selected.target * (1 - selected.entryCost)
-        legs = selected.assign(move=move).groupby("ts")[["entryCost", "move"]].mean()
+        entries = rows.loc[winners, ["ts", "entryCost", "target"]]
+        move = entries.target * (1 - entries.entryCost)
+        legs = entries.assign(move=move).groupby("ts")[["entryCost", "move"]].mean()
         costs = result["onEntryAsk"] = {"meanEntryCostAll": float(legs.entryCost.mean())}
         if len(top):
             entry, gross = legs.loc[top.index].mean()
             costs.update(meanMidpointMove=float(gross), meanEntryCost=float(entry),
                          meanExitCost=float(gross - entry - result["meanAskToBid"]))
-    return result
+    return result, selected
+
+
+def paired_leaders(candidate, reference):
+    """Keep each original selection intact, including incomplete tied exits."""
+    left, right = candidate.align(reference, join="inner", axis=0)
+    complete = left.notna().all(axis=1) & right.notna().all(axis=1)
+    a, b = left.loc[complete], right.loc[complete]
+    return {"decisions": len(left), "measured": len(a), "candidate": _marks(a),
+            "reference": _marks(b), "difference": _marks(a - b)}
 
 
 def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
@@ -370,6 +388,10 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     standalone = {}
     results = {}
     signals = {}
+    leaders = {}
+    measure_legs = "topLongQuote" if "askToBidTarget" in labels else None
+    if "gapTarget" in labels and not ambiguous_streams(labels) and not labels.duplicated(DECISION_KEYS).any():
+        measure_legs = "topLongBar"
     abstentions = {}
     eligibility = {}
 
@@ -414,8 +436,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         elif isinstance(entry.get("code"), str):
             definition = [mode, entry["code"], entry.get("inputs") or {}]
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
-        if frame is not None and result.get("direction") and "askToBidTarget" in labels:
-            row["topLongQuote"] = top_long_quote(labels, frame, result["direction"])
+        if frame is not None and result.get("direction") and measure_legs:
+            row[measure_legs], leaders[key] = top_long_marks(labels, frame, result["direction"])
         standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:
@@ -465,6 +487,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             if not all_references and rid not in family and not reference.get("diagnostic"):
                 continue
             comparison = {"candidateId": key, "referenceId": rid, "referenceKind": reference["kind"]}
+            if key in leaders and rid in leaders:
+                comparison["pairedLeaders"] = paired_leaders(leaders[key], leaders[rid])
             if reference.get("diagnostic"):
                 comparison["diagnostic"] = True
                 if "formula" in reference:
@@ -521,6 +545,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             comparisons.append(comparison)
         for i in [key, *siblings]:
             if last_use[i] == key:
+                leaders.pop(i, None)
                 signals.pop(i, None)
                 abstentions.pop(i, None)
                 eligibility.pop(i, None)

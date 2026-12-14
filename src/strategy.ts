@@ -5,7 +5,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType as JsonValue} from 'zod';
 import type {Candidate,EvaluationMode,FrozenSelection} from './method.ts';
 import type {RunRecordData} from './run-state.ts';
-import {factorChecks,quoteGuidance,recordedScores} from './evolution.ts';
+import {barGuidance,factorChecks,quoteGuidance,recordedScores} from './evolution.ts';
 import type {ModeBenchmark} from './factor-benchmark.ts';
 
 export type StrategyPlan={title:string;source:string;strategyClass:string;configClass:string;config:Record<string,JsonValue>};
@@ -99,7 +99,9 @@ Use executionWindow.start inclusive and executionWindow.end exclusive in UTC for
 For multi-session cash accounts, carry actual cash forward. When unsettled proceeds are restricted, debit buys with fees and release net sales once on the supplied settlement schedule. For equities use instrument.notional_value(event.last_qty, event.last_px) and the actual event.commission in the fill ledger. Distinguish a daily allocation from a lifetime purchase cap. Respect explicit turnover limits. If settlement timing is unknown, state the assumption and its effect on buying power.
 
 Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Treat discoveryQuality.adjustedGain as a search penalty heuristic. Review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.
-${quoteGuidance}`;
+${quoteGuidance}
+${barGuidance}
+Use pairedLeaders for differences between original selections at shared decision times. Missing exits remain unpriced.`;
 
 export type EvidenceSelector={evaluationMode?:EvaluationMode;signalKind?:'binary'|'continuous'};
 export type Omission={id:string;reason:'FORMULA_TOO_LONG'|'MISSING_REVISION'|'MISSING_EVIDENCE'};

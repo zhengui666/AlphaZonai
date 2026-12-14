@@ -445,15 +445,19 @@ test('a discovery winner remains eligible across generations without a second su
 test('review and strategy keep supported raw scores separate from all-stream scores and paired gains',async t=>{
   let review='';
   const stability={days:57,meanGain:.08};
+  const marks={meanGap:.02,meanOpenToClose:-.01,meanCloseToClose:.0098};
+  const topLongBar={decisions:20,measured:18,...marks};
+  const pairedLeaders={decisions:18,measured:16,candidate:marks,reference:marks,
+    difference:{meanGap:0,meanOpenToClose:0,meanCloseToClose:0}};
   const app=await workflow(t,{describe,prepare,score:async()=>({scores:scores(.1),selectionScores:scores(-.2)}),
     compare:async(...args)=>{
       const result=await compare(...args);
       const item=result.standalone.find(f=>f.kind==='candidate')!;
-      Object.assign(item,{direction:-1,rawScores:scores(.1),rawSelectionScores:scores(-.2)});
+      Object.assign(item,{direction:-1,rawScores:scores(.1),rawSelectionScores:scores(-.2),topLongBar});
       for(const pair of result.comparisons)pair.candidate!.direction=-1;
       result.comparisons.push({candidateId:item.id,referenceId:'control:displayed-imbalance',referenceKind:'control',
         diagnostic:true,status:'unavailable',reason:'No supported direction',reference:{direction:-1},
-        coverage:{pairedRows:360,scoredRows:356},delta:{rank_ic:.08},stability});
+        coverage:{pairedRows:360,scoredRows:356},delta:{rank_ic:.08},stability,pairedLeaders});
       return result;
     }},async(...args)=>{
       if(args[2].endsWith(':promotion'))review=args[3];
@@ -463,13 +467,16 @@ test('review and strategy keep supported raw scores separate from all-stream sco
   const run=await app.read(),strategy=strategyEvidence(run)[0];
   const {prediction}=JSON.parse(review.split('\n').at(-1)!);
   for(const row of [prediction,strategy]){
+    assert.deepEqual(row.topLongBar,{discovery:topLongBar,confirmation:topLongBar});
     assert.equal(row.rawScores.rank_ic,.1);
     assert.equal(row.rawSelectionScores.rank_ic,-.2);
     assert.equal(row.selectionScores.rank_ic,.2);
     assert.equal(row.direction,-1);
   }
   const diagnostic={referenceId:'control:displayed-imbalance',referenceKind:'control',diagnostic:true,status:'unavailable',reason:'No supported direction',
-    referenceDirection:-1,rankGain:.08,pairedRows:360,scoredRows:356,stability};
+    referenceDirection:-1,rankGain:.08,pairedRows:360,scoredRows:356,stability,pairedLeaders};
+  assert.match(review,/meanOpenToClose/);
+  assert.deepEqual(factorExport(run).factors[0].topLongBar,prediction.topLongBar);
   assert.deepEqual(strategy.holdoutChecks?.at(-1),diagnostic);
   assert.deepEqual(run.generations[0].feedback.sample.positive[0].comparisons.at(-1),diagnostic);
 });
