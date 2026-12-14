@@ -130,15 +130,50 @@ def _later_entry_marks(labels, book, delay_seconds):
     ts = labels.ts.to_numpy()
     later = ts + delay_seconds * 1_000_000_000
     receipt = book.quote_ts.to_numpy()[following]
-    valid = ((following >= 0) & (ts[following] == later) & (receipt > ts) & (receipt <= later)
-             & (labels.targetTs.to_numpy() > later))
+    available = (following >= 0) & (ts[following] == later) & (receipt > ts) & (receipt <= later)
+    valid = available & (labels.targetTs.to_numpy() > later)
     marks = {"ts": ts}
     for target, field in (("target", "quote_mid"), ("askToBidTarget", "quote_ask")):
         entry = book[field].to_numpy()
         move = (1 + labels[target].to_numpy()) * entry / entry[following] - 1
         move[~valid] = np.nan
         marks[target] = move
+    # Keep entry changes observable even if no fresh terminal quote arrives.
+    ask, mid = book.quote_ask.to_numpy(), book.quote_mid.to_numpy()
+    marks["askChange"] = np.where(available, (ask[following] - ask) / ask, np.nan)
+    marks["midpointDrift"] = np.where(available, (mid[following] - mid) / ask, np.nan)
+    marks["entryLocked"] = available & (ask[following] == mid[following])
+    if "targetLocked" in labels:
+        marks["exitLocked"] = labels.targetLocked.to_numpy()
     return pd.DataFrame(marks, index=labels.index, copy=False)
+
+
+def _first_entry(first, later, tickets, delay):
+    entries = tickets.set_index("ts")
+    priced = entries.askChange.notna()
+    paired = later.loc[first.index]
+    observed = paired.dropna().index
+    missing = first.loc[~priced]
+    result = {"delaySeconds": delay, **paired_leaders(first, paired),
+              "entries": int(priced.sum()), "lockedEntries": int(entries.entryLocked.sum()),
+              "withoutLaterEntry": {"decisions": len(missing), "measured": len(missing.dropna()),
+                                    **_marks(missing.dropna())}}
+    for t in first.index.difference(observed):
+        exit_known = first.loc[t].notna().all()
+        reason = ("exit_not_newer" if exit_known else "exit") if priced.at[t] else ("entry" if exit_known else "both")
+        result.setdefault("unpricedByDate", {})[str(pd.Timestamp(t, unit="ns").date())] = reason
+    if "exitLocked" in entries:
+        result["lockedExits"] = int(entries.exitLocked.sum())
+    if priced.any():
+        changes = entries.loc[priced]
+        result.update(meanAskChange=float(changes.askChange.mean()),
+                      meanMidpointDrift=float(changes.midpointDrift.mean()),
+                      meanHalfSpreadChange=float((changes.askChange - changes.midpointDrift).mean()))
+    if len(observed):
+        delta = entries.loc[observed, "askChange"]
+        result.update(pairedAskChange=float(delta.mean()),
+                      meanLaterOnInitialAsk=float((first.loc[observed, "meanAskToBid"] - delta).mean()))
+    return result
 
 
 def top_long_marks(labels, signals, direction, later_entry=None):
@@ -179,7 +214,8 @@ def top_long_marks(labels, signals, direction, later_entry=None):
     leaders = rows.loc[winners, ["ts", "score"]]
     tied = leaders.ts.duplicated(keep=False)
     qualifying = leaders.ts[~tied & (leaders.score > 0)]
-    first = selected.loc[qualifying.groupby(qualifying // DAY).min()]
+    tickets = qualifying.groupby(qualifying // DAY).idxmin()
+    first = selected.loc[qualifying.loc[tickets]]
     first_priced = first.dropna()
     top = selected.dropna()
     pool = outcomes(eligible).dropna()
@@ -202,6 +238,7 @@ def top_long_marks(labels, signals, direction, later_entry=None):
             delay, marks = later_entry
             later = outcomes(rows.index[winners], marks)
             result["sameExitLaterEntry"] = {"delaySeconds": delay, **paired_leaders(selected, later)}
+            result["firstSinglePositive"]["sameExitLaterEntry"] = _first_entry(first, later, marks.loc[tickets], delay)
     else:
         positive = selected.loc[rows.ts[winners & (rows.score > 0)].unique()]
         priced = positive.dropna()

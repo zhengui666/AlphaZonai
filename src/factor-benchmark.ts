@@ -19,7 +19,12 @@ type LeaderDates={field:string;dates:number;complete:number;mean?:number;median?
   minimum?:number;maximum?:number;meanWithoutBest?:number};
 type LongMarks<T>=Counted & T & {byDate?:LeaderDates;tiedDecisions?:number;firstSinglePositive?:Counted & T;
   matchedUniverse?:{measured:number;top?:T;bottom?:T;equalWeight?:T;topExcess?:T}};
+type LaterQuote=PairedLeaders<QuoteMeans> & {delaySeconds:number};
+type FirstEntry=LaterQuote & {entries:number;lockedEntries:number;lockedExits?:number;withoutLaterEntry:Counted & QuoteMeans;
+  unpricedByDate?:Record<string,'entry'|'exit'|'both'|'exit_not_newer'>;
+  meanAskChange?:number;meanMidpointDrift?:number;meanHalfSpreadChange?:number;pairedAskChange?:number;meanLaterOnInitialAsk?:number};
 type TopLongQuote=LongMarks<QuoteMeans> & {
+  sameExitLaterEntry?:LaterQuote;firstSinglePositive?:Counted & QuoteMeans & {sameExitLaterEntry?:FirstEntry};
   onEntryAsk?:{meanEntryCostAll:number;meanMidpointMove?:number;meanEntryCost?:number;meanExitCost?:number}};
 type TopLongBar=LongMarks<BarMeans> & {positiveLeaders?:Counted & BarMeans};
 type PairedLeaders<T>=Counted & {candidate:T;reference:T;difference:T};

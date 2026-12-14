@@ -116,14 +116,14 @@ class CommonSupport(unittest.TestCase):
                                "ask_price": [12, 100, 5, 5, 5, 18, 100, 5, 5, 5, 22, 110, 5, 5, 5]})
         quotes["ts_event"] = quotes.ts
 
-        def measure(ticks, horizon=2):
+        def measure(ticks, horizon=2, first=3):
             panel, labels = decision_frames(ticks, ticks, start, start + 3 * MINUTE, horizon, 60, 60)
 
             def score(path, code, *args, **kwargs):
                 if code != "leaders":
                     return {"failure": "FACTOR_INPUT"}, None
                 # No new signals at the later entry. Both original leaders must still be priced.
-                values = panel.instrument.map(dict(zip("ABCDE", [3, 3, 2, 1, 0]))).where(panel.ts == start)
+                values = panel.instrument.map(dict(zip("ABCDE", [first, 3, 2, 1, 0]))).where(panel.ts == start)
                 return {"scores": {"rank_ic": 1.}}, pd.DataFrame({"factor": values})
 
             with TemporaryDirectory() as tmp:
@@ -145,6 +145,29 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(pair["difference"]["meanMidpoint"], .375)
         self.assertAlmostEqual(pair["difference"]["meanAskToBid"], .25)
         self.assertNotIn("sameExitLaterEntry", measure(quotes, 1))
+
+        def single(ticks, first=4):
+            return measure(ticks, first=first)["firstSinglePositive"]["sameExitLaterEntry"]
+
+        self.assertEqual(single(quotes, 3)["decisions"], 0)
+        only = single(quotes)
+        self.assertEqual((only["decisions"], only["entries"], only["measured"]), (1, 1, 1))
+        self.assertAlmostEqual(only["meanAskChange"], .5)
+        self.assertAlmostEqual(only["meanMidpointDrift"], .5)
+        self.assertAlmostEqual(only["meanHalfSpreadChange"], 0)
+        self.assertAlmostEqual(only["meanLaterOnInitialAsk"], 0)
+        self.assertEqual((single(quotes, 2)["lockedEntries"], single(quotes, 2)["lockedExits"]), (1, 1))
+        missing = single(quotes.drop(index=5))
+        self.assertEqual((missing["entries"], missing["measured"]), (0, 0))
+        date = str(pd.Timestamp(start, unit="ns").date())
+        self.assertEqual(missing["unpricedByDate"], {date: "entry"})
+        self.assertAlmostEqual(missing["withoutLaterEntry"]["meanAskToBid"], .5)
+        no_exit = single(quotes.drop(index=10))
+        self.assertEqual((no_exit["entries"], no_exit["measured"]), (1, 0))
+        self.assertAlmostEqual(no_exit["meanAskChange"], .5)
+        self.assertNotIn("pairedAskChange", no_exit)
+        self.assertEqual(no_exit["unpricedByDate"], {date: "exit"})
+        self.assertEqual(single(quotes.drop(index=[5, 10]))["unpricedByDate"], {date: "both"})
 
         stale = quotes.copy()
         stale.loc[6, "ts_event"] = start - 1  # No fresh book at the next exact decision.

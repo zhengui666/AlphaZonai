@@ -53,7 +53,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     horizon_ns = horizon * 60_000_000_000
     sizes = [field for field in ("bid_size", "ask_size") if field in quotes]
     columns = ["ts", "instrument", "source_row", "quote_ts", "quote_event_ts", "quote_bid", "quote_ask",
-               "quote_mid", *("quote_" + field for field in sizes), "target", "targetTs", "askToBidTarget"]
+               "quote_mid", *("quote_" + field for field in sizes), "target", "targetTs", "askToBidTarget", "targetLocked"]
     parts = []
     quote_ages, target_ages, source_ages = [], [], []
     native = frame.groupby("instrument", sort=False).indices
@@ -90,6 +90,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
         source = rows[event_times.searchsorted(decisions, side="right") - 1]
         targets = np.full(len(decisions), np.nan)
         ask_to_bid = np.full(len(decisions), np.nan)
+        locked = np.zeros(len(decisions), dtype=bool)
         target_ts = np.full(len(decisions), pd.NaT.value, dtype=np.int64)
         within = np.flatnonzero(decisions < end_exclusive_ns - horizon_ns)
         if len(within):
@@ -100,6 +101,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
             selected = within[updated]
             targets[selected] = mid[later[updated]] / mid[at[selected]] - 1
             ask_to_bid[selected] = bid[later[updated]] / ask[at[selected]] - 1
+            locked[selected] = bid[later[updated]] == ask[later[updated]]
             if len(selected):
                 origins = decisions[selected]
                 quote_ages.append(origins - exchange[at[selected]])
@@ -110,7 +112,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
                                    **{"quote_" + field: book[field].to_numpy()[at] for field in sizes},
                                    "quote_bid": bid[at], "quote_ask": ask[at],
                                    "quote_mid": mid[at], "target": targets, "targetTs": target_ts,
-                                   "askToBidTarget": ask_to_bid}))
+                                   "askToBidTarget": ask_to_bid, "targetLocked": locked}))
 
     def p95_seconds(ages):
         return float(np.percentile(np.concatenate(ages), 95, overwrite_input=True) / 1e9) if ages else None
@@ -121,7 +123,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     del quote_ages, target_ages, source_ages
     panel = (pd.concat(parts, ignore_index=True).sort_values(["ts", "instrument"], ignore_index=True)
              if parts else pd.DataFrame(columns=columns))
-    outcomes = ["target", "targetTs", "askToBidTarget"]
+    outcomes = ["target", "targetTs", "askToBidTarget", "targetLocked"]
     labels = panel[["ts", "instrument", *outcomes]]
     labels.attrs["horizonNs"] = horizon_ns
     labels.attrs["ageStats"] = age_stats
