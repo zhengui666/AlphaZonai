@@ -77,6 +77,37 @@ class VenueClock(Actor):
                 self.clock.set_time_alert_ns(str(when), when, lambda _: None, allow_past=False)
 
 
+class SessionSchedule(Actor):
+    """Publish the opening universe at each configured pre-open release."""
+
+    def __init__(self, sessions, configs, start, end):
+        super().__init__()
+        self.sessions = {}
+        self.selectors = []
+        for data in configs:
+            if data.data_type is QuoteTick:
+                ids = [data.instrument_id] if data.instrument_id else data.instrument_ids
+                if not ids:
+                    raise ValueError("Session schedule needs explicit quote selectors")
+                self.selectors.append((data.start_time_nanos, data.end_time_nanos, tuple(map(str, ids))))
+        for row in sessions:
+            at = int(row["at_ns"])
+            if start <= at <= end:
+                if not at < int(row["open_ns"]) < int(row["close_ns"]) or at in self.sessions:
+                    raise ValueError("Expected distinct pre-open session releases")
+                self.sessions[at] = row
+
+    def on_start(self):
+        for at in self.sessions:
+            self.clock.set_time_alert_ns(f"session-{at}", at, self.release, allow_past=False)
+
+    def release(self, event):
+        row = self.sessions[event.ts_event]
+        opened = int(row["open_ns"])
+        names = {name for lo, hi, ids in self.selectors if lo <= opened <= hi for name in ids}
+        self.msgbus.publish(topic="alphazonai.session", msg=dict(row, instrument_ids=sorted(names)))
+
+
 class AlignedCatalogNode(BacktestNode):
     """Keep equal receipt times together when Nautilus splits data by row count."""
 
@@ -249,8 +280,11 @@ def main():
                       "nautilus_trader.backtest.models:LatencyModel",
                       "nautilus_trader.backtest.models.latency:LatencyModel")}
         streaming_catalog = config.chunk_size and config.engine.catalogs
-        if models or "cash_audit_checkpoints" in request or session_audit is not None or streaming_catalog:
+        schedule = request.get("session_schedule")
+        if models or "cash_audit_checkpoints" in request or session_audit is not None or streaming_catalog or schedule:
             node.build()
+        if schedule:
+            node.get_engine(config.id).add_actor(SessionSchedule(schedule, config.data, ns(start), end_ns))
         if streaming_catalog:
             use_streamed_data(node.get_engine(config.id), config.data)
         if models:

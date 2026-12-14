@@ -1,4 +1,5 @@
 """Native historical bars initialize state before dated mixed-stream replay."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -18,13 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from strategy_backtest import DailyCatalogNode
 from strategy_receiver import receive
 
-START = datetime(2030, 1, 2, tzinfo=timezone.utc)
+START = datetime(2016, 12, 1, tzinfo=timezone.utc)
 T = int(START.timestamp()) * 10**9
 DAY = 86_400 * 10**9
 SOURCE = f"""
 from nautilus_trader.config import StrategyConfig
 from nautilus_trader.core.datetime import unix_nanos_to_dt
 from nautilus_trader.model.data import BarType
+from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.trading.strategy import Strategy
 
 T, DAY = {T}, {DAY}
@@ -32,6 +34,7 @@ T, DAY = {T}, {DAY}
 class Config(StrategyConfig, frozen=True):
     bar_type: str
     releases: list[int]
+    sessions: list[dict] | None = None
 
 class Probe(Strategy):
     def on_start(self):
@@ -40,7 +43,17 @@ class Probe(Strategy):
         kind = BarType.from_str(self.config.bar_type)
         self.request_bars(kind, unix_nanos_to_dt(T - 2 * DAY), unix_nanos_to_dt(T - 1))
         self.subscribe_bars(kind)
-        self.subscribe_quote_ticks(kind.instrument_id)
+        if self.config.sessions:
+            self.sessions = iter(self.config.sessions)
+            self.msgbus.subscribe(topic="alphazonai.session", handler=self.on_session)
+        else:
+            self.subscribe_quote_ticks(kind.instrument_id)
+
+    def on_session(self, row):
+        assert row == next(self.sessions)
+        assert self.clock.timestamp_ns() == int(row["at_ns"]) == T + next(self.releases)
+        for name in row["instrument_ids"]:
+            self.subscribe_quote_ticks(InstrumentId.from_str(name))
 
     def on_historical_data(self, bar):
         assert self.clock.timestamp_ns() == T and bar.ts_init < T
@@ -52,7 +65,13 @@ class Probe(Strategy):
 
     def on_quote_tick(self, tick):
         assert self.clock.timestamp_ns() == tick.ts_init == tick.ts_event + 1 == T + next(self.releases)
+
+    def on_stop(self):
+        assert next(self.releases, None) is None
 """
+
+native = unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1" or os.getenv("ALPHA_TEST_SSH") == "1",
+                             "native sandbox runner required")
 
 
 class HistoryTest(unittest.TestCase):
@@ -73,9 +92,8 @@ class HistoryTest(unittest.TestCase):
             self.assertEqual([call.kwargs["instrument_ids"] for call in read.call_args_list], [[a.id], [b.id], None])
             self.assertEqual(node.get_engine(config.id).cache.instrument_ids(), [a.id, b.id, c.id])
 
-    @unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1" or os.getenv("ALPHA_TEST_SSH") == "1",
-                         "native sandbox runner required")
-    def test_bars_before_start_and_dated_quotes(self):
+    @contextmanager
+    def replay_data(self):
         with TemporaryDirectory() as root:
             inst = TestInstrumentProvider.equity(symbol="ZZTEST", venue="XSIM")
             kind = BarType.from_str(f"{inst.id}-1-DAY-LAST-EXTERNAL")
@@ -104,11 +122,16 @@ class HistoryTest(unittest.TestCase):
                                          "instrument_ids": [str(inst.id)],
                                          "start_time": T + 100, "end_time": T + DAY + 100}]}}
             request = {"schema": 3, "kind": "backtest", "id": "23fe0453-c85f-4d64-a199-75f54ac7b180",
-                       "start": START.isoformat(), "research_end": START.isoformat(), "end": "2030-01-04T00:00:00Z",
+                       "start": START.isoformat(), "research_end": START.isoformat(), "end": "2016-12-03T00:00:00Z",
                        "allow_zero_fills": True, "require_cash_audit": True,
                        "plan": {"title": "History", "source": SOURCE, "strategyClass": "Probe",
                                 "configClass": "Config", "config": {"bar_type": str(kind),
                                                                     "releases": [3, 100, DAY + 3, DAY + 100]}}}
+            yield catalog, profile, request
+
+    @native
+    def test_bars_before_start_and_dated_quotes(self):
+        with self.replay_data() as (_, profile, request):
             metrics = receive(profile, request, "backtest")["metrics"]
             self.assertEqual((metrics["iterations"], metrics["orders"]), (4, 0))
             self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 2)
@@ -120,8 +143,34 @@ class HistoryTest(unittest.TestCase):
             quotes["end_time"] = T + DAY - 1
             profile["run"]["data"].append(dict(quotes, start_time=T + 2 * DAY, end_time=T + 3 * DAY - 1))
             profile["cash_audit_checkpoints"].append(str(T + 2 * DAY + 300))
-            request["end"] = "2030-01-05T00:00:00Z"
+            request["end"] = "2016-12-04T00:00:00Z"
             request["plan"]["config"]["releases"] = [100, DAY + 3, 2 * DAY + 100]
             metrics = receive(profile, request, "backtest")["metrics"]
             self.assertEqual(metrics["iterations"], 3)
             self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 3)
+
+    @native
+    def test_preopen_roster_uses_dated_quotes_at_inclusive_open(self):
+        with self.replay_data() as (catalog, profile, request):
+            # Publish the opening roster before any quote, even for a name with no ticks.
+            a, b, c = [TestInstrumentProvider.equity(symbol=s, venue="XSIM") for s in ("AAA", "BBB", "CCC")]
+            hour = 3_600 * 10**9
+            at, opened, closed = 14 * hour, 14 * hour + hour // 2, 21 * hour
+            sessions = [{"date": date, "settlement_date": settlement,
+                         "at_ns": str(t + at), "open_ns": str(t + opened), "close_ns": str(t + closed)}
+                        for t, date, settlement in ((T, "2016-12-01", "2016-12-06"), (T + DAY, "2016-12-02", "2016-12-07"))]
+            catalog.write_data([a, b, c])
+            catalog.write_data([TestDataStubs.quote_tick(equity, 9.99, 10, ts_event=t - 1, ts_init=t)
+                                for equity, t in ((a, T + opened), (b, T + DAY + opened))])
+            profile["session_schedule"] = sessions
+            profile["cash_audit_checkpoints"] = list(map(str, (T + at, T + closed, T + DAY + closed)))
+            bars, quotes = profile["run"]["data"]
+            profile["run"]["data"] = [bars, {"data_cls": quotes["data_cls"], "instrument_id": str(a.id),
+                                             "start_time": T, "end_time": T + opened},
+                                      dict(quotes, instrument_ids=[str(c.id), str(b.id)],
+                                           start_time=T + DAY + opened, end_time=T + DAY + closed)]
+            request["plan"]["config"].update(releases=[3, at, opened, DAY + 3, DAY + at, DAY + opened],
+                                              sessions=[dict(sessions[0], instrument_ids=[str(a.id)]),
+                                                        dict(sessions[1], instrument_ids=[str(b.id), str(c.id)])])
+            metrics = receive(profile, request, "backtest")["metrics"]
+            self.assertEqual((metrics["iterations"], metrics["orders"]), (4, 0))

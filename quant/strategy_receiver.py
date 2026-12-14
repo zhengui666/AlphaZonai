@@ -205,6 +205,8 @@ def run_backtest(profile, request, *, deadline=None):
         try:
             payload = {"run": profile["run"], "strategy": native,
                        "start": start.isoformat(), "end": end.isoformat()}
+            if "session_schedule" in profile:
+                payload["session_schedule"] = profile["session_schedule"]
             if profile.get("stream_by_day") is True:
                 if not profile["run"].get("chunk_size"):
                     raise ValueError("Daily streaming requires run.chunk_size")
