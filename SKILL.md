@@ -31,6 +31,8 @@ For the corresponding SIP `quotes` folders, use the same command with `--quote-s
 
 For raw daily SIP directories with `candidate-symbols.json` and annual `YYYY-NNN.jsonl.gz` blocks of 30 requested names with corresponding `.jsonl.done` byte counts, use `python quant/sip_daily_bars.py --input-dir DIRECTORY --output-catalog NEW --start YYYY-MM-DD --end YYYY-MM-DD`. Repeat `--input-dir` for disjoint symbol lists. Bounds are New York source dates, end exclusive. The source labels each day at its start. The importer publishes positive-volume `1-DAY-LAST-EXTERNAL` bars at the following New York midnight. Check `sip-daily-bars.json` for dates, symbols and excluded zero-activity rows. Use publication time to set the UTC research window. A daily close-to-close return includes overnight moves.
 
+For time-series Bar research, `--target-field bar.open_to_close` uses the open and close of the same future bar selected by the horizon. Choose nonoverlapping bars released at interval end. This excludes the gap since the current close. `--max-label-age-seconds 0` requires the exact endpoint, so weekends and missing bars can reduce coverage. Price controls and event-drop triggers use the current close. The label does not include execution costs.
+
 ### Conditional event rate
 
 ```sh

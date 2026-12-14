@@ -29,7 +29,7 @@ const market={
   horizon:integer('Forward-return horizon in minutes (default 5).'),
   'data-file':arg('file','Native Nautilus catalog query as JSON. Use - for stdin.'),
   'instrument-field':arg('string','Source column identifying each instrument.'),
-  'target-field':arg('string','Numeric price field for time-series returns.'),
+  'target-field':arg('string','Time-series price field, or bar.open_to_close for the future bar’s own open-to-close return.'),
   'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
 };
 const panelClock={

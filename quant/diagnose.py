@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from bridge import score_frame
+from score import observation_price
 from factor_plan import MODES
 from rank_stats import DAY, MINUTE, equal_assets, groups, native_days, shifted_ns, streams
 from score_cache import label_file
@@ -105,7 +106,7 @@ def controls(labels, source, current, panel, lag):
         pressure = imbalance - by_asset.transform(lambda v: v.shift().rolling(lag).mean())
         reversal = 1 - price / price.groupby(labels.instrument, sort=False).shift(lag)
         return {"imbalance": imbalance, "pressure": pressure, "reversalRows": reversal}
-    price = current.quote_mid if panel else source[labels.attrs["targetField"]]
+    price = current.quote_mid if panel else source[observation_price(labels.attrs["targetField"])]
     minutes = 5 if panel else 1
     return {f"reversal{minutes}m": 1 - price / shifted(labels, price, -minutes)}
 

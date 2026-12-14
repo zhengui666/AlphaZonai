@@ -9,6 +9,12 @@ from snapshot_blocks import BATCH_ROWS
 MIN_PAIRS = 5
 MIN_MI_PAIRS = 16
 MIN_NORMAL_NORM = np.sqrt(np.finfo(float).tiny)
+BAR_RETURN = "bar.open_to_close"
+
+
+def observation_price(target_field):
+    """Price available now for controls and event triggers, never a future bar's open."""
+    return "close" if target_field == BAR_RETURN else target_field
 
 
 def _decision_clock(received, start, stop, interval, max_age):

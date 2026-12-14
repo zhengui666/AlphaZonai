@@ -93,6 +93,26 @@ class ResearchCatalog(unittest.TestCase):
         pd.testing.assert_frame_equal(features[["ts", "instrument"]], labels[["ts", "instrument"]])
         return features.assign(target=labels.target)
 
+    def test_future_bar_return_excludes_the_gap_without_exposing_future_prices(self):
+        ts = START.value + 5 * MINUTE
+        prices = [Price.from_str(p) for p in ("120", "121", "110", "114")]
+        self.catalog.write_data([bar(LAST, 0, 100),
+                                 Bar(BarType.from_str(LAST), *prices, Quantity.from_int(5), ts, ts),
+                                 bar(LAST, 15, 80)])
+        target = "bar.open_to_close"
+        stats = self.prepare({"data_cls": "Bar"}, 5, 16, evaluation_mode="time_series",
+                             target_field=target, max_label_age_seconds=0)
+        self.assertEqual(stats["targetField"], target)
+        self.assertEqual(stats["labelRows"], 1)
+        data = self.snapshot()
+        self.assertNotIn(target, data)
+        self.assertEqual(data.open.iloc[0], 100)
+        self.assertAlmostEqual(data.target.iloc[0], -.05)
+        self.assertTrue(data.target.iloc[1:].isna().all())
+        self.assertAlmostEqual(return_labels(data, 5, "close", True).target.iloc[0], .14)
+        with self.assertRaisesRegex(ValueError, "requires Nautilus Bar"):
+            return_labels(data, 5, target, False)
+
     def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
         self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])
         query = {"start": str(START.value + MINUTE), "end": str(START.value + 3 * MINUTE)}

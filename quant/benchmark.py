@@ -8,7 +8,7 @@ import pyarrow as pa
 
 from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, decision_terms, equal_assets, groups,
                         shifted_ns, streams, typical_step_ns)
-from score import MIN_PAIRS, _correlations, decision_rows, grouped_scores
+from score import MIN_PAIRS, _correlations, decision_rows, grouped_scores, observation_price
 from score_cache import label_file
 
 
@@ -280,11 +280,12 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         # An evaluation can inherit a configured trailing control from the source discovery.
         lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
     source, units = config.get("dataClass", ""), config.get("fieldUnits", {})
-    diagnostics = [market_control(mode, source, units, config.get("targetField"))]
+    price_field = observation_price(config.get("targetField"))
+    diagnostics = [market_control(mode, source, units, price_field)]
     if mode == "cross_sectional" and source.removeprefix("nautilus_trader.model.data:") in ("Bar", "TradeTick"):
         diagnostics.append(market_control(mode, source, units, panel_sizes=True))
     retest = config.get("benchmarkPhase") == "evaluation"
-    simple = controls(mode, config.get("targetField"), lag,
+    simple = controls(mode, price_field, lag,
                       [d for d in diagnostics if d and (not retest or d["id"] in directions)])
     references.extend(simple)
 

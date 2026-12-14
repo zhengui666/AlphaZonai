@@ -20,7 +20,7 @@ import pandas as pd
 from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_isolated, field_catalog
 from causal import is_event_signal
 from preflight import scoring_inputs, snapshot_facts
-from score import ambiguous_streams, decision_frames, evaluate
+from score import BAR_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price
 from benchmark import compare_snapshot
 from rank_stats import typical_step_ns
 from score_cache import cache_entry, label_file, read_entry, save_entry
@@ -312,7 +312,11 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
     labels.attrs["targetField"] = target_field
     if target_field is None or frame.empty:
         return labels
-    prices = pd.to_numeric(frame[target_field], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    if target_field == BAR_RETURN and not bar_streams:
+        raise ValueError("bar.open_to_close requires Nautilus Bar data")
+    prices = pd.to_numeric(frame[observation_price(target_field)], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    opens = (pd.to_numeric(frame["open"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+             if target_field == BAR_RETURN else None)
     timestamps = frame.ts.to_numpy(dtype=np.int64)
     horizon_ns = horizon * 60_000_000_000
     for indices in frame.groupby(keys, sort=False).indices.values():
@@ -327,7 +331,7 @@ def return_labels(frame, horizon, target_field, bar_streams, max_label_age_secon
         future = indices[positions]
         subsequent = times[positions] > origins
         labels.loc[current[subsequent], "targetTs"] = times[positions[subsequent]]
-        base = prices[current]
+        base = opens[future] if opens is not None else prices[current]
         later = prices[future]
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             returns = later / base - 1
@@ -457,9 +461,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         target_field = next((field for field in ("close", "price", "mid", "close_price") if field in frame), None)
         if target_field is None and data_cls.__name__ in ("MarkPriceUpdate", "IndexPriceUpdate"):
             target_field = "value"
-    if target_field not in frame or frame.empty:
+    if (target_field not in frame and target_field != BAR_RETURN) or frame.empty:
         target_field = None
-    elif pd.api.types.is_string_dtype(frame[target_field].dtype) and target_field != "instrument":
+    elif target_field not in ("instrument", BAR_RETURN) and pd.api.types.is_string_dtype(frame[target_field].dtype):
         values = pd.to_numeric(frame[target_field], errors="coerce")
         if values.notna().equals(frame[target_field].notna()):
             frame[target_field] = values
@@ -656,7 +660,7 @@ def event_statistics(data, config):
     if labels.attrs.get("targetField") != field or labels.attrs.get("horizonNs") != window:
         return {"error": "The selected price field or event horizon differs from the prepared labels."}
     # Compare ratios directly: subtracting one rounds 98 / 100 - 1 below -0.02.
-    source = (f"def factor(df):\n    price = df[{field!r}]\n"
+    source = (f"def factor(df):\n    price = df[{observation_price(field)!r}]\n"
               "    previous = lag(price, 1)\n"
               "    eligible = np.isfinite(price) & np.isfinite(previous) & (previous > 0)\n"
               f"    hit = price / previous.where(eligible) < {1.0 - drop!r}\n"

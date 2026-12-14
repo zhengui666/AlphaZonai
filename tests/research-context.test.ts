@@ -89,6 +89,9 @@ test('each role gets the selected clock and documented units only',()=>{
   assert.doesNotMatch(time,/quote_ts|decisionIntervalSeconds/);
   assert.match(time,/untrusted/);
   assert.match(time,/"targetField":"last"/);
+  const intraday=researchPromptContext({...input,targetField:'bar.open_to_close'},'time_series');
+  assert.match(intraday,/excludes the gap from the current close/);
+  assert.doesNotMatch(time,/excludes the gap/);
 });
 
 test('selected modes retain index units even in independent reviews',()=>{
