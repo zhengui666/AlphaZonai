@@ -9,6 +9,7 @@ from functools import lru_cache
 import gzip
 import json
 from multiprocessing import get_context
+import os
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -185,6 +186,18 @@ def month_range(start, end):
         first = first.replace(year=first.year + (first.month == 12), month=first.month % 12 + 1)
 
 
+def publish(source, target):
+    # A rename alone can leave zero-byte partitions or a blank month after a power loss.
+    with source.open("rb") as stream:
+        os.fsync(stream.fileno())
+    source.replace(target)
+    directory = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
 def import_months(source_root, output_catalog, start_month, end_month, manifest="monthly-admitted",
                   workers=1, quote_snapshots=False):
     source, output = source_root.resolve(), output_catalog.resolve()
@@ -214,7 +227,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                 hours = [utc_minute(day, session["open"]), utc_minute(day, close)]
                 if hours[0] >= hours[1] or chosen[symbol].setdefault(day, hours) != hours:
                     raise ValueError(f"Conflicting session: {job}")
-            if report.exists():
+            if report.exists() and report.stat().st_size:
                 previous = json.loads(report.read_bytes())
                 if previous["manifest"] != manifest or previous["sessions"] != chosen:
                     raise ValueError(f"Different import already completed for {month}")
@@ -241,11 +254,11 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                 for file in Path(work).glob(f"data/{kind}/*/*.parquet"):
                     target = output / file.relative_to(work)
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    file.replace(target)
+                    publish(file, target)
                 receipt = Path(work) / report.name
                 receipt.write_text(json.dumps(dict(summary, scope=QUOTE_SCOPE if quote_snapshots else SCOPE,
                                                   sessions=chosen, missing=missing, empty=empty)))
-                receipt.replace(report)
+                publish(receipt, report)
             yield summary
 
 

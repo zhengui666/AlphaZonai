@@ -143,6 +143,19 @@ class SIPTradeBarsTest(unittest.TestCase):
         [restored] = self.load()
         self.assertEqual((restored["bars"], restored["missing_days"]), (1, 0))
         self.assertTrue(self.load()[0]["resumed"])
+
+    def test_resume_after_interrupted_month_publication(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC"])
+        self.block("ABC", "20191129T1430-20191129T1800", [sale(day + "T14:30:00")], [day])
+        self.load()
+        report = self.output / "sip-trade-bars/2019-11.json"
+        partition = next(self.output.glob("data/bar/*/*.parquet"))
+        report.write_bytes(b"")
+        partition.write_bytes(b"")
+        self.assertEqual(self.load()[0]["bars"], 1)
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 1)
+        self.assertTrue(self.load()[0]["resumed"])
         self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 1)
 
     def test_receipt_count_mismatch_and_absent_payload(self):
