@@ -75,6 +75,25 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual([datetime.fromtimestamp(b.ts_init // 10**9, timezone.utc) for b in bars],
                          [datetime(2019, 11, 1, 4, tzinfo=timezone.utc), datetime(2019, 11, 5, 5, tzinfo=timezone.utc)])
 
+    def test_daily_archive_uses_the_source_request_size(self):
+        (self.inputs / "candidate-symbols.json").write_text('["ABC","DEF"]')
+        for i, name in enumerate(["ABC", "DEF"]):
+            path = self.inputs / f"2019-{i:03d}.jsonl.gz"
+            with gzip.open(path, "wt") as stream:
+                row = dict(o=1, h=2, l=1, c=2, v=1, n=1, t="2019-10-31T04:00:00Z")
+                stream.write(json.dumps([name, row]) + "\n")
+            path.with_suffix(".done").write_text(str(path.stat().st_size))
+        args = [self.inputs], self.output, date(2019, 10, 31), date(2019, 11, 1)
+        with self.assertRaisesRegex(ValueError, "extra daily block"):
+            import_daily(*args)
+        summary = import_daily(*args, block_size=1)
+        self.assertEqual((summary["blocks"], summary["instruments"], summary["bars"]), (2, 2, 2))
+        subset = self.source / "symbols.json"
+        subset.write_text('["DEF"]')
+        out = self.source.parent / "selected"
+        import_daily([self.inputs], out, *args[2:], block_size=1, symbols_file=subset)
+        self.assertEqual(json.loads((out / "sip-daily-bars.json").read_text())["symbols"], {"DEF": 1})
+
     def test_quotes_publish_the_last_report_at_minute_end_and_never_revive_withdrawals(self):
         day = "2019-11-29"
         self.plan(day, ["ABC", "MISSING"])
