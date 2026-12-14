@@ -488,6 +488,9 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 continue
             comparison = {"candidateId": key, "referenceId": rid, "referenceKind": reference["kind"]}
             if key in leaders and rid in leaders:
+                # Leaders can share a clock even when Rank IC has no common stocks.
+                comparison["candidate"] = {"direction": results[key]["direction"]}
+                comparison["reference"] = {"direction": results[rid]["direction"]}
                 comparison["pairedLeaders"] = paired_leaders(leaders[key], leaders[rid])
             if reference.get("diagnostic"):
                 comparison["diagnostic"] = True

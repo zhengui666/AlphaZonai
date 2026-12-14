@@ -365,6 +365,41 @@ test('a queued batch reads the current cap when admitted, without splitting the 
   assert.deepEqual(admitted,[2,8]);
 });
 
+const shortHistories = {snapshotId:'short', rows:65_536, maxInstrumentRows:64,
+  featureColumns:['open','high','low','close','volume'], rules:{}};
+
+test('multiple ready scores can run individually when a packed worker exceeds the host budget', async () => {
+  const MiB = 1024 ** 2;
+  let hardLimit = 414 * MiB;
+  const resources = new ScoreResources(() => ({cpus:2, memory:460*MiB, hardLimit}));
+  const phases:string[] = [];
+  const queue = new TimeSeriesBatches(resources, async (_exe,phase,_dir,body) => {
+    phases.push(phase);
+    return {detail:(body as {code:string}).code};
+  });
+  const score = (code:string) => queue.submit(tmpdir(),'python',shortHistories,
+    {code,evaluationMode:'time_series',nanLimit:.3},new AbortController().signal);
+  assert.deepEqual(await Promise.all([score('first'),score('second')]),[{detail:'first'},{detail:'second'}]);
+  hardLimit = 256 * MiB;
+  await Promise.all(['third','fourth'].map(code=>assert.rejects(score(code),
+    {message:'EVALUATOR_RESOURCE',required:276*MiB,hardLimit})));
+  assert.deepEqual(phases,['score','score']);
+});
+
+test('a temporarily blocked batch stays together unless its admission wait expires', async () => {
+  const MiB = 1024 ** 2;
+  const memory = await batchWorkingSet(tmpdir(),shortHistories,()=>false);
+  for(const waitTimeoutMs of [60_000,0]){
+    const resources = new ScoreResources(() => ({cpus:3,memory:700*MiB,hardLimit:600*MiB}),{waitTimeoutMs});
+    const busy = submit(resources,'busy',200*MiB,[]);
+    await busy.entered;
+    const queued = resources.runBatch(memory,()=>2,new AbortController().signal,async (workers,single)=>({workers,single}));
+    busy.finish();
+    await busy.result;
+    assert.deepEqual(await queued,waitTimeoutMs ? {workers:2,single:false} : {workers:1,single:true});
+  }
+});
+
 test('one ready series selects standalone only when its full reservation fits', async () => {
   const shape = {snapshotId:'s', rows:2_000_000, maxInstrumentRows:5_000, featureColumns:['price','size','ts_event','ts_init'], rules:{}};
   const full = await scoreWorkingSet(tmpdir(), shape, false);

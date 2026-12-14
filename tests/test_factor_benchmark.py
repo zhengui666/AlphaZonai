@@ -71,6 +71,31 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual((pair["decisions"], pair["measured"]), (2, 1))
         self.assertAlmostEqual(pair["difference"]["meanOpenToClose"], .04)
 
+    def test_disjoint_leader_pools_keep_both_directions_without_a_rank_comparison(self):
+        labels = pd.DataFrame({"ts": np.repeat(np.arange(5), 10), "instrument": list("ABCDEFGHIJ") * 5,
+                               "target": np.tile(np.arange(10) / 100, 5), "askToBidTarget": 0.})
+
+        def score(path, code, *args, **kwargs):
+            if code not in ("first", "last"):
+                return {"failure": "FACTOR_INPUT"}, None
+            support = (labels.instrument <= "E") == (code == "first")
+            scores = {"rank_ic": 1.}
+            return {"scores": scores, "selectionScores": scores}, pd.DataFrame(
+                {"factor": labels.target.where(support), "abstain": ~support})
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            labels.to_parquet(path / "decision_labels.parquet", index=False)
+            labels.assign(quote_ask=1., quote_mid=1.).to_parquet(path / "decisions.parquet", index=False)
+            result = compare_snapshot(path, {"evaluationMode": "cross_sectional", "nanLimit": .3,
+                "benchmarkComparisons": "all", "factors": [
+                    {"kind": "candidate", "id": "c", "direction": 1, "code": "first", "componentBranchIds": ["r"]},
+                    {"kind": "candidate", "id": "r", "direction": -1, "code": "last"}]}, score)
+        pair = next(p for p in result["comparisons"] if p["referenceId"] == "r")
+        self.assertEqual((pair["status"], pair["coverage"]["pairedRows"]), ("unavailable", 0))
+        self.assertEqual(pair["pairedLeaders"]["measured"], 5)
+        self.assertEqual((pair["candidate"], pair["reference"]), ({"direction": 1}, {"direction": -1}))
+
     def stability(self, frame, mode, signs, delay):
         result = {}
 

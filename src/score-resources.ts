@@ -34,7 +34,7 @@ export async function scoreWorkingSet(directory: string, snapshot: SnapshotShape
   return pythonRuntimeBytes + Math.max(snapshotBytes * 8, decodedBytes * 4);
 }
 
-type BatchMemory = {sharedBytes: number; workerBytes: number; singleBytes?: () => number | undefined};
+type BatchMemory = {sharedBytes: number; workerBytes: number; singleBytes?: (fallback: boolean) => number | undefined};
 
 export async function batchWorkingSet(directory: string, snapshot: SnapshotShape, singleReady?: () => boolean): Promise<BatchMemory> {
   const full = await scoreWorkingSet(directory, snapshot, false) - pythonRuntimeBytes;
@@ -43,7 +43,7 @@ export async function batchWorkingSet(directory: string, snapshot: SnapshotShape
   const largest = Math.max(snapshot.maxInstrumentRows ?? rows, Math.min(rows, 65_536));
   const portion = (n: number) => rows ? Math.ceil(full * Math.min(n, rows) / rows) : full;
   return {
-    singleBytes: singleReady && (() => singleReady() ? full + pythonRuntimeBytes : undefined),
+    singleBytes: singleReady && (fallback => (fallback || singleReady()) ? full + pythonRuntimeBytes : undefined),
     sharedBytes: pythonRuntimeBytes + portion(largest),
     // Each spawned interpreter loads pandas/Arrow and needs private rolling, rank and mask arrays.
     // The evaluator refines this estimate using the compiled plan and the current block in worker_limit.
@@ -145,12 +145,13 @@ export class ScoreResources {
     let available = Math.max(0, Math.min(free, this.#budget - this.#reserved));
     let blocked: WaitingScore | undefined;
     for (const request of this.#waiting) {
-      // A second candidate can become ready while the first waits for a CPU.
-      const singleBytes = request.singleBytes?.();
       const batchBytes = request.sharedBytes + request.workerBytes;
+      const expired = request.deadline <= Date.now();
+      // Let active reservations clear before splitting a batch that fits the host.
+      const singleBytes = request.singleBytes?.(batchBytes > this.#budget || (expired && batchBytes > available));
       const single = singleBytes !== undefined && (singleBytes <= available || singleBytes < batchBytes);
       const required = single ? singleBytes : batchBytes;
-      if (required > hardLimit || (required > available && request.deadline <= Date.now())) {
+      if (required > hardLimit || (required > available && expired)) {
         request.fail(new ScoreResourceError(required,available,hardLimit,unknown));
         continue;
       }
