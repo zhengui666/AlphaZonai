@@ -134,6 +134,19 @@ class SIPTradeBarsTest(unittest.TestCase):
                          ["incomplete_history", "missing_close", "incomplete_history"])
         self.assertEqual((early["market_cap"], late["market_cap"]), (150, 999))
 
+        split = dict(instrument_id="ABC.SIP", effective_date="2019-11-06", available_ns=utc(5, 12))
+        fresh = dict(later, as_of="2019-11-06", available_ns=utc(7, 13), shares="12")
+        pre, ex, old, new = classify(catalog, days, [r, requests[-1], later, fresh], 100, 150, 1, 180, [split])
+        self.assertEqual([x["eligibility"] for x in (pre, ex, old, new)],
+                         ["in_range", "share_basis_change", "share_basis_change", "in_range"])
+        self.assertNotIn("market_cap", old)
+        self.assertEqual(new["basis_from"], "2019-11-06")
+        same_time = dict(split, available_ns=later["formation_ns"])
+        [unknown] = classify(catalog, days, [later], 100, 150, 1, 180, [same_time])
+        self.assertEqual(unknown["eligibility"], "outside_range")
+        [short] = classify(catalog, days, [fresh], 100, 150, 3, 180, [split])
+        self.assertEqual((short["observed_sessions"], short["eligibility"]), (1, "incomplete_history"))
+
     def test_daily_archive_uses_the_source_request_size(self):
         (self.inputs / "candidate-symbols.json").write_text('["ABC","DEF"]')
         for i, name in enumerate(["ABC", "DEF"]):

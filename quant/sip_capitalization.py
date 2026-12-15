@@ -35,7 +35,7 @@ def released_closes(catalog, requested):
     return closes
 
 
-def assess(row, prior, history, prices, lower, upper, max_age):
+def assess(row, prior, history, prices, lower, upper, max_age, basis=None):
     if row["status"] != "ready":
         return "unresolved"
     if row["instrument_id"] != row["prior_instrument_id"]:
@@ -52,6 +52,8 @@ def assess(row, prior, history, prices, lower, upper, max_age):
         return "invalid_shares"
     if age > max_age:
         return "stale_shares"
+    if basis and (row["as_of"] < basis or day < basis):
+        return "share_basis_change"
     row["observed_sessions"] = len(prices)
     if stamp not in prices:
         return "missing_close"
@@ -62,13 +64,20 @@ def assess(row, prior, history, prices, lower, upper, max_age):
     return "in_range" if lower <= cap <= upper else "outside_range"
 
 
-def classify(catalog, sessions, requests, lower, upper, history, max_age):
+def classify(catalog, sessions, requests, lower, upper, history, max_age, changes=()):
     if not 0 < lower <= upper or history < 1 or max_age < 0:
         raise ValueError("Expected positive capitalization bounds, session count and nonnegative share age")
     calendar = [(r["source_date"], int(r["recorded_ts_init_ns"])) for r in sessions]
     if any(day >= next_day or t >= next_t for (day, t), (next_day, next_t) in zip(calendar, calendar[1:])):
         raise ValueError("Expected ordered sessions and daily releases")
     positions = {day: i for i, (day, _) in enumerate(calendar)}
+    effective = defaultdict(list)
+    for change in changes:
+        start = date.fromisoformat(change["effective_date"]).isoformat()
+        available = int(change["available_ns"])
+        if available <= 0:
+            raise ValueError("Expected a public timestamp for each share basis change")
+        effective[change["instrument_id"]].append((start, available))
     groups = defaultdict(list)
     for row in requests:
         groups[int(row["formation_ns"])].append(row)
@@ -77,22 +86,27 @@ def classify(catalog, sessions, requests, lower, upper, history, max_age):
         day = datetime.fromtimestamp(stamp // 10**9, NY).date().isoformat()
         i = positions.get(day, 0)
         prior = calendar[i-1] if i else None
-        stamps = {t for _, t in calendar[max(0, i-history):i] if t < stamp}
-        months[day[:7]].append((prior, stamps, group))
+        stamps = {t: d for d, t in calendar[max(0, i-history):i] if t < stamp}
+        months[day[:7]].append((day, prior, stamps, group))
     # Share the catalog read, never the lookback window.
     for batch in months.values():
         requested = defaultdict(set)
-        for _, stamps, group in batch:
+        for _, _, stamps, group in batch:
             for row in group:
                 if row["status"] == "ready":
                     requested[row["instrument_id"]].update(stamps)
         closes = released_closes(catalog, requested)
-        for prior, stamps, group in batch:
+        for day, prior, stamps, group in batch:
             for request in group:
                 row = request.copy()
-                stream = closes[row["instrument_id"]]
-                prices = {t: stream[t] for t in stamps if t in stream}
-                row["eligibility"] = assess(row, prior, history, prices, lower, upper, max_age)
+                key = row["instrument_id"]
+                stream = closes[key]
+                # A release after a split can still describe a pre-split session.
+                basis = max((d for d, t in effective.get(key, ()) if d <= day and t < int(row["formation_ns"])), default="")
+                if basis:
+                    row["basis_from"] = basis
+                prices = {t: stream[t] for t, d in stamps.items() if t in stream and d >= basis}
+                row["eligibility"] = assess(row, prior, history, prices, lower, upper, max_age, basis)
                 yield row
 
 
@@ -104,11 +118,15 @@ if __name__ == "__main__":
     parser.add_argument("--max-cap", type=Decimal, required=True)
     parser.add_argument("--history-sessions", type=int, default=1)
     parser.add_argument("--max-share-age-days", type=int, required=True)
+    parser.add_argument("--share-basis-changes", type=Path, help="CSV with instrument_id,effective_date,available_ns")
     args = parser.parse_args()
     requests = records(args.requests)
     rows = classify(ParquetDataCatalog(str(args.catalog.resolve())), records(args.sessions), requests,
-                    args.min_cap, args.max_cap, args.history_sessions, args.max_share_age_days)
+                    args.min_cap, args.max_cap, args.history_sessions, args.max_share_age_days,
+                    records(args.share_basis_changes) if args.share_basis_changes else ())
     fields = [*requests[0], "eligibility", "observed_sessions", "prior_close", "market_cap"]
+    if args.share_basis_changes:
+        fields.append("basis_from")
     counts = Counter()
     with args.output.open("x", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields)
