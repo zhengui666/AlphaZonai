@@ -162,7 +162,7 @@ export function strategyPortfolios(runs:Record<string,Pick<RunRecordData,'strate
 }
 
 type Operation='backtest'|'stage';
-type Options={allowZeroFills?:boolean;includeTerminalReceipt?:boolean};
+type Options={allowZeroFills?:boolean;includeTerminalReceipt?:boolean;study?:boolean};
 type Request={id:string;[key:string]:JsonValue};
 const reasons=new Set(['STRATEGY_RECEIVER_TIMEOUT','STRATEGY_CONFIG_MISMATCH','STRATEGY_NO_FILLS',
   'STRATEGY_BACKTEST_DATES','STRATEGY_CASH_AUDIT_MISSING','STRATEGY_SESSION_AUDIT_MISSING',
@@ -180,6 +180,7 @@ export function receiverProblem(operation:Operation,stderr:string){
 }
 
 export function callTarget(settings:ReceiverSettings,targetId:string,operation:'stage',request:Request,taskSignal:AbortSignal):Promise<StageReceipt>;
+export function callTarget(settings:ReceiverSettings,targetId:string,operation:'backtest',request:Request,taskSignal:AbortSignal,options:{study:true}):Promise<StudyReceipt>;
 export function callTarget(settings:ReceiverSettings,targetId:string,operation:'backtest',request:Request,taskSignal:AbortSignal,options?:Options):Promise<BacktestReceipt>;
 export async function callTarget(settings:ReceiverSettings,targetId:string,operation:Operation,request:Request,taskSignal:AbortSignal,options?:Options){
   const role=operation==='backtest'?'backtest':'deploy';
@@ -200,7 +201,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,opera
   const payload={...request,schema:3,kind:operation,allow_zero_fills:allowZeroFills?true:undefined,
     include_terminal_receipt:includeTerminalReceipt?true:undefined,include_settlement_audit:undefined,...(requireCashAudit&&{require_cash_audit:true}),
     ...(requireSessionAudit&&{require_session_audit:true})};
-  return await new Promise<BacktestReceipt|StageReceipt>((resolve,reject)=>{
+  return await new Promise<BacktestReceipt|StageReceipt|StudyReceipt>((resolve,reject)=>{
     const p=spawn(command,args,{signal,stdio:['pipe','pipe','pipe'],
       env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1',
         ...(operation==='backtest'&&target.kind==='local'&&{ALPHA_BACKTEST_TIMEOUT_SECONDS:String(seconds)})}});
@@ -214,6 +215,11 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,opera
       let result:unknown;
       try{result=JSON.parse(Buffer.concat(out).toString('utf8'));}catch{return fail('STRATEGY_RECEIPT_INVALID');}
       try{
+        if(options?.study){
+          const report=studyReceipt.parse(result);
+          if(report.id!==request.id)throw Error();
+          return resolve(report);
+        }
         validateReceipt(result,operation,request.id,{allowZeroFills,includeTerminalReceipt,requireCashAudit,requireSessionAudit});
       }catch{return fail('STRATEGY_RECEIPT_INVALID');}
       resolve(result as BacktestReceipt|StageReceipt);
@@ -225,6 +231,22 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,opera
 const count=z.int().nonnegative();
 const text=z.string().min(1);
 const money=text.nullable();
+const mark=z.looseObject({rankIC:z.number().nullable(),selectedMean:z.number().nullable()});
+const studyReceipt=z.object({
+  schema:z.literal(3),kind:z.literal('backtest'),id:text,nautilus:text,
+  metrics:z.looseObject({orders:count,filledOrders:count,positions:count,iterations:count,first:text,endExclusive:text,
+    study:z.looseObject({
+      factor:z.looseObject({decisions:count,selected:count,ties:count,insufficient:count}),
+      rank:z.looseObject({askToBid:mark,midpoint:mark}),
+      execution:z.record(z.string(),z.json()).optional(),
+      costs:z.looseObject({status:text,pnl:z.record(z.string(),text).nullable()}).optional(),
+      sessions:z.looseObject({sessions:count,openingBalance:text,latestBalance:money,zeroTradeDays:count,
+        mean:z.number().nullable(),stdDev:z.number().nullable(),annualizedSharpe:z.number().nullable(),
+        invalidSessions:z.array(z.object({date:money,reasons:z.array(text)}))}).optional(),
+    }),
+  }),
+});
+export type StudyReceipt=z.infer<typeof studyReceipt>;
 const statistic=z.strictObject({
   version:z.literal(1),engine:z.literal('NautilusTrader/1.231.0'),status:z.enum(['not_computed','computed','unavailable']),
   equityReturn:z.null(),aggregate:z.null(),accounts:z.array(z.strictObject({account:text,venues:z.array(text),currencies:z.array(z.strictObject({

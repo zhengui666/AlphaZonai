@@ -1,4 +1,6 @@
 .bt, .bt .row > * { overflow-wrap: anywhere; min-width: 0 }
+.bt-header { margin-bottom: 14px }
+.bt-header .page-head { margin-bottom: 8px }
 .bt-search { width: 100% }
 .bt .bt-group {
   font-size: 12px; font-weight: 500; margin: 22px 10px 7px;

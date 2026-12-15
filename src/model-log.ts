@@ -37,7 +37,7 @@ export function initializeModelLog(db:DatabaseSync){
   `);
 }
 export type Request={
-  taskId:string;ownerType:'run'|'strategy'|'review';ownerId:string;requestKey:string;sessionKey:string;
+  taskId:string;ownerType:'run'|'strategy'|'study'|'review';ownerId:string;requestKey:string;sessionKey:string;
   purpose:AgentPurpose;runId?:string;
   model:ModelChoice;instructions:string;prompt:string;tools:string[];
 };
@@ -197,15 +197,16 @@ export async function updateOwner(tx:Tx,request:Request,reason?:string){
     return;
   }
   const {editRun,indexRun,terminal}=await import('./run-state.ts');
-  const run=await editRun(tx,request.runId??ownerId);
-  if(ownerType==='strategy'){
-    const item=run.strategies![ownerId];
+  if(ownerType==='strategy'||ownerType==='study'){
+    const item=ownerType==='strategy'?(await editRun(tx,request.runId??ownerId)).strategies![ownerId]:
+      await tx.edit((await import('./studies.ts')).StudyRecord,ownerId,null);
     item.status=reason?'blocked':'generating';
     item.blockedCallId=blocked?String(blocked.id):undefined;
     if(reason)item.error=reason;
     else delete item.error;
     return;
   }
+  const run=await editRun(tx,request.runId??ownerId);
   if(terminal(run.status))throw Error('MODEL_CALL_INACTIVE');
   if(blocked){
     run.status='blocked';

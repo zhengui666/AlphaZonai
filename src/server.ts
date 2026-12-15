@@ -12,6 +12,7 @@ import {reconcileEvaluations,EvaluationIndex,EvaluationRecord,createEvaluationTa
 import {RunIndex,RunRecord,createRun,reconcileRuns,confirmCleanup,terminal,controlRun,setRunParallel,type RunRecordData} from './run-state.ts';
 import {agentWriteError,existingRun,runConfiguration,runStatus,streamRun} from './run-api.ts';
 import {submitStrategy,hasPendingStrategies,reconcileStrategies} from './strategy-tasks.ts';
+import {getStudy,listStudies,submitStudy} from './studies.ts';
 import {factorExport,libraryAncestors} from './evolution.ts';
 import {FactorRecord,relatedRevisions,searchFactorLibrary} from './factor-library.ts';
 import {installPublicFactors} from './factor-parents.ts';
@@ -34,7 +35,7 @@ const nautilusSettings=async()=>(await store.read()).nautilus;
 const modelPrefs=modelStore(store);
 const models=modelRoutes(store,savedModel);
 const {availableModels}=models;
-const {jobs,driver,Run,StrategyBuild,StrategyPush,PerformanceReview}=createCogAlpha({stateDir:startup.stateDir,nautilusSettings});
+const {jobs,driver,Run,Study,StrategyBuild,StrategyPush,PerformanceReview}=createCogAlpha({stateDir:startup.stateDir,nautilusSettings});
 
 const DailySchedule=createDailySchedule({modelSettings:reviewModel,startReview});
 const Evaluate=createEvaluationTask(driver);
@@ -174,8 +175,8 @@ const server=createServer(async (req,res)=>{
       res.writeHead(unchanged?304:200,{ETag:etag,'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8','Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});
       res.end(unchanged?undefined:content);return;
     }
-    if(method==='POST'&&(path==='/api/runs'||path==='/api/evaluations'||path==='/api/evaluations/batch'||path==='/api/performance'||/^\/api\/runs\/[0-9a-f-]{36}\/(actions|strategies)$/.test(path))){
-      const isStrategy=path.endsWith('/strategies')||path==='/api/performance';
+    if(method==='POST'&&(path==='/api/runs'||path==='/api/evaluations'||path==='/api/evaluations/batch'||path==='/api/performance'||path==='/api/studies'||/^\/api\/runs\/[0-9a-f-]{36}\/(actions|strategies)$/.test(path))){
+      const isStrategy=path.endsWith('/strategies')||path==='/api/performance'||path==='/api/studies';
       const problem=agentWriteError({origin:req.headers.origin,browser:req.headers['sec-fetch-site'],
         authorization:req.headers.authorization,localHost:isStrategy||local},
         isStrategy?undefined:(await store.read()).data.agentToken);
@@ -184,6 +185,19 @@ const server=createServer(async (req,res)=>{
     const origin=req.headers.origin;
     if(method==='POST'&&((origin!==undefined&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host))||
        !req.headers['content-type']?.startsWith('application/json')))return send(res,403,{code:'BAD_REQUEST'});
+    if(path==='/api/studies'&&method==='POST'){
+      const settings=await nautilusSettings();
+      if(!authorizedStrategyWrite(req.headers.authorization,settings.strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
+      const result=await submitStudy({root,ctx,raw:await body(req),settings,model:reviewModel,Study});
+      if(result.status===202)root.resume();
+      return send(res,result.status,result.body);
+    }
+    if(path==='/api/studies'&&method==='GET')return send(res,200,{studies:await root.commit(listStudies,ctx)});
+    if(path.startsWith('/api/studies/')&&method==='GET'){
+      const id=path.slice('/api/studies/'.length);
+      const record=strategyId.test(id)&&await root.commit(tx=>getStudy(tx,id),ctx);
+      return record?send(res,200,record):send(res,404,{code:'NOT_FOUND'});
+    }
     if(path==='/api/performance'&&method==='POST'){
       if(!authorizedStrategyWrite(req.headers.authorization,(await nautilusSettings()).strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
       const report=performanceReport(await body(req,'report'));

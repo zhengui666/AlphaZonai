@@ -144,7 +144,18 @@ def run_backtest(profile, request, *, deadline=None):
     start, end, research_end = map(normalize_time, (request["start"], request["end"], request["research_end"]))
     if start < research_end or end <= start:
         raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
-    module, native = package_definition(request["id"], request["plan"])
+    study = request.get("study")
+    if study is not None:
+        if (not profile.get("session_schedule") or type(study["execute"]) is not bool
+                or not study["factors"] or "plan" in request or request.get("include_terminal_receipt")
+                or request.get("include_settlement_audit")):
+            raise ReceiverError("STRATEGY_PLAN_INVALID", "Expected a scheduled native factor study")
+        sources = {f"signal_{i}": item["source"] for i, item in enumerate(study["factors"])}
+        native = {"modules": list(sources), "config": study["config"], "execute": study["execute"],
+                  "execution": profile.get("execution", {})}
+    else:
+        module, native = package_definition(request["id"], request["plan"])
+        sources = {module: request["plan"]["source"]}
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):
         raise ValueError("Invalid native backtest profile")
@@ -154,8 +165,8 @@ def run_backtest(profile, request, *, deadline=None):
             raise ReceiverError("STRATEGY_TARGET_MISSING", "Terminal receipt not enabled on receiver profile")
         if profile.get("terminal_receipt_source_sha256") != sha256(request["plan"]["source"].encode()).hexdigest():
             raise ReceiverError("STRATEGY_CONFIG_MISMATCH", "Terminal receipt requires a profile-pinned trusted strategy source")
-    allow_zero_fills = request.get("allow_zero_fills") is True
-    audit = "cash_audit_checkpoints" in profile
+    allow_zero_fills = study is not None or request.get("allow_zero_fills") is True
+    audit = study is None and "cash_audit_checkpoints" in profile
     if request.get("require_cash_audit") is True and not audit:
         raise ReceiverError("STRATEGY_CASH_AUDIT_MISSING", "Cash audit required but not configured")
     settlement = request.get("include_settlement_audit") is True
@@ -172,8 +183,13 @@ def run_backtest(profile, request, *, deadline=None):
     session_digest = validate_policy(profile["session_audit"], ns(start), ns(end)) if session else None
     with tempfile.TemporaryDirectory(prefix="alpha-backtest-") as tmp:
         temp = Path(tmp)
-        source = temp / (module + ".py")
-        source.write_bytes(request["plan"]["source"].encode())
+        source_binds = []
+        for module, text in sources.items():
+            source = temp / (module + ".py")
+            source.write_bytes(text.encode())
+            source_binds.extend(["--ro-bind", str(source), "/work/" + source.name])
+        if study is not None:
+            source_binds.extend(["--ro-bind", str(WORKER.with_name("nautilus_ext")), "/work/nautilus_ext"])
         # Give the strategy engine only the selected Catalog and normalization inputs.
         # This process remains separate and never imports the generated strategy.
         bind = ["--ro-bind", "/usr", "/usr", "--ro-bind-try", "/lib", "/lib", "--ro-bind-try", "/lib64", "/lib64"]
@@ -197,13 +213,13 @@ def run_backtest(profile, request, *, deadline=None):
             *(["--ro-bind", str(CASH_AUDIT), "/work/strategy_cash_audit.py"] if audit else []),
             *([arg for name in (("strategy_session_audit.py",) if settlement else ("session_policy.py", "strategy_session_audit.py"))
                for arg in ("--ro-bind", str(WORKER.with_name(name)), "/work/" + name)] if session else []),
-            "--ro-bind", str(source), "/work/" + source.name,
+            *source_binds,
             "--ro-bind", str(catalog), "/input/catalog",
             "--chdir", "/work",
             sys.executable, "-I", "/work/strategy_backtest.py",
         ]
         try:
-            payload = {"run": profile["run"], "strategy": native,
+            payload = {"run": profile["run"], "study" if study is not None else "strategy": native,
                        "start": start.isoformat(), "end": end.isoformat()}
             if "session_schedule" in profile:
                 payload["session_schedule"] = profile["session_schedule"]
@@ -283,8 +299,10 @@ def run_backtest(profile, request, *, deadline=None):
                     type(summary.get("sessions")) is not int or summary["sessions"] != len(policy["windows"]) or
                     type(summary.get("fills")) is not int or summary["fills"] < metrics["filledOrders"]):
                 raise ReceiverError("STRATEGY_RECEIPT_INVALID", "Required session audit did not reconcile")
-    return {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS,
-            "strategy": native, "source": request["plan"]["source"], "metrics": metrics}
+    result = {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS, "metrics": metrics}
+    if study is None:
+        result.update(strategy=native, source=request["plan"]["source"])
+    return result
 
 
 def package_bytes(value):

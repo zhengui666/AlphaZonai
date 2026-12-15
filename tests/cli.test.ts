@@ -46,6 +46,21 @@ async function fixture(handler:(req:IncomingMessage,res:ServerResponse)=>void|Pr
   }finally{await new Promise<void>(done=>server.close(()=>done()));}
 }
 
+test('native replays reference saved factors and opt into historical orders explicitly',async()=>{
+  const args=['studies','replay','--id',run,'--factors',strategy+','+run,'--target','native',...dates,'--dry-run'];
+  for(const execute of [false,true]){
+    const result=await invoke(execute?[...args,'--execute']:args);
+    assert.equal(result.code,0,result.err);
+    assert.deepEqual(JSON.parse(result.out).data.body,{action:'replay',id:run,factors:[strategy,run],
+      target:'native',start:'2026-10-01',end:'2026-10-08',execute});
+  }
+  await fixture((req,res)=>json(res,200,{id:run,status:'ready'}),async origin=>{
+    const result=await invoke(['studies','wait','--id',run,'--url',origin]);
+    assert.equal(result.code,0,result.err);
+    assert.equal(JSON.parse(result.out).data.status,'ready');
+  });
+});
+
 test('CLI discovers commands and previews exact payload without credentials or network',async()=>{
   const s=await invoke(['schema','runs','start']);
   assert.equal(s.code,0);assert.equal(s.err,'');

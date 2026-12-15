@@ -269,7 +269,8 @@ def main():
         data.pop("catalog_fs_storage_options", None)
         data.pop("catalog_fs_rust_storage_options", None)
     engine = raw.setdefault("engine", {})
-    engine["strategies"] = [request["strategy"]]
+    study = request.get("study")
+    engine["strategies"] = [] if study else [request["strategy"]]
     engine.setdefault("logging", {})["bypass_logging"] = True
     sys.path.insert(0, "/work")
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
@@ -304,6 +305,10 @@ def main():
             use_streamed_data(node.get_engine(config.id), config.data)
         if models:
             node.get_engine(config.id).add_actor(VenueClock(models, end_ns))
+        if study:
+            from nautilus_ext.study import register
+
+            observers = register(node.get_engine(config.id), study, config.venues, models)
         if "cash_audit_checkpoints" in request:
             from strategy_cash_audit import CashAudit
 
@@ -347,7 +352,9 @@ def main():
                 metrics["settlementAudit"] = audit.settlement_receipt
         if session_audit is not None:
             metrics["sessionAudit"] = session_audit.reconcile(engine.cache)
-        if "terminalReceipt" not in metrics and settlement is None:
+        if study:
+            metrics["study"] = {key: actor.report() for key, actor in observers.items()}
+        elif "terminalReceipt" not in metrics and settlement is None:
             from strategy_statistics import statistics
 
             metrics["statistics"] = statistics(engine.cache, config.venues, config.engine.run_analysis, end_ns)

@@ -6,7 +6,20 @@ compatibility: Node.js 24+ and access to an AlphaZonai instance. Use the CLI fro
 
 # AlphaZonai
 
-Use CLI contract 3 and factor export schema 5. Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists commands. `alphazonai schema runs start` shows one command’s options.
+Use CLI contract 3 and factor export schema 6. Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists commands. `alphazonai schema studies generate` shows one command’s options.
+
+## Native factors and historical accounts
+
+Use `studies` when research and execution must share one Nautilus implementation. Codex writes an importable `Signal(Factor)` once. AlphaZonai stores its source, configuration and exclusive input cutoff. A replay uses the original saved definitions inside the isolated Nautilus receiver. No tabular factor score or strategy rewrite is involved.
+
+1. Use `alphazonai id` for each new definition and replay. Write the brief and the JSON actor configuration separately. Specify `offset_ns` from the session open (negative values count from the close), `horizon_ns` and `max_age_ns`. Optional fields are `top`, `min_names`, `interval_ns`, `max_decisions_per_session` and `end_buffer_ns`. A zero interval schedules one decision. The event, receipt, decision, venue arrival and exit clocks have separate meanings.
+2. Run `alphazonai studies generate --id UUID --brief-file BRIEF --config-file CONFIG --research-end YYYY-MM-DD --token-file TOKEN`. Specify the first day after all research inputs. A retrospective design remains retrospective. Inspect `studies wait --id UUID` and the stored source before replay. If a call blocks use `calls show --auth strategy` with the strategy token and follow the call approval instructions below.
+3. Choose a local historical target from `strategies targets`. Run `alphazonai studies replay --id NEW_UUID --factors FACTOR_UUID --target TARGET --start YYYY-MM-DD --end YYYY-MM-DD --token-file TOKEN`. End is exclusive. Supply comma-separated IDs with identical configurations for an equal-weight average of signed midranks on names covered by every factor. Ties crossing the selection boundary produce no selection. First compare components on identical dates.
+4. Add `--execute` for an account replay on the same decisions. Read `studies get --id NEW_UUID` or `studies wait --id NEW_UUID --output FILE`. `metrics.study.rank` reports cross-sectional rank IC and descriptive quote marks. Check missing exits and full-selection coverage. `sessions` contains actual trading-day cash observations including idle dates. Invalid dates suppress aggregate statistics. `costs` attributes native fills at their submitted book when fully matched and reconciled. Commissions and spread are already reflected in cash.
+
+The target needs a dated `session_schedule` and native QuoteTick selectors spanning the open for the eligible names. Each pre-open message provides the ISO date, settlement date, times and optional dated metadata. The cash extension uses one native USD cash venue, whole-share Equity instruments, a fixed fee per order, and a fixed latency if configured. Optional profile `execution` fields include `allocation_divisor` (3), `retry_ns` (60 seconds) and `release` (`after` by default, or `open` if the broker releases funds before trading on the settlement date). The calendar and depth units must come from the data provider. A snapshot cannot establish the book between arrivals.
+
+Use `studies list` for the job history. Native studies support historical replay only. Older columnar `runs` and `evaluations` use separate implementations. Their scores cannot validate the identity or account performance of a native actor.
 
 ## Choose the question first
 

@@ -18,7 +18,7 @@
     "test:recovery": "node --test tests/store.test.ts tests/durable.test.ts tests/provider-timings.test.ts tests/model-usage.test.ts tests/daily-review.test.ts tests/strategy_delivery.test.ts"
   },
   "dependencies": {
-    "@openai/codex": "0.177.3",
+    "@openai/codex": "0.177.4",
     "bignumber.js": "9.3.1",
     "jose": "6.2.18",
     "saxes": "6.0.0",

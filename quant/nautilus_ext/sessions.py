@@ -1,0 +1,133 @@
+"""Native close-to-close returns for a flat, long-only USD equity account."""
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal
+from math import isfinite
+
+from nautilus_trader.accounting.accounts.cash import CashAccount
+from nautilus_trader.analysis import ReturnsAverage, ReturnsVolatility, SharpeRatio
+from nautilus_trader.common.actor import Actor
+from nautilus_trader.indicators import RateOfChange
+from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.enums import OrderSide
+from nautilus_trader.model.events import OrderFilled
+from nautilus_trader.model.instruments import Equity
+
+
+def _statistics(returns):
+    def value(statistic):
+        result = statistic.calculate_from_returns(returns)
+        return result if isfinite(result) else None
+
+    # One observation per supplied session. Period 1 keeps volatility in daily units.
+    deviation = value(ReturnsVolatility(period=1)) if len(returns) > 1 else None
+    return dict(mean=value(ReturnsAverage()) if returns else None, stdDev=deviation,
+                annualizedSharpe=value(SharpeRatio(period=252)) if deviation else None)
+
+
+class TradingSessions(Actor):
+    """Observe session messages, native fills and cash without changing order flow."""
+
+    def on_start(self):
+        self._rows = []
+        self._errors = defaultdict(set)
+        self._outside = 0
+        self._peak = Decimal(0)
+        accounts = self.cache.accounts()
+        if len(accounts) != 1 or not isinstance(accounts[0], CashAccount) or set(accounts[0].balances()) != {USD}:
+            raise ValueError("TradingSessions requires a single USD cash account")
+        self._account = accounts[0]
+        self._opening = self._ledger = self._account.balance(USD).total.as_decimal()
+        if self._opening <= 0 or self.cache.positions_open():
+            raise ValueError("Expected positive starting cash and no inventory")
+        self.msgbus.subscribe(topic="alphazonai.session", handler=self._session)
+        self.msgbus.subscribe(topic="events.order.*", handler=self._order)
+
+    def on_stop(self):
+        self.msgbus.unsubscribe(topic="alphazonai.session", handler=self._session)
+        self.msgbus.unsubscribe(topic="events.order.*", handler=self._order)
+        if not self._rows:
+            self._invalid("no_sessions")
+        elif self._rows[-1]["balance"] is None:
+            self._invalid("missing_close")
+
+    def _invalid(self, reason):
+        self._errors[self._rows[-1]["date"] if self._rows else None].add(reason)
+
+    def _session(self, message):
+        day = date.fromisoformat(message["date"]).isoformat()
+        start, end = int(message["open_ns"]), int(message["close_ns"])
+        if (not self.clock.timestamp_ns() <= start < end or
+                self._rows and (day <= self._rows[-1]["date"] or self._rows[-1]["balance"] is None)):
+            raise ValueError("Expected one ordered pre-open message per session")
+        self._open_ns, self._close_ns = start, end
+        row = {"date": day, "balance": None, "return": None, "fills": 0}
+        if message.get("regime"):
+            row["regime"] = message["regime"]
+        self._rows.append(row)
+        self.clock.set_time_alert_ns(f"cash-{day}", end, self._close, allow_past=False)
+
+    def _order(self, event):
+        if not isinstance(event, OrderFilled):
+            return
+        if (not self._rows or not self._open_ns <= event.ts_event <= event.ts_init < self._close_ns
+                or self._rows[-1]["balance"] is not None):
+            self._outside += 1
+            self._invalid("outside_session")
+        else:
+            self._rows[-1]["fills"] += 1
+
+        instrument = self.cache.instrument(event.instrument_id)
+        if (event.account_id != self._account.id or not isinstance(instrument, Equity)
+                or event.currency != USD or event.commission.currency != USD):
+            raise ValueError("Expected equity fills and fees in the observed USD account")
+        amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
+        self._ledger += (amount if event.order_side == OrderSide.SELL else -amount) - event.commission.as_decimal()
+        if self._ledger < 0:
+            self._invalid("negative_cash")
+        positions = self.cache.positions_open()
+        if any(position.is_short for position in positions):
+            self._invalid("short_position")
+        if positions and self._peak is not None:
+            # Exposure at fills only. A missing market price cannot establish zero exposure.
+            marks = self.portfolio.net_exposures(account_id=self._account.id)
+            self._peak = max(self._peak, marks[USD].as_decimal()) if marks and USD in marks else None
+
+    def _close(self, event):
+        balance = self._account.balance(USD)
+        cash = balance.total.as_decimal()
+        if cash != self._ledger or cash != balance.free.as_decimal() + balance.locked.as_decimal():
+            self._invalid("cash_mismatch")
+        if self.cache.positions_open():
+            self._invalid("open_at_close")
+        if cash <= 0:
+            self._invalid("nonpositive_balance")
+        self._rows[-1].update(balance=str(cash), close_ns=event.ts_event)
+
+    def report(self):
+        """Use actual closing timestamps, including idle sessions and early closes."""
+        samples, groups, daily = {}, defaultdict(dict), []
+        roc = RateOfChange(2)
+        roc.update_raw(float(self._opening))
+        for saved in self._rows:
+            row = saved.copy()
+            stamp = row.pop("close_ns", None)
+            if stamp is None or row["date"] in self._errors:
+                roc.reset()
+            else:
+                roc.update_raw(float(row["balance"]))
+                if roc.initialized:
+                    row["return"] = samples[stamp] = roc.value
+                    if "regime" in row:
+                        groups[row["regime"]][stamp] = roc.value
+            daily.append(row)
+        errors = [dict(date=day, reasons=sorted(reasons)) for day, reasons in self._errors.items()]
+        summary = _statistics({} if errors else samples)
+        if groups and not errors:
+            summary["regimes"] = {k: dict(sessions=len(v), **_statistics(v)) for k, v in groups.items()}
+        return dict(currency="USD", sessions=len(daily), openingBalance=str(self._opening),
+                    latestBalance=daily[-1]["balance"] if daily else None,
+                    fills=sum(r["fills"] for r in daily) + self._outside, outsideFills=self._outside,
+                    zeroTradeDays=sum(r["fills"] == 0 for r in daily), invalidSessions=errors,
+                    maxFillExposure=str(self._peak) if self._peak is not None else None,
+                    daily=daily, **summary)

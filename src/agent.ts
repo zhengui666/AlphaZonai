@@ -131,7 +131,7 @@ export function budgetedAsk(ask:Ask):Ask{
 
 async function instructions(id:string,role?:ResearchProfile){
   if(id.startsWith('review:'))return reviewInstructions;
-  const file=role?'cogalpha':'strategy';
+  const file=role?'cogalpha':id==='study:factor'?'native-factor':'strategy';
   const skill=(await readFile(new URL('../skills/'+file+'/SKILL.md',import.meta.url),'utf8')).replace(/^---[\s\S]*?---\s*/, '').trim();
   return role?researchRoles[role]+'\n'+skill:skill;
 }
@@ -139,14 +139,14 @@ async function instructions(id:string,role?:ResearchProfile){
 const nativeAgents=new WeakSet<Ask>();
 export function createAgent(connect:Connect):Ask{
   const ask:Ask=async(api,ctx,id,prompt,role,target,owner)=>{
-    const purpose=role?(id.includes(':promotion')?'promotion':role):id==='strategy:plan'?'strategy':
+    const purpose=role?(id.includes(':promotion')?'promotion':role):id==='strategy:plan'?'strategy':id==='study:factor'?'factor':
       id==='review:question'?'review-question':id==='review:diagnosis'?'review-diagnosis':'review-decision';
     const system=await instructions(id,role);
     const call=await api.transaction(async tx=>{
       const model=target&&role?(await editRun(tx,target.runId)).profiles[role]:owner?.model;
       if(!model)throw new WorkflowError('MODEL_REQUIRED');
       const key=role??purpose,sessionKey=api.taskId+':'+key;
-      const request:Request={taskId:api.taskId,ownerType:target?'run':purpose==='strategy'?'strategy':'review',
+      const request:Request={taskId:api.taskId,ownerType:target?'run':purpose==='strategy'?'strategy':purpose==='factor'?'study':'review',
         ownerId:target?.runId??owner!.ownerId,runId:owner?.runId,requestKey:id,sessionKey,purpose,
         model,instructions:system,prompt,tools:[]};
       const search=target&&(role==='lead'||role==='research');

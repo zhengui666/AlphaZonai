@@ -1,0 +1,98 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import {createAgent} from '../src/agent.ts';
+import {listCalls,resolveCall} from '../src/model-log.ts';
+import {ctx,Store,withAbortSignal} from '../src/store.ts';
+import {createStudyTask,getStudy,listStudies,submitStudy} from '../src/studies.ts';
+import {until} from './workflow-fixture.ts';
+
+const config={offset_ns:0,horizon_ns:1,max_age_ns:1};
+const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,researchEnd:'2016-12-01'});
+const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,target:'history',
+  start:'2016-12-01',end:'2026-12-01',execute:false});
+function service(t,execute,receive){
+  const ask=createAgent(async()=>({
+    createThread:async()=>randomUUID(),resumeThread:async()=>{},unsubscribe:async()=>{},reconcile:async()=>null,execute,
+  }));
+  const target={kind:'local',id:'history',roles:['backtest'],profile:'/history'};
+  const settings={python:'python',targets:[target,{...target,id:'remote',kind:'ssh'}]};
+  const workers={nautilusSettings:async()=>settings};
+  const Study=createStudyTask(workers,ask,receive),root=new Store(':memory:',[Study]);
+  t.after(()=>root.close());
+  const model=async()=>({connection:'chatgpt',model:'test',effort:'low',serviceTier:null});
+  const submit=raw=>submitStudy({root,ctx,raw,settings,model,Study});
+  const read=id=>root.commit(tx=>getStudy(tx,id));
+  async function finish(raw){
+    assert.equal((await submit(raw)).status,202);
+    root.resume();
+    await root.waitForJob((await read(raw.id)).task,withAbortSignal(AbortSignal.timeout(5000)));
+    return read(raw.id);
+  }
+  return {root,submit,read,finish,target};
+}
+
+test('native replays reuse the same source and calendar without another model turn',async t=>{
+  const prompts=[],requests=[];
+  const app=service(t,async({prompt,outputSchema,onTurn})=>{
+    const {brief}=JSON.parse(prompt);
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    prompts.push([brief,outputSchema.required]);
+    return {turnId,retryCount:0,text:JSON.stringify({title:brief,source:'source '+brief+'\n'})};
+  },async(_settings,target,kind,input,_signal,options)=>{
+    requests.push({target,kind,input,options});
+    return {id:input.id};
+  });
+  const a={...generate('A'),researchEnd:'2016-11-01'},b=generate('B');
+  await Promise.all([app.finish(a),app.finish(b)]);
+  assert.equal((await app.submit(a)).status,200);
+  assert.equal((await app.submit({...a,brief:'changed'})).body.code,'STUDY_ID_CONFLICT');
+  const pair=replay(a.id,b.id);
+  assert.equal((await app.finish(pair)).status,'completed');
+  assert.equal((await app.finish({...replay(a.id),execute:true})).status,'completed');
+  assert.deepEqual(prompts.sort(),[['A',['title','source']],['B',['title','source']]]);
+  assert.deepEqual(requests[0],{target:'history',kind:'backtest',options:{study:true},input:{
+    id:pair.id,start:'2016-12-01T00:00:00.000Z',end:'2026-12-01T00:00:00.000Z',research_end:'2016-12-01T00:00:00.000Z',
+    study:{config,execute:false,factors:[a,b].map(({id,brief})=>({id,title:brief,source:'source '+brief+'\n'}))}}});
+  assert.equal(requests[1].input.study.execute,true);
+  assert.deepEqual(requests[1].input.study.factors,[requests[0].input.study.factors[0]]);
+  assert.ok((await app.root.commit(listStudies)).every(s=>!('source' in s||'brief' in s||'receipt' in s)));
+
+  const c={...generate('C'),config:{...config,offset_ns:1}};
+  await app.finish(c);
+  assert.equal((await app.submit(replay(a.id,c.id))).body.code,'STUDY_CONFIG_MISMATCH');
+  assert.equal((await app.submit(replay(a.id,a.id))).status,400);
+  assert.equal((await app.submit(replay(pair.id))).status,409);
+  assert.equal((await app.submit({...replay(a.id,b.id),start:'2016-11-30'})).body.code,'STUDY_REPLAY_DATES');
+  assert.equal((await app.submit({...replay(b.id),target:'remote'})).status,404);
+  const changed=replay(a.id);
+  await app.submit(changed);
+  app.target.profile='/other';
+  await until(async()=> (await app.read(changed.id)).error==='STRATEGY_TARGET_CHANGED');
+  assert.equal(requests.length,2);
+});
+
+test('native study turns preserve the independent owner when blocked and on manual resolution',async t=>{
+  let attempts=0;
+  const {root,read,submit}=service(t,async request=>{
+    attempts++;
+    await request.onTurn(randomUUID());
+    throw Error('disconnected');
+  },assert.fail),factor=generate('A');
+  await submit(factor);
+  root.resume();
+  const blocked=()=>until(async()=> (await read(factor.id)).status==='blocked');
+  await blocked();
+  const [call]=await root.commit(tx=>listCalls(tx));
+  assert.deepEqual([call.ownerType,call.purpose,call.ownerId,call.id,attempts],
+    ['study','factor',factor.id,(await read(factor.id)).blockedCallId,2]);
+  await root.commit(tx=>resolveCall(tx,call.id,'retry'));
+  root.resume();
+  await blocked();
+  await root.commit(tx=>resolveCall(tx,call.id,'fail'));
+  root.resume();
+  await until(async()=> (await read(factor.id)).status==='failed');
+  assert.equal((await read(factor.id)).error,'MODEL_UNANSWERED');
+  assert.equal(attempts,3);
+});

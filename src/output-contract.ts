@@ -18,6 +18,7 @@ const decision=z.strictObject({
 }).nullable();
 
 // Codex requires every property, including unused ones, in the wire format.
+export const nativeFactor=z.strictObject({title:text,source:text});
 const contracts={
   lead:z.strictObject({briefs:z.array(z.strictObject({branchId:text,hypothesis:text,componentBranchIds:strings.prefault([])})),sourceIds:strings}),
   research:z.strictObject({
@@ -27,6 +28,7 @@ const contracts={
   }),
   coder:z.strictObject({status,code:optionalText,inputs:inputs.nullable(),inputsReason:optionalText,reason:optionalText}),
   reviewer,promotion:reviewer,
+  factor:nativeFactor,
   strategy:z.strictObject({title:text,source:text,strategyClass:text,configClass:text,configJson:text}),
   'review-question':z.strictObject({answer:text,refs:strings,limitations:optionalText,actions:optionalText}),
   'review-diagnosis':z.strictObject({findings:z.array(z.strictObject({observation:text,refs:strings,uncertainty:optionalText}))}),
@@ -40,7 +42,7 @@ export function outputContract(purpose:AgentPurpose){
   const {$schema,...schema}=z.toJSONSchema(contract);
   return {schema,decode(answer:string){
     const value=contract.parse(JSON.parse(answer));
-    if('configJson' in value){
+    if('configJson' in value&&typeof value.configJson==='string'){
       const {configJson,...fields}=value;
       return JSON.stringify({...fields,config:z.json().parse(JSON.parse(configJson))});
     }

@@ -1,0 +1,101 @@
+import type {StudyRecord} from '../../src/studies.ts'
+import type {StudyReceipt} from '../../src/strategy.ts'
+import {active, validAccount} from './BacktestsData.ts'
+import {Details, Fields, Icon, Metrics, Notice, Source, Status, fmt, link, pct, stamp,
+  useApi, useLang, useMobile} from './shared.tsx'
+
+export default function NativeStudy({id}: {id: string}) {
+  const {t} = useLang()
+  const Heading = useMobile() ? 'h1' : 'h2'
+  const {data: s, error, reload} = useApi<StudyRecord>('/api/studies/' + encodeURIComponent(id),
+    study => active(study.status) ? 4000 : 0)
+  if (!s) return error ? <Notice error={error} retry={reload}/> : <Notice loading/>
+  return <article className="stack bt-detail">
+    <header>
+      <div className="row bt-top small muted">
+        <span>{stamp(s.createdAt)} UTC+8</span><span>{s.id}</span>
+        <button className="ghost" aria-label={t('刷新研究','Refresh study')} onClick={reload}><Icon name="refresh" size={16}/></button>
+      </div>
+      <div className="row bt-title">
+        <Heading>{s.title || (s.action === 'generate' ? t('生成因子','Factor generation') :
+          s.execute === false ? t('仅预测回放','Forecast-only replay') : t('原生回放','Native replay'))}</Heading>
+        <Status value={s.status}/>
+      </div>
+      <div className="row small muted">
+        <span>{t('研究截止日','Research cutoff')} · {s.researchEnd}</span>
+        {s.start && <span>{s.start} → {s.end} UTC {t('（不含结束日）','(end exclusive)')}</span>}
+        {s.target && <span>{s.target}</span>}
+        {s.receipt && <span>NautilusTrader {s.receipt.nautilus}</span>}
+      </div>
+      {s.brief && <p className="bt-brief">{s.brief}</p>}
+    </header>
+    {error && <Notice error={error} retry={reload}/>}
+    {s.error && <Notice error={s.error}/>}
+    {s.blockedCallId && <p>{t('等待处理模型调用','Awaiting model call resolution')} · {s.blockedCallId}</p>}
+    {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}
+    {s.factors && <section>
+      <h2>{t('来源因子','Source factors')}</h2>
+      {s.factors.map(f => <a className="row bt-line" key={f} href={link('backtests','studies',f)}>{f}<Icon name="arrow" size={14}/></a>)}
+    </section>}
+    <Details title={t('研究配置','Study configuration')}><Fields value={s.config}/></Details>
+    {s.source && <Source code={s.source}/>}
+  </article>
+}
+
+function StudyResults({metrics: m}: {metrics: StudyReceipt['metrics']}) {
+  const {t} = useLang()
+  const {factor, rank, sessions: cash, execution, costs} = m.study
+  return <>
+    <section className="bt-summary">
+      <h2>{t('原生现金账户','Native cash account')}</h2>
+      {cash && validAccount(cash) ? <Metrics items={[
+        [t('期初余额（美元）','Opening USD'), fmt(cash.openingBalance)],
+        [t('最新余额（美元）','Latest USD'), fmt(cash.latestBalance)],
+        [t('交易日','Sessions'), fmt(cash.sessions)],
+        [t('无成交日','Zero-trade days'), fmt(cash.zeroTradeDays)],
+        [t('平均日收益','Mean daily return'), pct(cash.mean,4)],
+        [t('日收益标准差','Daily std. dev.'), pct(cash.stdDev,4)],
+        [t('年化夏普','Annualized Sharpe'), fmt(cash.annualizedSharpe)]
+      ]}/> : <Status value="unavailable"/>}
+      {!!cash?.invalidSessions.length && <Details title={t('无效交易日','Invalid sessions') + ' · ' + cash.invalidSessions.length}>
+        {cash.invalidSessions.map(({date,reasons}) => <div className="row bt-line" key={date}>{date || '—'}<span>{reasons.join(', ')}</span></div>)}
+      </Details>}
+    </section>
+    <section>
+      <h2>{t('预测诊断（报价，未扣佣金）','Forecast diagnostics (quotes before fees)')}</h2>
+      <Metrics items={[
+        [t('决策次数','Decisions'), fmt(factor.decisions)], [t('有选股的决策','With selections'), fmt(factor.selected)],
+        [t('入选边界并列','Cutoff ties'), fmt(factor.ties)], [t('样本不足','Insufficient names'), fmt(factor.insufficient)],
+        [t('报价完整的选股决策','Fully priced selections'), fmt(rank.selectedMeasured)]
+      ]}/>
+      <div className="scroll bt-account"><table>
+        <thead><tr><th>{t('报价口径','Quote basis')}</th><th>Rank IC</th><th>{t('入选平均收益','Selected mean return')}</th></tr></thead>
+        <tbody>
+          <tr><td>{t('卖价买入 → 买价卖出','Ask → bid')}</td><td>{fmt(rank.askToBid.rankIC)}</td><td>{pct(rank.askToBid.selectedMean,4)}</td></tr>
+          <tr><td>{t('中间价 → 中间价','Midpoint → midpoint')}</td><td>{fmt(rank.midpoint.rankIC)}</td><td>{pct(rank.midpoint.selectedMean,4)}</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+    <section>
+      <h2>{t('回放统计','Replay activity')}</h2>
+      <Metrics items={[
+        [t('订单数','Orders'), fmt(m.orders)], [t('有成交的订单','Orders with fills'), fmt(m.filledOrders)],
+        [t('持仓总数','Total positions'), fmt(m.positions)], [t('迭代次数','Iterations'), fmt(m.iterations)]
+      ]}/>
+    </section>
+    {costs?.pnl && <section>
+      <h2>{t('按实际回放成交量归因（美元）','Attribution on replayed fills (USD)')}</h2>
+      <Metrics items={[
+        [t('提交时中间价损益','Midpoint P&L at submission'), costs.pnl.midpoint],
+        [t('买卖价差成本','Spread cost'), costs.pnl.spreadCost],
+        [t('成交偏差成本','Fill deviation cost'), costs.pnl.fillVsQuoteCost],
+        [t('取整成本','Rounding cost'), costs.pnl.roundingCost],
+        [t('佣金前损益','Pre-commission P&L'), costs.pnl.beforeFees],
+        [t('佣金','Commission'), costs.pnl.commission],
+        [t('净损益','Net P&L'), costs.pnl.net]
+      ]}/>
+    </section>}
+    {costs && <Details title={t('报价和成交记录','Quotes and fill examples')}><Fields value={costs}/></Details>}
+    {execution && <Details title={t('执行明细','Execution details')}><Fields value={execution}/></Details>}
+  </>
+}

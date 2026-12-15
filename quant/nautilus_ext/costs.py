@@ -1,0 +1,138 @@
+"""Attribute native USD equity fills to the book visible at order submission."""
+from decimal import Decimal
+
+from nautilus_trader.accounting.accounts.cash import CashAccount
+from nautilus_trader.common.actor import Actor
+from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.enums import OrderSide
+from nautilus_trader.model.events import OrderFilled, OrderSubmitted
+from nautilus_trader.model.instruments import Equity
+
+from .factor import fresh_quote
+
+
+def _book(q):
+    if q is not None:
+        return dict(eventNs=str(q.ts_event), receiptNs=str(q.ts_init), bid=str(q.bid_price), ask=str(q.ask_price))
+
+
+class ExecutionCosts(Actor):
+    """Positive costs reduce P&L. Only fully attributed flat accounts report a decomposition."""
+
+    def __init__(self, max_age_ns):
+        super().__init__()
+        if type(max_age_ns) is not int or max_age_ns < 0:
+            raise ValueError("Expected nonnegative integer max_age_ns")
+        self.max_age_ns = max_age_ns
+
+    def on_start(self):
+        accounts = self.cache.accounts()
+        if len(accounts) != 1 or not isinstance(accounts[0], CashAccount) or set(accounts[0].balances()) != {USD}:
+            raise ValueError("ExecutionCosts requires one USD cash account")
+        if self.cache.positions_open():
+            raise ValueError("ExecutionCosts requires a flat opening account")
+        self._account = accounts[0]
+        self._opening = self._account.balance(USD).total.as_decimal()
+        self._pending = {}
+        self._counts = dict.fromkeys(("submissions", "unfilledOrders", "partialOrders", "fills",
+                                      "matchedFills", "expiredFills", "missingSubmissionFills"), 0)
+        self._quotes = {k: dict.fromkeys(("fresh", "missing", "stale", "invalid"), 0)
+                        for k in ("submissionQuotes", "fillQuotes")}
+        self._totals = dict.fromkeys(("midpoint", "spreadCost", "fillVsQuoteCost", "roundingCost", "commission"),
+                                    Decimal(0))
+        self._effect = Decimal(0)
+        self._examples = []
+        self.msgbus.subscribe("events.order.*", self._order)
+
+    def on_stop(self):
+        self.msgbus.unsubscribe("events.order.*", self._order)
+
+    def _quote(self, event, selling, group):
+        q = self.cache.quote_tick(event.instrument_id)
+        now = event.ts_event
+        if q is None:
+            status = "missing"
+        elif fresh_quote(q, now, self.max_age_ns, allow_locked=selling):
+            status = "fresh"
+        elif q.ts_event <= q.ts_init <= now and now - q.ts_event > self.max_age_ns:
+            status = "stale"
+        else:
+            status = "invalid"
+        self._quotes[group][status] += 1
+        return q, status
+
+    def _order(self, event):
+        key = event.client_order_id
+        if isinstance(event, OrderSubmitted):
+            self._counts["submissions"] += 1
+            selling = self.cache.order(key).side == OrderSide.SELL
+            self._pending[key] = event.ts_event, *self._quote(event, selling, "submissionQuotes")
+            return
+        if isinstance(event, OrderFilled):
+            self._fill(event, *self._pending.get(key, (None, None, "unknown")))
+        if key in self._pending:
+            order = self.cache.order(key)
+            if order.is_closed:
+                self._pending.pop(key)
+                self._counts["unfilledOrders"] += order.filled_qty == 0
+                self._counts["partialOrders"] += 0 < order.filled_qty < order.quantity
+
+    def _fill(self, event, submitted, reference, status):
+        instrument = self.cache.instrument(event.instrument_id)
+        if (event.account_id != self._account.id or not isinstance(instrument, Equity)
+                or event.currency != USD or event.commission.currency != USD):
+            raise ValueError("Expected USD equity fills and commissions in the observed account")
+        sell = event.order_side == OrderSide.SELL
+        current, quality = self._quote(event, sell, "fillQuotes")
+        now = event.ts_event
+        expired = status == "fresh" and now - reference.ts_event > self.max_age_ns
+        matched = status == quality == "fresh" and submitted <= now and not expired
+        self._counts["fills"] += 1
+        self._counts["matchedFills"] += matched
+        self._counts["expiredFills"] += expired
+        self._counts["missingSubmissionFills"] += submitted is None
+        qty = event.last_qty.as_decimal()
+        price = event.last_px.as_decimal()
+        fee = event.commission.as_decimal()
+        amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
+        self._effect += (amount if sell else -amount) - fee
+        self._totals["commission"] += fee
+        if len(self._examples) < 4:
+            self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
+                                       side=event.order_side.name, quantity=str(qty), price=str(price),
+                                       commission=str(fee), submitNs=str(submitted) if submitted is not None else None,
+                                       fillNs=str(now), submissionQuote=_book(reference), fillQuote=_book(current),
+                                       submissionStatus=status, fillStatus=quality, expired=expired, matched=matched))
+        if matched:
+            bid, ask = reference.bid_price.as_decimal(), reference.ask_price.as_decimal()
+            signed = -qty if sell else qty
+            self._totals["midpoint"] -= signed * (bid + ask) / 2
+            self._totals["spreadCost"] += qty * (ask - bid) / 2
+            self._totals["fillVsQuoteCost"] += signed * (price - (bid if sell else ask))
+            self._totals["roundingCost"] += (amount - qty * price) * (-1 if sell else 1)
+
+    def report(self):
+        closing = self._account.balance(USD).total.as_decimal()
+        reconciled = closing - self._opening == self._effect
+        positions = len(self.cache.positions_open())
+        pnl = None
+        if not reconciled:
+            status = "cash_mismatch"
+        elif positions or self._pending:
+            status = "open_positions" if positions else "open_orders"
+        elif self._counts["matchedFills"] != self._counts["fills"]:
+            status = "unmatched"
+        elif not self._counts["fills"]:
+            status = "no_fills"
+        else:
+            t = self._totals
+            gross = t["midpoint"] - t["spreadCost"] - t["fillVsQuoteCost"] - t["roundingCost"]
+            if gross - t["commission"] != self._effect:
+                raise ValueError("Execution attribution does not reconcile to fill cash")
+            status = "reconciled"
+            pnl = {k: format(v, "f") for k, v in dict(t, beforeFees=gross, net=self._effect).items()}
+        return dict(currency="USD", status=status, **self._counts, **self._quotes,
+                    pendingOrders=len(self._pending), openPositions=positions,
+                    openingBalance=str(self._opening), closingBalance=str(closing),
+                    cashEffect=str(self._effect), commission=str(self._totals["commission"]),
+                    cashReconciled=reconciled, pnl=pnl, examples=self._examples)

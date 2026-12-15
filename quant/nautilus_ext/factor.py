@@ -1,0 +1,135 @@
+"""One native decision stream for both factor measurement and account execution."""
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import Decimal
+from fractions import Fraction
+from math import isfinite
+from types import MappingProxyType
+
+from nautilus_trader.common.actor import Actor
+from nautilus_trader.common.config import ActorConfig
+from nautilus_trader.model.data import QuoteTick
+from nautilus_trader.model.identifiers import InstrumentId
+
+
+def fresh_quote(quote, at_ns, max_age_ns, *, open_ns=0, allow_locked=False):
+    return (quote is not None and open_ns <= quote.ts_event <= quote.ts_init <= at_ns
+            and at_ns - quote.ts_event <= max_age_ns
+            and quote.bid_size.raw > 0 and quote.ask_size.raw > 0
+            and 0 < quote.bid_price.raw <= quote.ask_price.raw
+            and (allow_locked or quote.bid_price.raw < quote.ask_price.raw))
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    at_ns: int
+    exit_ns: int
+    selected: tuple[InstrumentId, ...]
+    quotes: Mapping[InstrumentId, QuoteTick]
+    scores: Mapping[InstrumentId, int | Decimal | Fraction | float]
+
+
+class Factor(Actor):
+    """Subclass score() to return signed scores. Omit names to abstain."""
+
+    def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=2,
+                 interval_ns=0, end_buffer_ns=60_000_000_000, max_decisions_per_session=None,
+                 component_id=None, topic="factor.decision"):
+        super().__init__(ActorConfig(component_id=component_id))
+        if any(type(n) is not int for n in (offset_ns, horizon_ns, max_age_ns, top, min_names,
+                                            interval_ns, end_buffer_ns)):
+            raise ValueError("Expected integer nanoseconds and counts")
+        if min(horizon_ns, top, min_names) < 1 or min(max_age_ns, interval_ns, end_buffer_ns) < 0:
+            raise ValueError("Expected positive horizon and counts, nonnegative age, interval and buffer")
+        if max_decisions_per_session is not None and (
+                type(max_decisions_per_session) is not int or max_decisions_per_session < 1):
+            raise ValueError("Expected positive integer max_decisions_per_session")
+        self.offset_ns = offset_ns
+        self.horizon_ns = horizon_ns
+        self.max_age_ns = max_age_ns
+        self.top = top
+        self.min_names = min_names
+        self.interval_ns = interval_ns
+        self.end_buffer_ns = end_buffer_ns
+        self.max_decisions_per_session = max_decisions_per_session
+        self.topic = topic
+        self.session = None
+        self._members = {}
+        self._report = dict(decisions=0, selected=0, insufficient=0, ties=0, examples=[])
+
+    def score(self, quotes):
+        raise NotImplementedError
+
+    def on_start(self):
+        self.msgbus.subscribe(topic="alphazonai.session", handler=self._session)
+
+    def on_stop(self):
+        self.msgbus.unsubscribe(topic="alphazonai.session", handler=self._session)
+        for iid in self._members:
+            self.unsubscribe_quote_ticks(iid)
+        self._members.clear()
+
+    def _session(self, row):
+        self.session = row
+        members = dict.fromkeys(map(InstrumentId.from_str, row["instrument_ids"]))
+        for iid in self._members.keys() - members.keys():
+            self.unsubscribe_quote_ticks(iid)
+        for iid in members.keys() - self._members.keys():
+            self.subscribe_quote_ticks(iid)
+        self._members = members
+        opened, closed = int(row["open_ns"]), int(row["close_ns"])
+        first = (opened if self.offset_ns >= 0 else closed) + self.offset_ns
+        last = closed - max(1, self.end_buffer_ns) - self.horizon_ns
+        if not opened <= first <= last:
+            return
+        if self.max_decisions_per_session is not None:
+            last = min(last, first + (self.max_decisions_per_session - 1) * self.interval_ns)
+        name = f"factor-{first}"
+        if self.interval_ns and first + self.interval_ns <= last:
+            self.clock.set_timer_ns(name, self.interval_ns, first, last, self._decide,
+                                    allow_past=False, fire_immediately=True)
+        else:
+            self.clock.set_time_alert_ns(name, first, self._decide, allow_past=False)
+
+    def _decide(self, event):
+        # Nautilus runs the cutoff timer after the aligned group of equal ts_init events.
+        at = event.ts_event
+        opened = int(self.session["open_ns"])
+        quotes = MappingProxyType({
+            iid: q for iid in self._members
+            if fresh_quote(q := self.cache.quote_tick(iid), at, self.max_age_ns, open_ns=opened)
+        })
+        self.emit(at, quotes, self.score(quotes))
+
+    def emit(self, at_ns, quotes, scores):
+        """Select and publish once, also for ensembles on this clock."""
+        if not isinstance(scores, dict):
+            raise TypeError("score() must return a dict keyed by quoted InstrumentId")
+        for iid, value in scores.items():
+            if iid not in quotes:
+                raise ValueError(f"Score outside the fresh quote set: {iid}")
+            if not (type(value) is int or isinstance(value, Fraction)
+                    or isinstance(value, Decimal) and value.is_finite()
+                    or isinstance(value, float) and isfinite(value)):
+                raise ValueError(f"Expected a finite numeric score for {iid}")
+        ranked = sorted(scores, key=scores.get, reverse=True)
+        insufficient = len(ranked) < max(self.min_names, self.top)
+        tie = (not insufficient and len(ranked) > self.top
+               and scores[ranked[self.top - 1]] == scores[ranked[self.top]])
+        selected = () if insufficient or tie else tuple(ranked[:self.top])
+        decision = Decision(at_ns, at_ns + self.horizon_ns, selected,
+                            MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)))
+        report = self._report
+        report["decisions"] += 1
+        report["selected"] += bool(selected)
+        report["insufficient"] += insufficient
+        report["ties"] += tie
+        if len(report["examples"]) < 5:
+            report["examples"].append(dict(atNs=str(at_ns), exitNs=str(decision.exit_ns), tie=tie,
+                                           selected=list(map(str, selected)), quoted=len(quotes),
+                                           scored=len(ranked), scores={str(i): str(scores[i]) for i in ranked[:10]}))
+        self.msgbus.publish(topic=self.topic, msg=decision)
+        return decision
+
+    def report(self):
+        return self._report

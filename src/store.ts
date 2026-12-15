@@ -41,7 +41,7 @@ type Definition=Workflow<any,any,any>;
 
 const tables=[
   'runs','run_index','exposures','factor_index','revisions','visible_factors','measurements','latest_measurements',
-  'evaluations','strategy_builds','paired_diagnostics','performance_index','performance_reports','performance_reviews',
+  'evaluations','strategy_builds','studies','paired_diagnostics','performance_index','performance_reports','performance_reviews',
   'review_inputs','daily_slots','candidate_designs','role_sessions','search_sessions','search_results',
 ] as const;
 type Table=typeof tables[number];

@@ -13,6 +13,7 @@ const id=arg('uuid','Existing research run UUID.',true);
 const callId=arg('string','Logical Codex call ID.',true);
 const callAuth=pick('Use the token for the owning operation (default agent).',['agent','strategy']);
 const strategy=arg('uuid','Strategy build UUID.',true);
+const study=arg('uuid','Native study UUID. Use a new ID for each generation or replay.',true);
 const reportId=arg('uuid','Performance report UUID.',true);
 const review=arg('uuid','Review UUID.',true);
 const target=arg('string','Target ID from strategies targets.',true);
@@ -109,6 +110,13 @@ const commands={
   'runs parallel':{description:'Restore default research scheduling, or set an explicit cap. Slots refill at the next candidate completion.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id,parallel:integer('Omit for default scheduling, or set a positive candidate cap.')}},
   'runs stop':{description:'Stop this research run and its tasks.',method:'POST',path:'/api/runs/:id/actions',auth:'agent',options:{id}},
   'runs export':{description:'Export elite factors, revision lineage, source definitions and matched benchmark evidence, including held-out results.',method:'GET',path:'/api/runs/:id/export',options:{id,output}},
+  'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
+    options:{id:study,'brief-file':{...file,required:true},'config-file':{...file,required:true},'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
+  'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
+    options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,execute:arg('boolean','Include the native historical cash strategy on the same decisions.')}},
+  'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
+  'studies get':{description:'Read the native definition or historical replay report.',method:'GET',path:'/api/studies/:id',options:{id:study,output}},
+  'studies wait':{description:'Wait for a native factor or historical replay to finish.',method:'GET',path:'/api/studies/:id',options:{id:study,output,...waiting}},
   'strategies targets':{description:'List configured backtest and deployment targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
   'strategies build':{description:'Build a strategy from a completed run with elite factors and backtest it in a later window. Reuse the strategy UUID on retry.',method:'POST',path:'/api/runs/:id/strategies',auth:'strategy',options:{id,strategy,target,start,end,'evaluation-mode':mode,'signal-kind':pick('Source signal group.',['continuous','binary']),brief:arg('string','Strategy brief, up to 2000 characters.'),'brief-file':file}},
   'strategies get':{description:'Read the build, or its staging record for --target.',method:'GET',path:'/api/runs/:id?view=strategy&strategy=:strategy',options:{id,strategy,target:{...target,required:false}}},
@@ -197,7 +205,7 @@ function parse(argv){
   }
   for(const [k,v] of Object.entries(spec.options))if(v.required&&!Object.hasOwn(raw,k))throw usage('Missing --'+k+'.',k,'REQUIRED');
   if(Object.keys(raw).filter(k=>opt[k].type==='file'&&k!=='output'&&raw[k]==='-').length>1)throw usage('Only one input file can use stdin.');
-  if(selected==='strategies build'&&raw.start>=raw.end)throw usage('--end must be after --start.');
+  if(['strategies build','studies replay'].includes(selected)&&raw.start>=raw.end)throw usage('--end must be after --start.');
   if(raw['dry-run']&&spec.method!=='POST')throw usage('--dry-run applies only to write commands.');
   return {name:selected,raw,spec};
 }
@@ -315,6 +323,16 @@ async function requestPlan(name,spec,raw){
         if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
       if(raw['service-tier']!==undefined)body.serviceTier=raw['service-tier']==='auto'?null:raw['service-tier'];
     }
+  }else if(name==='studies generate'){
+    const brief=await readText(raw,'brief-file');
+    const text=await readText(raw,'config-file');
+    let config;
+    try{config=JSON.parse(text);}catch{throw usage('--config-file must contain valid JSON.');}
+    body={action:'generate',id:raw.id,brief,config,researchEnd:raw['research-end']};
+  }else if(name==='studies replay'){
+    const factors=raw.factors.split(',').map(id=>id.trim());
+    if(factors.some(id=>!uuid.test(id)))throw usage('--factors must contain comma-separated UUIDs.');
+    body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
     if(brief!==undefined&&brief.length>2000)throw usage('Strategy brief cannot exceed 2000 characters.');
@@ -357,6 +375,7 @@ function lookupCommand(name,raw,body){
   if(['events stats','factors evaluate','evaluations wait'].includes(name))return {command:'evaluations show',id:raw.id};
   if(name==='calls resolve')return {command:'calls show',id:raw.id,auth:raw.auth??'agent'};
   if(name==='settings set')return {command:'settings get'};
+  if(name.startsWith('studies ')&&raw.id)return {command:'studies get',id:raw.id};
   if(name.startsWith('runs ')&&name!=='runs list')return {command:'runs get',id:raw.id};
   if(name.startsWith('strategies ')&&raw.strategy)return {command:'strategies get',id:raw.id,strategy:raw.strategy,...(raw.target&&name!=='strategies build'?{target:raw.target}:{})};
   if(name==='performance import'&&uuid.test(body?.id))return {command:'performance show',id:body.id};
@@ -438,7 +457,7 @@ async function waitForRecord(req,name,raw){
   const signal=AbortSignal.timeout(duration);
   const strategy=name==='strategies wait';
   const url=new URL(req.url);
-  const fullRecord=name==='evaluations wait'||name==='performance review-wait';
+  const fullRecord=name==='evaluations wait'||name==='performance review-wait'||name==='studies wait';
   if(!fullRecord)url.searchParams.set('view','status');
   if(strategy&&raw.target)url.searchParams.set('target',raw.target);
   let lastStatus;
@@ -456,6 +475,7 @@ async function waitForRecord(req,name,raw){
       throw new CliError(code,'The operation failed. Read the saved record for details.',3);
     }
     if(strategy)return lastStatus===(raw.target?'staged':'validated');
+    if(name==='studies wait')return lastStatus==='ready'||lastStatus==='completed';
     return lastStatus==='completed'||(name==='runs wait'&&['stopped','paused'].includes(lastStatus));
   }
   const expired=()=>signal.aborted||performance.now()>=deadline;

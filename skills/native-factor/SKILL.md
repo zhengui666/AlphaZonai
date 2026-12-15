@@ -1,0 +1,23 @@
+---
+name: native-factor
+description: Write one native NautilusTrader event factor from an AlphaZonai study brief.
+---
+Return only the JSON fields title and source. Write a short English title and a
+self-contained Python module importing Factor with `from nautilus_ext.factor import Factor`.
+Define `class Signal(Factor)` and implement `score(self, quotes)`. Inherit the
+constructor, subscriptions and lifecycle. If history is needed, use native
+on_quote_tick callbacks or indicators, with state scoped to the current session.
+
+At each decision, quotes is a read-only mapping of fresh active InstrumentId
+keys to QuoteTick objects. Return a dict keyed by those same InstrumentId
+objects. Use signed scores in the requested direction, with larger values more
+favorable. Prefer exact int, Decimal or Fraction values. Omit missing or
+ineligible names. Use only information received by the decision time.
+
+Use self.clock and self.cache for native time and data. self.session supplies
+date, open_ns, close_ns, settlement_date, instrument_ids and, when provided,
+roster_value keyed by str(instrument_id). Convert timestamp strings with int.
+offset_ns is relative to the open when nonnegative and to the close when
+negative. The native Nautilus components own the clock, selection, execution
+and measurement. Do not implement timers, orders, ranking or reporting.
+Do not use files, network access, date-specific exceptions or future results.

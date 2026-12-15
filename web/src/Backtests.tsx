@@ -1,13 +1,19 @@
 import {useState} from 'react'
 import type {BacktestMetrics} from '../../src/strategy.ts'
 import type {StrategyRecord} from '../../src/strategy-tasks.ts'
+import type {StudySummary} from '../../src/studies.ts'
 import {Back, Details, Empty, Fields, Icon, Metrics, Notice, Source, Status, fmt, link, pct, short, stamp,
   useApi, useLang, useMobile, type PageProps} from './shared.tsx'
-import {active, candidateId, filterRuns, type List} from './BacktestsData.ts'
+import {active, candidateId, filterRuns, filterStudies, type List} from './BacktestsData.ts'
+import NativeStudy from './NativeStudy.tsx'
 import './backtests.css'
 
-function listInterval({backtests}: List) {
-  return backtests.some(run => run.strategies.some(s => active(s.status))) ? 6000 : 0
+type BacktestList = List | {studies: StudySummary[]}
+
+function listInterval(data: BacktestList) {
+  const pending = 'studies' in data ? data.studies.some(s => active(s.status)) :
+    data.backtests.some(run => run.strategies.some(s => active(s.status)))
+  return pending ? 6000 : 0
 }
 
 function detailInterval(s: StrategyRecord) {
@@ -19,34 +25,58 @@ export default function Backtests({parts}: PageProps) {
   const mobile = useMobile()
   const [search, setSearch] = useState('')
   const [,runId, id] = parts
-  const list = useApi<List>(mobile && id ? null : '/api/backtests', listInterval)
-  const groups = list.data ? filterRuns(list.data, search) : []
+  const native = runId === 'studies'
+  const list = useApi<BacktestList>(mobile && id ? null : native ? '/api/studies' : '/api/backtests', listInterval)
+  const groups = list.data && 'backtests' in list.data ? filterRuns(list.data, search) : []
+  const studies = list.data && 'studies' in list.data ? filterStudies(list.data.studies, search) : []
   const group = runId ? groups.find(g => g.runId === runId) : groups[0]
   const currentRun = runId || group?.runId
-  const selected = id || (!mobile && group?.strategies[0]?.id)
+  const selected = id || (!mobile && (native ? studies[0]?.id : group?.strategies[0]?.id))
   const title = t('回测', 'Backtests')
+  const studyTitle = t('原生研究','Native studies')
+  const studyList = link('backtests','studies')
+  const detail = selected && currentRun && (native ? <NativeStudy id={selected} key={selected}/> :
+    <Strategy key={selected} run={currentRun} id={selected}/>)
   if (mobile && id) return <div className="page stack bt">
-    <Back href={link('backtests')}>{title}</Back>
-    <Strategy run={runId} id={id} key={id}/>
+    <Back href={native ? studyList : link('backtests')}>{native ? studyTitle : title}</Back>
+    {detail}
   </div>
-  const refresh = <button className="ghost" aria-label={t('刷新回测列表', 'Refresh backtests')} onClick={list.reload}>
-    <Icon name="refresh" size={16}/>
-  </button>
-  if (!id && !list.data?.backtests.length) return <div className="page">
-    <div className="page-head"><h1>{title}</h1>{refresh}</div>
+  const header = <header className="bt-header">
+    <div className="page-head"><h1>{title}</h1>
+      <button className="ghost" aria-label={t('刷新回测列表', 'Refresh backtests')} onClick={list.reload}>
+        <Icon name="refresh" size={16}/>
+      </button>
+    </div>
+    <nav className="tabs" aria-label={title}>
+      <a href={link('backtests')} aria-current={native ? undefined : 'page'}>{t('策略','Strategies')}</a>
+      <a href={studyList} aria-current={native ? 'page' : undefined}>{studyTitle}</a>
+    </nav>
+  </header>
+  const rows = list.data && ('studies' in list.data ? list.data.studies : list.data.backtests)
+  if (!id && !rows?.length) return <div className="page">
+    {header}
     {list.error ? <Notice error={list.error} retry={list.reload}/> : list.loading ? <Notice loading/> :
+      native ? <Empty title={t('暂无原生研究','No native studies yet')} icon="backtests"/> :
       <Empty title={t('暂无策略回测', 'No strategy backtests yet')} icon="backtests">
         {t('通过代理提交策略回测后，可在这里查看执行统计和来源因子。', 'Submit a backtest through the agent to see its trading activity and source factors here.')}
       </Empty>}
   </div>
   return <div className="split bt">
     <aside className="rail">
-      <div className="page-head"><h1>{title}</h1>{refresh}</div>
+      {header}
       <input type="search" className="bt-search" value={search} onChange={e => setSearch(e.target.value)}
-        placeholder={t('搜索策略、研究或目标','Search strategies, runs or targets')} aria-label={t('搜索回测','Search backtests')}/>
+        placeholder={native ? t('搜索研究、因子或目标','Search studies, factors or targets') : t('搜索策略、研究或目标','Search strategies, runs or targets')}
+        aria-label={t('搜索回测','Search backtests')}/>
       {list.error && <Notice error={list.error} retry={list.reload}/>}
       {list.loading && !list.data && <Notice loading/>}
-      {list.data && !groups.length && <Notice>{t('没有匹配的回测','No matching backtests')}</Notice>}
+      {list.data && !groups.length && !studies.length && <Notice>{t('没有匹配的回测','No matching backtests')}</Notice>}
+      {studies.map(s => <a key={s.id} href={link('backtests','studies',s.id)}
+        className={'item bt-item' + (selected === s.id ? ' active' : '')} aria-current={selected === s.id ? 'page' : undefined}>
+        <strong>{s.title || [s.target,short(s.id)].filter(Boolean).join(' · ')}</strong>
+        <span className="row small muted"><Status value={s.status}/>
+          {s.action === 'replay' ? t('回放','Replay') : t('生成','Generate')} · {stamp(s.createdAt)}
+        </span>
+      </a>)}
       {groups.map(group => <section key={group.runId}>
         <h2 className="bt-group muted">{group.runDirection || short(group.runId)}</h2>
         {group.strategies.map(s => {
@@ -59,8 +89,7 @@ export default function Backtests({parts}: PageProps) {
         })}
       </section>)}
     </aside>
-    {!mobile && <div className="page">{selected && currentRun ?
-      <Strategy key={selected} run={currentRun} id={selected}/> :
+    {!mobile && <div className="page">{detail ||
       <Notice>{t('选择一条回测查看详情', 'Select a backtest to see details')}</Notice>}
     </div>}
   </div>
