@@ -77,11 +77,17 @@ def order_groups(left, right):
 
 
 def endpoint(catalog, instrument, start, stop, age, strict):
-    ticks = catalog.quote_ticks(instrument_ids=[instrument], start=max(start, stop - age), end=stop - int(strict))
-    if not ticks:
+    from nautilus_trader.model.data import QuoteTick
+    from bridge import catalog_batches
+
+    tick = None
+    for batch in catalog_batches(catalog, QuoteTick, identifiers=[instrument],
+                                 start=max(start, stop - age), end=stop - int(strict)):
+        if batch:
+            tick = batch[-1]
+    if tick is None:
         return None, "missingEndpoint"
     # A stale or invalid final update cannot be replaced by an earlier valid one.
-    tick = ticks[-1]
     quote = (tick.ts_event, tick.ts_init, tick.bid_price.as_decimal(), tick.ask_price.as_decimal(),
              tick.bid_size.as_decimal(), tick.ask_size.as_decimal())
     return (quote[2], None) if fresh(quote, stop, age, strict) else (None, "invalidEndpoint")

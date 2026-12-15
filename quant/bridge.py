@@ -134,6 +134,11 @@ def catalog_batches(catalog, data_cls, **query):
         yield iter(catalog.query(data_cls=data_cls, **query))
         return
 
+    if data_cls is QuoteTick:
+        # Directory registration merges every period's metadata, even outside
+        # the query. Preserve each partition's units and native time ordering.
+        query["files"] = catalog._query_files(data_cls, query.get("identifiers"), query.get("start"), query.get("end"))
+        query["optimize_file_loading"] = False
     yield from backend_batches(catalog.backend_session(data_cls=data_cls, **query))
 
 

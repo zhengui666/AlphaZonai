@@ -416,6 +416,24 @@ class ResearchCatalog(unittest.TestCase):
             self.assertEqual(frame.ask_size.item(), 59031.125)
             self.assertEqual(frame.spread.item(), 0.75)
 
+    def test_quote_windows_preserve_distinct_partition_metadata(self):
+        import pyarrow.parquet as pq
+        from strategy_entry_selection import endpoint
+
+        ts = START.value
+        for second, price in [(0, "1"), (60, "2")]:
+            self.catalog.write_data([quote(ASSET, second, price, "3")])
+        paths = sorted(self.catalog.get_file_list_from_data_cls(QuoteTick))
+        for path, unit in zip(paths, (b"round_lots", b"shares"), strict=True):
+            table = pq.read_table(path)
+            meta = {**table.schema.metadata, b"sip_source_size_unit": unit, b"sip_output_size_unit": b"shares"}
+            pq.write_table(table.replace_schema_metadata(meta), path)
+        bars = feature_frame([bar(MID, 1, 1)], None)
+        for end, bids in [(ts, [1]), (ts + MINUTE, [1, 2])]:
+            panel = decision_quotes(self.catalog, bars, Bar, ts, end)
+            self.assertEqual(panel.bid_price.tolist(), bids)
+            self.assertEqual(endpoint(self.catalog, ASSET, ts, end, MINUTE, False), (bids[-1], None))
+
     def test_quote_width_ties_survive_price_conversion(self):
         for asset, bid, ask in [(ASSET, "1.00", "1.01"), ("ETH.SIM", "101.00", "101.01")]:
             self.catalog.write_data([quote(asset, t, bid, ask) for t in (0, 60)])
