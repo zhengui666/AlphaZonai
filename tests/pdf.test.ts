@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import {Readable} from 'node:stream';
-import {readPdf} from '../src/pdf.ts';
+import {readDocument,readPdf} from '../src/pdf.ts';
 
 test('PDF retrieval rejects non-public URLs including redirected destinations',async t=>{
   let requests=0;
@@ -48,4 +48,27 @@ trailer << /Root 1 0 R /Size 6 >>
   assert.equal(a,b);
   assert.equal(await readPdf(link),a);
   assert.equal(get.mock.callCount(),1);
+});
+
+test('HTML and JATS body extraction excludes abstracts and incomplete landing pages',async t=>{
+  const paragraph='<p>'+'Stock liquidity and trading costs. '.repeat(50)+'</p>';
+  const docs=[
+    '<html><body><h2>Abstract</h2>'+paragraph+'</body></html>',
+    '<article><front><abstract>'+paragraph+'</abstract></front></article>',
+    '<article><front><abstract>Excluded</abstract></front><body>'+paragraph+'</body></article>',
+    '<html><body><h2>Abstract</h2><p>Excluded</p><h2>Introduction</h2>'+paragraph+'<h2>Results</h2>'+paragraph+'</body></html>',
+  ];
+  t.mock.method(dns,'lookup',async()=>({address:'8.8.8.8'}));
+  t.mock.method(https,'get',(url,options,resolve)=>{
+    const res=Object.assign(Readable.from([Buffer.from(docs[Number(url.pathname.slice(1))])]),{statusCode:200,headers:{}});
+    resolve(res);
+    return res;
+  });
+  for(const [i,format] of [undefined,undefined,'xml','html'].entries()){
+    const url='https://example.org/'+i;
+    const doc=await readDocument(url);
+    assert.equal(doc?.format,format);
+    assert.ok(!doc?.text.includes('Excluded'));
+    assert.equal(await readPdf(url),undefined);
+  }
 });

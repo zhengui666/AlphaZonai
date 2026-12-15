@@ -44,6 +44,8 @@ const commands={
   'calls show':{description:'Inspect one call and its attempts.',method:'GET',path:'/api/model-calls/:id',auth:'strategy',options:{id:callId}},
   'calls resolve':{description:'Fail a blocked call or authorize one extra attempt with possible duplicate charges.',method:'POST',path:'/api/model-calls/:id/resolve',auth:'strategy',
     options:{id:callId,action:pick('Accept possible duplicate charges with retry, or fail this call.',['retry','fail'],true)}},
+  'literature doi':{description:'Read one Crossref paper by DOI without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
+    options:{doi:arg('string','Bare DOI, for example 10.1371/journal.pone.0000308.',true),before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
@@ -76,7 +78,7 @@ const commands={
 const globalOptions={
   url:arg('url','Service origin (default '+defaults.url+').'),
   'token-file':arg('file','Cloudflare Access JWT for remote settings, strategy token for literature, study and performance requests. Use - for stdin.'),
-  'timeout-ms':integer('Per-request timeout in milliseconds (default 60000 for literature search, otherwise 10000).',1,2147483647),
+  'timeout-ms':integer('Per-request timeout in milliseconds (default 60000 for literature, otherwise 10000).',1,2147483647),
   'dry-run':arg('boolean','Preview a POST without making a request or sending credentials.'),
   pretty:arg('boolean','Indent the JSON response.'),
 };
@@ -176,8 +178,8 @@ async function requestPlan(name,spec,raw){
   if(name.startsWith('calls ')){
     if(raw.id==='.'||raw.id==='..')throw usage('Invalid call ID.');
     if(raw.action)body={action:raw.action};
-  }else if(name==='literature search'){
-    body={query:raw.query,before:raw.before};
+  }else if(name.startsWith('literature ')){
+    body={query:raw.query,doi:raw.doi,before:raw.before};
   }else if(name==='studies generate'||name==='studies research'){
     const brief=await readText(raw,'brief-file');
     const text=await readText(raw,'config-file');
@@ -215,7 +217,7 @@ async function requestPlan(name,spec,raw){
     body={id:raw.review,reportIds:[raw.id,...others],kind:raw.kind??'question',date:raw.date};
     for(const key of ['objective','language'])if(raw[key]!==undefined)body[key]=raw[key];
   }
-  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??(name==='literature search'?60000:defaults.timeout)};
+  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??(name.startsWith('literature ')?60000:defaults.timeout)};
 }
 function recovery(name,raw,body,lastStatus){
   const resource=lookupCommand(name,raw,body);
@@ -263,7 +265,7 @@ async function request(req,name,raw,waitSignal){
       headers.Cookie='CF_Authorization='+token;
     }else headers.Authorization='Bearer '+token;
   }
-  const write=req.method==='POST'&&name!=='literature search';
+  const write=req.method==='POST'&&!name.startsWith('literature ');
   const state=write?{outcome:'unknown',reconcile:recovery(name,raw,req.body)}:{};
   const timeout=AbortSignal.timeout(req.timeout);
   const signal=waitSignal?AbortSignal.any([waitSignal,timeout]):timeout;

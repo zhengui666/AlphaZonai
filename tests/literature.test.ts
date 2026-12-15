@@ -49,3 +49,54 @@ test('research reads PDF pages from paper and institutional sources with no abst
   assert.deepEqual(docs.map(d=>d.pdf?.url),['https://example.org/paper.pdf',link]);
   assert.ok(docs.every(d=>d.text.startsWith('[p. 2] Stock')));
 });
+
+test('Crossref keyword search resolves a publisher link even when no abstract exists',async t=>{
+  const paper={DOI:'10.1234/stock',title:['Stock liquidity'],published:{'date-parts':[[2014]]},
+    link:[{URL:'http://publisher.example/full'}]};
+  const text='Stock liquidity on the exchange. '.repeat(60);
+  t.mock.method(globalThis,'fetch',async(url:string)=>{
+    if(url.includes('crossref.org')){
+      assert.ok(new URL(url).searchParams.get('select')?.includes('link'));
+      return Response.json({message:{items:[paper]}});
+    }
+    if(url.includes('openalex.org'))return Response.json({results:[]});
+    return Response.json([{link:'https://libertystreeteconomics.newyorkfed.org/a/',date:'2014-10-10',
+      title:{rendered:'Stock trading'},content:{rendered:text}}]);
+  });
+  const {default:dns}=await import('node:dns/promises');
+  const {default:https}=await import('node:https');
+  const {Readable}=await import('node:stream');
+  t.mock.method(dns,'lookup',async()=>({address:'8.8.8.8'}));
+  t.mock.method(https,'get',(url,options,resolve)=>{
+    assert.equal(url.href,'https://publisher.example/full');
+    const body='<h2>Introduction</h2><p>'+text+'</p><h2>Results</h2><p>'+text+'</p>';
+    const res=Object.assign(Readable.from([Buffer.from(body)]),{statusCode:200,headers:{}});
+    resolve(res);
+    return res;
+  });
+  const [result]=await searchLiterature('stock liquidity',undefined,'2016-01-01');
+  assert.equal(result.format,'html');
+  assert.equal(result.doi,paper.DOI);
+  assert.equal(result.source,'Crossref');
+  assert.ok(result.text.includes('Stock liquidity')&&!result.text.includes('[p.'));
+});
+
+test('unavailable publisher links fall through to an open copy or explicitly to the abstract',async()=>{
+  const {resolvePaper,paperRecord}=await import('../src/paper.ts');
+  const p={DOI:'10.1234/paper',title:['Market liquidity'],published:{'date-parts':[[2014]]},
+    link:[{URL:'https://example.org/closed'}],abstract:'Market liquidity. '.repeat(20)};
+  const item=paperRecord(p,s=>s.trim());
+  const open='https://uni.example/paper.pdf';
+  const calls:string[]=[];
+  const result=await resolvePaper(item,p,['liquidity'],undefined,undefined,async url=>{
+    calls.push(url);
+    if(url===open)return {text:'Results of the analysis. '.repeat(80),pages:1,url,format:'pdf'};
+  },async()=>[{url:open,source:'Unpaywall'}]);
+  assert.deepEqual(calls,[p.link[0].URL,open]);
+  assert.equal(result.format,'pdf');
+  assert.equal(result.source,'Unpaywall');
+  const fallback=await resolvePaper(item,p,[],undefined,undefined,async()=>undefined,async()=>[]);
+  assert.equal(fallback.format,'abstract');
+  assert.equal(fallback.text,p.abstract.trim());
+  assert.equal(fallback.fullTextUrl,undefined);
+});

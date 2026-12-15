@@ -39,3 +39,7 @@ the observed failure or tests robustness. Write in English.
 PDF passages include original page numbers. Cite the relevant pages when
 using them and distinguish excerpts from full coverage. Flag differences in
 market, venue or sample period before transferring a mechanism.
+
+Use each source's format and provenance. Mark abstract-only evidence explicitly.
+HTML and XML passages have no page numbers. Never invent pages or assume
+a repository version matches the final publication in every detail.

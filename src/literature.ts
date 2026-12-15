@@ -1,16 +1,30 @@
+import {paperRecord,resolvePaper,type Paper} from './paper.ts';
 import {reportPdfs} from './report-pdf.ts';
 import {readPdf} from './pdf.ts';
 import {passages} from './passages.ts';
 
-export type Literature={kind:'paper'|'report';title:string;url:string;text:string;published:string;pdf?:{url:string;pages:number}};
+export type Literature={kind:'paper'|'report';title:string;url:string;text:string;published:string;doi?:string;source?:string;
+  format?:'pdf'|'html'|'xml'|'abstract';fullTextUrl?:string;pdf?:{url:string;pages:number}};
 const fed='https://libertystreeteconomics.newyorkfed.org/';
 function clean(html:string){
   return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ')
     .replace(/&#(\d{1,6});/g,(_,n)=>String.fromCodePoint(Number(n))).replace(/&amp;/g,'&')
     .replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
 }
-type Paper={title:string[];abstract:string;DOI:string;published:{'date-parts':number[][]}};
 type Post={title:{rendered:string};content:{rendered:string};link:string;date:string};
+
+export async function lookupPaper(doi:string,before?:string){
+  const response=await fetch('https://api.crossref.org/works/'+encodeURIComponent(doi),{signal:AbortSignal.timeout(12000),redirect:'error'}).catch(()=>undefined);
+  if(!response)throw Error('STUDY_LITERATURE_UNAVAILABLE');
+  if(!response.ok)throw Error(response.status===404?'STUDY_PAPER_NOT_FOUND':'STUDY_LITERATURE_UNAVAILABLE');
+  const p:Paper=(await response.json()).message;
+  if(!p.title?.[0]||!p.published?.['date-parts']?.[0]||p.DOI?.toLowerCase()!==doi.toLowerCase())throw Error('STUDY_PAPER_NOT_FOUND');
+  const item=paperRecord(p,clean);
+  if(before&&item.published>=before)throw Error('STUDY_PAPER_NOT_FOUND');
+  const result=await resolvePaper(item,p,item.title.toLowerCase().match(/[a-z]{4,}/g)??[],before);
+  if(!result.text)throw Error('STUDY_LITERATURE_UNAVAILABLE');
+  return result;
+}
 
 export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf):Promise<Literature[]>{
   const until=before?new Date(Date.parse(before)-86400000).toISOString().slice(0,10):undefined;
@@ -26,33 +40,41 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
   const terms=query.toLowerCase().match(/[a-z0-9]+/g)??[];
   const stocks=terms.some(t=>['equity','equities','stocks','stock','cap'].includes(t));
   const market=/\b(equities|equity (markets?|returns?|investors?|trading|prices?|premium)|stocks?|market making|flash (events?|crashes?)|trading|intraday|bid.ask|price discovery|market liquidity|market volatility)\b/i;
-  function select(items:Literature[]){
+  function select(items:Literature[],includeEmpty=false){
     const score=(item:Literature)=>terms.reduce((n,term)=>n+Number(item.title.toLowerCase().includes(term))*3+
       Number(item.text.toLowerCase().includes(term)),0);
-    return items.filter(x=>x.title&&x.text.length>=200&&(!before||x.published<before)&&score(x)&&
+    return items.filter(x=>x.title&&(includeEmpty||x.text.length>=200)&&(!before||x.published<before)&&score(x)&&
       (x.kind!=='report'||market.test(x.title)||(!stocks&&terms.some(t=>x.title.toLowerCase().includes(t)))))
-      .sort((a,b)=>score(b)-score(a)).slice(0,2);
+      .sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl)||score(b)-score(a)).slice(0,2);
   }
   async function crossref(){
-    const filter='has-abstract:true,type:journal-article'+(until?',until-pub-date:'+until:'');
-    const data=await read('https://api.crossref.org/works',{'query.title':query,filter,rows:'12',select:'title,abstract,DOI,published'});
-    return select(data.message.items.map((p:Paper)=>{
-      const [year,month,day]=p.published['date-parts'][0];
-      const published=new Date(Date.UTC(year,(month??12)-(day?1:0),day??0)).toISOString().slice(0,10);
-      return {kind:'paper',title:clean(p.title[0]),url:'https://doi.org/'+p.DOI,text:clean(p.abstract).slice(0,3000),published};
-    }));
+    const filter='type:journal-article'+(until?',until-pub-date:'+until:'');
+    const data=await read('https://api.crossref.org/works',{'query.title':query,filter,rows:'20',select:'title,abstract,DOI,published,link,resource,author'});
+    const records=new Map<string,Paper>();
+    const items:Literature[]=[];
+    for(const p of data.message.items as Paper[]){
+      if(!p.title?.[0]||!p.published?.['date-parts']?.[0]||!p.DOI)continue;
+      const item=paperRecord(p,clean);
+      records.set(item.url,p);
+      items.push(item);
+    }
+    const selected=select(items.sort((a,b)=>Number(!!b.text)-Number(!!a.text)),true);
+    const budget=AbortSignal.timeout(12000);
+    const stop=signal?AbortSignal.any([signal,budget]):budget;
+    const results=await Promise.all(selected.map(x=>resolvePaper(x,records.get(x.url)!,terms,before,stop).catch(()=>x)));
+    return select(results);
   }
   async function pdf(item:Literature,url:string){
     const result=await parse(url,signal);
     if(!result)return item;
     const text=passages(result.text,terms);
-    return text.length>=200?{...item,text,pdf:{url,pages:result.pages}}:item;
+    return text.length>=200?{...item,text,format:'pdf' as const,fullTextUrl:url,pdf:{url,pages:result.pages}}:item;
   }
   async function openPapers(){
     const filter='is_oa:true,has_abstract:true,type:article'+(until?',to_publication_date:'+until:'');
     const data=await read('https://api.openalex.org/works',{filter:filter+',title.search:'+query.replace(/[^a-zA-Z0-9 ]/g,' '),per_page:'10',
-      select:'title,open_access,best_oa_location,publication_date,abstract_inverted_index'});
-    type Work={title:string;best_oa_location?:{pdf_url?:string};open_access:{oa_url:string|null};publication_date:string;abstract_inverted_index:Record<string,number[]>};
+      select:'title,doi,open_access,best_oa_location,publication_date,abstract_inverted_index'});
+    type Work={title:string;doi?:string;best_oa_location?:{pdf_url?:string};open_access:{oa_url:string|null};publication_date:string;abstract_inverted_index:Record<string,number[]>};
     const links=new Map<string,string>();
     const papers=select(data.results.flatMap((work:Work)=>{
       const url=work.open_access.oa_url;
@@ -62,18 +84,18 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
       const words:string[]=[];
       for(const [word,positions] of Object.entries(work.abstract_inverted_index))
         for(const i of positions)words[i]=word;
-      return [{kind:'paper',title:work.title,url,published:work.publication_date,text:clean(words.join(' ')).slice(0,3000)}];
+      return [{kind:'paper',source:'OpenAlex',format:'abstract',doi:work.doi?.replace('https://doi.org/',''),title:work.title,url,published:work.publication_date,text:clean(words.join(' ')).slice(0,3000)}];
     }));
     return Promise.all(papers.map(p=>links.has(p.url)?pdf(p,links.get(p.url)!):p));
   }
   async function papers(){
     const [journal,open]=await Promise.all([crossref().catch(()=>[]),openPapers().catch(()=>[])]);
-    const candidates=[...open.filter(x=>x.pdf),...journal,...open.filter(x=>!x.pdf)];
-    return candidates.filter((x,i)=>candidates.findIndex(y=>y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,2);
+    const candidates=[...journal,...open].sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl));
+    return candidates.filter((x,i)=>candidates.findIndex(y=>(x.doi&&x.doi.toLowerCase()===y.doi?.toLowerCase())||y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,2);
   }
   async function institutionalPdfs(){
     const links=await reportPdfs(query,before,signal);
-    const docs=await Promise.all(links.map(d=>pdf({...d,kind:'report',text:''},d.url)));
+    const docs=await Promise.all(links.map(d=>pdf({...d,kind:'report',source:'New York Fed',text:''},d.url)));
     return docs.filter(d=>d.pdf);
   }
   async function reports(){
@@ -81,7 +103,7 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
     const load=async(search:string)=>{
       const posts:Post[]=await read(fed+'wp-json/wp/v2/posts',{search,per_page:'20',_fields:'title,content,link,date',
         ...(before?{before:before+'T00:00:00'}:{})});
-      return select(posts.filter(p=>p.link.startsWith(fed)).map(p=>({kind:'report',title:clean(p.title.rendered),
+      return select(posts.filter(p=>p.link.startsWith(fed)).map(p=>({kind:'report',source:'New York Fed',format:'html',title:clean(p.title.rendered),
         url:p.link,text:clean(p.content.rendered).slice(0,4500),published:p.date.slice(0,10)})));
     };
     const results=await load(stocks?search+' stock':search);

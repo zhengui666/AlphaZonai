@@ -4,6 +4,7 @@ import {BlockList,isIP} from 'node:net';
 import {execFile} from 'node:child_process';
 
 type Pdf={text:string;pages:number};
+type Document=Pdf&{format:'pdf'|'html'|'xml';url:string};
 const reserved=new BlockList();
 for(const cidr of ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.254.0.0/16','172.16.0.0/12',
   '192.0.0.0/24','192.0.2.0/24','192.88.99.0/24','192.168.0.0/16','198.51.100.0/24','203.0.113.0/24','224.0.0.0/3']){
@@ -13,7 +14,7 @@ for(const cidr of ['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/8','169.2
 // Local transparent proxies can map public DNS names onto this synthetic range.
 if(process.env.ALPHA_PDF_FAKE_IP!=='1')reserved.addSubnet('198.18.0.0',15);
 
-async function download(url:URL,signal:AbortSignal):Promise<Buffer|undefined>{
+async function download(url:URL,signal:AbortSignal):Promise<{bytes:Buffer;url:URL}|undefined>{
   for(let hop=0;hop<=3;hop++){
     if(url.protocol!=='https:'||url.port||url.username||url.password||!url.hostname.includes('.')||isIP(url.hostname))return;
     const {address}=await dns.lookup(url.hostname,{family:4});
@@ -36,29 +37,63 @@ async function download(url:URL,signal:AbortSignal):Promise<Buffer|undefined>{
         if(size>limit)return;
         chunks.push(chunk);
       }
-      const bytes=Buffer.concat(chunks);
-      if(bytes.subarray(0,5).toString()==='%PDF-')return bytes;
-      return;
+      return {bytes:Buffer.concat(chunks),url};
     }finally{res.destroy();}
   }
 }
 
-async function extract(url:URL):Promise<Pdf|undefined>{
-  const bytes=await download(url,AbortSignal.timeout(12000));
-  if(!bytes)return;
+function article(source:string,url:URL):Document|undefined{
+  const xml=/<article\b/i.test(source)&&!/<html\b/i.test(source)&&/<(?:front|article-meta)\b/i.test(source);
+  const body=source.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i)?.[1]??(xml?'':source);
+  const clean=body.replace(/<(div|section)\b[^>]*\bclass=["'][^"']*\babstract\b[^"']*["'][^>]*>[\s\S]*?<\/\1>/gi,' ')
+    .replace(/<(script|style|nav|footer|aside|form)\b[^>]*>[\s\S]*?<\/\1>/gi,' ');
+  const paragraphs:string[]=[];
+  let sections=0;
+  for(const [,tag,raw] of clean.matchAll(/<(p|title|h[1-6])\b[^>]*>([\s\S]*?)<\/\1>/gi)){
+    const text=raw.replace(/<[^>]+>/g,' ').replace(/&amp;/g,'&').replace(/&nbsp;/g,' ').replace(/\s+/g,' ').trim();
+    if(tag.toLowerCase()!=='p'){
+      if(/^(references|bibliography|acknowledg|supporting information)/i.test(text))break;
+      if(/^(?:[0-9. ]+)?(?:introduction|background|methods?|methodology|results?|discussion|conclusions?|data|analysis|findings|model|experiments?)\b/i.test(text))sections++;
+    }
+    if(xml||sections)paragraphs.push(text);
+  }
+  const text=paragraphs.join('\n').slice(0,1024*1024);
+  if(text.length<1200||(!xml&&sections<2))return;
+  return {text,url:url.href,format:xml?'xml':'html',pages:0};
+}
+
+async function extract(link:URL):Promise<Document|undefined>{
+  const signal=AbortSignal.timeout(12000);
+  const file=await download(link,signal);
+  if(!file)return;
+  let {bytes,url}=file;
+  const isPdf=()=>bytes.subarray(0,5).toString()==='%PDF-';
+  if(!isPdf()){
+    if(bytes.length>4*1024*1024)return;
+    const source=bytes.toString();
+    const body=article(source,url);
+    if(body)return body;
+    const meta=source.match(/<meta\b[^>]*\bname=["']citation_pdf_url["'][^>]*>/i)?.[0];
+    const href=meta?.match(/\bcontent=["']([^"']+)["']/i)?.[1];
+    if(!href)return;
+    const pdf=await download(new URL(href.replace(/&amp;/g,'&'),url),signal);
+    if(!pdf)return;
+    ({bytes,url}=pdf);
+    if(!isPdf())return;
+  }
   return new Promise(resolve=>{
     const child=execFile('prlimit',['--as=268435456','--','pdftotext','-enc','UTF-8','-','-'],
       {timeout:4500,killSignal:'SIGKILL',maxBuffer:1024*1024},(error,out)=>{
         const text=out.endsWith('\f')?out.slice(0,-1):out;
-        resolve(!error&&text.trim().length>=200?{text,pages:text.split('\f').length}:undefined);
+        resolve(!error&&text.trim().length>=200?{format:'pdf',url:url.href,text,pages:text.split('\f').length}:undefined);
       });
     child.stdin!.on('error',()=>{}).end(bytes);
   });
 }
 
-const pending=new Map<string,Promise<Pdf|undefined>>();
-const cache=new Map<string,{pdf:Pdf|undefined;expires:number}>();
-async function load(url:URL,signal:AbortSignal):Promise<Pdf|undefined>{
+const pending=new Map<string,Promise<Document|undefined>>();
+const cache=new Map<string,{pdf:Document|undefined;expires:number}>();
+async function load(url:URL,signal:AbortSignal):Promise<Document|undefined>{
   signal.throwIfAborted();
   const key=url.href;
   const hit=cache.get(key);
@@ -78,7 +113,7 @@ async function load(url:URL,signal:AbortSignal):Promise<Pdf|undefined>{
   return job;
 }
 
-export async function readPdf(link:string,signal?:AbortSignal):Promise<Pdf|undefined>{
+export async function readDocument(link:string,signal?:AbortSignal):Promise<Document|undefined>{
   signal?.throwIfAborted();
   const url=URL.parse(link);
   if(!url)return;
@@ -91,4 +126,9 @@ export async function readPdf(link:string,signal?:AbortSignal):Promise<Pdf|undef
       stop.addEventListener('abort',()=>resolve(undefined),{once:true});
     })]);
   }finally{signal?.throwIfAborted();}
+}
+
+export async function readPdf(link:string,signal?:AbortSignal):Promise<Pdf|undefined>{
+  const doc=await readDocument(link,signal);
+  return doc?.format==='pdf'?doc:undefined;
 }

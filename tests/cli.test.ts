@@ -320,3 +320,10 @@ test('automatic research defaults to three generations and literature search sta
   assert.equal(new URL(plan.url).pathname,'/api/literature');
   assert.deepEqual(plan.body,{query,before:'2026-01-01'});
 });
+
+test('DOI lookup sends the exclusive cutoff to the literature endpoint',async()=>{
+  const result=await invoke(['literature','doi','--doi','10.1234/paper','--before','2015-01-01','--dry-run']);
+  const plan=JSON.parse(result.out).data;
+  assert.equal(new URL(plan.url).pathname,'/api/literature');
+  assert.deepEqual(plan.body,{doi:'10.1234/paper',before:'2015-01-01'});
+});
