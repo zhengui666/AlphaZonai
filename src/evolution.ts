@@ -4,6 +4,7 @@ import type {FactorLibrary} from './factor-discovery.ts';
 import type {ResearchSearch,WebSearch} from './public-research.ts';
 import type {BenchmarkResult,ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {FactorEntry} from './factor-library.ts';
+import {leaderMarks} from './leader-marks.ts';
 
 export function operatorFor(stage:string,operation:string):FactorOperator {
   switch(stage.split(':')[1]??stage){
@@ -61,12 +62,8 @@ export const quoteGuidance='For topLongQuote, compare measured vs total decision
 export const barGuidance='For topLongBar with a scheduled close target, meanCloseToClose measures the current close to the next scheduled close. For bar.open_to_close, compare the future bar target meanOpenToClose with meanGap and meanCloseToClose. Check whether the scores are comparable across names and whether positiveLeaders have enough measured outcomes. Price marks exclude order costs.';
 type SignedCandidate=Pick<Candidate,'id'|'direction'>;
 type MeasuredRun={generations:{benchmarks?:ModeBenchmark[]}[]};
-export function leaderChecks(groups:ModeBenchmark[],{id,direction}:SignedCandidate){
-  if(!direction)return {};
-  // An earlier finalist can also appear as a baseline in a later generation.
-  const mark=(phase:'discovery'|'confirmation')=>groups.flatMap(b=>b[phase]?.standalone??[])
-    .find(f=>f.kind==='candidate'&&f.id===id&&f.direction===direction);
-  const a=mark('discovery'),b=mark('confirmation');
+export function leaderChecks(groups:ModeBenchmark[],row:SignedCandidate){
+  const {discovery:a,confirmation:b}=leaderMarks(groups,row);
   const windows=<T>(discovery?:T,confirmation?:T)=>({...(discovery&&{discovery}),...(confirmation&&{confirmation})});
   return {...((a?.topLongQuote||b?.topLongQuote)&&{topLongQuote:windows(a?.topLongQuote,b?.topLongQuote)}),
     ...((a?.topLongBar||b?.topLongBar)&&{topLongBar:windows(a?.topLongBar,b?.topLongBar)})};

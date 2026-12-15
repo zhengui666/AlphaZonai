@@ -4,6 +4,7 @@ import type { BenchmarkResult } from '../../src/factor-benchmark.ts'
 import { Details, External, Fields, Icon, Metrics, Source, Status, fmt, link, pct, stamp, useLang } from './shared.tsx'
 import { reasonText, type Run } from './research.ts'
 import { comparisons, scoreSeries, type ScoreKey } from './candidate.ts'
+import { leaderMarks } from '../../src/leader-marks.ts'
 import './candidate.css'
 
 type Props = { run: Run, row: Candidate }
@@ -114,6 +115,40 @@ function PhasePair({ pair }: { pair: BenchmarkResult['comparisons'][number] }) {
   </div>
 }
 
+function LeaderReturns({ marks }: { marks: ReturnType<typeof leaderMarks> }) {
+  const { t } = useLang()
+  if (!phases.some(p => marks[p]?.topLongQuote || marks[p]?.topLongBar)) return null
+  return <section className="cd-benchmarks">
+    <h2>{t('排名第一组的平均收益', 'Mean return of top-ranked names')}</h2>
+    <p className="small muted">{t(
+      '每个有完整价格的决策时点等权，并列第一的股票平分权重。按报价或行情价格估算，未计佣金、实际成交和资金限制。',
+      'Each fully priced decision has equal weight. Ties share the weight. These price comparisons omit commissions, actual fills and cash limits.'
+    )}</p>
+    <div className="cd-columns">{phases.map(phase => {
+      const item = marks[phase]
+      const top = item?.topLongQuote ?? item?.topLongBar
+      if (!item || !top) return null
+      return <div className="cd-pair" key={phase}>
+        <h3>{phase === 'discovery' ? t('发现期', 'Discovery') : t('确认期', 'Confirmation')}</h3>
+        <Metrics items={[
+          [t('定向 Rank IC', 'Oriented Rank IC'), fmt(item.scores?.rank_ic, 6)],
+          [t('价格完整 / 已选时点', 'Priced / selected'), fmt(top.measured) + ' / ' + fmt(top.decisions)],
+        ]}/>
+        {'meanAskToBid' in top ? <Metrics items={[
+          [t('中间价', 'Midpoint'), pct(top.meanMidpoint, 4)],
+          [t('卖价买入，买价卖出', 'Buy at ask, sell at bid'), pct(top.meanAskToBid, 4)],
+        ]}/> : <Metrics items={[
+          [t('收盘至收盘', 'Close to close'), pct(top.meanCloseToClose, 4)],
+          ...('meanOpenToClose' in top ? [
+            [t('收盘至次期开盘', 'Close to next open'), pct(top.meanGap, 4)],
+            [t('开盘至收盘', 'Open to close'), pct(top.meanOpenToClose, 4)],
+          ] as const : []),
+        ]}/>}
+      </div>
+    })}</div>
+  </section>
+}
+
 function Benchmarks({ run, row }: Props) {
   const { t } = useLang()
   const quality = row.discoveryBenchmark?.quality
@@ -205,6 +240,7 @@ export default function CandidateDetail({ run, row }: Props) {
       <ScoreChart row={row} run={run}/>
       <Selection run={run} row={row}/>
     </div>
+    <LeaderReturns marks={leaderMarks(run.generations.flatMap(g => g.benchmarks ?? []), row)}/>
     {current && <Definition revision={current}/>}
     {!!row.parents.length && <div className="row">
       <h3>{t('父因子', 'Parent factors')}</h3>
@@ -218,7 +254,7 @@ export default function CandidateDetail({ run, row }: Props) {
       })}
     </div>}
     {!!strategies.length && <div className="row">
-      <h3>{t('关联回测', 'Related backtests')}</h3>
+      <h3>{t('生成时参考该因子的回测', 'Backtests given this factor during generation')}</h3>
       {strategies.map(s => <a key={s.id} href={link('backtests', run.id, s.id)}>{s.plan?.title ?? s.id}</a>)}
     </div>}
     <Benchmarks run={run} row={row}/>

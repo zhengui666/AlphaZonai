@@ -140,7 +140,8 @@ function Strategy({run, id}: {run: string; id: string}) {
       </div>)}
     </section>}
     {!!s.bundle?.sourceCandidates.length && <section>
-      <h2>{t('来源候选','Source candidates')}</h2>
+      <h2>{t('生成策略时提供的候选因子','Candidates supplied to the strategy builder')}</h2>
+      <p className="small muted">{t('策略可能只采用部分因子。实际交易规则见策略代码和参数。','The strategy may use a subset. See its code and parameters for the trading rules.')}</p>
       {s.bundle.sourceCandidates.map(rev => <div key={rev} className="row bt-line">
         <a href={link('research',run,candidateId(rev))}>{rev}</a>
         <a className="row small" href={link('factors','local:' + run + ':' + rev)}>
