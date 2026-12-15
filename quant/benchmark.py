@@ -108,22 +108,41 @@ def _marks(means):
     return {col: float(means[col].mean()) if len(means) else None for col in means}
 
 
-def _bar_quote_audit(chosen):
-    """Price only the names selected on the scheduled panel, even when their bar is missing."""
-    entry = (chosen.entryBid + chosen.entryAsk) / 2
-    exit_mid = (chosen.exitBid + chosen.exitAsk) / 2
-    marks = pd.DataFrame({
-        "meanMidpoint": exit_mid / entry - 1,
-        "meanAskToBid": chosen.exitBid / chosen.entryAsk - 1,
-        "meanMidpointMove": (exit_mid - entry) / chosen.entryAsk,
-        "meanEntryCost": (chosen.entryAsk - entry) / chosen.entryAsk,
-        "meanExitCost": (exit_mid - chosen.exitBid) / chosen.entryAsk,
+def _audit_legs(entry_bid, entry_ask, exit_bid, exit_ask):
+    mid = (entry_bid + entry_ask) / 2
+    end = (exit_bid + exit_ask) / 2
+    return pd.DataFrame({
+        "meanMidpoint": end / mid - 1, "meanAskToBid": exit_bid / entry_ask - 1,
+        "meanMidpointMove": (end - mid) / entry_ask,
+        "meanEntryCost": (entry_ask - mid) / entry_ask, "meanExitCost": (end - exit_bid) / entry_ask,
     })
+
+
+def _bar_quote_audit(chosen, delay):
+    """Price only the names selected on the scheduled panel, even when their bar is missing."""
+    chosen = chosen.set_index("ts")
+    marks = _audit_legs(chosen.entryBid, chosen.entryAsk, chosen.exitBid, chosen.exitAsk)
+    entry = marks.meanEntryCost.dropna()
     priced = marks.dropna()
     paired = priced[["meanMidpoint", "meanAskToBid"]].assign(meanBar=chosen.target).dropna()
-    marks.index = chosen.ts
-    return {"decisions": len(chosen), "entries": int(entry.count()), "measured": len(priced), **_marks(priced),
-            "matched": {"measured": len(paired), **_marks(paired)}, "byDate": _leader_dates(marks, "meanAskToBid")}
+    summary = {"decisions": len(chosen), "entries": len(entry), "measured": len(priced), **_marks(priced),
+               "meanEntryCostAll": float(entry.mean()) if len(entry) else None,
+               "matched": {"measured": len(paired), **_marks(paired)}, "byDate": _leader_dates(marks, "meanAskToBid")}
+    if delay:
+        later = _audit_legs(chosen.laterEntryBid, chosen.laterEntryAsk, chosen.exitBid, chosen.exitAsk)
+        later = later.where(chosen.laterExitValid, axis=0)
+        # Entry-price drift needs both entries but no exit. Do not condition on the ability to close.
+        changes = _audit_legs(chosen.entryBid, chosen.entryAsk, chosen.laterEntryBid, chosen.laterEntryAsk).dropna()
+        pair = summary["sameExitLaterEntry"] = {
+            "delaySeconds": delay, "entries": int(chosen.laterEntryAsk.count()), "pairedEntries": len(changes),
+            **paired_leaders(marks, later),
+        }
+        if len(changes):
+            drift = changes.meanMidpointMove
+            spread = changes.meanExitCost - changes.meanEntryCost
+            pair.update(meanMidpointDrift=float(drift.mean()), meanHalfSpreadChange=float(spread.mean()),
+                        meanAskChange=float((drift + spread).mean()))
+    return summary, marks
 
 
 def _leader_dates(selected, field):
@@ -194,7 +213,7 @@ def _first_entry(first, later, tickets, delay):
     return result
 
 
-def top_long_marks(labels, signals, direction, later_entry=None):
+def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=None):
     """Select before observing outcomes. Never replace a missing winner with a runner-up."""
     quote = "askToBidTarget" in labels
     if quote:
@@ -260,6 +279,7 @@ def top_long_marks(labels, signals, direction, later_entry=None):
         "belowRankMinimum": int((~eligible.loc[chosen]).sum()),
         "byDate": _leader_dates(booked, result["byDate"]["field"]),
     }
+    audit = None
     if quote:
         adjacent = outcomes(runners)
         pair = result["topVsNext"] = paired_leaders(selected, adjacent)
@@ -272,7 +292,7 @@ def top_long_marks(labels, signals, direction, later_entry=None):
             ticket["sameExitLaterEntry"] = _first_entry(booked, outcomes(chosen, marks), marks.loc[chosen], delay)
     else:
         if "entryAsk" in rows:
-            ticket["quoteAudit"] = _bar_quote_audit(rows.loc[chosen])
+            ticket["quoteAudit"], audit = _bar_quote_audit(rows.loc[chosen], audit_delay)
         positive = selected.loc[rows.ts[winners & (rows.score > 0)].unique()]
         priced = positive.dropna()
         result["positiveLeaders"] = {"decisions": len(positive), "measured": len(priced), **_marks(priced)}
@@ -291,7 +311,7 @@ def top_long_marks(labels, signals, direction, later_entry=None):
             entry, gross = legs.loc[top.index].mean()
             costs.update(meanMidpointMove=float(gross), meanEntryCost=float(entry),
                          meanExitCost=float(gross - entry - result["meanAskToBid"]))
-    return result, selected
+    return result, selected, audit
 
 
 def paired_leaders(candidate, reference):
@@ -545,7 +565,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     standalone = {}
     results = {}
     signals = {}
-    leaders = {}
+    leaders, audits = {}, {}
+    audit_delay = (config.get("decisionRoster") or {}).get("quoteAudit", {}).get("entryDelaySeconds")
     measure_legs = "topLongQuote" if "askToBidTarget" in labels else None
     scheduled_close = (mode == "cross_sectional" and config.get("labelClockNs") is not None
                        and config.get("maxLabelAgeSeconds") == 0 and config.get("targetField") == "close"
@@ -600,13 +621,13 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             definition = [mode, entry["code"], entry.get("inputs") or {}]
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         if frame is not None and result.get("direction") and measure_legs:
-            row[measure_legs], leaders[key] = top_long_marks(labels, frame, result["direction"], later_entry)
+            row[measure_legs], leaders[key], audits[key] = top_long_marks(labels, frame, result["direction"], later_entry, audit_delay)
         elif (retest and measure_legs and entry["kind"] != "control"
               and frame is not None and result.get("failure") in
               (None, "INSUFFICIENT_SIGNAL_COVERAGE", "INSUFFICIENT_CROSS_SECTIONS")):
             # A sparse or unsigned selector can still pick a name. Never sign a paired test from this mark.
             field = "rawTopLongQuote" if quote_panel else "rawTopLongBar"
-            row[field], _ = top_long_marks(labels, frame, 1, later_entry)
+            row[field], _, audits[key] = top_long_marks(labels, frame, 1, later_entry, audit_delay)
         standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:
@@ -661,6 +682,9 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 comparison["candidate"] = {"direction": results[key]["direction"]}
                 comparison["reference"] = {"direction": results[rid]["direction"]}
                 comparison["pairedLeaders"] = paired_leaders(leaders[key], leaders[rid])
+            if audits.get(key) is not None and audits.get(rid) is not None:
+                # Align the actual unique winners, even if one rank panel is too thin to sign.
+                comparison["pairedQuoteAudit"] = paired_leaders(audits[key], audits[rid])
             if reference.get("diagnostic"):
                 comparison["diagnostic"] = True
                 if "formula" in reference:
@@ -718,6 +742,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         for i in [key, *siblings]:
             if last_use[i] == key:
                 leaders.pop(i, None)
+                audits.pop(i, None)
                 signals.pop(i, None)
                 abstentions.pop(i, None)
                 eligibility.pop(i, None)

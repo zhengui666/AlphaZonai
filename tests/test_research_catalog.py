@@ -221,7 +221,7 @@ class ResearchCatalog(unittest.TestCase):
         clock = [str(START.value + i * MINUTE) for i in (0, 3, 6)]
         times = [str(int(t) + MINUTE) for t in clock]
         self.catalog.write_data([bar(LAST, j, 100 + j) for j in (0, 3, 6)])
-        self.catalog.write_data([quote(ASSET, j, str(99 + j), str(101 + j)) for j in (70, 90, 250, 270)])
+        self.catalog.write_data([quote(ASSET, j, str(99 + j), str(101 + j)) for j in (70, 80, 90, 250, 260, 270)])
         windows = [[str(START.value + j * 10**9) for j in pair] for pair in [(70, 90), (250, 270)]]
         roster = {"instruments": {ASSET: [[times[0], times[-1]]]}, "decisionClockNs": times,
                   "quoteAudit": {"maxAgeSeconds": 3, "windowsNs": windows}}
@@ -233,9 +233,21 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual(labels.entryAsk.tolist(), [171, 351])
         self.assertEqual(labels.exitBid[0], 189)
         self.assertTrue(np.isnan(labels.exitBid[1]))
+        self.assertNotIn("laterEntryAsk", labels)
+        roster["quoteAudit"]["entryDelaySeconds"] = 10
+        self.prepare({}, 3, 7, **options)
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertEqual(labels.laterEntryAsk.tolist(), [181, 361])
+        self.assertEqual(labels.laterExitValid.tolist(), [True, False])
         for filename in ("features", "decisions"):
             cols = pd.read_parquet(self.output / (filename + ".parquet")).columns
-            self.assertFalse({"entryBid", "entryAsk", "exitBid", "exitAsk"}.intersection(cols))
+            self.assertFalse({"entryBid", "entryAsk", "exitBid", "exitAsk",
+                              "laterEntryBid", "laterEntryAsk", "laterExitValid"}.intersection(cols))
+        for delay in (0, True, 1.5, None, 20):
+            roster["quoteAudit"]["entryDelaySeconds"] = delay
+            with self.assertRaisesRegex(ValueError, "entry"):
+                self.prepare({}, 3, 7, **options)
+        del roster["quoteAudit"]["entryDelaySeconds"]
         windows[0][1] = clock[1]
         with self.assertRaisesRegex(ValueError, "precede the next release"):
             self.prepare({}, 3, 7, **options)

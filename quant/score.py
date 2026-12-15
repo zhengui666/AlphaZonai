@@ -68,9 +68,13 @@ def _quote_lookup(book, max_age):
     return received, exchange, bid, ask, mid, asof
 
 
-def scheduled_quote_marks(decisions, quotes, windows, age_seconds, end_ns):
-    """Keep both legs of each scheduled decision independently, including missing books."""
-    marks = np.full((len(decisions), 4), np.nan)
+def scheduled_quote_marks(decisions, quotes, windows, age_seconds, end_ns, entry_delay_seconds=None):
+    """Keep each scheduled leg independently, including missing books."""
+    columns = ["entryBid", "entryAsk", "exitBid", "exitAsk"]
+    if entry_delay_seconds:
+        columns.extend(["laterEntryBid", "laterEntryAsk"])
+        later_exit = np.zeros(len(decisions), dtype=bool)
+    marks = np.full((len(decisions), len(columns)), np.nan)
     stamps = decisions.ts.to_numpy(dtype=np.int64)
     clocks = np.asarray([windows.get(t, (end_ns, end_ns)) for t in stamps], dtype=np.int64)
     native = decisions.groupby("instrument", sort=False).indices
@@ -81,14 +85,24 @@ def scheduled_quote_marks(decisions, quotes, windows, age_seconds, end_ns):
         book = book.sort_values("ts", kind="stable")
         received, _, bid, ask, _, asof = _quote_lookup(book, age_seconds * 1_000_000_000)
         entry, exit_ns = clocks[rows].T
-        for column, times in ((0, entry), (2, exit_ns)):
+        legs = [(0, entry), (2, exit_ns)]
+        if entry_delay_seconds:
+            later = entry + entry_delay_seconds * 1_000_000_000
+            legs.append((4, later))
+        for column, times in legs:
             at, fresh = asof(times)
             fresh &= (entry >= stamps[rows]) & (times < end_ns) & (bid[at] < ask[at])
-            if column == 2:
+            if column:
                 fresh &= received[at] > entry
+            if column == 2 and entry_delay_seconds:
+                # Keep the original exit even if it was already visible at the delayed entry.
+                later_exit[rows] = fresh & (received[at] > later)
             marks[rows[fresh], column] = bid[at[fresh]]
             marks[rows[fresh], column + 1] = ask[at[fresh]]
-    return pd.DataFrame(marks, index=decisions.index, columns=["entryBid", "entryAsk", "exitBid", "exitAsk"])
+    result = pd.DataFrame(marks, index=decisions.index, columns=columns)
+    if entry_delay_seconds:
+        result["laterExitValid"] = later_exit
+    return result
 
 
 def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,

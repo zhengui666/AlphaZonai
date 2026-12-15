@@ -512,8 +512,11 @@ def audit_bar_quotes(catalog, panel, labels, audit, times, releases, start, end)
     """Private outcome marks only. Never drop a scheduled decision for lack of a later book."""
     age = audit["maxAgeSeconds"]
     spans = audit["windowsNs"]
+    delay = audit.get("entryDelaySeconds")
     if times is None or len(spans) != len(times) - 1 or type(age) is not int or age <= 0:
         raise ValueError("Quote audit requires a decision schedule, one window per release pair and a positive quote age")
+    if "entryDelaySeconds" in audit and (type(delay) is not int or delay <= 0):
+        raise ValueError("Quote audit entryDelaySeconds must be a positive integer")
     windows = {}
     for i, pair in enumerate(spans):
         if pair is None:
@@ -521,6 +524,8 @@ def audit_bar_quotes(catalog, panel, labels, audit, times, releases, start, end)
         buy, sell = map(int, pair)
         if not times[i] <= buy < sell < int(releases[i + 1]):
             raise ValueError("Quote audit times must follow the decision and precede the next release")
+        if delay and buy + delay * 1_000_000_000 >= sell:
+            raise ValueError("Delayed quote entry must precede the exit")
         if start <= times[i] < end and buy < end:
             windows[int(times[i])] = buy, sell
     quotes = pd.DataFrame(columns=["instrument"])
@@ -529,7 +534,7 @@ def audit_bar_quotes(catalog, panel, labels, audit, times, releases, start, end)
         last = min(end - 1, max(t[1] for t in windows.values()))
         from nautilus_trader.model.data import Bar
         quotes = decision_quotes(catalog, panel, Bar, first, last)
-    marks = scheduled_quote_marks(panel, quotes, windows, age, end)
+    marks = scheduled_quote_marks(panel, quotes, windows, age, end, delay)
     labels[marks.columns] = marks
     return len(quotes)
 

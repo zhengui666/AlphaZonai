@@ -12,6 +12,24 @@ from score import grouped_scores, scheduled_quote_marks
 
 
 class ScheduledQuoteMarks(unittest.TestCase):
+    def test_later_entry_needs_new_quotes_without_changing_the_original_exit(self):
+        s = 1_000_000_000
+        decisions = pd.DataFrame({"instrument": list("ABCD"), "ts": 0})
+        quotes = pd.DataFrame([
+            *((name, s, 10, 11) for name in "ABCD"),
+            ("A", 2*s, 12, 13), ("B", 2*s, 14, 15), ("C", 2*s, 16, 16),
+            *((name, 3*s, 18, 19) for name in "ACD"),
+        ], columns=["instrument", "ts", "bid_price", "ask_price"])
+        quotes["ts_event"] = quotes.ts
+        args = decisions, quotes, {0: (s, 3*s)}, 1, 4*s
+        original = scheduled_quote_marks(*args)
+        marks = scheduled_quote_marks(*args, entry_delay_seconds=1)
+        pd.testing.assert_frame_equal(marks[original.columns], original)
+        np.testing.assert_equal(marks[["laterEntryBid", "laterEntryAsk"]].to_numpy(),
+                                [[12, 13], [14, 15], [np.nan, np.nan], [np.nan, np.nan]])
+        self.assertEqual(marks.exitBid[1], 14)
+        self.assertEqual(marks.laterExitValid.tolist(), [True, False, True, True])
+
     def test_receipt_order_and_missing_legs_keep_the_decision_index(self):
         t = 1_800_000_000_000_000_017
         s = 1_000_000_000

@@ -344,6 +344,16 @@ test('scheduled Bar evaluations preserve the saved panel target and separate dir
   for(const pair of [['209','299'],['210','210'],['210','300'],['0210','299'],[210,'299'],['210']])
     await assert.rejects(submit({...audited,decisionRoster:{...roster,quoteAudit:{...quoteAudit,windowsNs:[pair,null]}}}),
       {reason:'INVALID_QUOTE_WINDOW'});
+  const labels=['200','1700000000000000000','1700000003000000000'];
+  const delayed=(entryDelaySeconds:unknown,exit='1700000001000000001')=>submit({...audited,end:labels[2],labelClockNs:labels,
+    decisionRoster:{...decisionRoster,decisionClockNs:labels,quoteAudit:{maxAgeSeconds:60,entryDelaySeconds,windowsNs:[null,[labels[1],exit]]}}});
+  const delayedScope=(await store.snapshot(EvaluationRecord,await delayed(1)))!.scope;
+  assert.equal(delayedScope.decisionRoster?.quoteAudit?.entryDelaySeconds,1);
+  assert.doesNotMatch(researchPromptContext(delayedScope),/entryDelaySeconds/);
+  for(const delay of [0,-1,1.5,2**53,null])
+    await assert.rejects(delayed(delay),{reason:'INVALID_INTEGER'});
+  await assert.rejects(delayed(1,'1700000001000000000'),{reason:'INVALID_QUOTE_WINDOW'});
+  await assert.rejects(delayed(2),{reason:'INVALID_QUOTE_WINDOW'});
   const quoted=await submit({targetField:undefined,maxLabelAgeSeconds:undefined,labelClockNs:undefined,decisionIntervalSeconds:1});
   assert.equal((await store.snapshot(EvaluationRecord,quoted))!.scope.warmupSeconds,60);
 });
