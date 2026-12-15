@@ -6,6 +6,7 @@ RUN --mount=type=secret,id=build-ca \
     if [ -f /run/secrets/build-ca ]; then export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca; fi \
     && npm ci --ignore-scripts --no-audit --no-fund
 COPY web web
+COPY src src
 RUN npm run build:web
 
 FROM python:3.12-slim-bookworm
