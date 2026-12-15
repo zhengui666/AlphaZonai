@@ -1,6 +1,7 @@
 """Separate reused US tickers in native SIP research catalogs by effective trading date."""
 import argparse
 from collections import Counter
+import csv
 from datetime import date, datetime, time
 import json
 from pathlib import Path
@@ -14,7 +15,7 @@ from nautilus_trader.model.instruments import Equity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 from nautilus_trader.persistence.catalog.parquet import _timestamps_to_filename
 
-from equity_quotes import sip_size_unit
+from equity_quotes import LOT_COVERAGE, sip_size_unit, write_lot_coverage
 from sip_trade_bars import NY
 
 
@@ -28,7 +29,7 @@ def split_file(path, catalog, original, segments, spec, units):
     if not spec:
         unit = sip_size_unit(path, units, info)
         if unit:
-            info[b"sip_source_size_unit"] = unit.encode()
+            info.setdefault(b"sip_source_size_unit", unit.encode())
     offset = 1 if spec == "-1-DAY-LAST-EXTERNAL" else 0
     stamp = table["ts_event"]
     for (start, key), (end, _) in zip(segments, segments[1:] + [(None, None)]):
@@ -97,7 +98,13 @@ def split_catalog(source, output, breaks):
                 main.write_data([Equity.from_dict(dict(Equity.to_dict(stock), id=name)) for name in sorted(found)])
         source_units = source / "sip-quote-units.json"
         if source_units.exists():
-            (dest / source_units.name).write_bytes(source_units.read_bytes())
+            sizes = json.loads(source_units.read_bytes())
+            if sizes.get("coverageFile") == LOT_COVERAGE:
+                # These are original UTC-date requests. A New York issue break can fall within a UTC day.
+                with (source / LOT_COVERAGE).open(newline="") as f:
+                    rows = (r for r in csv.DictReader(f) if r["instrument_id"] in breaks)
+                    sizes.update(write_lot_coverage(dest, rows))
+            (dest / source_units.name).write_text(json.dumps(sizes))
         result = {"identifiers": mapping, "rows": counts}
         (dest / "sip-identity.json").write_text(json.dumps(result))
         dest.rename(output)

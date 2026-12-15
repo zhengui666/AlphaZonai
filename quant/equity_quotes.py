@@ -36,6 +36,21 @@ def read_lot_sizes(path):
     return lots
 
 
+LOT_COVERAGE = "sip-lot-coverage.csv"
+
+
+def write_lot_coverage(target, records):
+    requested = converted = 0
+    with (target / LOT_COVERAGE).open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=["date", "instrument_id", "shares_per_lot", "quotes"])
+        writer.writeheader()
+        for row in records:
+            writer.writerow(row)
+            requested += 1
+            converted += int(row["quotes"]) > 0
+    return dict(coverageFile=LOT_COVERAGE, requestedSymbolDays=requested, convertedSymbolDays=converted)
+
+
 def sip_size_unit(path, units, metadata):
     reports = path.parents[3] / "sip-quote-snapshots"
     if b"sip_output_size_unit" in metadata or not reports.is_dir():
@@ -208,14 +223,8 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
         if units:
             sizes = {"sourceUnits": sorted(set(units.values())), "outputUnit": "shares"}
             if lots:
-                coverage = target / "sip-lot-coverage.csv"
-                records = [row for month in lots.values() for row in month.values()]
-                with coverage.open("w", newline="") as stream:
-                    writer = csv.DictWriter(stream, fieldnames=["date", "instrument_id", "shares_per_lot", "quotes"])
-                    writer.writeheader()
-                    writer.writerows(records)
-                sizes.update(coverageFile=coverage.name, requestedSymbolDays=len(records),
-                             convertedSymbolDays=sum(row["quotes"] > 0 for row in records))
+                records = (row for month in lots.values() for row in month.values())
+                sizes.update(write_lot_coverage(target, records))
             elif "round_lots" in sizes["sourceUnits"]:
                 sizes["assumedSharesPerRoundLot"] = 1
             (target / "sip-quote-units.json").write_text(json.dumps(sizes))

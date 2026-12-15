@@ -150,6 +150,18 @@ class EquityQuotesTest(unittest.TestCase):
             self.assertEqual((info[b"sip_source_size_unit"], info[b"sip_output_size_unit"]), (b"round_lots", b"shares"))
         self.assertEqual(ParquetDataCatalog(str(joined)).quote_ticks(), ticks)
 
+        split = self.source.parent / "split"
+        split_catalog(self.output, split, {str(q.instrument_id): ["1970-01-02"]})
+        for path in split.glob("data/quote_tick/*/*.parquet"):
+            info = pq.read_schema(path).metadata
+            self.assertEqual((info[b"sip_source_size_unit"], info[b"sip_output_size_unit"]), (b"round_lots", b"shares"))
+        units = json.loads((split / "sip-quote-units.json").read_text())
+        with (split / units["coverageFile"]).open() as stream:
+            records = list(csv.DictReader(stream))
+        self.assertEqual((units["requestedSymbolDays"], units["convertedSymbolDays"]), (3, 2))
+        self.assertEqual({r["instrument_id"] for r in records}, {"TEST.XSIM"})
+        self.assertEqual(sorted(int(r["quotes"]) for r in records), [0, 1, 2])
+
     def test_dated_lots_keep_only_covered_equities_and_require_raw_lots(self):
         q = self.write("1.00000000")
         self.catalog.write_data([TestInstrumentProvider.equity(symbol="OTHER", venue="XSIM")])

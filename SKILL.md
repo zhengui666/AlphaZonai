@@ -35,7 +35,7 @@ For the corresponding SIP `quotes` folders, use the same command with `--quote-s
 
 For a documented change of security, use `python quant/sip_identity.py --source-catalog SOURCE --output-catalog NEW --breaks DATES.json`. Supply the first US trading dates of each replacement in order, for example `{"ABC.SIP":["2020-07-21"]}`. The new catalog contains **only the requested histories**. It keeps the old ID before the break and assigns `ABC_20200721.SIP` from that session. Use the returned IDs in dated queries and subscriptions.
 
-This splits native QuoteTicks, one-minute LAST Bars and following-midnight daily LAST Bars, including a separate `history` catalog. A daily release at the boundary midnight still belongs to the earlier session. Technical Equity definitions retain the raw symbol. Historical listing terms cannot transfer to a new issue. The tool does not infer identity, stitch ticker changes, adjust prices or determine when a notice became public.
+This splits native QuoteTicks, one-minute LAST Bars and following-midnight daily LAST Bars, including a separate `history` catalog. A daily release at the boundary midnight still belongs to the earlier session. Dated lot coverage keeps the original UTC dates and source IDs for the requested histories. Use the new IDs for the split quotes. Technical Equity definitions retain the raw symbol. Historical listing terms cannot transfer to a new issue. The tool does not infer identity, stitch ticker changes, adjust prices or determine when a notice became public.
 
 ### Historical SIP daily archives
 
