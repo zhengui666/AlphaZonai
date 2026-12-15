@@ -14,6 +14,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from sip_trade_bars import import_months, update_lines
+from equity_quotes import import_equity_quotes
 from sip_daily_bars import import_daily
 from sip_capitalization import classify
 from strategy_statistics import daily_breadth
@@ -199,6 +200,30 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertTrue(self.load(quote_snapshots=True)[0]["resumed"])
         with self.assertRaisesRegex(ValueError, "new catalog"):
             self.load()
+
+    def test_full_quotes_preserve_clock_order_and_units_across_batches(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC", "MISSING"], "selection")
+        rows = [{"t": f"{day}T{t}Z", "bp": bid, "ap": 11, "bs": 3, "as": 5} for t, bid in [
+            ("14:30:00", 8), ("14:30:00.000000001", 9), ("14:30:00.000000001", 10),
+            ("14:30:01", 0), ("14:30:02", 12), ("14:30:03", 11), ("18:00:00", 8)]]
+        self.block("ABC", "20191129T1430-20191129T2100", rows, [day], "quotes")
+        manifest = str(self.inputs / "selection")
+        with patch("sip_trade_bars.TICK_BATCH", 2):
+            [summary] = self.load(quote_ticks=True, manifest=manifest)
+        self.assertEqual((summary["raw_quotes"], summary["invalid_ticks"], summary["quotes"]), (6, 2, 4))
+        self.assertEqual((summary["size_unit"], summary["missing_days"]), ("round_lots", 1))
+        ticks = ParquetDataCatalog(str(self.output)).quote_ticks()
+        self.assertEqual([float(q.bid_price) for q in ticks], [8, 9, 10, 11])
+        self.assertTrue(all(q.ts_event == q.ts_init for q in ticks))
+        self.assertEqual([q.ts_init - ticks[0].ts_init for q in ticks], [0, 1, 1, 3_000_000_000])
+        self.assertTrue(self.load(quote_ticks=True, manifest=manifest)[0]["resumed"])
+        with self.assertRaisesRegex(ValueError, "round lots"):
+            import_equity_quotes(self.output, self.output.parent / "shares", assume_equities="USD")
+        with self.assertRaisesRegex(ValueError, "new catalog"):
+            self.load(quote_snapshots=True)
+        with self.assertRaisesRegex(ValueError, "either"):
+            self.load(quote_ticks=True, quote_snapshots=True)
 
     def test_native_ohlcv_uses_selected_regular_hours_and_observed_minutes(self):
         self.plan("2019-11-29", ["ABC", "EMPTY", "MISSING"])

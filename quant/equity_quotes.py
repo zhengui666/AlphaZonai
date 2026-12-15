@@ -53,6 +53,8 @@ def write_lot_coverage(target, records):
 
 def sip_size_unit(path, units, metadata):
     reports = path.parents[3] / "sip-quote-snapshots"
+    if not reports.is_dir():
+        reports = path.parents[3] / "sip-quote-ticks"
     if b"sip_output_size_unit" in metadata or not reports.is_dir():
         # A dated conversion already contains shares, even when its input was round lots.
         tag = metadata.get(b"sip_output_size_unit", metadata.get(b"sip_source_size_unit"))
@@ -79,7 +81,7 @@ def whole_sizes(column, side, path):
 
 
 def convert_snapshot_days(quotes, path, directory, metadata, days, previous_end):
-    # Each original SIP partition holds one month of minute snapshots for one symbol.
+    # A symbol's SIP partition can cover several days in the same month.
     table = quotes.read(use_threads=False)
     events = table["ts_event"].combine_chunks().view(pa.timestamp("ns")).cast(pa.date32())
     # Nautilus merges partition metadata per instrument. Keep varying sizes in the dated coverage CSV.

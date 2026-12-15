@@ -1,4 +1,4 @@
-"""Import historical SIP minutes as LAST bars or as-of top-of-book observations."""
+"""Import historical SIP LAST bars, minute snapshots or full-resolution QuoteTicks."""
 import argparse
 from collections import Counter, defaultdict
 from concurrent.futures import ProcessPoolExecutor
@@ -29,6 +29,7 @@ from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 NY = ZoneInfo("America/New_York")
 MINUTE = BarSpecification.from_str("1-MINUTE-LAST")
+TICK_BATCH = 100_000
 SCOPE = ("Observed SIP reports in regular hours. Tape A/B space or C @, alone or with F. "
          "Positive prices and whole shares, provider order, minute-end release. "
          "No correction lineage, observed arrival times, official consolidated bars or quote data.")
@@ -40,6 +41,9 @@ DECODE = msgspec.json.Decoder(float_hook=Decimal).decode
 QUOTE_SCOPE = ("Last SIP update strictly before each observed minute end. Original event ns, "
                "minute-end publication. No carried quotes, arrival measurement or condition model. "
                "Raw feed sizes, not comparable across the November 2025 unit change.")
+TICK_SCOPE = ("Regular-hours SIP updates with positive sizes and 0 < bid <= ask. "
+              "Receipt equals event ns, not measured arrival. Withdrawals and crossed quotes omitted. "
+              "Raw feed sizes, not comparable across the November 2025 unit change.")
 
 
 class QuoteTime(msgspec.Struct):
@@ -112,24 +116,21 @@ def update_lines(stream, path, expected):
         raise ValueError(f"Block report counts disagree with receipt: {path}")
 
 
-def snapshots(symbol, minutes):
-    identifier = InstrumentId.from_str(f"{symbol}.SIP")
-    for minute, line in sorted(minutes.items()):
-        row = DECODE(line)
-        bid, ask, bid_size, ask_size = row["bp"], row["ap"], row["bs"], row["as"]
-        if not 0 < bid <= ask or min(bid_size, ask_size) <= 0:
-            continue  # A withdrawn or crossed final update invalidates the minute.
-        if int(bid_size) != bid_size or int(ask_size) != ask_size or any(
-                isinstance(x, Decimal) and x.as_tuple().exponent < -8 for x in (bid, ask)):
-            raise ValueError(f"Unsupported quote precision at {row['t']}")
-        end = endpoint(minute)
-        stamp = row["t"]
-        time = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:([0-5]\d)(?:\.(\d{1,9}))?Z", stamp)
-        if not time:
-            raise ValueError(f"Invalid UTC quote timestamp: {stamp}")
-        event = end - (60 - int(time[1])) * 1_000_000_000 + int((time[2] or "").ljust(9, "0"))
-        yield QuoteTick(identifier, Price.from_str(f"{bid:.8f}"), Price.from_str(f"{ask:.8f}"),
-                        Quantity.from_int(int(bid_size)), Quantity.from_int(int(ask_size)), event, end)
+def quote_tick(identifier, minute, row, *, snapshot):
+    bid, ask, bid_size, ask_size = row["bp"], row["ap"], row["bs"], row["as"]
+    if not 0 < bid <= ask or min(bid_size, ask_size) <= 0:
+        return None
+    if int(bid_size) != bid_size or int(ask_size) != ask_size or any(
+            isinstance(x, Decimal) and x.as_tuple().exponent < -8 for x in (bid, ask)):
+        raise ValueError(f"Unsupported quote precision at {row['t']}")
+    end = endpoint(minute)
+    stamp = row["t"]
+    time = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:([0-5]\d)(?:\.(\d{1,9}))?Z", stamp)
+    if not time:
+        raise ValueError(f"Invalid UTC quote timestamp: {stamp}")
+    event = end - (60 - int(time[1])) * 1_000_000_000 + int((time[2] or "").ljust(9, "0"))
+    return QuoteTick(identifier, Price.from_str(f"{bid:.8f}"), Price.from_str(f"{ask:.8f}"),
+                     Quantity.from_int(int(bid_size)), Quantity.from_int(int(ask_size)), event, end if snapshot else event)
 
 
 def import_symbol(task):
@@ -140,11 +141,13 @@ def import_symbol(task):
     raw = accepted = 0
     updates = Counter()
     exclude = EXCLUDED_UPDATES[trade_updates]
-    if quotes or audit:
-        minutes = {}
-    else:
+    key = InstrumentId.from_str(f"{symbol}.SIP")
+    minutes = {}
+    if quotes:
+        ticks = []
+        catalog = ParquetDataCatalog(str(destination))
+    elif not audit:
         # Only the builder uses this instrument's precision. No listing metadata is published.
-        key = InstrumentId.from_str(f"{symbol}.SIP")
         instrument = Equity(key, key.symbol, USD, 8, Price.from_str("0.00000001"), Quantity.from_int(1), 0, 0)
         kind = BarType(key, MINUTE)
         minutes = defaultdict(lambda: BarBuilder(instrument, kind))
@@ -156,7 +159,7 @@ def import_symbol(task):
         with gzip.open(path, "rb") as stream:
             lines = update_lines(stream, path, block_rows[path]) if audit else stream
             for line in lines:
-                if quotes:
+                if quotes == "snapshots":
                     stamp = QUOTE_TIME(line).t
                 else:
                     row = DECODE(line)
@@ -178,6 +181,17 @@ def import_symbol(task):
                 if not stamp.endswith("Z") or clock < previous:
                     raise ValueError(f"Expected ordered UTC reports in {path}")
                 previous = clock
+                if quotes == "ticks":
+                    tick = quote_tick(key, minute, row, snapshot=False)
+                    if tick is not None:
+                        # Keep equal event times together, even across a batch boundary.
+                        if len(ticks) >= TICK_BATCH and ticks[-1].ts_init < tick.ts_init:
+                            catalog.write_data(ticks)
+                            ticks.clear()
+                        ticks.append(tick)
+                        populated.add(day)
+                        accepted += 1
+                    continue
                 if quotes:
                     minutes[minute] = line
                     continue
@@ -201,16 +215,24 @@ def import_symbol(task):
                                        dt_to_unix_nanos(stamp))
         if not audit and any(counts[d] != expected for d, (_, _, expected) in windows.items()):
             raise ValueError(f"Daily report counts disagree with receipt: {path}")
+        if quotes == "ticks" and ticks:
+            catalog.write_data(ticks)
+            ticks.clear()
     if audit:
         return symbol, sum(block_rows[p] for p in blocks), minutes, missing, updates
     count = len(minutes)
-    if quotes:
-        ticks = list(snapshots(symbol, minutes))
-        if ticks:
-            ParquetDataCatalog(str(destination)).write_data(ticks)
-        populated = {datetime.fromtimestamp(q.ts_event // 1_000_000_000, timezone.utc).date().isoformat()
-                     for q in ticks}
+    if quotes == "ticks":
+        accepted, count = raw - accepted, accepted
+    elif quotes:
+        # Filter after selection so a withdrawal invalidates the entire minute.
+        for minute, line in sorted(minutes.items()):
+            tick = quote_tick(key, minute, DECODE(line), snapshot=True)
+            if tick is not None:
+                ticks.append(tick)
+                populated.add(minute[:4] + "-" + minute[4:6] + "-" + minute[6:8])
         accepted, count = len(minutes) - len(ticks), len(ticks)
+        if ticks:
+            catalog.write_data(ticks)
     elif minutes:
         bars = []
         for minute, builder in sorted(minutes.items()):
@@ -243,14 +265,19 @@ def publish(source, target):
 
 
 def import_months(source_root, output_catalog, start_month, end_month, manifest="monthly-admitted",
-                  workers=1, quote_snapshots=False, trade_updates="reported", audit_trade_updates=False):
-    if quote_snapshots and (trade_updates != "reported" or audit_trade_updates):
+                  workers=1, quote_snapshots=False, trade_updates="reported", audit_trade_updates=False,
+                  quote_ticks=False):
+    if quote_ticks and quote_snapshots:
+        raise ValueError("Choose either full-resolution quotes or minute snapshots")
+    quotes = "ticks" if quote_ticks else "snapshots" if quote_snapshots else None
+    if quotes and (trade_updates != "reported" or audit_trade_updates):
         raise ValueError("Trade update selection applies only to trades")
     source, output = source_root.resolve(), output_catalog.resolve()
     reports = output / ("sip-trade-updates" if audit_trade_updates else
-                        "sip-quote-snapshots" if quote_snapshots else "sip-trade-bars")
-    kind = "quote_tick" if quote_snapshots else "bar"
-    fields = ("raw_quotes", "invalid_minutes", "quotes") if quote_snapshots else ("raw_trades", "accepted_trades", "bars")
+                        f"sip-quote-{quotes}" if quotes else "sip-trade-bars")
+    kind = "quote_tick" if quotes else "bar"
+    fields = (("raw_quotes", "invalid_ticks" if quote_ticks else "invalid_minutes", "quotes")
+              if quotes else ("raw_trades", "accepted_trades", "bars"))
     count_field = fields[-1]
     if source == output or source in output.parents or (
             output.exists() and any(output.iterdir()) and not reports.is_dir()):
@@ -315,7 +342,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                 yield summary
                 continue
             with TemporaryDirectory(dir=reports) as work:
-                tasks = ((folder, work, name, dates, quote_snapshots, trade_updates) for name, dates in chosen.items())
+                tasks = ((folder, work, name, dates, quotes, trade_updates) for name, dates in chosen.items())
                 for name, raw, middle, count, gaps, filtered, flags in dispatch(import_symbol, tasks):
                     totals.update(dict(zip(fields, (raw, middle, count))))
                     updates.update(flags)
@@ -325,7 +352,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                                symbol_days=sum(map(len, chosen.values())), **totals,
                                missing_days=len(missing), empty_days=len(empty),
                                seconds=round(monotonic() - started, 3))
-                if quote_snapshots:
+                if quotes:
                     summary["size_unit"] = "round_lots" if month < "2025-11" else "shares"
                 else:
                     summary.update(trade_updates=trade_updates, eligible_updates=dict(updates))
@@ -334,7 +361,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
                     target.parent.mkdir(parents=True, exist_ok=True)
                     publish(file, target)
                 receipt = Path(work) / report.name
-                receipt.write_text(json.dumps(dict(summary, scope=QUOTE_SCOPE if quote_snapshots else SCOPE,
+                receipt.write_text(json.dumps(dict(summary, scope=TICK_SCOPE if quote_ticks else QUOTE_SCOPE if quotes else SCOPE,
                                                   sessions=chosen, missing=missing, empty=empty)))
                 publish(receipt, report)
             yield summary
@@ -346,15 +373,17 @@ if __name__ == "__main__":
     parser.add_argument("--output-catalog", type=Path, required=True)
     parser.add_argument("--start-month", required=True, help="First YYYY-MM to import")
     parser.add_argument("--end-month", required=True, help="Last YYYY-MM to import, inclusive")
-    parser.add_argument("--manifest", choices=("monthly-admitted", "monthly-prepared"), default="monthly-admitted")
+    parser.add_argument("--manifest", default="monthly-admitted", help="Job directory under universe-inputs or an absolute path")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--quote-snapshots", action="store_true", help="Import minute-end SIP quotes to a separate catalog")
+    parser.add_argument("--quote-ticks", action="store_true", help="Import SIP QuoteTicks at original event times")
     parser.add_argument("--audit-trade-updates", action="store_true",
                         help="Write only eligible trade update counts by symbol and UTC minute to a separate directory")
     parser.add_argument("--trade-updates", choices=EXCLUDED_UPDATES, default="reported",
                         help="Keep all reports, omit replacement prints (original), or use revised trades for retrospective checks")
     args = parser.parse_args()
-    scope = UPDATE_SCOPE if args.audit_trade_updates else QUOTE_SCOPE if args.quote_snapshots else SCOPE
+    scope = (UPDATE_SCOPE if args.audit_trade_updates else TICK_SCOPE if args.quote_ticks else
+             QUOTE_SCOPE if args.quote_snapshots else SCOPE)
     print(json.dumps({"scope": scope}), flush=True)
     for result in import_months(**vars(args)):
         print(json.dumps(result), flush=True)
