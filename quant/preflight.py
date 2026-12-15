@@ -167,8 +167,9 @@ def preflight(data, source, max_nan, evaluation_mode, inputs=None, facts=None, c
     if catalog is None and (data / "features.parquet").exists():
         import pyarrow.parquet as pq
         decisions = data / "decisions.parquet"
-        quote_panel = evaluation_mode == "cross_sectional" and decisions.exists() and "quote_mid" in pq.read_schema(decisions).names
-        catalog = field_catalog(pq.read_schema(data / "features.parquet").names, evaluation_mode, quote_panel=quote_panel)
+        fields = pq.read_schema(decisions).names if evaluation_mode == "cross_sectional" and decisions.exists() else []
+        catalog = field_catalog(pq.read_schema(data / "features.parquet").names, evaluation_mode,
+                                quote_panel="quote_mid" in fields, roster_value="roster_value" in fields)
     return inspect_source(source, evaluation_mode, catalog)
 
 

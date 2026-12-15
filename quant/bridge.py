@@ -497,6 +497,17 @@ def scheduled_decisions(frame, clock, times, roster, end):
     return panel.loc[keep].reset_index(drop=True)
 
 
+def attach_roster_values(panel, roster):
+    """Membership has already been applied on the decision clock, never on source timestamps."""
+    values = np.full(len(panel), np.nan)
+    for asset, ix in panel.groupby("instrument", sort=False).indices.items():
+        intervals = roster[asset]
+        starts = np.asarray([r[0] for r in intervals], dtype=np.int64)
+        levels = np.asarray([r[2] if len(r) == 3 else np.nan for r in intervals], dtype=float)
+        values[ix] = levels[starts.searchsorted(panel.ts.to_numpy()[ix], side="right") - 1]
+    panel["roster_value"] = values
+
+
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
             decision_interval_seconds=None, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
             max_label_age_seconds=None, field_units=None, warmup_seconds=None, label_clock_ns=None, decision_roster=None):
@@ -632,6 +643,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         snapshots.extend([("decisions",decisions), ("decision_labels",decision_labels)])
         del quotes
     ts = pd.to_datetime(scored.ts, unit="ns", utc=True)
+    valued = roster is not None and any(len(r) == 3 for rows in roster.values() for r in rows)
+    if valued:
+        attach_roster_values(decisions, roster)
     out.mkdir(parents=True,exist_ok=True)
     for name,df in snapshots:
         tmp = out / (name + ".tmp")
@@ -654,7 +668,8 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     facts = snapshot_facts(frame, mode_labels)
     if conflict:
         facts["modes"]["cross_sectional"] = {"status": "insufficient", "detail": conflict}
-    fields = {mode: field_catalog(frame.columns, mode, quote_panel=not scheduled_panel) for mode, _ in mode_labels}
+    fields = {mode: field_catalog(frame.columns, mode, quote_panel=not scheduled_panel, roster_value=valued)
+              for mode, _ in mode_labels}
     stats = {mode: label_stats(table, mode, target_field, horizon,
                                age if mode == "cross_sectional" and not scheduled_panel else max_label_age_seconds)
              for mode, table in mode_labels}

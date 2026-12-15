@@ -10,18 +10,21 @@ from causal import PANEL_OPS, is_event_signal
 
 FACTOR_RUNTIME_VERSION = "causal-v8"
 MODES = ("time_series", "cross_sectional")
-PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_ts",
-                "quote_bid_size", "quote_ask_size", "event_signal")
+QUOTE_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_ts",
+                "quote_bid_size", "quote_ask_size")
+PANEL_FIELDS = (*QUOTE_FIELDS, "event_signal")
 
 
-def field_catalog(columns, mode, *, quote_panel=True):
+def field_catalog(columns, mode, *, quote_panel=True, roster_value=False):
     """Map exposed names to native snapshot fields, reserving panel names even before compilation."""
     if mode not in MODES:
         raise ValueError("Specify time_series or cross_sectional")
     index = ["ts", "instrument"]
     derived = []
     if mode == "cross_sectional":
-        derived = list(PANEL_FIELDS) if quote_panel else ["event_signal"]
+        derived = [*QUOTE_FIELDS, "event_signal"] if quote_panel else ["event_signal"]
+        if roster_value:
+            derived.append("roster_value")
     aliases = {}
     for column in columns:
         if column in index:
@@ -102,7 +105,7 @@ def inspect_source(source, mode, catalog):
                     if field not in plan:
                         return {"failure": "FACTOR_INPUT", "detail": f"factor line {line}: define {field}(events)."}
                     continue
-                if panel and field in PANEL_FIELDS and (not catalog or field in catalog.get("derived", PANEL_FIELDS)):
+                if panel and field in (catalog.get("derived", PANEL_FIELDS) if catalog else (*PANEL_FIELDS, "roster_value")):
                     continue
                 actual = field
                 if catalog:

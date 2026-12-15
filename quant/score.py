@@ -42,7 +42,7 @@ def ambiguous_streams(frame):
 
 def roster_mask(times, intervals):
     """Count half-open membership boundaries reached at each decision."""
-    edges = np.asarray(intervals, dtype=np.int64).ravel()
+    edges = np.asarray([row[:2] for row in intervals], dtype=np.int64).ravel()
     return edges.searchsorted(times, side="right") % 2 == 1
 
 

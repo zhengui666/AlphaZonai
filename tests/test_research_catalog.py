@@ -193,7 +193,7 @@ class ResearchCatalog(unittest.TestCase):
         clock = [str(START.value + j * day * MINUTE) for j in (0, 3, 4, 5)]
         times = [str(START.value + j * day * MINUTE - MINUTE) for j in (3, 4, 5, 6)]
         self.catalog.write_data([bar(LAST, j * day, 100 + j) for j in (0, 3, 4, 5)])
-        roster = {"instruments": {ASSET: [[times[0], times[1]], [times[2], times[3]]]},
+        roster = {"instruments": {ASSET: [[times[0], times[1], 7.5], [times[2], times[3]]]},
                   "decisionClockNs": times}
         options = dict(evaluation_mode="cross_sectional", target_field="close", max_label_age_seconds=0,
                        label_clock_ns=clock, warmup_seconds=4 * 86400, decision_roster=roster,
@@ -203,6 +203,11 @@ class ResearchCatalog(unittest.TestCase):
         panel = pd.read_parquet(self.output / "decisions.parquet")
         labels = pd.read_parquet(self.output / "decision_labels.parquet")
         self.assertEqual(panel.ts.tolist(), [int(times[0]), int(times[2])])
+        self.assertEqual(panel.roster_value[0], 7.5)
+        self.assertTrue(np.isnan(panel.roster_value[1]))
+        self.assertIn("roster_value", result["fieldCatalog"]["cross_sectional"]["derived"])
+        self.assertNotIn("roster_value", self.snapshot())
+        self.assertNotIn("roster_value", labels)
         self.assertEqual(panel.source_row.tolist(), [0, 2])
         self.assertEqual(labels.ts.tolist(), panel.ts.tolist())
         self.assertFalse(labels.warmup.any())
@@ -502,7 +507,7 @@ class ResearchCatalog(unittest.TestCase):
             to_dict = dict.copy
 
         first = Reading(ts=2, instrument="asset", quote_bid=3)
-        second = Reading({**first, "native.ts":9, "native.instrument":"other", "native.quote_bid":8})
+        second = Reading({**first, "native.ts":9, "native.instrument":"other", "native.quote_bid":8, "native.roster_value":5})
         def frame(record, source):
             return feature_frame([record], source).iloc[0]
         for record in (first, second):
@@ -511,6 +516,7 @@ class ResearchCatalog(unittest.TestCase):
         self.assertIsNone(frame(first, "native.instrument").instrument)
         row = frame(second, "native.instrument")
         self.assertEqual((row["native.native.ts"], row.instrument, row["native.native.quote_bid"]), (9, "other", 8))
+        self.assertEqual(row["native.roster_value"], 5)
 
     def test_quote_labels_use_the_observed_bid_and_ask(self):
         self.catalog.write_data([quote(ASSET, 0, "99", "101"), quote(ASSET, 60, "106", "114")])
@@ -581,6 +587,19 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual((stats["p95GapSeconds"], stats["p95QuoteEventAgeSeconds"],
                           stats["p95TargetQuoteEventAgeSeconds"], stats["p95SourceAgeSeconds"]), (1, 7, 8, 0))
         self.assertEqual(labels.attrs["ageStats"]["p95TargetQuoteEventAgeSeconds"], 8)
+
+    def test_quote_roster_updates_at_the_exact_decision_even_for_an_earlier_quote(self):
+        self.catalog.write_data([quote(ASSET, j, "99", "101") for j in [0, 59, 119]])
+        t = START.value
+        ranges = [[str(t), str(t + MINUTE), 2.5],
+                  [str(t + MINUTE), str(t + MINUTE + 1), -1.5]]
+        result = self.prepare({"data_cls": "QuoteTick"}, 1, 3, evaluation_mode="cross_sectional",
+                              decision_roster={"instruments": {ASSET: ranges}}, max_quote_age_seconds=2)
+        panel = pd.read_parquet(self.output / "decisions.parquet")
+        self.assertEqual(panel.ts.tolist(), [t, t + MINUTE])
+        self.assertEqual(panel.roster_value.tolist(), [2.5, -1.5])
+        self.assertIn("roster_value", result["fieldCatalog"]["cross_sectional"]["derived"])
+        self.assertEqual(result["decisionLabelRows"], 2)
 
     def test_catalog_registered_custom_data_can_supply_its_own_target_field(self):
         observations = [

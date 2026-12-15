@@ -117,12 +117,19 @@ test('dated rosters narrow only explicit panels and keep future members and cloc
   assert.ok(!sameRunAdmission(quote,admit({...quote,decisionRoster:{instruments:{}}})));
   assert.match(researchPromptContext(quote),/roster limits participation/);
   assert.doesNotMatch(researchPromptContext(quote),/A\.SIP|custom/);
+  const valued=admit({...panel,decisionRoster:{instruments:{custom:[['0','3',1234.5],['4','6']]}}});
+  assert.deepEqual(valued.decisionRoster?.instruments.custom,[['0','3',1234.5],['4','6']]);
+  const prompt=researchPromptContext({...valued,fieldUnits:{roster_value:'USD','native.roster_value':'tons'},fieldCatalog:{cross_sectional:{
+    index:['ts','instrument'],native:['native.roster_value'],derived:['roster_value'],aliases:{'native.roster_value':'roster_value'}}}},'cross_sectional');
+  assert.match(prompt,/df\.roster_value/);
+  assert.match(prompt,/"fieldUnits":\{"native.roster_value":"tons","roster_value":"USD"\}/);
+  assert.doesNotMatch(prompt,/1234\.5|custom/);
   for(const evaluationMode of [undefined,'time_series'])
     assert.throws(()=>admit({evaluationMode,decisionRoster}),{field:'decisionRoster',reason:'CROSS_SECTIONAL_ONLY'});
   for(const bad of [null,{},[],{instruments:[]},{instruments,extra:true},{instruments:{'':[]}},{instruments:{custom:null}},
     {instruments,decisionClockNs:['1','2']}])
     assert.throws(()=>admit({...panel,decisionRoster:bad}),{field:'decisionRoster'});
-  for(const bad of [[['1']],[[1,'3']],[['1','2','3']],[['01','3']],[['-1','2']],
+  for(const bad of [[['1']],[[1,'3']],[['1','2','3']],[['1','3',Infinity]],[['01','3']],[['-1','2']],
     [['1','9223372036854775808']],[['1','1']],[['3','1']],[['5','9'],['3','5']],[['1','4'],['3','6']]])
     assert.throws(()=>admit({...panel,decisionRoster:{instruments:{custom:bad}}}),{reason:'INVALID_INTERVAL'});
 });

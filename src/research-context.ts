@@ -31,7 +31,7 @@ export function researchDirection(raw:unknown){
   return raw.trim();
 }
 
-export type DecisionRoster={instruments:Record<string,[string,string][]>;decisionClockNs?:string[]};
+export type DecisionRoster={instruments:Record<string,([string,string]|[string,string,number])[]>;decisionClockNs?:string[]};
 function unixNs(t:unknown):t is string{
   return typeof t==='string'&&/^(0|[1-9]\d{0,18})$/.test(t)&&BigInt(t)<=9223372036854775807n;
 }
@@ -45,7 +45,8 @@ function validateRoster(value:unknown,mode?:EvaluationMode,labels?:string[]):ass
     if(!id||!Array.isArray(ranges))invalid('decisionRoster','INVALID_ROSTER');
     let end=0n;
     for(const pair of ranges){
-      if(!Array.isArray(pair)||pair.length!==2||!unixNs(pair[0])||!unixNs(pair[1])||
+      if(!Array.isArray(pair)||(pair.length!==2&&!(pair.length===3&&Number.isFinite(pair[2])))||
+        !unixNs(pair[0])||!unixNs(pair[1])||
         BigInt(pair[0])<end||BigInt(pair[1])<=BigInt(pair[0]))invalid('decisionRoster','INVALID_INTERVAL');
       end=BigInt(pair[1]);
     }
@@ -188,9 +189,11 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   const catalog=mode?selected:input.fieldCatalog;
   const fields=selected?.native??input.featureColumns;
   const units=input.fieldUnits;
-  const exposed=selected?[...selected.index,...selected.native,...selected.derived.filter(k=>!Object.values(selected.aliases).includes(k))]:fields;
+  const valued=selected?.derived.includes('roster_value');
+  const exposed=selected?[...selected.index,...selected.native,...selected.derived.filter(k=>k==='roster_value'||!Object.values(selected.aliases).includes(k))]:fields;
   const fieldUnits=units&&Object.fromEntries((exposed??Object.keys(units)).flatMap(name=>{
-    const source=selected?.aliases[name]??name;
+    const alias=selected?.aliases[name];
+    const source=valued&&alias==='roster_value'?name:alias??name;
     return Object.hasOwn(units,source)?[[name,units[source]]]:[];
   }));
   const context={
@@ -219,6 +222,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     JSON.stringify({discoveryControls:controls}));
   if(series)lines.push('time_series compares each stream with its own forward returns. ts is receipt time in UTC nanoseconds. Native events keep receipt order, including ties.');
   if(roster)lines.push('The dated roster limits participation at each decision before ranking. Native history and future labels remain on the same instrument across roster gaps. Panel lags count eligible decisions.');
+  if(valued)lines.push('df.roster_value is the numeric value supplied for the active membership interval at this decision. It is missing on unvalued intervals and unavailable to native event functions. Use it only in the panel and omit it from inputs.fields.');
   if(input.labelClockNs)lines.push((retimed?
     'Decisions use the supplied decision clock. In factor(df), df.ts is the decision time and df.ts_init is the assigned exact Bar release at or before that time. In event_signal_ functions, events.ts remains the native release time. The horizon is measured between releases. ':
     scheduledPanel?'Decisions use exact scheduled Bar releases. ':'Only labels use the exact UTC schedule. ')+
