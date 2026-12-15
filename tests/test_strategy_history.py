@@ -35,6 +35,7 @@ class Config(StrategyConfig, frozen=True):
     bar_type: str
     releases: list[int]
     sessions: list[dict] | None = None
+    minute_type: str | None = None
 
 class Probe(Strategy):
     def on_start(self):
@@ -43,6 +44,10 @@ class Probe(Strategy):
         kind = BarType.from_str(self.config.bar_type)
         self.request_bars(kind, unix_nanos_to_dt(T - 2 * DAY), unix_nanos_to_dt(T - 1))
         self.subscribe_bars(kind)
+        if self.config.minute_type:
+            self.minute = BarType.from_str(self.config.minute_type)
+            self.subscribe_bars(self.minute)
+            self.clock.set_time_alert_ns("paired", T + 100, self.paired)
         if self.config.sessions:
             self.sessions = iter(self.config.sessions)
             self.msgbus.subscribe(topic="alphazonai.session", handler=self.on_session)
@@ -66,8 +71,14 @@ class Probe(Strategy):
     def on_quote_tick(self, tick):
         assert self.clock.timestamp_ns() == tick.ts_init == tick.ts_event + 1 == T + next(self.releases)
 
+    def paired(self, event):
+        assert self.cache.bar(self.minute).ts_init == event.ts_event
+        assert self.cache.quote_tick(self.minute.instrument_id).ts_init == event.ts_event
+        self.minute = None
+
     def on_stop(self):
         assert next(self.releases, None) is None
+        assert not self.config.minute_type or self.minute is None
 """
 
 native = unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1" or os.getenv("ALPHA_TEST_SSH") == "1",
@@ -75,6 +86,22 @@ native = unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1" or os.getenv(
 
 
 class HistoryTest(unittest.TestCase):
+    def test_daily_disjoint_tables_keep_individual_inclusive_bounds(self):
+        def selector(kind, spec=None, start=T, end=T + DAY + 20):
+            return BacktestDataConfig(catalog_path="/empty", data_cls=f"nautilus_trader.model.data:{kind}",
+                                      instrument_ids=["S.XSIM"], bar_spec=spec, start_time=start, end_time=end,
+                                      optimize_file_loading=True)
+
+        daily, quotes = selector("Bar", "1-DAY-LAST"), selector("QuoteTick", start=T + 5)
+        minute = selector("Bar", "1-MINUTE-LAST", T + 10, T + 10)
+        groups = list(daily_inputs([daily, quotes, minute], T + 1, T + DAY + 9))
+        self.assertEqual([[(c.start_time - T, c.end_time - T) for c in group] for group in groups],
+                         [[(1, DAY - 1), (5, DAY - 1), (10, 10)], [(DAY, DAY + 9), (DAY, DAY + 9)]])
+        self.assertFalse(any(c.optimize_file_loading for group in groups for c in group))
+        # An instrument-only Bar selector can match the same minute file.
+        split = list(daily_inputs([selector("Bar"), minute], T, T + 20))
+        self.assertEqual([len(g) for g in split], [1, 2, 1])
+
     def test_daily_inputs_keep_selector_order_across_boundaries(self):
         start = T + DAY - 5
         intervals = [(3, 6), (-1, 3), (3, 3), (8, 12), (11, 12)]
@@ -159,6 +186,20 @@ class HistoryTest(unittest.TestCase):
             metrics = receive(profile, request, "backtest")["metrics"]
             self.assertEqual(metrics["iterations"], 3)
             self.assertEqual(len(metrics["cashAudit"]["daily"]["samples"]), 3)
+
+    @native
+    def test_mixed_day_clips_minute_bars_and_fires_after_tied_quotes(self):
+        with self.replay_data() as (catalog, profile, request):
+            config = request["plan"]["config"]
+            minute = BarType.from_str(config["bar_type"].replace("1-DAY", "1-MINUTE"))
+            inst = catalog.instruments()[0]
+            p = inst.make_price(11)
+            catalog.write_data([Bar(minute, p, p, p, p, inst.make_qty(1), T + i, T + i) for i in (99, 100, 101)])
+            data = profile["run"]["data"]
+            data.append(dict(data[0], bar_spec="1-MINUTE-LAST", start_time=T + 100, end_time=T + 100))
+            config.update(minute_type=str(minute), releases=[3, 100, 100, DAY + 3, DAY + 100])
+            metrics = receive(profile, request, "backtest")["metrics"]
+            self.assertEqual(metrics["iterations"], 5)
 
     @native
     def test_split_quote_hours_with_one_daily_file(self):

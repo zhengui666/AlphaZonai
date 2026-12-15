@@ -16,7 +16,7 @@ from nautilus_trader.backtest.node import BacktestNode, get_latency_model, is_ba
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
 from nautilus_trader.data.messages import SubscribeData
-from nautilus_trader.model.data import Bar, QuoteTick, TradeTick
+from nautilus_trader.model.data import Bar, BarSpecification, QuoteTick, TradeTick
 from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
 from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
 from nautilus_trader.persistence.funcs import urisafe_identifier
@@ -186,24 +186,47 @@ def daily_catalog(catalog, first, last):
                            filter_files=filter_files, backend_session=catalog.backend_session)
 
 
-def daily_inputs(configs, lo, last):
-    # Each native session registers a file once. Split at midnight and every selector change.
+def _selector_windows(configs, unit):
     starts, stops = defaultdict(list), defaultdict(list)
     for i, config in enumerate(configs):
-        first = max(config.start_time_nanos, lo)
-        stop = min(config.end_time_nanos, last) + 1
-        if first < stop:
-            starts[first].append(i)
-            stops[stop].append(i)
-    cuts = set(range((lo // DAY + 1) * DAY, last + 1, DAY))
+        if config.start_time <= config.end_time:
+            starts[config.start_time // unit].append(i)
+            stops[config.end_time // unit + 1].append(i)
     active = set()
-    for left, right in pairwise(sorted(cuts | starts.keys() | stops.keys())):
+    for left, right in pairwise(sorted(starts.keys() | stops.keys())):
         active.difference_update(stops.get(left, ()))
         active.update(starts.get(left, ()))
         if active:
-            # Keep native registration order and equal timestamps together.
-            yield [replace(configs[i], start_time=left, end_time=right - 1, optimize_file_loading=False)
-                   for i in sorted(active)]
+            yield left, right, [configs[i] for i in sorted(active)]
+
+
+def _table_family(config):
+    if config.instrument_id or config.instrument_ids:
+        kind = config.data_type
+        if kind in (QuoteTick, TradeTick):
+            return kind
+        if kind is Bar and config.bar_spec and config.bar_types is None:
+            try:
+                return kind, BarSpecification.from_str(str(config.bar_spec))
+            except ValueError:
+                return None
+
+
+def daily_inputs(configs, lo, last):
+    scoped = [replace(c, start_time=max(c.start_time_nanos, lo), end_time=min(c.end_time_nanos, last),
+                      optimize_file_loading=False) for c in configs]
+    for first, stop, group in _selector_windows(scoped, DAY):
+        families = {_table_family(c) for c in group}
+        for day in range(first, stop):
+            rows = [replace(c, start_time=max(c.start_time, day * DAY),
+                            end_time=min(c.end_time, (day + 1) * DAY - 1)) for c in group]
+            # Disjoint tables can keep independent query bounds in one native session.
+            if len(rows) == 1 or (None not in families and len(families) == len(rows)):
+                yield rows
+            else:
+                # A file can only be registered once. Split possible repeats at selector changes.
+                for left, right, active in _selector_windows(rows, 1):
+                    yield [replace(c, start_time=left, end_time=right - 1) for c in active]
 
 
 class DailyCatalogNode(AlignedCatalogNode):
