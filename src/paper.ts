@@ -1,3 +1,4 @@
+import {arxivId,arxivCopy} from './arxiv.ts';
 import {locations} from './locations.ts';
 import {readDocument} from './pdf.ts';
 import {passages} from './passages.ts';
@@ -22,9 +23,14 @@ export async function resolvePaper(item:Literature,p:Paper,terms:string[],before
     const link=URL.parse(raw.replace(/^http:/i,'https:'));
     if(!link||link.protocol!=='https:'||link.username||link.password||seen.has(link.href))return;
     seen.add(link.href);
+    const id=arxivId(link.href);
+    if(id){
+      const copy=await arxivCopy(id,terms,before,stop,read);
+      return copy?.fullTextUrl?{...copy,doi:p.DOI}:undefined;
+    }
     const doc=await read(link.href,stop).catch(()=>undefined);
     stop.throwIfAborted();
-    if(!doc)return;
+    if(!doc||arxivId(doc.url))return;
     const text=passages(doc.text,terms,doc.format==='pdf');
     if(text.length<200)return;
     // Redirects can include temporary access signatures. Keep a stable public link.

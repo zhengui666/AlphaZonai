@@ -1,3 +1,4 @@
+import {arxivPapers} from './arxiv.ts';
 import {hash} from 'node:crypto';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
 import {mkdir,readFile,writeFile,access} from 'node:fs/promises';
@@ -120,11 +121,12 @@ const server=createServer(async (req,res)=>{
       const raw=await body(req);
       if(path==='/api/literature'){
         const before=z.iso.date().optional();
-        const parsed=z.union([z.strictObject({query:z.string().trim().min(1).max(300),before}),
+        const parsed=z.union([z.strictObject({query:z.string().trim().min(1).max(300),before,source:z.literal('arxiv').optional()}),
           z.strictObject({doi:z.string().trim().max(300).regex(/^10\.\d{4,9}\/\S+$/),before})]).safeParse(raw);
         if(!parsed.success)throw Error('BAD_REQUEST');
         const data=parsed.data;
-        const literature='doi' in data?[await lookupPaper(data.doi,data.before)]:await searchLiterature(data.query,undefined,data.before);
+        const literature='doi' in data?[await lookupPaper(data.doi,data.before)]:
+          data.source==='arxiv'?await arxivPapers(data.query,data.before):await searchLiterature(data.query,undefined,data.before);
         return send(res,200,{literature});
       }
       const result=await submitStudy({root,ctx,raw,settings,model:()=>selectedModel("coder"),Study});

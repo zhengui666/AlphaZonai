@@ -327,3 +327,10 @@ test('DOI lookup sends the exclusive cutoff to the literature endpoint',async()=
   assert.equal(new URL(plan.url).pathname,'/api/literature');
   assert.deepEqual(plan.body,{doi:'10.1234/paper',before:'2015-01-01'});
 });
+
+test('arXiv-only lookup uses the literature API and preserves the date',async()=>{
+  const result=await invoke(['literature','arxiv','--query','stock liquidity','--before','2016-12-01','--dry-run']);
+  const plan=JSON.parse(result.out).data;
+  assert.equal(new URL(plan.url).pathname,'/api/literature');
+  assert.deepEqual(plan.body,{source:'arxiv',query:'stock liquidity',before:'2016-12-01'});
+});

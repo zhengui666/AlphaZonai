@@ -43,3 +43,5 @@ market, venue or sample period before transferring a mechanism.
 Use each source's format and provenance. Mark abstract-only evidence explicitly.
 HTML and XML passages have no page numbers. Never invent pages or assume
 a repository version matches the final publication in every detail.
+
+For arXiv cite the supplied versioned arxivId and updated date. Label it as a preprint.

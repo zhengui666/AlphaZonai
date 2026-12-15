@@ -1,9 +1,10 @@
+import {arxivId,arxivCopy,arxivPapers} from './arxiv.ts';
 import {paperRecord,resolvePaper,type Paper} from './paper.ts';
 import {reportPdfs} from './report-pdf.ts';
 import {readPdf} from './pdf.ts';
 import {passages} from './passages.ts';
 
-export type Literature={kind:'paper'|'report';title:string;url:string;text:string;published:string;doi?:string;source?:string;
+export type Literature={kind:'paper'|'report';title:string;url:string;text:string;published:string;doi?:string;source?:string;arxivId?:string;updated?:string;
   format?:'pdf'|'html'|'xml'|'abstract';fullTextUrl?:string;pdf?:{url:string;pages:number}};
 const fed='https://libertystreeteconomics.newyorkfed.org/';
 function clean(html:string){
@@ -86,12 +87,19 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
         for(const i of positions)words[i]=word;
       return [{kind:'paper',source:'OpenAlex',format:'abstract',doi:work.doi?.replace('https://doi.org/',''),title:work.title,url,published:work.publication_date,text:clean(words.join(' ')).slice(0,3000)}];
     }));
-    return Promise.all(papers.map(p=>links.has(p.url)?pdf(p,links.get(p.url)!):p));
+    const results=await Promise.all(papers.map(p=>{
+      const link=links.get(p.url);
+      const id=arxivId(link??p.url)??arxivId(p.url);
+      if(id)return arxivCopy(id,terms,before,signal);
+      return link?pdf(p,link):p;
+    }));
+    return results.filter((p):p is Literature=>!!p);
   }
   async function papers(){
-    const [journal,open]=await Promise.all([crossref().catch(()=>[]),openPapers().catch(()=>[])]);
-    const candidates=[...journal,...open].sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl));
-    return candidates.filter((x,i)=>candidates.findIndex(y=>(x.doi&&x.doi.toLowerCase()===y.doi?.toLowerCase())||y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,2);
+    const [journal,open,preprints]=await Promise.all([crossref().catch(()=>[]),openPapers().catch(()=>[]),
+      arxivPapers(query,before,signal).catch(()=>[])]);
+    const candidates=[...preprints.slice(0,1),...journal,...open,...preprints.slice(1)].sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl));
+    return candidates.filter((x,i)=>candidates.findIndex(y=>(x.arxivId&&x.arxivId===y.arxivId)||(x.doi&&x.doi.toLowerCase()===y.doi?.toLowerCase())||y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,2);
   }
   async function institutionalPdfs(){
     const links=await reportPdfs(query,before,signal);

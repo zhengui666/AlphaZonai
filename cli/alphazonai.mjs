@@ -46,6 +46,8 @@ const commands={
     options:{id:callId,action:pick('Accept possible duplicate charges with retry, or fail this call.',['retry','fail'],true)}},
   'literature doi':{description:'Read one Crossref paper by DOI without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{doi:arg('string','Bare DOI, for example 10.1371/journal.pone.0000308.',true),before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
+  'literature arxiv':{description:'Search the official arXiv feed and read dated preprints without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
+    options:{query,before:arg('date','Exclusive version cutoff (YYYY-MM-DD).')}},
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
@@ -179,7 +181,7 @@ async function requestPlan(name,spec,raw){
     if(raw.id==='.'||raw.id==='..')throw usage('Invalid call ID.');
     if(raw.action)body={action:raw.action};
   }else if(name.startsWith('literature ')){
-    body={query:raw.query,doi:raw.doi,before:raw.before};
+    body={query:raw.query,doi:raw.doi,before:raw.before,source:name==='literature arxiv'?'arxiv':undefined};
   }else if(name==='studies generate'||name==='studies research'){
     const brief=await readText(raw,'brief-file');
     const text=await readText(raw,'config-file');
