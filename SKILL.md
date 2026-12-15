@@ -77,6 +77,8 @@ Use the exact library ID. Report the frozen direction if known, raw statistics, 
 
 ### Explore new formulas
 
+Use `cs_rank`, `cs_sum`, `cs_mean` and `cs_count` in `factor(df)` at a cross-sectional decision. They use only the current eligible panel. Mask the inputs before summing, averaging or counting. Missing values do not contribute. An all-missing group has count zero and missing sum and mean. Keep native event histories per stream.
+
 ```sh
 alphazonai runs start --id "$RUN_ID" --start 2026-10-01 --end 2026-10-08 \
   --horizon 5 --direction-file research-direction.txt --generations 1 \

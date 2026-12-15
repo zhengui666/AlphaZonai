@@ -385,7 +385,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v6")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v7")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}
@@ -499,6 +499,20 @@ class CandidateRunner(unittest.TestCase):
                           "source_row": [0, 2, 4, 2]}).to_parquet(decisions, index=False)
             values, _ = execute_plan(compile_factor(cross_sectional), features, decisions)
             np.testing.assert_allclose(values, [1., .5, 1., .5])
+            for expr, expected in [
+                    ("cs_sum(df.price)", [3, 3, 2, 2]),
+                    ("cs_mean(df.price)", [1.5, 1.5, 1, 1]),
+                    ("cs_sum(df.price > 0)", [2, 2, 1, 1]),
+                    ("cs_count(df.price.where(df.price > 0))", [2, 2, 1, 1]),
+                    ("cs_sum(df.price.where(df.price == 1))", [1, 1, np.nan, np.nan]),
+                    ("cs_count(df.price.where(df.price == 1))", [1, 1, 0, 0])]:
+                with self.subTest(expr=expr):
+                    plan = compile_factor("def factor(df): return " + expr)
+                    values, _ = execute_plan(plan, features, decisions)
+                    np.testing.assert_equal(values, expected)
+            plan = compile_factor("def factor(df): return cs_mean(df.price)")
+            values, _ = execute_plan(plan, features, decisions, np.array([True, False, True, True]))
+            np.testing.assert_equal(values, [1, np.nan, 1, 1])
             with self.assertRaisesRegex(FactorOutput, "CROSS_SECTION_ONLY"):
                 execute_plan(compile_factor("def factor(df): return cs_rank(df.price)"), features)
             with np.errstate(divide="ignore"), self.assertRaisesRegex(FactorOutput, "NON_FINITE"):
@@ -507,6 +521,7 @@ class CandidateRunner(unittest.TestCase):
             self.assertAlmostEqual(values[3], (np.e - 1.) / np.sqrt(2))
         for expr in ('rolling_mean(df.price, "60s")', "rolling_mean(df.price, df.price)",
                      "rolling_mean(df.price, 0)", "rolling_mean(df.price, 3, 4)",
+                     "cs_sum(df.price, pct=True)", "df.price.cs_mean()", "cs_count(df.price, 2)",
                      "df.price.rolling(3).quantile(.5)", "df.price.ewm(span=3).mean()"):
             with self.subTest(expr=expr), self.assertRaises(FactorSyntax):
                 compile_factor("def factor(df): return " + expr)

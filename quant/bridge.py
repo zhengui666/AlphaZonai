@@ -669,7 +669,7 @@ def factor_failure(process, source):
         "FACTOR_NONNUMERIC": ("FACTOR_RUNTIME", "The returned factor contains values that cannot be converted to floats."),
         "NON_FINITE": ("NON_FINITE", "The returned factor contains positive or negative infinity."),
         "EVENT_FIELD_CONFLICT": ("FACTOR_INPUT", "Rename this event signal to avoid an existing native field."),
-        "CROSS_SECTION_ONLY": ("UNSUPPORTED_FACTOR", "Event signals and cs_rank require cross-sectional evaluation. Use cs_rank only in factor(df)."),
+        "CROSS_SECTION_ONLY": ("UNSUPPORTED_FACTOR", "Use cs_rank, cs_sum, cs_mean or cs_count only in factor(df) at cross-sectional decisions."),
     }
     if last in checks:
         code, detail = checks[last]

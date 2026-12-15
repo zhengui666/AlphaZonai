@@ -21,6 +21,7 @@ import pyarrow.parquet as pq
 
 if __name__ == "__main__" and sys.flags.isolated:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+from causal import PANEL_OPS
 from factor_plan import field_catalog
 
 
@@ -51,7 +52,7 @@ def fields(steps, stream):
             columns.update(["ts", "instrument"])
             if stream:
                 columns.add("bar_type")
-        elif node[0] == "cs_rank":
+        elif node[0] in PANEL_OPS:
             columns.add("ts")
         for child in node[1:]:
             visit(child)
@@ -174,10 +175,19 @@ def evaluate_entry(steps, frame, panel, name):
             if single_stream:
                 return current.rolling(options[0], min_periods=options[1]).agg(method[8:])
             return by_stream.transform(lambda s: s.rolling(options[0], min_periods=options[1]).agg(method[8:]))
-        if op == "cs_rank":
+        if op in PANEL_OPS:
             if not panel:
                 raise FactorOutput("CROSS_SECTION_ONLY")
-            grouped = series(unpack(apply(args[0]))).groupby(frame.ts, sort=False)
+            current = series(unpack(apply(args[0])))
+            if op in ("cs_sum", "cs_mean"):
+                if not pd.api.types.is_numeric_dtype(current):
+                    raise TypeError
+                current = current.astype(float, copy=False)
+            grouped = current.groupby(frame.ts, sort=False)
+            if op == "cs_sum":
+                return grouped.transform("sum", min_count=1)
+            if op != "cs_rank":
+                return grouped.transform(op[3:])
             if args[1].get("pct"):
                 raw = grouped.rank(ascending=args[1].get("ascending", True))
                 counts = grouped.transform("count")

@@ -21,6 +21,7 @@ BINARY = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.M
           ast.Gt: "gt", ast.GtE: "ge", ast.Lt: "lt", ast.LtE: "le"}
 ROLLING = {"rolling_mean", "rolling_sum", "rolling_std", "rolling_min", "rolling_max"}
 HISTORY = {"lag", "diff", "pct_change", "cumsum"} | ROLLING
+PANEL_OPS = {"cs_rank", "cs_sum", "cs_mean", "cs_count"}
 
 
 def literal(node):
@@ -127,7 +128,8 @@ def compile_entry(fn):
             if len(args) == 1 and not kwargs and expr(receiver.value) == ["frame"] and literal(args[0]) in ("instrument", "ts"):
                 return ["field", literal(args[0])]
         if method in {"groupby", "transform"}:
-            reject(n, "History already runs per instrument and bar type. Use lag or rolling operators, or cs_rank at a panel decision.")
+            reject(n, "History already runs per instrument and bar type. Use lag or rolling operators for history. "
+                      "Use cs_rank, cs_sum, cs_mean or cs_count at a panel decision.")
         if method in {"sum", "mean", "std", "min", "max"}:
             if (isinstance(receiver, ast.Call) and isinstance(receiver.func, ast.Attribute)
                     and receiver.func.attr == "rolling" and not args and not kwargs):
@@ -148,15 +150,14 @@ def compile_entry(fn):
             except (TypeError, ValueError, OSError, ZoneInfoNotFoundError):
                 reject(n, "Use a literal IANA time zone such as America/New_York.")
             return ["local_minute", ["field", "ts"], zone]
-        if method in {"rank", "cs_rank"}:
-            if method == "rank":
-                reject(n, "Only the current decision universe can be ranked. Use cs_rank(value).", "LOOKAHEAD")
-            if method == "cs_rank" and receiver is None and len(args) == 1:
-                value = expr(args[0])
-            else:
-                reject(n, "Use cs_rank(value) at a cross-sectional decision.")
-            if kwargs.keys() <= {"ascending", "pct"} and all(type(literal(v)) is bool for v in kwargs.values()):
-                return ["cs_rank", value, {k: literal(v) for k, v in kwargs.items()}]
+        if method == "rank":
+            reject(n, "Only the current decision universe can be ranked. Use cs_rank(value).", "LOOKAHEAD")
+        if method in PANEL_OPS:
+            options = {"ascending", "pct"} if method == "cs_rank" else set()
+            if receiver is not None or len(args) != 1 or not kwargs.keys() <= options:
+                reject(n, f"Use {method}(value) at a cross-sectional decision.")
+            if all(type(literal(v)) is bool for v in kwargs.values()):
+                return [method, expr(args[0]), {k: literal(v) for k, v in kwargs.items()}]
         if method in ("bfill", "backfill"):
             reject(n, f"{method}() fills earlier rows from future observations.", "LOOKAHEAD")
         if method == "float" and receiver is None and len(args) == 1 and not kwargs and literal(args[0]) == "nan":

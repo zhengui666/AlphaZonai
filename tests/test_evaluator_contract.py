@@ -160,6 +160,9 @@ class IsolatedEvaluationTests(unittest.TestCase):
         self.assertEqual(result["plan"]["nativeFields"], ["price", "quote_mid"])
         self.assertEqual(result["plan"]["eventFields"], ["price"])
         self.assertIn("lag", result["plan"]["operators"])
+        aggregates = "def factor(df): return cs_sum(df.price) + cs_count(df.price) + cs_mean(df.price)"
+        result = preflight(self.path, aggregates, .3, PANEL, catalog=fields)
+        self.assertEqual(result["plan"]["operators"], ["add", "cs_count", "cs_mean", "cs_sum"])
         named = ("def event_signal_price(e): return lag(e.price, 1)\n"
                  "def event_signal_size(e): return e.event_signal_raw\n"
                  "def factor(df): return cs_rank(df.event_signal_price) * df.event_signal_size")
@@ -171,6 +174,8 @@ class IsolatedEvaluationTests(unittest.TestCase):
                 (PANEL, named.replace("df.event_signal_price", "df.event_signal_x"), "define event_signal_x"),
                 (PANEL, named.replace("event_signal_size", "event_signal_raw"), "Rename event_signal_raw"),
                 (PANEL, named.replace("lag(e.price, 1)", "cs_rank(e.price)"), "event_signal_price line 1"),
+                (PANEL, named.replace("lag(e.price, 1)", "cs_sum(e.price)"), "event_signal_price line 1"),
+                (SERIES, aggregates, "requires a cross-sectional decision"),
                 (PANEL, named.replace("e.event_signal_raw", "e.quote_ts"), "event_signal_size line 2"),
                 (SERIES, "def factor(df): return cs_rank(df.price)", "line 1"),
                 (PANEL, "def factor(df): return df.event_signal", "define event_signal"),

@@ -5,10 +5,10 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from causal import is_event_signal
+from causal import PANEL_OPS, is_event_signal
 
 
-FACTOR_RUNTIME_VERSION = "causal-v6"
+FACTOR_RUNTIME_VERSION = "causal-v7"
 MODES = ("time_series", "cross_sectional")
 PANEL_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_ts",
                 "quote_bid_size", "quote_ask_size", "event_signal")
@@ -86,9 +86,9 @@ def inspect_source(source, mode, catalog):
         for line, expression in steps:
             for node in expressions(expression):
                 op = node[0]
-                if op == "cs_rank" and not panel:
+                if op in PANEL_OPS and not panel:
                     return {"failure": "UNSUPPORTED_FACTOR",
-                            "detail": f"{entry} line {line}: cs_rank requires a cross-sectional decision."}
+                            "detail": f"{entry} line {line}: {op} requires a cross-sectional decision."}
                 if op != "field":
                     if op not in ("literal", "ref", "output"):
                         operators.add(node[1] if op == "history" else op)

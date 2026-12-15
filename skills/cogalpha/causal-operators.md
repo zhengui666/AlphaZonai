@@ -38,7 +38,14 @@ A column expression returns a value aligned to each observation.
   panel, history follows each instrument's available decision rows.
   `cs_rank(x, ascending=True, pct=False)` ranks nonmissing values for eligible instruments
   at the current cross-sectional decision, with average ranks on ties.
-  It does not run on native events or in time-series mode.
+  `cs_sum(x)`, `cs_mean(x)` and `cs_count(x)` broadcast the sum, mean and
+  nonmissing count across those same rows, including rows with a missing
+  input. Sum and mean take numeric or boolean inputs and ignore missing
+  values. An empty selection gives a missing sum and mean, and a count of
+  zero. Mask unwanted values before aggregation. For a valid observation
+  with at least one peer, the mean of the others is
+  `(cs_sum(x) - x) / (cs_count(x) - 1)`.
+  Use these operators only in the decision panel's `factor(df)`.
   Optional `event_signal(events)` or named functions such as
   `event_signal_move(events)` and `event_signal_size(events)` each return
   one numeric Series on the original native rows. Combine their latest
