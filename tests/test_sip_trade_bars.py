@@ -86,6 +86,15 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual(result["groups"]["unclassified"]["idle"], 1)
         self.assertEqual(result["groups"]["declining"]["mean"], -.02)
         self.assertEqual((result["all"]["sessions"], result["all"]["median"]), (3, 0))
+        self.assertNotIn("execution", result["all"])
+        for i, amount in [(0, "0.10"), (2, "0.32")]:
+            dated[i][1]["execution"] = {"midpoint": "1.20", "spreadCost": amount, "fillVsQuoteCost": "-0.03",
+                                         "roundingCost": "0", "commission": "1.50"}
+        result = daily_breadth(dated, ParquetDataCatalog(str(self.output)), ZoneInfo("America/New_York"), .2)
+        self.assertEqual(result["groups"]["declining"]["execution"]["spreadCost"], "0.32")
+        self.assertNotIn("execution", result["groups"]["unclassified"])
+        self.assertEqual(result["all"]["execution"], {"midpoint": "2.40", "spreadCost": "0.42",
+                                                      "fillVsQuoteCost": "-0.06", "roundingCost": "0", "commission": "3.00"})
 
     def test_cap_uses_the_exact_previous_session_and_known_shares(self):
         from nautilus_trader.model.data import Bar, BarType

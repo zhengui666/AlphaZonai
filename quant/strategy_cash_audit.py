@@ -103,7 +103,7 @@ class CashAudit(Actor):
         if settlement is not None:
             from strategy_settlement_audit import FILL_LIMIT, reconcile
         matched = fresh = expired = 0
-        midpoint = rounding = Decimal(0)
+        attribution = {}
         sides = {side: {"spreadCost": Decimal(0), "fillVsQuoteCost": Decimal(0)} for side in ("buy", "sell")}
         tickets = []
         for order, submissions, fills in order_fills(cache.orders()):
@@ -124,6 +124,7 @@ class CashAudit(Actor):
                 # CashAccount rounds each fill's notional to the quote currency.
                 notional = instrument.notional_value(e.last_qty, e.last_px).as_decimal()
                 commission = e.commission.as_decimal()
+                close = self.checkpoints[bisect_right(self.checkpoints, t)]
                 fresh += e.id in self.fresh_fills
                 if mark and submissions == [mark[0]] and mark[0] <= t:
                     # The original quote may have expired even if the cache has a new one.
@@ -132,17 +133,25 @@ class CashAudit(Actor):
                     bid, ask = mark[1].bid_price.as_decimal(), mark[1].ask_price.as_decimal()
                     buy = e.order_side == OrderSide.BUY
                     signed = e.last_qty.as_decimal() * (1 if buy else -1)
-                    midpoint -= signed * (bid + ask) / 2
+                    spread = abs(signed) * (ask - bid) / 2
+                    execution = signed * (e.last_px.as_decimal() - (ask if buy else bid))
                     side = sides["buy" if buy else "sell"]
-                    side["spreadCost"] += abs(signed) * (ask - bid) / 2
-                    side["fillVsQuoteCost"] += signed * (e.last_px.as_decimal() - (ask if buy else bid))
-                    rounding += (notional if buy else -notional) - signed * e.last_px.as_decimal()
+                    side["spreadCost"] += spread
+                    side["fillVsQuoteCost"] += execution
+                    if close not in attribution:
+                        attribution[close] = dict.fromkeys(
+                            ("midpoint", "spreadCost", "fillVsQuoteCost", "roundingCost", "commission"), Decimal(0))
+                    day = attribution[close]
+                    day["midpoint"] -= signed * (bid + ask) / 2
+                    day["spreadCost"] += spread
+                    day["fillVsQuoteCost"] += execution
+                    day["roundingCost"] += (notional if buy else -notional) - signed * e.last_px.as_decimal()
+                    day["commission"] += commission
                     matched += 1
                 if settlement is not None:
                     if len(settled_fills) >= FILL_LIMIT or e.order_side not in (OrderSide.BUY, OrderSide.SELL):
                         raise ValueError("Settlement audit fill limit or unsupported side")
                     settled_fills.append((t, e.order_side == OrderSide.BUY, notional, commission))
-                close = self.checkpoints[bisect_right(self.checkpoints, t)]
                 if self.report_daily:
                     # Fill events are grouped by order, not sorted across orders.
                     first[close] = min(t, first.get(close, t))
@@ -168,6 +177,8 @@ class CashAudit(Actor):
                               "netReturn": float((value - previous) / previous)})
                 if counts[t]:
                     daily[-1]["fillTimeNs"] = [str(first[t]), str(last[t])]
+                    if matched == fill_count:
+                        daily[-1]["execution"] = {k: format(v, "f") for k, v in attribution[t].items()}
         if settlement is not None:
             self.settlement_receipt = reconcile(settlement, opening, settled_fills)
         report = {"version": 1, "status": "reconciled", "scope": "simulated_equity_cash",
@@ -192,6 +203,8 @@ class CashAudit(Actor):
                                   for name, costs in sides.items()}
                 spread = sum(side["spreadCost"] for side in sides.values())
                 execution = sum(side["fillVsQuoteCost"] for side in sides.values())
+                midpoint = sum(day["midpoint"] for day in attribution.values())
+                rounding = sum(day["roundingCost"] for day in attribution.values())
                 attr["pnl"] = {k: format(v, "f") for k, v in {
                     "midpoint": midpoint, "spreadCost": spread, "fillVsQuoteCost": execution,
                     "roundingCost": rounding,

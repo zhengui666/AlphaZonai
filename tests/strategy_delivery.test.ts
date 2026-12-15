@@ -168,6 +168,8 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const bySide={buy:side,sell:side};
   const timed={...daily,samples:[{...daily.samples[0],atNs:'4',fills:2,fillTimeNs:['1','3']}]};
   check({...normal,cashAudit:{...cashAudit,daily:timed,execution:{...execution,bySide}}});
+  check({...normal,cashAudit:{...cashAudit,execution,daily:{...daily,samples:[{...timed.samples[0],
+    execution:{midpoint:'1.3',spreadCost:'0.1',fillVsQuoteCost:'0',roundingCost:'0',commission:'0.2'}}]}}});
   assert.throws(()=>check({...normal,cashAudit:{...cashAudit,daily:timed,
     execution:{maxQuoteAgeSeconds:1,matchedFills:1,bySide}}}),/STRATEGY_RECEIPT_INVALID/);
   timed.samples[0].fillTimeNs=['3','2'];

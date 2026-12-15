@@ -42,13 +42,21 @@ def daily_breadth(dated, catalog, zone, band):
             days.append(dict(date=day, requested=len(ids), observed=len(changes), advances=changes.count(1),
                              declines=changes.count(-1), breadth=value, group=group, fills=sample["fills"],
                              netReturn=sample["netReturn"]))
+            if "execution" in sample:
+                days[-1]["execution"] = sample["execution"]
 
     def summarize(rows):
         values = [r["netReturn"] for r in rows]
-        return dict(sessions=len(rows), idle=sum(r["fills"] == 0 for r in rows), flat=values.count(0),
-                    wins=sum(x > 0 for x in values), losses=sum(x < 0 for x in values),
-                    mean=fmean(values), median=median(values), sampleStdDev=stdev(values) if len(values) > 1 else None,
-                    minimum=min(values), maximum=max(values))
+        trades = [r for r in rows if r["fills"]]
+        result = dict(sessions=len(rows), idle=len(rows) - len(trades), flat=values.count(0),
+                      wins=sum(x > 0 for x in values), losses=sum(x < 0 for x in values),
+                      mean=fmean(values), median=median(values), sampleStdDev=stdev(values) if len(values) > 1 else None,
+                      minimum=min(values), maximum=max(values))
+        if trades and all("execution" in r for r in trades):
+            # Currency amounts, including both legs. Idle sessions still contribute to daily returns.
+            result["execution"] = {k: format(sum(Decimal(r["execution"][k]) for r in trades), "f")
+                                   for k in trades[0]["execution"]}
+        return result
 
     groups = {g: summarize([r for r in days if r["group"] == g]) for g in sorted({r["group"] for r in days})}
     return dict(band=band, all=summarize(days), groups=groups, days=days)

@@ -240,6 +240,7 @@ const hash=z.string().regex(/^[0-9a-f]{64}$/);
 const audit={version:z.literal(1),status:z.literal('reconciled')};
 const fillClock=z.string().regex(/^[0-9]{1,20}$/);
 const sideCosts=z.strictObject({spreadCost:text,fillVsQuoteCost:text});
+const quoteCosts=sideCosts.extend({midpoint:text,roundingCost:text});
 const buyIoc=z.strictObject({
   instrument:text,orderId:text,createdNs:fillClock,submittedNs:fillClock.nullable(),
   status:text,terminal:z.boolean(),quantity:text,filled:text,limit:text,
@@ -256,11 +257,11 @@ const backtest=z.looseObject({
         freshAtFill:count.optional(),expiredSubmissionQuotes:count.optional(),
         buyIocs:z.array(buyIoc).optional(),
         bySide:z.strictObject({buy:sideCosts,sell:sideCosts}).optional(),
-        pnl:z.strictObject({midpoint:text,spreadCost:text,fillVsQuoteCost:text,roundingCost:text,
-          beforeFees:text,net:text}).optional()}).optional(),
+        pnl:quoteCosts.extend({beforeFees:text,net:text}).optional()}).optional(),
       daily:z.strictObject({
         samples:z.array(z.strictObject({atNs:fillClock,closingCash:text,netReturn:z.number(),
           fillTimeNs:z.tuple([fillClock,fillClock]).optional(),
+          execution:quoteCosts.extend({commission:text}).optional(),
           fills:count.optional(),buyDebit:text.optional(),saleCredit:text.optional()})).min(1).max(4096),
         mean:z.number(),sampleStdDev:z.number().nonnegative().nullable(),annualizedSharpe:z.number().nullable(),
         periodsPerYear:z.literal(252),riskFreeRate:z.literal(0),

@@ -119,6 +119,9 @@ class CashAuditTest(unittest.TestCase):
         self.assertEqual(report["execution"]["matchedFills"], 2)
         side = {"spreadCost": "0.0490", "fillVsQuoteCost": "0.0000"}
         self.assertEqual(report["execution"]["bySide"], {"buy": side, "sell": side})
+        self.assertEqual(day["execution"], {
+            "midpoint": "0.0000", "spreadCost": "0.0980", "fillVsQuoteCost": "0.0000",
+            "roundingCost": "-0.0080", "commission": "0.24"})
         self.assertEqual(report["execution"]["pnl"], {
             "midpoint": "0.0000", "spreadCost": "0.0980", "fillVsQuoteCost": "0.0000",
             "roundingCost": "-0.0080", "beforeFees": "-0.09", "net": "-0.33"})
@@ -128,6 +131,7 @@ class CashAuditTest(unittest.TestCase):
         audit.submitted.popitem()
         report = audit.reconcile(cache)
         self.assertEqual(report["closingCash"], "999.66")
+        self.assertNotIn("execution", report["daily"]["samples"][0])
         self.assertEqual(report["execution"], {"maxQuoteAgeSeconds": 1, "matchedFills": 1,
                                                "freshAtFill": 2, "expiredSubmissionQuotes": 0})
 
@@ -154,6 +158,10 @@ class CashAuditTest(unittest.TestCase):
         self.assertAlmostEqual(daily["mean"], -0.00017)
         self.assertAlmostEqual(daily["sampleStdDev"], 0.00034 / 2**0.5)
         self.assertAlmostEqual(daily["annualizedSharpe"], -(126**0.5))
+        audit, cache = self.exercise(offsets, daily_closes=True, quote_age=1)
+        active, idle = audit.reconcile(cache)["daily"]["samples"]
+        self.assertEqual(active["execution"]["commission"], "0.24")
+        self.assertNotIn("execution", idle)
         audit, cache = self.exercise(offsets, daily_closes=True, trade=False)
         self.assertIsNone(audit.reconcile(cache)["daily"]["annualizedSharpe"])
         audit, cache = self.exercise([S // 2, 2 * S, DAY + 4 * S], daily_closes=True)
