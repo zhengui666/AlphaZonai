@@ -108,7 +108,7 @@ export function createPerformanceReview(ask:Ask,parse:(answer:string)=>unknown){
         try{
           const record=(await api.snapshot(Reviews,ctx))!.reviews[id];
           const context=(await api.snapshot(ReviewInputs,id,ctx))!;
-          const answer=validateAnswer(parse(await ask(api,ctx,'review:question',questionPrompt(context),undefined,undefined,{ownerId:id,model:record.modelSettings!})),context);
+          const answer=validateAnswer(parse(await ask(api,ctx,'review:question',questionPrompt(context),{ownerId:id,model:record.modelSettings!})),context);
           return api.commit(tx=>finish(tx,id,{answer}),ctx);
         }catch(e){return failed(id,e,api,ctx);}
       },
@@ -117,7 +117,7 @@ export function createPerformanceReview(ask:Ask,parse:(answer:string)=>unknown){
         try{
           const record=(await api.snapshot(Reviews,ctx))!.reviews[id];
           const context=(await api.snapshot(ReviewInputs,id,ctx))!;
-          const diagnosis=validateDiagnosis(parse(await ask(api,ctx,'review:diagnosis',diagnosisPrompt(context),undefined,undefined,{ownerId:id,model:record.modelSettings!})),context);
+          const diagnosis=validateDiagnosis(parse(await ask(api,ctx,'review:diagnosis',diagnosisPrompt(context),{ownerId:id,model:record.modelSettings!})),context);
           return api.commit(async tx=>{
             Object.assign((await tx.edit(Reviews)).reviews[id],{diagnosis,status:'deciding'});
             return {status:'running',checkpoint:{phase:'decision'}};
@@ -129,7 +129,7 @@ export function createPerformanceReview(ask:Ask,parse:(answer:string)=>unknown){
         try{
           const record=(await api.snapshot(Reviews,ctx))!.reviews[id];
           const context=(await api.snapshot(ReviewInputs,id,ctx))!;
-          const decisions=validateDecisions(parse(await ask(api,ctx,'review:decision',decisionPrompt(context,record.diagnosis!),undefined,undefined,{ownerId:id,model:record.modelSettings!})),context);
+          const decisions=validateDecisions(parse(await ask(api,ctx,'review:decision',decisionPrompt(context,record.diagnosis!),{ownerId:id,model:record.modelSettings!})),context);
           return api.commit(tx=>finish(tx,id,{decisions}),ctx);
         }catch(e){return failed(id,e,api,ctx);}
       },

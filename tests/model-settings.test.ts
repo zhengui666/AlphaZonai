@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {Client} from '../src/codex/client.ts';
 import {settingsStore} from '../src/settings.ts';
-import {bindAccount,checkOpenAIKey,choice,modelView,recordedStrategyModel,resolveResearchProfiles,runModel} from '../src/model-settings.ts';
+import {bindAccount,checkOpenAIKey,choice,modelView} from '../src/model-settings.ts';
 import {allowReauth,authReady,modelRoutes} from '../src/model-routes.ts';
 import {Store} from '../src/store.ts';
 
@@ -18,18 +18,10 @@ const models=[modelView('api-key',catalog),modelView('chatgpt',catalog)];
 const api={connection:'api-key',model:'shared',effort:'medium',serviceTier:'quick'} as const;
 const chat={...api,connection:'chatgpt',effort:'high',serviceTier:null} as const;
 
-test('choices follow the catalog and preserve role and strategy connections',()=>{
+test('choices follow the catalog and validate connection settings',()=>{
   assert.throws(()=>choice({model:'shared'},models),/MODEL_CONNECTION_REQUIRED/);
   assert.throws(()=>choice({...api,effort:'invalid'},models),/EFFORT_UNSUPPORTED/);
   assert.throws(()=>choice({...api,serviceTier:'invalid'},models),/SERVICE_TIER_UNSUPPORTED/);
-  assert.deepEqual(runModel({model:api.model,connection:api.connection},chat,models),api);
-  assert.deepEqual(runModel({serviceTier:null},api,models),{...api,serviceTier:null});
-  assert.throws(()=>runModel({model:api.model},chat,[models[0]]),/MODEL_CONNECTION_REQUIRED/);
-  const state={references:{chatgpt:'saved'}};
-  assert.deepEqual(resolveResearchProfiles(api,{lead:chat},models,state),{lead:{...chat,authRef:'saved'},research:api,coder:api,reviewer:api});
-  assert.throws(()=>resolveResearchProfiles(api,{lead:chat},[models[0]],state),/MODEL_UNKNOWN/);
-  assert.deepEqual(recordedStrategyModel(chat,models),chat);
-  assert.throws(()=>recordedStrategyModel(chat,[models[0]]),/MODEL_UNKNOWN/);
 });
 
 test('catalog pages and device login are independent of API-key credentials',async t=>{
@@ -68,7 +60,7 @@ test('catalog pages and device login are independent of API-key credentials',asy
   const login={action:'connect-api-key',key:'offline-secret-not-saved'};
   await routes.apply(login);
   const model=bindAccount(api,(await store.read()).model);
-  const request={ownerType:'run',ownerId:'a',model};
+  const request={ownerType:'study',ownerId:'a',model};
   assert.ok(await db.commit(tx=>authReady(tx,request)));
   await routes.apply(login);
   assert.ok(!await db.commit(tx=>authReady(tx,request)));
@@ -92,7 +84,7 @@ test('catalog pages and device login are independent of API-key credentials',asy
   await routes.apply({action:'set-default',...api});
   await routes.apply({action:'set-profile',profile:'coder',...chat});
   await assert.rejects(routes.apply({action:'set-profile',profile:'other',...chat}),/BAD_REQUEST/);
-  await assert.rejects(routes.apply({action:'set-profile',profile:'lead',...api,serviceTier:'unknown'}),/SERVICE_TIER_UNSUPPORTED/);
+  await assert.rejects(routes.apply({action:'set-profile',profile:'reviewer',...api,serviceTier:'unknown'}),/SERVICE_TIER_UNSUPPORTED/);
   const saved=(await settingsStore(dir).read()).model;
   assert.deepEqual(saved.profiles,{coder:chat});
   assert.deepEqual(saved.defaults,api);

@@ -5,7 +5,7 @@ import type { Target } from '../../src/strategy.ts'
 export type Preferences = {
   writable: true
   model: Awaited<ReturnType<ReturnType<typeof modelRoutes>['settings']>>
-  data: Omit<Settings['data'], 'agentToken'> & { agentTokenConfigured: boolean }
+  data: Settings['data']
   nautilus: Omit<Settings['nautilus'], 'strategyToken'> & { strategyTokenConfigured: boolean }
   review: Settings['review']
 }
@@ -33,13 +33,6 @@ export function changes(section: Section, saved: Pick<Preferences, Section>, for
     for (const key of ['catalog', 'stateDir', 'host', 'accessTeam', 'accessAud'] as const)
       if (value(key) !== (data[key] ?? '')) patch[key] = value(key)
     if (Number(value('port')) !== data.port) patch.port = Number(value('port'))
-    const sources: typeof data.factorSources = {}
-    for (const key of ['local', 'public'] as const) {
-      const lines = value(key).split('\n').map(line => line.trim()).filter(Boolean)
-      if (lines.join('\n') !== (data.factorSources?.[key] ?? []).join('\n')) sources[key] = lines
-    }
-    if (Object.keys(sources).length) patch.factorSources = sources
-    secret('agentToken')
   } else {
     for (const key of ['time', 'language', 'objective'] as const)
       if (value(key) !== saved.review[key]) patch[key] = value(key)

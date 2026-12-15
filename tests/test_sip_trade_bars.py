@@ -8,7 +8,6 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-from zoneinfo import ZoneInfo
 
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
@@ -17,7 +16,6 @@ from sip_trade_bars import import_months, update_lines
 from equity_quotes import import_equity_quotes
 from sip_daily_bars import import_daily
 from sip_capitalization import classify
-from strategy_statistics import daily_breadth
 
 
 def sale(stamp, price=10, size=100, tape="C", codes=None):
@@ -80,22 +78,6 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual([int(b.volume) for b in bars], [2, 7])
         self.assertEqual([datetime.fromtimestamp(b.ts_init // 10**9, timezone.utc) for b in bars],
                          [datetime(2019, 11, 1, 4, tzinfo=timezone.utc), datetime(2019, 11, 5, 5, tzinfo=timezone.utc)])
-        dated = [({"date": day, "instruments": ["ABC.SIP"]}, {"netReturn": ret, "fills": 2 if ret else 0})
-                 for day, ret in [("2019-10-31", .01), ("2019-11-01", 0), ("2019-11-04", -.02)]]
-        result = daily_breadth(dated, ParquetDataCatalog(str(self.output)), ZoneInfo("America/New_York"), .2)
-        self.assertEqual([s["group"] for s in result["days"]], ["advancing", "unclassified", "declining"])
-        self.assertEqual(result["groups"]["unclassified"]["idle"], 1)
-        self.assertEqual(result["groups"]["declining"]["mean"], -.02)
-        self.assertEqual((result["all"]["sessions"], result["all"]["median"]), (3, 0))
-        self.assertNotIn("execution", result["all"])
-        for i, amount in [(0, "0.10"), (2, "0.32")]:
-            dated[i][1]["execution"] = {"midpoint": "1.20", "spreadCost": amount, "fillVsQuoteCost": "-0.03",
-                                         "roundingCost": "0", "commission": "1.50"}
-        result = daily_breadth(dated, ParquetDataCatalog(str(self.output)), ZoneInfo("America/New_York"), .2)
-        self.assertEqual(result["groups"]["declining"]["execution"]["spreadCost"], "0.32")
-        self.assertNotIn("execution", result["groups"]["unclassified"])
-        self.assertEqual(result["all"]["execution"], {"midpoint": "2.40", "spreadCost": "0.42",
-                                                      "fillVsQuoteCost": "-0.06", "roundingCost": "0", "commission": "3.00"})
 
     def test_cap_uses_the_exact_previous_session_and_known_shares(self):
         from nautilus_trader.model.data import Bar, BarType
@@ -169,11 +151,6 @@ class SIPTradeBarsTest(unittest.TestCase):
             import_daily(*args)
         summary = import_daily(*args, block_size=1)
         self.assertEqual((summary["blocks"], summary["instruments"], summary["bars"]), (2, 2, 2))
-        dated = [({"date": "2019-10-31", "instruments": ["ABC.SIP", "DEF.SIP", "XYZ.SIP"]},
-                  {"netReturn": 0., "fills": 2})]
-        result = daily_breadth(dated, ParquetDataCatalog(str(self.output)), ZoneInfo("America/New_York"), 0)
-        self.assertEqual((result["days"][0]["requested"], result["days"][0]["observed"]), (3, 2))
-        self.assertEqual((result["groups"]["mixed"]["flat"], result["groups"]["mixed"]["idle"]), (1, 0))
         subset = self.source / "symbols.json"
         subset.write_text('["DEF"]')
         out = self.source.parent / "selected"

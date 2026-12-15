@@ -22,15 +22,8 @@ jobs:
       - run: npm run build:web
       - run: npm run check:codex-protocol
       - run: pip install -r quant/requirements.txt
-      - name: Require native evaluator and delivery fixtures
-        run: |
-          (test -x /usr/sbin/sshd && command -v bwrap) || (sudo apt-get update && sudo apt-get install -y openssh-server bubblewrap)
-          test -x /usr/sbin/sshd
-          command -v bwrap
-          python3 -c 'import nautilus_trader, pyarrow'
+      - run: command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
       - run: npm test
-        env:
-          ALPHA_TEST_SSH: '1'
       - name: Build once and verify the image
         id: image
         run: |

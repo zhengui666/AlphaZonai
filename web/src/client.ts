@@ -21,9 +21,9 @@ export function route(hash: string): PageProps {
   return {parts: parts.length ? parts : ['research'], query: new URLSearchParams(query.join('?'))};
 }
 
-export async function request<T>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function request<T>(path: string, body?: unknown, signal?: AbortSignal, token?: string): Promise<T> {
   const response = await fetch(path, body === undefined ? {signal} : {
-    signal, method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+    signal, method: 'POST', headers: {'Content-Type': 'application/json', ...token && {Authorization:'Bearer '+token}}, body: JSON.stringify(body),
   });
   if (!response.ok) {
     const problem = await response.json().catch(() => ({}));

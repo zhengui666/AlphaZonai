@@ -3,7 +3,7 @@ import type {settingsStore} from './settings.ts';
 
 export type {Connection};
 export type ModelChoice={connection:Connection;model:string;effort:string;serviceTier:string|null;authRef?:string};
-export const researchProfileNames=['lead','research','coder','reviewer'] as const;
+export const researchProfileNames=['coder','reviewer'] as const;
 export type ResearchProfile=typeof researchProfileNames[number];
 export type ResearchProfiles=Record<ResearchProfile,ModelChoice>;
 export type ModelState={references?:Partial<Record<Connection,string>>;defaults?:ModelChoice;profiles?:Partial<ResearchProfiles>};
@@ -43,28 +43,6 @@ export function choice(raw:Record<string,unknown>,available:ModelView[]):ModelCh
   if(serviceTier!==null&&(typeof serviceTier!=='string'||!m.serviceTiers.includes(serviceTier)))
     throw Object.assign(Error('SERVICE_TIER_UNSUPPORTED'),{field:'serviceTier',params:{available:m.serviceTiers}});
   return {connection:m.connection,model:m.id,effort,serviceTier};
-}
-export function runModel(raw:Record<string,unknown>,base:ModelChoice|null|undefined,available:ModelView[]){
-  if(raw.model!==undefined){
-    const selected=choice(raw,available);
-    if(base&&raw.connection===undefined&&selected.connection!==base.connection)
-      throw Object.assign(Error('MODEL_CONNECTION_REQUIRED'),{field:'connection'});
-    return selected;
-  }
-  return choice({...base,...(raw.effort!==undefined&&{effort:raw.effort}),
-    ...(raw.serviceTier!==undefined&&{serviceTier:raw.serviceTier})},available);
-}
-export function resolveResearchProfiles(defaults:ModelChoice,overrides:Partial<ResearchProfiles>|undefined,
-  available:ModelView[],state:ModelState):ResearchProfiles {
-  const profiles={} as ResearchProfiles;
-  for(const role of researchProfileNames){
-    const override=overrides?.[role];
-    profiles[role]=override?bindAccount(choice(override,available),state):defaults;
-  }
-  return profiles;
-}
-export function recordedStrategyModel(run:ModelChoice,available:ModelView[]){
-  return {...choice(run,available),...(run.authRef&&{authRef:run.authRef})};
 }
 export function modelStore(store:ReturnType<typeof settingsStore>){
   return {

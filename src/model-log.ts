@@ -2,7 +2,6 @@ import {randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Tx} from './store.ts';
-import {researchInputs} from './research-context.ts';
 import type {AgentPurpose} from './output-contract.ts';
 import type {ModelChoice} from './model-settings.ts';
 import type {Attempt} from './provider-timings.ts';
@@ -28,17 +27,11 @@ export function initializeModelLog(db:DatabaseSync){
     CREATE TABLE IF NOT EXISTS model_sessions(
       id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,last_turn_id TEXT,total_json TEXT
     );
-    CREATE TABLE IF NOT EXISTS model_tools(
-      thread_id TEXT NOT NULL,turn_id TEXT NOT NULL,tool_call_id TEXT NOT NULL,
-      call_id TEXT NOT NULL REFERENCES model_calls(id),query TEXT NOT NULL,output TEXT,
-      PRIMARY KEY(thread_id,turn_id,tool_call_id)
-    );
-    CREATE INDEX IF NOT EXISTS model_tool_budget ON model_tools(call_id);
   `);
 }
 export type Request={
-  taskId:string;ownerType:'run'|'strategy'|'study'|'review';ownerId:string;requestKey:string;sessionKey:string;
-  purpose:AgentPurpose;runId?:string;
+  taskId:string;ownerType:'study'|'review';ownerId:string;requestKey:string;sessionKey:string;
+  purpose:AgentPurpose;
   model:ModelChoice;instructions:string;prompt:string;tools:string[];
 };
 export type Call={id:string;status:string;result?:string;errorCode?:string;replayUsed:number;rateWaits:number};
@@ -76,34 +69,6 @@ export function readSession(tx:Tx,key:string):Session|undefined{
   const row=tx.db.prepare('SELECT * FROM model_sessions WHERE id=?').get(key);
   if(row)return {threadId:String(row.thread_id),lastTurnId:row.last_turn_id as string|undefined,
     total:row.total_json?JSON.parse(String(row.total_json)):undefined};
-}
-// Only reuse text from the most recent accepted turn in this exact role thread.
-export function dispatchPrompt(tx:Tx,request:Request,threadId:string){
-  const {requestKey,sessionKey,prompt,ownerId,ownerType,purpose}=request;
-  const format=/^(.+):format:(\d+)$/.exec(requestKey);
-  if(!format&&!['research','coder','reviewer'].includes(purpose))return prompt;
-  const row=tx.db.prepare(`SELECT prior.request_json FROM model_sessions s
-    JOIN model_calls prior ON prior.session_key=s.id
-    JOIN model_attempts a ON prior.accepted_attempt_id=a.id AND a.thread_id=s.thread_id AND a.turn_id=s.last_turn_id
-    WHERE s.id=? AND s.thread_id=? AND prior.owner_type=? AND prior.owner_id=? AND prior.purpose=?`)
-    .get(sessionKey,threadId,ownerType,ownerId,purpose);
-  if(!row)return prompt;
-  const prior:Request=JSON.parse(String(row.request_json));
-  if(!isDeepStrictEqual(prior.model,request.model)||prior.instructions!==request.instructions||
-    !isDeepStrictEqual(prior.tools,request.tools))return prompt;
-  if(format){
-    const previous=Number(format[2])-1;
-    if(prior.requestKey!==(previous?format[1]+':format:'+previous:format[1]))return prompt;
-    const original=previous?tx.db.prepare(`SELECT json_extract(request_json,'$.prompt') AS prompt FROM model_calls
-      WHERE owner_type=? AND owner_id=? AND session_key=? AND request_key=?`).get(ownerType,ownerId,sessionKey,format[1])?.prompt:prior.prompt;
-    return typeof original==='string'&&prompt.startsWith(original)&&prompt.length>original.length
-      ?prompt.slice(original.length).trimStart():prompt;
-  }
-  // Keep all new instructions, inputs, design, implementation and feedback on revisions.
-  const marker='\n'+researchInputs+'\n';
-  const end=prior.prompt.indexOf(marker)+1;
-  return end&&prompt.startsWith(prior.prompt.slice(0,end))&&prompt.includes(marker)
-    ?'Apply the same instructions to this revision.\n'+prompt.slice(end):prompt;
 }
 export type Dispatch={id:string;threadId:string;turnId?:string;timing:Attempt};
 export function pendingDispatch(tx:Tx,callId:string):Dispatch|undefined{
@@ -154,19 +119,18 @@ export function accept(tx:Tx,callId:string,key:string,attempt:Dispatch,result:Tu
 
 const summary=`SELECT id,owner_type as ownerType,owner_id as ownerId,request_key as requestKey,purpose,connection,model,
   status,error_code as errorCode,created_at as createdAt,completed_at as completedAt FROM model_calls`;
-export function listCalls(tx:Tx,runId?:string){
-  return runId?tx.db.prepare(summary+" WHERE owner_type='run' AND owner_id=? ORDER BY created_at DESC").all(runId)
-    :tx.db.prepare(summary+' ORDER BY created_at DESC').all();
+export function listCalls(tx:Tx){
+  return tx.db.prepare(summary+" WHERE owner_type IN ('study','review') ORDER BY created_at DESC").all();
 }
 export function showCall(tx:Tx,id:string){
-  const row=tx.db.prepare(summary+' WHERE id=?').get(id);
+  const row=tx.db.prepare(summary+" WHERE owner_type IN ('study','review') AND id=?").get(id);
   if(!row)return;
   const attempts=tx.db.prepare('SELECT * FROM model_attempts WHERE call_id=? ORDER BY attempt_no').all(id)
     .map(a=>({id:a.id,threadId:a.thread_id,turnId:a.turn_id,...JSON.parse(String(a.timing_json)),usage:a.usage_json?JSON.parse(String(a.usage_json)):null}));
   return {...row,ownerType:String(row.ownerType),ownerId:String(row.ownerId),attempts};
 }
 export async function resolveCall(tx:Tx,id:string,action:'retry'|'fail'){
-  const row=tx.db.prepare("SELECT * FROM model_calls WHERE id=? AND status='blocked'").get(id);
+  const row=tx.db.prepare("SELECT * FROM model_calls WHERE id=? AND owner_type IN ('study','review') AND status='blocked'").get(id);
   if(!row||!['retry','fail'].includes(action))throw Error('BAD_REQUEST');
   if(!tx.wake(String(row.task_id)))throw Error('MODEL_CALL_INACTIVE');
   const pending=pendingDispatch(tx,id);
@@ -196,28 +160,11 @@ export async function updateOwner(tx:Tx,request:Request,reason?:string){
     else delete review.error;
     return;
   }
-  const {editRun,indexRun,terminal}=await import('./run-state.ts');
-  if(ownerType==='strategy'||ownerType==='study'){
-    const item=ownerType==='strategy'?(await editRun(tx,request.runId??ownerId)).strategies![ownerId]:
-      await tx.edit((await import('./studies.ts')).StudyRecord,ownerId,null);
-    item.status=reason?'blocked':'generating';
-    item.blockedCallId=blocked?String(blocked.id):undefined;
-    if(reason)item.error=reason;
-    else delete item.error;
-    return;
-  }
-  const run=await editRun(tx,request.runId??ownerId);
-  if(terminal(run.status))throw Error('MODEL_CALL_INACTIVE');
-  if(blocked){
-    run.status='blocked';
-    run.blockedCallId=String(blocked.id);
-    run.blockedReason=String(blocked.error_code);
-  }else{
-    run.status='running';
-    delete run.blockedReason;
-    delete run.blockedCallId;
-  }
-  await indexRun(tx,run);
+  const item=await tx.edit((await import('./studies.ts')).StudyRecord,ownerId,null);
+  item.status=reason?'blocked':'generating';
+  item.blockedCallId=blocked?String(blocked.id):undefined;
+  if(reason)item.error=reason;
+  else delete item.error;
 }
 export function modelUsage(tx:Tx){
   const models:Record<string,Partial<Usage>&{incomplete:boolean}>={};
@@ -229,41 +176,4 @@ export function modelUsage(tx:Tx){
     for(const field of Object.keys(usage) as (keyof Usage)[])tally[field]=(tally[field]??0)+usage[field];
   }
   return {models};
-}
-
-// Weight by reported input tokens. Missing provider usage is not a cache miss.
-export function runUsage(tx:Tx,runId:string){
-  const rows=tx.db.prepare(`SELECT purpose,connection,model,thread_id,usage_json,timing_json
-    FROM model_calls c JOIN model_attempts a ON a.call_id=c.id
-    WHERE owner_type='run' AND owner_id=? ORDER BY a.rowid`).iterate(runId);
-  const threads=new Set<string>();
-  const totals=()=>({attempts:0,missingUsage:0,withCache:0,inputTokens:0,cachedInputTokens:0,
-    outputTokens:0,reasoningOutputTokens:0,retries:0,rateLimits:0,queueMs:0,durationMs:0,omittedPromptChars:0});
-  const all=totals(),groups=new Map<string,ReturnType<typeof totals>>();
-  for(const row of rows){
-    const thread=String(row.thread_id);
-    const key=[row.connection,row.model,row.purpose,threads.has(thread)?'followup':'first'].join('/');
-    threads.add(thread);
-    const group=groups.get(key)??totals();
-    groups.set(key,group);
-    const timing:Attempt=JSON.parse(String(row.timing_json));
-    const usage:Usage|undefined=row.usage_json?JSON.parse(String(row.usage_json)):undefined;
-    for(const item of [all,group]){
-      item.attempts++;
-      item.queueMs+=timing.queueMs;
-      item.omittedPromptChars+=timing.omittedPromptChars??0;
-      item.durationMs+=timing.durationMs??0;
-      item.retries+=timing.retryCount??0;
-      item.rateLimits+=timing.rateLimitCount??0;
-      if(!usage){item.missingUsage++;continue;}
-      if(usage.cachedInputTokens>0)item.withCache++;
-      item.inputTokens+=usage.inputTokens;
-      item.cachedInputTokens+=usage.cachedInputTokens;
-      item.outputTokens+=usage.outputTokens;
-      item.reasoningOutputTokens+=usage.reasoningOutputTokens;
-    }
-  }
-  const report=(item:ReturnType<typeof totals>)=>({...item,uncachedInputTokens:item.inputTokens-item.cachedInputTokens,
-    weightedHitRate:item.inputTokens?item.cachedInputTokens/item.inputTokens:null});
-  return {threads:threads.size,...report(all),byRoleAndTurn:Object.fromEntries([...groups].map(([key,item])=>[key,report(item)]))};
 }

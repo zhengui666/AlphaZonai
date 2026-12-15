@@ -4,7 +4,7 @@ import {changes, type Preferences, type Section} from '../web/src/settings.ts'
 
 test('Settings submit only edited fields, preserving secrets and binding target updates to the loaded revision',()=>{
   const saved: Pick<Preferences,Section> = {
-    data:{catalog:'/catalog',stateDir:'/state',host:'localhost',port:8787,agentTokenConfigured:true},
+    data:{catalog:'/catalog',stateDir:'/state',host:'localhost',port:8787},
     nautilus:{python:'python3',targets:[],targetsRevision:9,strategyTokenConfigured:true},
     review:{enabled:true,objective:'',time:'08:00',language:'zh-CN'},
   }
@@ -19,10 +19,8 @@ test('Settings submit only edited fields, preserving secrets and binding target 
 
   const data = new FormData()
   for (const [key,value] of Object.entries(saved.data)) data.set(key,String(value))
-  data.set('agentToken','')
   data.set('port','9000')
-  data.set('local',' /first.json\n\n/second.json ')
-  assert.deepEqual(changes('data',saved,data,[]),{port:9000,factorSources:{local:['/first.json','/second.json']}})
+  assert.deepEqual(changes('data',saved,data,[]),{port:9000})
 
   const review = new FormData()
   review.set('language','en')

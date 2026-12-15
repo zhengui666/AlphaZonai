@@ -57,19 +57,16 @@ test('Codex native sandbox, dynamic tools, schema, usage and history',{timeout:3
   assert.equal((await chat.request('account/read')).account,null);
   const model='gpt-5.4';
   const baseInstructions='You are a factor research agent.';
-  const threadId=await api.createThread({model,baseInstructions,instructions:'Report the result.',tools:[{
-    name:'search_local_factors',description:'Search local factors',inputSchema:{type:'object',
-      properties:{query:{type:'string'}},required:['query'],additionalProperties:false}}]});
+  const threadId=await api.createThread({model,baseInstructions,instructions:'Report the result.'});
   const attemptId=crypto.randomUUID();
   const outputSchema={type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:false};
   const result=await api.execute({threadId,attemptId,prompt:'Find test',model,effort:'medium',outputSchema,
-    onTurn(){},tool:async()=>JSON.stringify({matched:true})},AbortSignal.timeout(15000));
-  for(const [i,name] of names.entries())if(i)assert.equal(requests[i+1].input.at(-1).output,'unsupported call: '+name);
+    onTurn(){}},AbortSignal.timeout(15000));
+  for(const [i,name] of names.entries())assert.equal(requests[i+1].input.at(-1).output,'unsupported call: '+name);
   assert.equal(result.usage?.totalTokens,15*(names.length+1));
-  assert.equal(requests[1].input.at(-1).output,'{"matched":true}');
   assert.deepEqual(requests[0].text.format.schema,outputSchema);
   for(const request of requests){
-    for(const tool of request.tools)assert.ok(['message_user','search_local_factors'].includes(tool.name),tool.name);
+    for(const tool of request.tools)assert.ok(['message_user'].includes(tool.name),tool.name);
   }
   assert.equal(result.text,'{"ok":true}');
   await api.close();
@@ -90,7 +87,7 @@ test('Codex native sandbox, dynamic tools, schema, usage and history',{timeout:3
     assert.ok(text.includes(baseInstructions));
     assert.ok(text.includes('Report the result.'));
   }
-  assert.ok(continuedRequest.tools.some((tool:any)=>tool.name==='search_local_factors'));
+  assert.ok(continuedRequest.tools.every((tool:any)=>tool.name==='message_user'));
   const isolated=requests.find(r=>r.input.at(-1)?.content?.[0]?.text==='No tools');
   assert.ok(!JSON.stringify(isolated.input).includes(baseInstructions));
   assert.ok(isolated.tools.every((tool:any)=>tool.name==='message_user'));

@@ -1,4 +1,3 @@
-import BigNumber from 'bignumber.js';
 import type {Report} from './performance.ts';
 
 export function utc(time:string){
@@ -9,7 +8,7 @@ export function utc(time:string){
 export function money(value:string|null){
   if(value===null)return {status:'missing' as const};
   const parts=value.trim().match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s+(\S+)$/i);
-  if(parts&&Number.isFinite(Number(parts[1])))return {status:'known' as const,amount:new BigNumber(parts[1]),currency:parts[2]};
+  if(parts&&Number.isFinite(Number(parts[1])))return {status:'known' as const,amount:parts[1],currency:parts[2]};
   return {status:'invalid' as const};
 }
 
@@ -46,22 +45,23 @@ export function feeTotals(reports:Report[],period?:{start:string;end:string}){
   return [...Map.groupBy(reports,scopeKey).values()].map(group=>{
     const {mode,accountId,strategyId}=group[0];
     const {unique,duplicateCount}=executions(group,period);
-    const totals=new Map<string,{count:number;sum:BigNumber}>();
-    let missing=0,invalid=0,conflicts=0,known=0;
-    for(const {fill,conflict} of unique){
-      if(conflict){conflicts++;continue;}
-      const value=money(fill.commission);
-      if(value.status==='missing'){missing++;continue;}
-      if(value.status==='invalid'){invalid++;continue;}
-      known++;
-      const row=totals.get(value.currency)??{count:0,sum:new BigNumber(0)};
-      row.count++;row.sum=row.sum.plus(value.amount);
-      totals.set(value.currency,row);
-    }
-    const completeCoverage=period?group.some(r=>r.coverageStart&&utc(r.coverageStart)<=utc(period.start)&&utc(r.asOf)>=utc(period.end)):
-      group.every(r=>r.coverageStart!==undefined);
+    const native=group.length===1?nativeCurrencies(group[0],period):[];
+    const currencies=native.map(({currency,fees})=>({currency,total:fees,
+      count:unique.filter(({fill})=>money(fill.commission).currency===currency).length}));
+    const conflicts=unique.filter(row=>row.conflict).length;
+    const statuses=unique.filter(row=>!row.conflict).map(({fill})=>money(fill.commission).status);
+    const count=(status:string)=>statuses.filter(value=>value===status).length;
     return {ref:group[0].id+'/fee-total',mode,accountId,strategyId,sourceReportIds:group.map(r=>r.id),
-      fillCount:unique.length,duplicateCount,known,missing,invalid,conflicts,completeCoverage,
-      currencies:[...totals].map(([currency,{count,sum}])=>({currency,count,total:sum.toString()}))};
+      fillCount:unique.length,duplicateCount,known:count('known'),missing:count('missing'),invalid:count('invalid'),
+      conflicts,completeCoverage:Boolean(currencies.length&&group[0].coverageStart),currencies};
   });
+}
+
+// Daily review ends exclusively. A broader snapshot cannot supply a daily total.
+export function nativeCurrencies(report:Report,period?:{start:string;end:string}){
+  if(!period)return report.currencies;
+  if(!report.coverageStart||utc(report.coverageStart)!==utc(period.start)||utc(report.asOf)<utc(period.end))return [];
+  const end=utc(period.end);
+  if(report.fills.some(f=>utc(f.time)>=end)||report.positions.some(p=>p.closed&&utc(p.closed)>=end))return [];
+  return report.currencies;
 }

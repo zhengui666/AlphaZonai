@@ -39,8 +39,8 @@ test('review resumes its decision from the persisted diagnosis after restart',{t
   const firstDecision=Promise.withResolvers<void>();
   const calls:string[]=[];
   let rejectDecision=false;
-  const workers={stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})};
-  const {PerformanceReview,jobs}=createCogAlpha(workers,undefined,async(api,_ctx,key,prompt)=>{
+  const workers={nautilusSettings:async()=>({python:'python3',targets:[]})};
+  const {PerformanceReview,jobs}=createCogAlpha(workers,async(api,_ctx,key,prompt)=>{
     calls.push(key);
     if(key==='review:diagnosis')return JSON.stringify(diagnosis);
     assert.ok(prompt.includes(diagnosis.findings[0].observation));
@@ -97,15 +97,15 @@ test('review resumes its decision from the persisted diagnosis after restart',{t
 test('fees have no provider dependency, a free question needs one grounded response',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'az-fees-'));
   const id=randomUUID(),report=performanceReport({id,sessionId:randomUUID(),mode:'live',accountId:'A',strategyId:'B',
-    coverageStart:'2026-11-25T16:00:00Z',asOf:'2026-11-26T16:00:00Z',balances:[],currencies:[],positions:[],
+    coverageStart:'2026-11-25T16:00:00Z',asOf:'2026-11-26T16:00:00Z',balances:[],currencies:[{currency:'USD',fees:'0.3',realizedPnl:'0',maxDrawdown:'0',closedCount:0,winRate:null,profitFactor:null,curve:[]}],positions:[],
     fills:['2026-11-25T16:00:00Z','2026-11-26T15:59:59.999999999Z','2026-11-26T16:00:00Z'].map((time,index)=>({
       time,tradeId:String(index),orderId:'order',positionId:null,instrument:'instrument',side:'BUY',quantity:'1',price:'1',
       currency:'USD',commission:'0.1 USD',liquidity:'TAKER',
     })),
   });
   const calls:string[]=[];
-  const {PerformanceReview,jobs}=createCogAlpha({stateDir:dir,nautilusSettings:async()=>({python:'python3',targets:[]})},
-    undefined,async(_api,_ctx,key)=>{calls.push(key);return JSON.stringify({answer:'0.3 USD',refs:[id+'/fee-total']});});
+  const {PerformanceReview,jobs}=createCogAlpha({nautilusSettings:async()=>({python:'python3',targets:[]})},
+    async(_api,_ctx,key)=>{calls.push(key);return JSON.stringify({answer:'0.3 USD',refs:[id+'/fee-total']});});
 
   const h=new Store(join(dir,'review.sqlite'),jobs);
   t.after(async()=>{await h.close(ctx);await rm(dir,{recursive:true,force:true});});
@@ -123,7 +123,7 @@ test('fees have no provider dependency, a free question needs one grounded respo
     return input.id;
   };
   const fees=await submit({kind:'fees',date:'2026-11-26'});
-  assert.equal((await h.snapshot(ReviewInputs,fees,ctx))!.feeTotals[0].currencies[0].total,'0.2');
+  assert.equal((await h.snapshot(ReviewInputs,fees,ctx))!.feeTotals[0].currencies.length,0);
   assert.deepEqual(calls,[]);
   const question=await submit({objective:'What did I pay?'});
   assert.deepEqual(calls,['review:question']);

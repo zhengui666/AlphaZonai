@@ -28,7 +28,15 @@ class Signal(Factor):
 
 
 class NativeStudyTest(unittest.TestCase):
-    @unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1" or os.getenv("ALPHA_TEST_SSH") == "1",
+    def test_receiver_requires_a_scheduled_study(self):
+        profile = dict(allow=["backtest"])
+        request = dict(schema=3, kind="backtest", id="2b26314a-cbc9-412c-8fc0-c5099214eadb",
+                       start=BASE.isoformat(), end="2024-01-03T00:00:00Z", research_end=BASE.isoformat())
+        with self.assertRaises(ReceiverError) as error:
+            receive(profile, request)
+        self.assertEqual(error.exception.code, "STRATEGY_PLAN_INVALID")
+
+    @unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1",
                          "Native sandbox required")
     def test_one_signal_and_combination_with_aligned_chunks(self):
         with TemporaryDirectory() as root:
@@ -67,7 +75,7 @@ class NativeStudyTest(unittest.TestCase):
                            study=study)
 
             def replay():
-                return receive(profile, request, "backtest")["metrics"]["study"]
+                return receive(profile, request)["metrics"]["study"]
 
             study["factors"] = [dict(source=SCORE.replace("VALUE", "q.ask_price.raw"))]
             forecast = replay()

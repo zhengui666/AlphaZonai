@@ -65,29 +65,3 @@ test('a blocked job only advances after an explicit wake',async t=>{
   assert.equal((await store.waitForJob(id)).state.outcome?.status,'completed');
   assert.equal(attempts,2);
 });
-
-test('progress updates leave research details untouched and full reads restore them',async t=>{
-  const store=new Store(':memory:');
-  t.after(()=>store.close());
-  const runs=tableRecord({table:'runs',initial:()=>({
-    current:0,generations:[],factorLibrary:{selected:['one'],skipped:['two']},webSearches:['a'],researchSearches:['b'],
-  })});
-  const run=await store.commit(tx=>tx.edit(runs,'run'));
-  const raw=()=>JSON.parse(String(store.db.prepare('SELECT data FROM runs').get()!.data));
-  assert.deepEqual(raw(),{current:0,factorLibrary:{selected:['one'],skipped:null},webSearches:null,researchSearches:null});
-  const before=store.db.prepare('SELECT total_changes() n').get()!;
-  await store.commit(async tx=>{(await tx.edit(runs,'run')).current++;});
-  assert.equal(Number(store.db.prepare('SELECT total_changes() n').get()!.n)-Number(before.n),1);
-  assert.deepEqual(await store.snapshot(runs,'run'),{...run,current:1,generations:[]});
-  await store.commit(async tx=>{
-    const edit=await tx.edit(runs,'run');
-    edit.researchSearches.push('c');
-    edit.factorLibrary={selected:['two'],skipped:['one']};
-  });
-  await assert.rejects(store.commit(async tx=>{
-    (await tx.edit(runs,'run')).webSearches.push('rollback');
-    throw Error('rollback');
-  }),/rollback/);
-  const watch=await store.watch(runs,'run');
-  assert.deepEqual(watch!.value,{current:1,generations:[],factorLibrary:{selected:['two'],skipped:['one']},webSearches:['a'],researchSearches:['b','c']});
-});

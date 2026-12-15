@@ -1,8 +1,9 @@
+import {useState, type FormEvent} from 'react'
 import type {StudyRecord} from '../../src/studies.ts'
 import type {StudyReceipt} from '../../src/strategy.ts'
 import {active, validAccount} from './BacktestsData.ts'
 import {Details, Fields, Icon, Metrics, Notice, Source, Status, fmt, link, pct, stamp,
-  useApi, useLang, useMobile} from './shared.tsx'
+  request, errorText, useApi, useLang, useMobile} from './shared.tsx'
 
 export default function NativeStudy({id}: {id: string}) {
   const {t} = useLang()
@@ -32,11 +33,11 @@ export default function NativeStudy({id}: {id: string}) {
     </header>
     {error && <Notice error={error} retry={reload}/>}
     {s.error && <Notice error={s.error}/>}
-    {s.blockedCallId && <p>{t('等待处理模型调用','Awaiting model call resolution')} · {s.blockedCallId}</p>}
+    {s.blockedCallId && <ResolveCall id={s.blockedCallId} reload={reload}/>}
     {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}
     {s.factors && <section>
       <h2>{t('来源因子','Source factors')}</h2>
-      {s.factors.map(f => <a className="row bt-line" key={f} href={link('backtests','studies',f)}>{f}<Icon name="arrow" size={14}/></a>)}
+      {s.factors.map(f => <a className="row bt-line" key={f} href={link('research',f)}>{f}<Icon name="arrow" size={14}/></a>)}
     </section>}
     <Details title={t('研究配置','Study configuration')}><Fields value={s.config}/></Details>
     {s.source && <Source code={s.source}/>}
@@ -99,4 +100,34 @@ function StudyResults({metrics: m}: {metrics: StudyReceipt['metrics']}) {
     {costs && <Details title={t('报价和成交记录','Quotes and fill examples')}><Fields value={costs}/></Details>}
     {execution && <Details title={t('执行明细','Execution details')}><Fields value={execution}/></Details>}
   </>
+}
+
+function ResolveCall({id,reload}:{id:string;reload:()=>void}) {
+  const {t,lang} = useLang()
+  const [busy,setBusy] = useState(false)
+  const [error,setError] = useState('')
+  async function submit(event:FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    setBusy(true)
+    try {
+      await request('/api/model-calls/'+encodeURIComponent(id)+'/resolve',{action:data.get('action')},undefined,String(data.get('token')).trim())
+      reload()
+    } catch(e) {
+      setError(errorText(e,lang))
+    } finally {setBusy(false)}
+  }
+  return <form className="stack" onSubmit={submit}>
+    <strong>{t('等待处理模型调用','Awaiting model call resolution')} · {id}</strong>
+    <div className="row">
+      <select required name="action" aria-label={t('处理方式','Resolution')}>
+        <option value="">{t('请先选择操作','Choose an action')}</option>
+        <option value="retry">{t('重试，可能重复计费','Retry, possible duplicate charge')}</option>
+        <option value="fail">{t('标记失败','Mark failed')}</option>
+      </select>
+      <label>{t('策略令牌','Strategy token')} <input type="password" required autoComplete="off" name="token"/></label>
+      <button disabled={busy}>{t('确认','Confirm')}</button>
+    </div>
+    {error && <Notice error={error}/>}
+  </form>
 }

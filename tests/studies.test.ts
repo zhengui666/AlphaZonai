@@ -40,8 +40,8 @@ test('native replays reuse the same source and calendar without another model tu
     await onTurn(turnId);
     prompts.push([brief,outputSchema.required]);
     return {turnId,retryCount:0,text:JSON.stringify({title:brief,source:'source '+brief+'\n'})};
-  },async(_settings,target,kind,input,_signal,options)=>{
-    requests.push({target,kind,input,options});
+  },async(_settings,target,input)=>{
+    requests.push({target,input});
     return {id:input.id};
   });
   const a={...generate('A'),researchEnd:'2016-11-01'},b=generate('B');
@@ -52,7 +52,7 @@ test('native replays reuse the same source and calendar without another model tu
   assert.equal((await app.finish(pair)).status,'completed');
   assert.equal((await app.finish({...replay(a.id),execute:true})).status,'completed');
   assert.deepEqual(prompts.sort(),[['A',['title','source']],['B',['title','source']]]);
-  assert.deepEqual(requests[0],{target:'history',kind:'backtest',options:{study:true},input:{
+  assert.deepEqual(requests[0],{target:'history',input:{
     id:pair.id,start:'2016-12-01T00:00:00.000Z',end:'2026-12-01T00:00:00.000Z',research_end:'2016-12-01T00:00:00.000Z',
     study:{config,execute:false,factors:[a,b].map(({id,brief})=>({id,title:brief,source:'source '+brief+'\n'}))}}});
   assert.equal(requests[1].input.study.execute,true);

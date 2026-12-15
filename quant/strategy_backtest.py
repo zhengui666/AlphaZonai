@@ -296,75 +296,43 @@ def main():
         data.pop("catalog_fs_storage_options", None)
         data.pop("catalog_fs_rust_storage_options", None)
     engine = raw.setdefault("engine", {})
-    study = request.get("study")
-    engine["strategies"] = [] if study else [request["strategy"]]
+    study = request["study"]
+    engine["strategies"] = []
     engine.setdefault("logging", {})["bypass_logging"] = True
     sys.path.insert(0, "/work")
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
-    if study:
-        config = replace(config, data=[d for d in config.data
-                                       if d.start_time_nanos <= end_ns and d.end_time_nanos >= ns(start)])
-    session_audit = None
-    if "session_audit" in request:
-        from strategy_session_audit import SessionAudit
-        session_audit = SessionAudit(request["session_audit"], ns(start), end_ns + 1, config)
-    settlement = None
-    if "settlement_audit" in request:
-        from strategy_settlement_audit import validate
-
-        if "cash_audit_checkpoints" not in request:
-            raise ValueError("Settlement diagnostic requires native cash audit")
-        policy = request["settlement_audit"]
-        rows, digest = validate(policy, request["settlement_audit_sha256"], ns(start), end_ns + 1)
-        settlement = (policy, rows, digest)
+    config = replace(config, data=[d for d in config.data
+                                   if d.start_time_nanos <= end_ns and d.end_time_nanos >= ns(start)])
     node_type = DailyCatalogNode if request.get("stream_by_day") else AlignedCatalogNode
     node = node_type([config])
     try:
-        audit = None
         models = {v.name: get_latency_model(v) for v in config.venues
                   if v.latency_model and v.latency_model.latency_model_path in (
                       "nautilus_trader.backtest.models:LatencyModel",
                       "nautilus_trader.backtest.models.latency:LatencyModel")}
         streaming_catalog = config.chunk_size and config.engine.catalogs
-        schedule = request.get("session_schedule")
-        if models or "cash_audit_checkpoints" in request or session_audit is not None or streaming_catalog or schedule:
-            node.build()
-        if schedule:
-            if study:
-                fields = ("date", "at_ns", "open_ns", "close_ns", "settlement_date", "roster_value")
-                schedule = [{k: row[k] for k in fields if k in row} for row in schedule]
-            calendar = SessionSchedule(schedule, config.data, ns(start), end_ns)
-            node.get_engine(config.id).add_actor(calendar)
+        schedule = request["session_schedule"]
+        node.build()
+        fields = ("date", "at_ns", "open_ns", "close_ns", "settlement_date", "roster_value")
+        schedule = [{k: row[k] for k in fields if k in row} for row in schedule]
+        calendar = SessionSchedule(schedule, config.data, ns(start), end_ns)
+        node.get_engine(config.id).add_actor(calendar)
         if streaming_catalog:
             use_streamed_data(node.get_engine(config.id), config.data)
         if models:
             node.get_engine(config.id).add_actor(VenueClock(models, end_ns))
-        if study:
-            from nautilus_ext.study import register
+        from nautilus_ext.study import register
 
-            if study["opening_snapshot"]:
-                from nautilus_ext.opening_book import OpeningBooks
+        if study["opening_snapshot"]:
+            from nautilus_ext.opening_book import OpeningBooks
 
-                kinds = {d.data_type for d in config.data}
-                if (not config.chunk_size or QuoteTick not in kinds or kinds - {QuoteTick, Bar}
-                        or any(v.book_type != "L1_MBP" or (Bar in kinds and v.bar_execution)
-                               for v in config.venues)):
-                    raise ValueError("Opening snapshots require streamed L1 quotes with quote-only execution")
-                node.opening_books = OpeningBooks(calendar, study["config"]["max_age_ns"])
-            observers = register(node.get_engine(config.id), study, config.venues, models, calendar.sessions)
-        if "cash_audit_checkpoints" in request:
-            from strategy_cash_audit import CashAudit
-
-            if len(config.venues) != 1:
-                raise ValueError("Cash audit requires one venue")
-            audit = CashAudit(request["cash_audit_checkpoints"], ns(start), end_ns,
-                              daily_closes=request.get("cash_audit_daily_closes", False),
-                              quote_age_seconds=request.get("cash_audit_quote_age_seconds"),
-                              buy_iocs=request.get("cash_audit_buy_iocs") is True,
-                              sell_iocs=request.get("cash_audit_sell_iocs") is True)
-            node.get_engine(config.id).add_actor(audit)
-        if session_audit is not None:
-            node.get_engine(config.id).add_actor(session_audit)
+            kinds = {d.data_type for d in config.data}
+            if (not config.chunk_size or QuoteTick not in kinds or kinds - {QuoteTick, Bar}
+                    or any(v.book_type != "L1_MBP" or (Bar in kinds and v.bar_execution)
+                           for v in config.venues)):
+                raise ValueError("Opening snapshots require streamed L1 quotes with quote-only execution")
+            node.opening_books = OpeningBooks(calendar, study["config"]["max_age_ns"])
+        observers = register(node.get_engine(config.id), study, config.venues, models, calendar.sessions)
         reports = node.run()
         engine = node.get_engine(config.id)
         if len(reports) != 1 or engine is None:
@@ -374,37 +342,20 @@ def main():
         filled = sum(float(o.filled_qty) > 0 for o in orders)
         metrics = {"orders": report.total_orders, "filledOrders": filled, "positions": report.total_positions,
                    "iterations": report.iterations, "first": start.isoformat(), "endExclusive": end.isoformat()}
-        if request.get("allow_zero_fills") is True and filled == 0:
+        if filled == 0:
             # A successful native report alone does not distinguish empty input,
             # unfinished orders, or a rejected request from a zero-fill replay.
             if (report.iterations <= 0 or engine.cache.positions_open() or
                     any(not o.is_closed or o.status.name in ("DENIED", "REJECTED") for o in orders)):
                 raise ValueError("Zero-fill replay did not complete with populated input and terminal state")
             metrics["disposition"] = "completed_no_fills"
-        if request.get("include_terminal_receipt") is True:
-            from strategy_terminal_receipt import capture
-
-            metrics["terminalReceipt"] = capture(engine.cache, report.iterations)
         if report.run_started is not None and report.run_finished is not None:
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
-        if audit is not None:
-            metrics["cashAudit"] = audit.reconcile(engine.cache, settlement)
-            if settlement is not None:
-                if report.iterations <= 0:
-                    raise ValueError("Settlement diagnostic requires processed replay input")
-                metrics["settlementAudit"] = audit.settlement_receipt
-        if session_audit is not None:
-            metrics["sessionAudit"] = session_audit.reconcile(engine.cache)
-        if study:
-            from nautilus_ext.study import results
+        from nautilus_ext.study import results
 
-            metrics["study"] = results(observers, study, config, calendar.sessions)
-            if node.opening_books is not None:
-                metrics["study"]["market"]["openingSnapshots"] = node.opening_books.count
-        elif "terminalReceipt" not in metrics and settlement is None:
-            from strategy_statistics import statistics
-
-            metrics["statistics"] = statistics(engine.cache, config.venues, config.engine.run_analysis, end_ns)
+        metrics["study"] = results(observers, study, config, calendar.sessions)
+        if node.opening_books is not None:
+            metrics["study"]["market"]["openingSnapshots"] = node.opening_books.count
         return metrics
     finally:
         node.dispose()

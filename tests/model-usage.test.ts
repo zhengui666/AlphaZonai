@@ -1,20 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import cluster from 'node:cluster';
-import {execFile,spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync} from 'node:fs';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {get,type IncomingMessage} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {createInterface} from 'node:readline';
 import {json} from 'node:stream/consumers';
-import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
-import {promisify} from 'node:util';
 import {Store} from '../src/store.ts';
-import {reserveCall,beginDispatch,accept,runUsage,dispatchPrompt} from '../src/model-log.ts';
+import {reserveCall,beginDispatch,accept} from '../src/model-log.ts';
 import {settingsStore} from '../src/settings.ts';
 
 async function withServer(cwd:string,check:(port:number)=>Promise<void>){
@@ -58,74 +53,6 @@ function usage(units:number){
     reasoningOutputTokens:units,totalTokens:12*units};
 }
 
-test('revisions reuse only unchanged instructions on the accepted role thread',async()=>{
-  const store=new Store(':memory:');
-  try{
-    await store.commit(tx=>{
-      const model={connection:'chatgpt',model:'shared-model',effort:'medium',serviceTier:null} as const;
-      const base={ownerType:'run',ownerId:'run',taskId:'task',requestKey:'draft',sessionKey:'task:coder',
-        purpose:'coder',tools:[],instructions:'Coder',model,prompt:'Use the agreed formula.\nResearch inputs\nold'} as const;
-      const first={...base,tools:[]};
-      const call=reserveCall(tx,first),attempt=beginDispatch(tx,call.id,'thread',0,Date.now());
-      const rebuilt={...first,prompt:'New template',instructions:'Updated role'};
-      assert.throws(()=>reserveCall(tx,rebuilt),/MODEL_INPUT_CHANGED/);
-      assert.deepEqual(reserveCall(tx,rebuilt,true).request,first);
-      for(const change of [{taskId:'another'},{model:{...model,model:'other'}},{tools:['search']}]){
-        assert.throws(()=>reserveCall(tx,{...rebuilt,...change},true),/MODEL_INPUT_CHANGED/);
-      }
-      accept(tx,call.id,first.sessionKey,attempt,{turnId:'turn',text:'accepted',usage:usage(1),retryCount:0});
-      const next={...first,requestKey:'revision',prompt:'Use the agreed formula.\nFix the issue.\nResearch inputs\nnew formula and inputs'};
-      const short=dispatchPrompt(tx,next,'thread');
-      assert.match(short,/Fix the issue.\nResearch inputs\nnew formula and inputs$/);
-      assert.doesNotMatch(short,/Use the agreed formula/);
-      for(const change of [{model:{...model,effort:'high'}},{instructions:'different'},{sessionKey:'other'},
-        {ownerId:'other'},{tools:['search']},{prompt:'Different instructions.\nResearch inputs\nnew'}]){
-        const changed={...next,...change};
-        assert.equal(dispatchPrompt(tx,changed,'thread'),changed.prompt);
-      }
-      assert.equal(dispatchPrompt(tx,next,'fork'),next.prompt);
-      const fix={...first,requestKey:'draft:format:1',prompt:first.prompt+'\nCorrect the format.'};
-      assert.equal(dispatchPrompt(tx,fix,'thread'),'Correct the format.');
-      assert.equal(dispatchPrompt(tx,{...fix,requestKey:'draft:format:2'},'thread'),fix.prompt);
-    });
-  }finally{await store.close();}
-});
-
-test('a run admitted with four explicit profiles keeps its choices on a repeated request',async t=>{
-  const cwd=await mkdtemp(join(tmpdir(),'az-run-profiles-'));
-  t.after(()=>rm(cwd,{recursive:true,force:true}));
-  const store=settingsStore(join(cwd,'state'));
-  const lead={connection:'api-key',model:'standard',effort:'high',serviceTier:'priority'} as const;
-  const profiles={lead,research:{...lead,effort:'medium'},coder:{...lead,effort:'medium',serviceTier:null},reviewer:{...lead,serviceTier:null}} as const;
-  await store.edit(s=>{
-    s.data.port=0;s.review.enabled=false;s.nautilus.python='/bin/false';
-    s.model={references:{'api-key':'test-account'},profiles};
-  });
-  const id='00000000-0000-4000-a000-000000000036';
-  const request={method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({id,preset:'minute',start:'2026-10-01',end:'2026-10-02',horizon:5,seed:1,maxCandidates:2,maxModelCalls:10})};
-  await withServer(cwd,async port=>{
-    assert.equal((await fetch('http://127.0.0.1:'+port+'/api/runs',request)).status,202);
-  });
-  await withServer(cwd,async port=>{
-    const url='http://127.0.0.1:'+port+'/api/runs';
-    const single={...JSON.parse(request.body),id:id.slice(0,-1)+'7',model:'standard',connection:'api-key',singleModel:true,effort:'medium'};
-    assert.equal((await fetch(url,{...request,body:JSON.stringify(single)})).status,202);
-    const run=await (await fetch(url+'/'+single.id)).json();
-    for(const profile of Object.values(run.profiles))assert.equal(profile.effort,'medium');
-  });
-  await store.edit(s=>{s.model={};});
-  await withServer(cwd,async port=>{
-    const url='http://127.0.0.1:'+port+'/api/runs';
-    assert.equal((await fetch(url,request)).status,202);
-    const run=await (await fetch(url+'/'+id)).json();
-    assert.equal(run.model,lead.model);
-    const recorded=Object.fromEntries(Object.entries(profiles).map(([role,value])=>[role,{...value,authRef:'test-account'}]));
-    assert.deepEqual(run.profiles,recorded);
-    assert.deepEqual((await (await fetch(url+'/'+id+'/export')).json()).profiles,recorded);
-  });
-});
-
 test('model settings report persisted per-connection usage across turns to authorized clients',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-model-usage-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
@@ -154,15 +81,10 @@ test('model settings report persisted per-connection usage across turns to autho
       for(const units of [1,2,4]){
         const connection=units===4?'chatgpt':'api-key',key=String(units);
         const model={connection,model:'shared-model',effort:'medium',serviceTier:null};
-        const call=reserveCall(tx,{taskId:key,ownerType:'run',ownerId:key,requestKey:key,sessionKey:key,purpose:'lead',
+        const call=reserveCall(tx,{taskId:key,ownerType:'study',ownerId:key,requestKey:key,sessionKey:key,purpose:'factor',
           model,instructions:'private',prompt:'private',tools:[]});
         const attempt=beginDispatch(tx,call.id,key,0,Date.now());
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
-        const report=runUsage(tx,key);
-        assert.equal(report.weightedHitRate,.25);
-        assert.equal(report.reasoningOutputTokens,units);
-        assert.equal(report.uncachedInputTokens,6*units);
-        assert.equal(report.byRoleAndTurn[connection+"/shared-model/lead/first"].attempts,1);
       }
     });
   }finally{await db.close();}
@@ -175,51 +97,16 @@ test('model settings report persisted per-connection usage across turns to autho
   });
 });
 
-const chrome=['/usr/bin/google-chrome-stable','/usr/bin/google-chrome','/usr/bin/chromium'].find(existsSync);
-
-async function withModelPage(cwd:string,url:string,check:(evaluate:(expression:string)=>Promise<any>)=>Promise<void>){
-  const signal=AbortSignal.timeout(30_000);
-  const browser=spawn(chrome!,['--headless','--disable-background-networking','--remote-debugging-port=0',
-    '--user-data-dir='+join(cwd,'browser'),'about:blank'],{stdio:['ignore','ignore','pipe']});
-  const exited=once(browser,'exit');
-  let socket:WebSocket|undefined;
-  try{
-    let address;
-    for await(const line of createInterface({input:browser.stderr,signal})){
-      address=line.match(/DevTools listening on ws:\/\/([^/]+)/)?.[1];
-      if(address)break;
-    }
-    assert.ok(address,'Chrome started its local debugging listener');
-    const tab=await (await fetch('http://'+address+'/json/new?'+encodeURIComponent(url),{method:'PUT',signal})).json();
-    socket=new WebSocket(tab.webSocketDebuggerUrl);
-    await once(socket,'open',{signal});
-    let id=0;
-    const evaluate=async(expression:string)=>{
-      const reply=once(socket!,'message',{signal});
-      socket!.send(JSON.stringify({id:++id,method:'Runtime.evaluate',params:{expression,returnByValue:true}}));
-      const {result,error}=JSON.parse((await reply)[0].data);
-      assert.ok(!error&&!result.exceptionDetails,JSON.stringify(error??result.exceptionDetails));
-      return result.result.value;
-    };
-    while(!await evaluate('document.querySelector("#modelDefaultsForm [name=model]")?.options.length'))
-      await delay(25,undefined,{signal});
-    await check(evaluate);
-  }finally{
-    socket?.close();
-    browser.kill();await exited;
-  }
-}
-
 test('call lists and details use the owner token and omit request and response bodies',async t=>{
   const cwd=await mkdtemp(join(tmpdir(),'az-call-access-'));
   t.after(()=>rm(cwd,{recursive:true,force:true}));
   const dir=join(cwd,'state');
   await settingsStore(dir).edit(s=>{
-    s.data.port=0;s.data.agentToken='research';s.nautilus.strategyToken='strategy';
+    s.data.port=0;s.nautilus.strategyToken='strategy';
   });
   const db=new Store(join(dir,'alpha.sqlite'));
-  const ids=await db.commit(tx=>['run','review','strategy'].map(ownerType=>reserveCall(tx,{
-    ownerType,ownerId:'owner',taskId:'task',requestKey:'key',sessionKey:'session',purpose:'lead',
+  const ids=await db.commit(tx=>['study','review'].map(ownerType=>reserveCall(tx,{
+    ownerType,ownerId:'owner',taskId:'task',requestKey:'key',sessionKey:'session',purpose:'factor',
     model:{connection:'chatgpt',model:'model',effort:'medium',serviceTier:null},tools:[],
     instructions:'private',prompt:'private',
   }).id));
@@ -228,11 +115,8 @@ test('call lists and details use the owner token and omit request and response b
     const base='http://127.0.0.1:'+port+'/api/';
     const calls=(token:string,path='')=>fetch(base+'model-calls'+path,{headers:{authorization:'Bearer '+token}});
     assert.equal((await calls('other')).status,401);
-    const list=await (await calls('research')).json();
-    assert.deepEqual(list.calls.map(c=>c.id),[ids[0]]);
     assert.equal((await (await calls('strategy')).json()).calls.length,2);
     assert.equal((await calls('research','/'+ids[1])).status,401);
-    assert.equal((await calls('strategy','/'+ids[0])).status,401);
     const detail=await (await calls('strategy','/'+ids[1])).json();
     assert.equal(detail.ownerType,'review');
     assert.ok(!JSON.stringify(detail).includes('private'));

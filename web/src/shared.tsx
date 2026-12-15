@@ -1,5 +1,5 @@
 import {createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode} from 'react';
-import {errorText, fmt, request, translate, type Language} from './client.ts';
+import {errorText, request, translate, type Language} from './client.ts';
 export * from './client.ts';
 export {Icon} from './Icon.tsx';
 import {Icon} from './Icon.tsx';
@@ -90,9 +90,6 @@ export function Back({href,children}: Children & {href:string}) {
 }
 export function Metrics({items}: {items: ReadonlyArray<readonly [ReactNode, ReactNode]>}) {
   return <dl className="metrics">{items.map(([k,v],i)=><div key={i}><dt>{k}</dt><dd>{v??'—'}</dd></div>)}</dl>;
-}
-export function Scores({scores}: {scores?: Record<string,number|null>}) {
-  return <Metrics items={[['IC',fmt(scores?.ic)],['Rank IC',fmt(scores?.rank_ic)],['ICIR',fmt(scores?.icir)],['Rank ICIR',fmt(scores?.rank_icir)],['MI',fmt(scores?.mi)]]}/>;
 }
 export function Details({title,open,children}: Children & {title:ReactNode;open?:boolean}) {
   const [visible,setVisible] = useState(!!open);

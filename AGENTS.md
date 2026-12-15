@@ -1,7 +1,6 @@
 # AlphaZonai
-Use Codex App Server for model turns and controlled retrieval. Persist jobs,
-checkpoints, budgets and delivery receipts in SQLite. Use
-NautilusTrader for market data and trade execution. Keep the app, workflows,
-and Web API thin.
-Run arbitrary generated code in the isolated evaluator. Do not start a paper
-benchmark, simulated trading, or live trading for a research request.
+Use Codex App Server for factor generation and review. Persist jobs, model
+turns and receipts in SQLite. Keep the API and UI focused on orchestration
+and display. Run each saved signal and combination in the isolated Nautilus
+receiver. Use Nautilus Actors and Strategies for quantitative extensions.
+Do not start paper, simulated or live trading for a research request.

@@ -5,7 +5,6 @@ import {join,resolve} from 'node:path';
 import {z} from 'zod';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
 import type {ModelState} from './model-settings.ts';
-import {isPublicManifestUrl,MAX_FACTOR_SOURCES,MAX_SOURCE_LENGTH,type FactorSources} from './factor-discovery.ts';
 import {validateTargets,type ReceiverSettings} from './strategy.ts';
 
 export type ReviewSettings={enabled:boolean;time:string;language:'zh-CN'|'en';objective:string};
@@ -15,7 +14,7 @@ export type Settings={
   model:ModelState;
   nautilus:ReceiverSettings & {strategyToken:string;targetsRevision:number};
   review:ReviewSettings;
-  data:{catalog:string;stateDir:string;host:string;port:number;agentToken:string;factorSources?:FactorSources} & AccessSettings;
+  data:{catalog:string;stateDir:string;host:string;port:number} & AccessSettings;
 };
 
 export function localSettingsRequest(host:string|undefined,socket:Pick<Socket,'remoteAddress'|'localAddress'>,gateway?:string){
@@ -38,7 +37,6 @@ export async function cloudflareSettingsAccess(assertion:string|string[]|undefin
 }
 
 const pathValue=z.string().regex(/^(?!\s*$)[^\u0000\r\n]+$/);
-const manifestList=z.array(pathValue.max(MAX_SOURCE_LENGTH)).max(MAX_FACTOR_SOURCES);
 const token=z.string().regex(/^[!-~]*$/);
 const nautilusPatch=z.strictObject({
   python:pathValue,targets:z.array(z.unknown()),targetsRevision:z.int().nonnegative(),strategyToken:token,
@@ -48,8 +46,7 @@ const reviewPatch=z.strictObject({
   language:z.enum(['zh-CN','en']),objective:z.string().max(2000),
 }).partial();
 const dataPatch=z.strictObject({
-  catalog:pathValue,stateDir:pathValue,host:z.string().min(1).max(253),port:z.int().min(1).max(65535),agentToken:token,
-  factorSources:z.strictObject({local:manifestList,public:manifestList}).partial(),
+  catalog:pathValue,stateDir:pathValue,host:z.string().min(1).max(253),port:z.int().min(1).max(65535),
   accessTeam:z.string().regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)?$/),accessAud:z.string().regex(/^(?:[0-9a-f]{64})?$/),
 }).partial();
 
@@ -77,14 +74,7 @@ export function applySettings(s:Settings,section:string,value:unknown){
     const patch=parsePatch(dataPatch,value);
     if(patch.host&&!isIP(patch.host)&&!patch.host.split('.').every(part=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(part)))
       throw Error('BAD_REQUEST');
-    const {factorSources,...data}=patch;
-    if(factorSources){
-      if(factorSources.public?.some(url=>!isPublicManifestUrl(url)))throw Error('BAD_REQUEST');
-      s.data.factorSources={...s.data.factorSources,...factorSources,
-        ...(factorSources.local&&{local:[...new Set(factorSources.local.map(path=>resolve(path)))]}),
-        ...(factorSources.public&&{public:[...new Set(factorSources.public)]})};
-    }
-    s.data={...s.data,...data};
+    s.data={...s.data,...patch};
     if(!/^[a-z][a-z\d+.-]*:\/\//i.test(s.data.catalog))s.data.catalog=resolve(s.data.catalog);
     s.data.stateDir=resolve(s.data.stateDir);
   }else throw Error('BAD_REQUEST');
@@ -94,10 +84,22 @@ export function settingsStore(dir:string,defaultHost='127.0.0.1'){
   const file=join(dir,'settings.json');
   let tail:Promise<unknown>=Promise.resolve();
   async function read():Promise<Settings>{
-    try{return JSON.parse(await readFile(file,'utf8'));}
+    try{
+      const saved=JSON.parse(await readFile(file,'utf8'));
+      const {agentToken,factorSources,...data}=saved.data;
+      saved.data=data;
+      if(saved.model.profiles){
+        const {coder,reviewer}=saved.model.profiles;
+        saved.model.profiles={...(coder&&{coder}),...(reviewer&&{reviewer})};
+      }
+      saved.nautilus.targets=validateTargets(saved.nautilus.targets
+        .filter((t:ReceiverSettings['targets'][number])=>t.kind==='local'&&t.roles.includes('backtest'))
+        .map((t:ReceiverSettings['targets'][number])=>({...t,roles:['backtest']})));
+      return saved;
+    }
     catch(e:any){if(e.code!=='ENOENT')throw e;}
     return {model:{},nautilus:{python:'python3',targets:[],strategyToken:'',targetsRevision:0},review:{...defaultReview},
-      data:{catalog:'/catalog',stateDir:resolve(dir),host:defaultHost,port:8787,agentToken:''}};
+      data:{catalog:'/catalog',stateDir:resolve(dir),host:defaultHost,port:8787}};
   }
   function edit<T>(change:(s:Settings)=>T|Promise<T>){
     const op=tail.then(async()=>{

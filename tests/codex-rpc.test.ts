@@ -24,8 +24,8 @@ function simulator(t:any,fail=false){
       if(method==='exit')process.exit(1);
       if(method==='turn/interrupt')emit('interrupted',p);
       const finals=threadId=>{
-        const value={status:'unsupported',code:null,inputs:null,inputsReason:null,reason:'no field'};
-        const other={...value,reason:'ambiguous'};
+        const value={title:'Example',source:'no field'};
+        const other={...value,source:'ambiguous'};
         const texts=['draft',JSON.stringify(value)];
         if(threadId==='duplicate')texts.push(JSON.stringify(value,Object.keys(value).reverse()));
         if(threadId==='conflict')texts.push(JSON.stringify(other));
@@ -88,7 +88,7 @@ test('Handshake, concurrent turns, early events, duplicate items, failures and i
 
 test('stream and recovery select the same structurally valid final, fold equivalent answers and reject conflicts',async t=>{
   const api=await simulator(t).initialize();
-  const {decode}=outputContract('coder');
+  const {decode}=outputContract('factor');
   for(const threadId of ['multiple','duplicate','conflict']){
     const attemptId=crypto.randomUUID(),errors:TurnError[]=[];
     const result=await api.execute({threadId,attemptId,prompt:'',model:'test',effort:'low',decode,
@@ -100,7 +100,7 @@ test('stream and recovery select the same structurally valid final, fold equival
     if(threadId==='conflict'){
       assert.equal(result.replyKind,'conflict');
       assert.equal(result.text,'');
-    }else assert.equal(JSON.parse(decode(result.text)).reason,'no field');
+    }else assert.equal(JSON.parse(decode(result.text)).source,'no field');
   }
 });
 

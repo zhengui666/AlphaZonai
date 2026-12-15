@@ -3,16 +3,12 @@ import {createRoot} from 'react-dom/client';
 import './app.css';
 import {Icon, LanguageContext, language, link, route, translate, type Language} from './shared.tsx';
 import Research from './Research.tsx';
-import Factors from './Factors.tsx';
-import Backtests from './Backtests.tsx';
 import Performance from './Performance.tsx';
 import Settings from './Settings.tsx';
 import logo from './logo.svg';
 
 const pages = {
   research: [Research, '研究', 'Research'],
-  factors: [Factors, '因子库', 'Factors'],
-  backtests: [Backtests, '回测', 'Backtests'],
   performance: [Performance, '绩效', 'Performance'],
   settings: [Settings, '设置', 'Settings'],
 } as const;
@@ -58,7 +54,7 @@ function App() {
   const t=translate(lang);
   const props=useLocation();
   const key=props.parts[0];
-  const section = key==='evaluations' ? 'factors' : key==='reviews' ? 'performance'
+  const section = key==='reviews' ? 'performance'
     : Object.hasOwn(pages,key) ? key as keyof typeof pages : 'research';
   const [Page,zh,en] = pages[section];
   useLayoutEffect(()=>{

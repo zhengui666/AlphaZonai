@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { modelUsage } from '../../src/model-log.ts'
-import type { ModelChoice, ResearchProfile, Connection } from '../../src/model-settings.ts'
+import type { ModelChoice, Connection } from '../../src/model-settings.ts'
 import type { Target } from '../../src/strategy.ts'
 import { useApi, useLang, errorText, link, request, stamp, fmt, Notice, External, Icon, Status, type PageProps } from './shared.tsx'
 import { changes, type Preferences, type Section } from './settings.ts'
@@ -55,7 +55,7 @@ function Connected({value}:{value:boolean}) {
 }
 
 type ModelPrefs = Preferences['model']
-type RoleId = 'default' | ResearchProfile
+
 type SaveModel = (payload:object) => Promise<boolean>
 
 function Models({initial}:{initial:ModelPrefs}) {
@@ -66,11 +66,6 @@ function Models({initial}:{initial:ModelPrefs}) {
   const [key,setKey]=useState('')
   const device=model.chatGPT
   const waiting=device.status==='waiting'
-  const roles: [RoleId,string][]=[
-    ['default',t('默认模型','Default model')],['lead',t('统筹','Lead')],['research',t('研究','Research')],
-    ['coder',t('编程','Coder')],['reviewer',t('评审','Reviewer')]
-  ]
-
   useEffect(()=>{
     if (!waiting || busy) return
     let active=true
@@ -133,19 +128,19 @@ function Models({initial}:{initial:ModelPrefs}) {
     </div>
     {error!=null && <p role="alert" className="error">{errorText(error,lang)}</p>}
     <div className="settings-slab">
-      <h3>{t('研究角色','Research roles')}</h3>
-      <p className="muted">{model.models.length?t('未单独指定的角色沿用默认模型。','Roles without an override use the default model.'):
+      {!model.models.length && <p className="muted">{
         model.connected||model.chatGPTConnected?t('暂未获取到可用模型，请稍后刷新。','The model catalog is empty. Refresh to try again.'):
-        t('连接账号后可选择模型、推理强度和服务等级。','Connect an account to set models, reasoning effort and service tier.')}</p>
-      {roles.map(([role,label])=><Role key={role} role={role} label={label} model={model} save={save}/>)}
+        t('连接账号后可选择模型、推理强度和服务等级。','Connect an account to set models, reasoning effort and service tier.')}</p>}
+      <DefaultModel model={model} save={save}/>
     </div>
   </fieldset>
 }
 
 const provider=(connection:Connection)=>connection==='chatgpt'?'ChatGPT':'API Key'
-function Role({role,label,model,save}:{role:RoleId;label:string;model:ModelPrefs;save:SaveModel}) {
+function DefaultModel({model,save}:{model:ModelPrefs;save:SaveModel}) {
   const {t}=useLang()
-  const current=role==='default'?model.defaults:model.profiles[role]
+  const label=t('默认模型','Default model')
+  const current=model.defaults
   const [draft,setDraft]=useState<ModelChoice>()
   const effortLabel=(id:string)=>t(({none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大'} as Record<string,string>)[id]??id,id)
   const selected=model.models.findIndex(m=>m.connection===draft?.connection&&m.id===draft.model)
@@ -155,20 +150,16 @@ function Role({role,label,model,save}:{role:RoleId;label:string;model:ModelPrefs
     setDraft({model:m.id,connection:m.connection,effort:m.defaultEffort,serviceTier:m.defaultServiceTier})
   }
   const editable=!!model.models.length
-  const reset=role!=='default' && current &&
-    <button className="ghost" onClick={async()=>{if(await save({action:'clear-profile',profile:role}))setDraft(undefined)}}>
-      {t('恢复默认','Use default')}
-    </button>
   return <div className="settings-role">
     <div className="settings-line">
       <div><strong>{label}</strong>
         <div className="muted small">{current?[provider(current.connection),current.model,effortLabel(current.effort),current.serviceTier].filter(Boolean).join(' · '):
-          role==='default'?t('未设置','Not set'):t('沿用默认','Inherited')}</div></div>
-      {!draft && (editable?<button aria-label={t('设置'+label,'Edit '+label)} onClick={()=>{
-        const start=current ?? model.defaults
+          t('未设置','Not set')}</div></div>
+      {!draft && editable && <button aria-label={t('设置'+label,'Edit '+label)} onClick={()=>{
+        const start=current
         if(start && model.models.some(m=>m.id===start.model && m.connection===start.connection))setDraft(start)
         else choose(0)
-      }}>{t('设置','Edit')}</button>:reset)}
+      }}>{t('设置','Edit')}</button>}
     </div>
     {draft && <div className="settings-slab">
       <div className="settings-role-fields">
@@ -192,11 +183,10 @@ function Role({role,label,model,save}:{role:RoleId;label:string;model:ModelPrefs
       </div>
       <div className="row">
         <button className="primary" disabled={!option} onClick={async()=>{
-          const action=role==='default'?{action:'set-default'}:{action:'set-profile',profile:role}
           const {connection,model,effort,serviceTier}=draft
-          if(await save({...action,connection,model,effort,serviceTier})) setDraft(undefined)
+          if(await save({action:'set-default',connection,model,effort,serviceTier})) setDraft(undefined)
         }}>{t('保存','Save')}</button>
-        <button onClick={()=>setDraft(undefined)}>{t('取消','Cancel')}</button>{reset}
+        <button onClick={()=>setDraft(undefined)}>{t('取消','Cancel')}</button>
       </div>
     </div>}
   </div>
@@ -224,10 +214,6 @@ function PreferencesForm({section,initial}:{section:Section;initial:Preferences}
     event.preventDefault()
     const patch=changes(section,saved,new FormData(event.currentTarget),targets)
     setError(undefined)
-    if (section==='nautilus' && targets.some(target=>!target.roles.length)) {
-      setError(new Error('STRATEGY_TARGET_CONFIG'))
-      return
-    }
     setBusy(true)
     try {
       if (Object.keys(patch).length) reset(await request<Preferences>('/api/settings/'+section,patch))
@@ -256,14 +242,6 @@ function PreferencesForm({section,initial}:{section:Section;initial:Preferences}
       {section==='data' && <>
         <label>{t('NautilusTrader 数据目录','NautilusTrader catalog')}<input required name="catalog" defaultValue={data.catalog}/></label>
         <div className="settings-slab">
-          <h3>{t('因子来源','Factor sources')}</h3>
-          <p className="muted">{t('每行填写一个清单地址，本地和公开来源各最多 16 个。','One manifest per line, up to 16 entries per source type.')}</p>
-          <div className="settings-cols">
-            <label>{t('本地文件路径','Local file paths')}<textarea name="local" rows={4} defaultValue={data.factorSources?.local?.join('\n')}/></label>
-            <label>{t('公开 HTTPS 地址','Public HTTPS URLs')}<textarea name="public" rows={4} defaultValue={data.factorSources?.public?.join('\n')}/></label>
-          </div>
-        </div>
-        <div className="settings-slab">
           <h3>{t('服务进程','Server')}</h3>
           <p className="muted">{t('以下三项重启服务后生效。切换状态目录不会迁移已有数据。','The next three settings apply on restart. Changing state directories leaves existing data in place.')}</p>
           <label>{t('状态目录','State directory')}<input required name="stateDir" defaultValue={data.stateDir}/></label>
@@ -274,7 +252,6 @@ function PreferencesForm({section,initial}:{section:Section;initial:Preferences}
         </div>
         <div className="settings-slab">
           <h3>{t('访问配置','Access')}</h3>
-          <Secret name="agentToken" configured={data.agentTokenConfigured} label={t('Agent 令牌','Agent token')}/>
           <div className="settings-cols">
             <label>{t('Cloudflare 团队名','Cloudflare team name')}<input name="accessTeam" defaultValue={data.accessTeam}/></label>
             <label>Cloudflare Access AUD<input name="accessAud" defaultValue={data.accessAud} pattern="[0-9a-f]{64}"/></label>
@@ -328,7 +305,7 @@ function Targets({targets,update}:{targets:Target[];update:(targets:Target[])=>v
   return <div className="settings-slab">
     <div className="settings-line">
       <h3>{t('接收目标','Receiver targets')} · {targets.length}</h3>
-      <button type="button" onClick={()=>update([...targets,{id:'',kind:'local',label:'',roles:['backtest']}])}>
+      <button type="button" onClick={()=>update([...targets,{id:'',kind:'local',profile:'',label:'',roles:['backtest']}])}>
         <Icon name="plus" size={16}/>{t('添加目标','Add target')}
       </button>
     </div>
@@ -338,37 +315,15 @@ function Targets({targets,update}:{targets:Target[];update:(targets:Target[])=>v
       }
       return <div className="settings-target settings-slab" key={index}>
         <div className="settings-line">
-          <div className="row">
-            <select aria-label={t('目标类型','Target type')} value={target.kind} onChange={e=>change({kind:e.target.value as Target['kind']})}>
-              <option value="local">{t('本地','Local')}</option><option value="ssh">SSH</option>
-            </select>
-            {(['backtest','deploy'] as const).map(role=><label key={role} className="settings-check">
-              <input type="checkbox" checked={target.roles.includes(role)} onChange={e=>change({
-                roles:e.target.checked?[...target.roles,role]:target.roles.filter(x=>x!==role)
-              })}/>
-              {role==='backtest'?t('回测','Backtest'):t('交付','Deploy')}
-            </label>)}
-          </div>
+          <strong>{t('本地回测','Local backtest')}</strong>
           <button type="button" className="ghost" aria-label={t('移除目标','Remove target')}
             onClick={()=>update(targets.filter((_,i)=>index!==i))}><Icon name="trash"/></button>
         </div>
         <div className="settings-cols">
           <label>{t('目标标识','Target ID')}<input required value={target.id} pattern={identifier} onChange={e=>change({id:e.target.value})}/></label>
           <label>{t('名称','Name')}<input required value={target.label} onChange={e=>change({label:e.target.value})}/></label>
-          {target.kind==='local'?
-            <label>{t('配置文件绝对路径','Absolute profile path')}<input required pattern="/.*" value={target.profile??''} onChange={e=>change({profile:e.target.value})}/></label>:
-            <>
-              <label>{t('SSH 配置绝对路径','Absolute SSH config path')}<input required pattern="/.*" value={target.sshConfig??''} onChange={e=>change({sshConfig:e.target.value})}/></label>
-              <label>{t('SSH 别名','SSH alias')}<input required pattern={identifier} value={target.alias??''} onChange={e=>change({alias:e.target.value})}/></label>
-            </>}
+            <label>{t('配置文件绝对路径','Absolute profile path')}<input required pattern="/.*" value={target.profile??''} onChange={e=>change({profile:e.target.value})}/></label>
         </div>
-        {target.roles.includes('backtest') && <>
-          <label>{t('市场说明','Market context')}<textarea maxLength={3000} rows={3} value={target.marketContext??''} onChange={e=>change({marketContext:e.target.value})}/></label>
-          <div className="row">
-            <label className="settings-check"><input type="checkbox" checked={!!target.requireCashAudit} onChange={e=>change({requireCashAudit:e.target.checked})}/>{t('核对资金','Require cash audit')}</label>
-            <label className="settings-check"><input type="checkbox" checked={!!target.requireSessionAudit} onChange={e=>change({requireSessionAudit:e.target.checked})}/>{t('核对交易时段','Require session audit')}</label>
-          </div>
-        </>}
       </div>
     })}
   </div>

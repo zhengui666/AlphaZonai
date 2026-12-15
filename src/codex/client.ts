@@ -6,15 +6,14 @@ export type {Connection};
 
 export type TurnResult={turnId:string;text:string;usage?:TokenUsageBreakdown;retryCount:number;
   firstTextMs?:number;firstEventMs?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty'};
-export type ThreadRequest={model:string;instructions:string;baseInstructions?:string;tools?:{name:string;description:string;inputSchema:object}[]};
+export type ThreadRequest={model:string;instructions:string;baseInstructions?:string};
 export type TurnRequest={threadId:string;attemptId:string;prompt:string;model:string;effort:string;
   serviceTier?:string|null;outputSchema?:object;onTurn:(turnId:string)=>void|Promise<void>;
-  decode?:(answer:string)=>string;onRetry?:(error:TurnError)=>void;
-  tool?:(name:string,args:unknown,callId:string,turnId:string)=>Promise<string>};
+  decode?:(answer:string)=>string;onRetry?:(error:TurnError)=>void};
 type Item={type:string;id:string;clientId?:string;text?:string;phase?:string|null};
 type Turn={id:string;status:string;error?:{codexErrorInfo:string|object|null;message:string;additionalDetails?:string|null};items?:Item[]};
 const restrictions={approvalPolicy:'never',sandbox:'read-only',cwd:'/workspace'};
-const allowedTools=new Set(['search_local_factors','search_public_research']);
+
 
 export class TurnError extends Error {
   code:string;
@@ -51,8 +50,8 @@ function answer(turn:Turn,items:Item[],decode?:TurnRequest['decode']):TurnResult
   return selected?{...result,text:selected,replyKind:'multiple'}:{...result,replyKind:'invalid'};
 }
 
-type Active={id:Promise<string>;request:TurnRequest;event:(method:string,p:any)=>void;
-  tools:Map<string,Promise<string>>;fail:(error:Error)=>void};
+type Active={event:(method:string,p:any)=>void;
+  fail:(error:Error)=>void};
 
 export class Client extends Rpc {
   private active=new Map<string,Active>();
@@ -64,24 +63,9 @@ export class Client extends Rpc {
   protected override notify(method:string,params:any){
     this.active.get(params?.threadId)?.event(method,params);
   }
-  protected override async dispatch(method:string,p:any){
-    const active=this.active.get(p?.threadId);
-    if(method!=='item/tool/call'||!active?.request.tool||!allowedTools.has(p.tool)||p.namespace!=null||
-      !p.callId||await active.id!==p.turnId||this.active.get(p.threadId)!==active)throw Error('Tool denied');
-    let result=active.tools.get(p.callId);
-    if(!result){
-      if(active.tools.size>=8)throw Error('Tool limit');
-      result=active.request.tool(p.tool,p.arguments,p.callId,p.turnId);
-      active.tools.set(p.callId,result);
-    }
-    try{return {success:true,contentItems:[{type:'inputText',text:await result}]};}
-    catch{return {success:false,contentItems:[{type:'inputText',text:'Search failed'}]};}
-  }
-  async createThread({model,instructions,baseInstructions,tools=[]}:ThreadRequest){
-    if(tools.some(tool=>!allowedTools.has(tool.name)))throw new TurnError('Tool denied');
+  async createThread({model,instructions,baseInstructions}:ThreadRequest){
     const {thread}=await this.request<{thread:{id:string}}>('thread/start',{...restrictions,model,
-      baseInstructions,developerInstructions:instructions,ephemeral:false,environments:[],historyMode:'paginated',
-      dynamicTools:tools.map(tool=>({...tool,type:'function'}))});
+      baseInstructions,developerInstructions:instructions,ephemeral:false,environments:[],historyMode:'paginated'});
     return thread.id;
   }
   async resumeThread(threadId:string){
@@ -112,7 +96,7 @@ export class Client extends Rpc {
     const timings:Partial<TurnResult>={};
     const items:Item[]=[];
     let retryCount=0;
-    const active:Active={id,request,tools:new Map(),fail:done.reject,event(method,p){
+    const active:Active={fail:done.reject,event(method,p){
       const elapsed=Date.now()-started;
       // Native events can precede the RPC response. Correlate only after the turn ID is persisted.
       id.then(turnId=>{

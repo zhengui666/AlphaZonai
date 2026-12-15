@@ -20,7 +20,6 @@ type Work<T>=(tx:Tx)=>Promise<T>|T;
 type Transaction=<T>(work:Work<T>,context?:Context)=>Promise<T>;
 type RecordType<T,A>={table:Table;initial:(arg:A)=>T};
 export const tableRecord=<T,A=void>(record:RecordType<T,A>)=>record;
-export type RecordWatch<T>={value:T;start:(listener:(change:{kind:'value';value:T})=>void)=>void;stop:()=>void};
 export type JobRuntime<S,O>={
   taskId:JobId<O>;signal:AbortSignal;now:()=>number;report:(error:unknown)=>void;
   snapshot:Store['snapshot'];transaction:Transaction;
@@ -40,13 +39,12 @@ export const workflowJob=<I,S extends {phase:string},O>(definition:Workflow<I,S,
 type Definition=Workflow<any,any,any>;
 
 const tables=[
-  'runs','run_index','exposures','factor_index','revisions','visible_factors','measurements','latest_measurements',
-  'evaluations','strategy_builds','studies','paired_diagnostics','performance_index','performance_reports','performance_reviews',
-  'review_inputs','daily_slots','candidate_designs','role_sessions','search_sessions','search_results',
+  'studies','performance_index','performance_reports','performance_reviews',
+  'review_inputs','daily_slots',
 ] as const;
 type Table=typeof tables[number];
-const indexes:Partial<Record<Table,string>>={run_index:'runs',exposures:'windows',factor_index:'entries',
-  evaluations:'entries',performance_index:'reports',performance_reviews:'reviews'};
+const indexes:Partial<Record<Table,string>>={
+  performance_index:'reports',performance_reviews:'reviews'};
 
 function readIndex(db:DatabaseSync,table:Table){
   const rows=db.prepare('SELECT id,data FROM '+table+' ORDER BY rowid').all();
@@ -64,49 +62,6 @@ function readIndex(db:DatabaseSync,table:Table){
     return changed;
   };
   return {value:{[indexes[table]!]:entries},save};
-}
-// A null array in the progress row points to the corresponding detail row.
-// Edits only materialize accessed arrays, so updating counters never decodes them.
-const detailFields=['webSearches','researchSearches','skipped'];
-function readDetails(db:DatabaseSync,id:string,run:any,mode:'edit'|'lazy'|'full'){
-  for(const field of detailFields){
-    const target=field==='skipped'?run.factorLibrary:run;
-    if(target?.[field]!==null)continue;
-    const read=()=>JSON.parse(String(db.prepare('SELECT data FROM run_details WHERE run_id=? AND field=?').get(id,field)!.data));
-    if(mode==='full'){target[field]=read();continue;}
-    const set=(value:unknown)=>Object.defineProperty(target,field,{value,enumerable:true,writable:true,configurable:true});
-    Object.defineProperty(target,field,{enumerable:mode==='lazy',configurable:true,set,get(){
-      const value=read();
-      set(value);
-      return value;
-    }});
-  }
-}
-function saveDetails(db:DatabaseSync,id:string,run:any){
-  const compact={...run};
-  if(run.factorLibrary)compact.factorLibrary={...run.factorLibrary};
-  let changed=false;
-  for(const field of detailFields){
-    const skipped=field==='skipped',target=skipped?compact.factorLibrary:compact;
-    if(!target||!Object.hasOwn(skipped?run.factorLibrary:run,field))continue;
-    if(Object.hasOwn(target,field)){
-      if(target[field]===undefined)continue;
-      const result=db.prepare(`INSERT INTO run_details VALUES (?,?,?)
-        ON CONFLICT(run_id,field) DO UPDATE SET data=excluded.data WHERE data<>excluded.data`)
-        .run(id,field,JSON.stringify(target[field]));
-      if(result.changes)changed=true;
-    }
-    target[field]=null;
-  }
-  return {data:JSON.stringify(compact),changed};
-}
-
-function generations(db:DatabaseSync,id:string){
-  const history=db.prepare('SELECT data FROM generations WHERE run_id=? ORDER BY generation').all(id)
-    .map(row=>({...JSON.parse(String(row.data)),rows:[]}));
-  for(const row of db.prepare('SELECT generation,data FROM candidates WHERE run_id=? ORDER BY generation,position').iterate(id))
-    history[Number(row.generation)].rows.push(JSON.parse(String(row.data)));
-  return history;
 }
 function readJob<T>(db:DatabaseSync,id:JobId<T>):Job<unknown,unknown,T>|undefined{
   const row=db.prepare('SELECT input,state,cancel,finished_at FROM jobs WHERE id=?').get(id);
@@ -133,25 +88,9 @@ export class Tx{
     }
     const previous=this.db.prepare('SELECT data FROM '+table+' WHERE id=?').get(id)?.data;
     const value=previous===undefined?record.initial(args[0] as A):JSON.parse(String(previous));
-    // Generation reports are append-only. Progress writes never load or encode their rows.
-    let history:any[]|undefined;
-    if(table==='runs'){
-      readDetails(this.db,id,value,'edit');
-      history=value.generations;
-      Object.defineProperty(value,'generations',{enumerable:false,configurable:true,get:()=>history??=generations(this.db,id)});
-    }
     this.records.set(key,{value,save:()=>{
-      const {data,changed}=table==='runs'?saveDetails(this.db,id,value):{data:JSON.stringify(value),changed:false};
-      if(history){
-        const count=Number(this.db.prepare('SELECT count(*) n FROM generations WHERE run_id=?').get(id)!.n);
-        if(count===history.length&&data===previous)return changed;
-        for(let n=count;n<history.length;n++){
-          const {rows=[],...generation}=history[n];
-          this.db.prepare('INSERT INTO generations VALUES (?,?,?)').run(id,n,JSON.stringify(generation));
-          const insert=this.db.prepare('INSERT INTO candidates VALUES (?,?,?,?,?)');
-          for(const [position,item] of rows.entries())insert.run(id,n,position,item.id,JSON.stringify(item));
-        }
-      }else if(data===previous)return changed;
+      const data=JSON.stringify(value);
+      if(data===previous)return false;
       this.db.prepare('INSERT INTO '+table+'(id,data) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, revision=revision+1').run(id,data);
       return true;
     }});
@@ -218,15 +157,9 @@ export class Store{
         CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(status,available_at);
         CREATE INDEX IF NOT EXISTS jobs_children ON jobs(parent_id,finished_at);
         CREATE INDEX IF NOT EXISTS jobs_root ON jobs(root_id,status);
-        CREATE TABLE IF NOT EXISTS run_details(run_id TEXT,field TEXT,data TEXT NOT NULL,PRIMARY KEY(run_id,field));
-        CREATE TABLE IF NOT EXISTS generations(run_id TEXT,generation INTEGER,data TEXT NOT NULL,PRIMARY KEY(run_id,generation));
-        CREATE TABLE IF NOT EXISTS candidates(run_id TEXT,generation INTEGER,position INTEGER,candidate_id TEXT,data TEXT NOT NULL,
-          PRIMARY KEY(run_id,candidate_id),UNIQUE(run_id,generation,position),
-          FOREIGN KEY(run_id,generation) REFERENCES generations(run_id,generation));
         UPDATE jobs SET status='ready' WHERE status='running';`);
       for(const table of tables)
         this.db.exec('CREATE TABLE IF NOT EXISTS '+table+'(id TEXT PRIMARY KEY,data TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0)');
-      this.db.exec("CREATE INDEX IF NOT EXISTS factor_family ON factor_index(json_extract(data,'$.runId'),json_extract(data,'$.candidateId'))");
       initializeModelLog(this.db);
       for(const definition of definitions)this.register(definition);
     }catch(error){this.db.close();this.#lock.close();throw error;}
@@ -238,14 +171,13 @@ export class Store{
     const result=this.#pending.then(async()=>{
       if(this.#closed)throw Error('STORE_CLOSED');
       context.abortSignal.throwIfAborted();
-      const tx=new Tx(this.db),changed:string[]=[];
+      const tx=new Tx(this.db);
       this.db.exec('BEGIN IMMEDIATE');
       try{
         const value=await work(tx);
         context.abortSignal.throwIfAborted();
-        for(const [key,record] of tx.records)if(record.save())changed.push(key);
+        for(const record of tx.records.values())record.save();
         this.db.exec('COMMIT');
-        for(const key of changed)this.#events.dispatchEvent(new Event(key));
         if(tx.created&&this.#timer)this.resume();
         for(const id of tx.finished)this.#events.dispatchEvent(new Event(id));
         return value;
@@ -254,33 +186,14 @@ export class Store{
     this.#pending=result.then(()=>{},()=>{});
     return result;
   };
-  async snapshot<T,A>(record:RecordType<T,A>,idOrContext:string|Context=ctx,_context?:Context,lazyHistory=false):Promise<T|undefined>{
+  async snapshot<T,A>(record:RecordType<T,A>,idOrContext:string|Context=ctx,_context?:Context):Promise<T|undefined>{
     await this.#pending;
     const table=record.table,id=typeof idOrContext==='string'?idOrContext:'';
     if(indexes[table])return readIndex(this.db,table).value as T;
     const row=this.db.prepare('SELECT data FROM '+table+' WHERE id=?').get(id);
     if(!row)return;
     const value=JSON.parse(String(row.data));
-    if(table==='runs'){
-      readDetails(this.db,id,value,lazyHistory?'lazy':'full');
-      if(lazyHistory){
-        let history:unknown[];
-        Object.defineProperty(value,'generations',{enumerable:true,get:()=>history??=generations(this.db,id)});
-      }else value.generations=generations(this.db,id);
-    }
     return value;
-  }
-  async watch<T,A>(record:RecordType<T,A>,idOrContext:string|Context=ctx,context?:Context):Promise<RecordWatch<T>|undefined>{
-    const key=record.table+':'+(typeof idOrContext==='string'?idOrContext:'');
-    const value=await this.snapshot(record,idOrContext,context,true);
-    if(value===undefined)return;
-    let listener:Parameters<RecordWatch<T>['start']>[0]|undefined;
-    const refresh=async()=>{
-      const value=await this.snapshot(record,idOrContext,context,true);
-      if(value!==undefined)listener?.({kind:'value',value});
-    };
-    const update=()=>refresh().catch(this.#report);
-    return {value,start:fn=>{listener=fn;this.#events.addEventListener(key,update);},stop:()=>{listener=undefined;this.#events.removeEventListener(key,update);}};
   }
   async getJob<T>(id:JobId<T>,_context=ctx){await this.#pending;return readJob(this.db,id);}
   async waitForJob<T>(id:JobId<T>,context=ctx){

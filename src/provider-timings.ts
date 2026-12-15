@@ -1,20 +1,9 @@
-export type ResearchCallTarget={runId:string;generation:number;candidateId?:string};
 export type Attempt={
   number:number;startedAt:number;status:'running'|'succeeded'|'failed'|'interrupted';
-  rateLimitCount?:number;retryAfterMs?:number;promptChars?:number;omittedPromptChars?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty';
+  rateLimitCount?:number;retryAfterMs?:number;promptChars?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty';
   queueMs:number;dispatchMs?:number;firstEventMs?:number;firstTextMs?:number;durationMs?:number;
-  recoveryMs?:number;toolMs?:number;retryCount?:number;replayCount:number;possibleDuplicateCharge?:boolean;reason?:string;
+  recoveryMs?:number;retryCount?:number;replayCount:number;possibleDuplicateCharge?:boolean;reason?:string;
 };
-export type ResearchCall={id:string;candidateId?:string;attempts:Attempt[]};
-
-export function interruptResearchCalls(calls:Record<string,ResearchCall>|undefined,candidateId?:string){
-  for(const call of Object.values(calls??{})){
-    if(candidateId!==undefined&&call.candidateId!==candidateId)continue;
-    const last=call.attempts.at(-1);
-    if(last?.status==='running')last.status='interrupted';
-  }
-}
-
 // Rotate owners at slot release so a large fan-out cannot monopolize the next batch.
 type Waiter={grant:()=>void;cancel:()=>void};
 export class TurnQueue {

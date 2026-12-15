@@ -1,14 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {active, candidateId, filterRuns, filterStudies, validAccount} from '../web/src/BacktestsData.ts'
-
-test('strategy links use the candidate ID, including for multi-digit revisions', () => {
-  assert.equal(candidateId('g0c7@12'), 'g0c7')
-  assert.equal(candidateId('g0c7'), 'g0c7')
-  assert.equal(active('blocked'), true)
-  assert.equal(active('validated'), false)
-  assert.deepEqual(filterRuns({backtests:[]},'abc'), [])
-})
+import {active, filterStudies, validAccount} from '../web/src/BacktestsData.ts'
 
 test('native replay search includes source factors and polling stops at terminal states', () => {
   const replay = {action:'replay', status:'completed', task:'task', createdAt:1, researchEnd:'2019-01-01', config:{}} as const

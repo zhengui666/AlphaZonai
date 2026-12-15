@@ -114,7 +114,7 @@ function CreateReview({snapshots,initial,refresh}:{snapshots:Summary[];initial:s
           className={k===kind?'active':''} onClick={()=>setKind(k)}>{kinds[k]}</button>)}
       </div>
       {kind==='fees' ? <>
-        <p className="muted">{t('按账户、策略与币种汇总去重后的手续费，不调用模型。留空日期统计所有选中快照。','Deduplicates fees by account, strategy and currency without a model call. Leave the date blank to include all selected snapshots.')}</p>
+        <p className="muted">{t('读取 Nautilus 按币种提供的手续费。每个账户和策略需要一份覆盖所选时段的报告。','Show Nautilus fees by currency. Each account and strategy needs one report covering the selected period.')}</p>
         <label>{t('指定日期（可选）','Date (optional)')} · UTC+8<input name="date" type="date"/></label>
       </> : <>
         <label>{kind==='question'?t('想了解什么？','What would you like to know?'):t('复盘目标（可选）','Review objective (optional)')}
@@ -128,7 +128,7 @@ function CreateReview({snapshots,initial,refresh}:{snapshots:Summary[];initial:s
         <p className="small muted">{t('提交后将使用默认模型分析选中的快照。','Submitting sends the selected snapshots for analysis by the default model.')}</p>
       </>}
       <div className="row"><button className="primary" type="submit" disabled={!selected.length}>
-        {sending?t('提交中…','Submitting…'):kind==='fees'?t('汇总手续费','Calculate fees'):t('开始复盘','Start review')} <Icon name="arrow"/>
+        {sending?t('提交中…','Submitting…'):kind==='fees'?t('查看手续费','Show fees'):t('开始复盘','Start review')} <Icon name="arrow"/>
       </button></div>
       {failure && <p className="error" role="alert">{failure}</p>}
     </fieldset>
@@ -153,6 +153,7 @@ function Fees({totals}:{totals:ReviewContext['feeTotals']}) {
     <h2>{t('手续费汇总','Fee summary')}</h2>
     {totals.map(row=><div key={row.ref} className="pf-fees">
       <div className="row"><Mode value={row.mode}/><strong>{row.strategyId}</strong><span className="muted">{row.accountId}</span></div>
+      {!row.currencies.length && <span>{t('未提供原生费用合计','No native totals supplied')}</span>}
       {row.currencies.map(c=><div className="pf-between" key={c.currency}>
         <strong className="num">{c.total} {c.currency}</strong><span>{c.count} {t('笔','fills')}</span>
       </div>)}

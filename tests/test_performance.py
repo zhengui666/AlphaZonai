@@ -17,7 +17,8 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.events import TestEventStubs
 from nautilus_trader.test_kit.stubs.execution import TestExecStubs
 
-from quant.performance import _deliver, _import_report, _next_capture, currency_summary, performance_report, publish_daily_performance
+from quant.nautilus_ext.performance import PerformanceReports
+from quant.performance import _deliver, _import_report, _next_capture, performance_report, publish_daily_performance
 
 
 class PerformanceTest(unittest.TestCase):
@@ -98,11 +99,11 @@ class PerformanceTest(unittest.TestCase):
 
     def test_drawdown_uses_simultaneous_closes_and_zero_baseline(self):
         amounts = [(10, Decimal("-3")), (20, Decimal("7")), (20, Decimal("-2")), (30, Decimal("-4"))]
-        result = currency_summary("USD", amounts, Decimal("0.50"), 9)
+        result = PerformanceReports.currency_summary("USD", amounts, Decimal("0.50"), 9)
         self.assertEqual([point["pnl"] for point in result["curve"]], ["0", "-3", "2", "-2"])
         self.assertEqual((result["maxDrawdown"], result["closedCount"], result["winRate"]), ("4", 4, 0.25))
         self.assertAlmostEqual(result["profitFactor"], 7/9)
-        empty = currency_summary("BNB", [], Decimal("0.1"), None)
+        empty = PerformanceReports.currency_summary("BNB", [], Decimal("0.1"), None)
         self.assertEqual((empty["curve"], empty["winRate"], empty["profitFactor"]), ([], None, None))
 
 

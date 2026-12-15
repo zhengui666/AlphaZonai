@@ -1,12 +1,13 @@
 import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType} from 'zod';
 import {json,type Ask} from './agent.ts';
-import type {Workers} from './driver.ts';
+
 import type {ModelChoice} from './model-settings.ts';
 import {nativeFactor} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
 import {callTarget,strategyId,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
 
+export type Workers={nautilusSettings:()=>Promise<ReceiverSettings>};
 const id=z.string().regex(strategyId),date=z.iso.date();
 const request=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('generate'),id,brief:z.string().max(8000).trim().min(1),
@@ -55,7 +56,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget){
         const {config,researchEnd}=record;
         if('model' in input){
           const prompt=JSON.stringify({brief:record.brief,config,researchEnd});
-          const answer=await ask(api,ctx,'study:factor',prompt,undefined,undefined,{ownerId:id,model:input.model});
+          const answer=await ask(api,ctx,'study:factor',prompt,{ownerId:id,model:input.model});
           const {title,source}=nativeFactor.parse(json(answer));
           if(!title.trim()||!title.isWellFormed()||[...title.trim()].length>96||!source.trim()||
              !source.isWellFormed()||Buffer.byteLength(source)>256000)throw Error('STUDY_FACTOR_INVALID');
@@ -67,9 +68,9 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget){
           }));
           const settings=await workers.nautilusSettings();
           if(!isDeepStrictEqual(destination(settings,record.target!),input.destination))throw Error('STRATEGY_TARGET_CHANGED');
-          const receipt=await receive(settings,record.target!,'backtest',{id,start:iso(record.start!),end:iso(record.end!),
+          const receipt=await receive(settings,record.target!,{id,start:iso(record.start!),end:iso(record.end!),
             research_end:iso(researchEnd),study:{config,execute:record.execute!,factors,
-              ...(record.retrospective?{retrospective:true}:{})}},api.signal,{study:true});
+              ...(record.retrospective?{retrospective:true}:{})}},api.signal);
           update={status:'completed',receipt};
         }
       }catch(e){

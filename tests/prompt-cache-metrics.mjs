@@ -1,4 +1,10 @@
-import {quantile} from '../src/method.ts';
+function quantile(values, fraction){
+  if(!values.length)return null;
+  const sorted=values.toSorted((a,b)=>a-b);
+  const position=fraction*(sorted.length-1);
+  const lower=Math.floor(position);
+  return sorted[lower]+(sorted[Math.ceil(position)]-sorted[lower])*(position-lower);
+}
 
 const isCount=value=>Number.isSafeInteger(value)&&value>=0;
 const total=values=>values.length?values.reduce((sum,value)=>sum+value,0):null;
