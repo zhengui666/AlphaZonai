@@ -34,3 +34,18 @@ test('open access abstracts can replace an unavailable Crossref response',async 
   const [paper]=await searchLiterature('stock liquidity',undefined,'2016-12-01');
   assert.equal(paper.text,words.join(' '));
 });
+
+test('research reads PDF pages from paper and institutional sources with no abstract substitution',async t=>{
+  const link='https://www.newyorkfed.org/medialibrary/media/research/example.pdf';
+  const text='Stock market liquidity. '.repeat(25);
+  const paper={title:'Stock liquidity',publication_date:'2011-01-01',open_access:{oa_url:'https://example.org/paper'},
+    best_oa_location:{pdf_url:'https://example.org/paper.pdf'},abstract_inverted_index:{liquidity:Array.from({length:40},(_,i)=>i)}};
+  t.mock.method(globalThis,'fetch',async(url:string)=>{
+    if(!url.includes('openalex.org'))return new Response('',{status:503});
+    return Response.json({results:url.includes('locations')?
+      [{title:'Market liquidity',publication_date:'2012-01-01',locations:[{pdf_url:link}]}]:[paper]});
+  });
+  const docs=await searchLiterature('stock liquidity',undefined,'2016-01-01',async()=>({text:'cover\f'+text,pages:2}));
+  assert.deepEqual(docs.map(d=>d.pdf?.url),['https://example.org/paper.pdf',link]);
+  assert.ok(docs.every(d=>d.text.startsWith('[p. 2] Stock')));
+});

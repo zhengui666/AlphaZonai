@@ -14,7 +14,7 @@ ENV PYTHONUNBUFFERED=1 NODE_ENV=production
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates util-linux bubblewrap libstdc++6 \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates util-linux bubblewrap poppler-utils libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd -r -u 10001 -m alpha && install -d -o alpha -g alpha /state
 WORKDIR /app

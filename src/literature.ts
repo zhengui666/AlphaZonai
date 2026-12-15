@@ -1,4 +1,8 @@
-export type Literature={kind:'paper'|'report';title:string;url:string;text:string;published:string};
+import {reportPdfs} from './report-pdf.ts';
+import {readPdf} from './pdf.ts';
+import {passages} from './passages.ts';
+
+export type Literature={kind:'paper'|'report';title:string;url:string;text:string;published:string;pdf?:{url:string;pages:number}};
 const fed='https://libertystreeteconomics.newyorkfed.org/';
 function clean(html:string){
   return html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi,' ').replace(/<[^>]+>/g,' ')
@@ -8,7 +12,7 @@ function clean(html:string){
 type Paper={title:string[];abstract:string;DOI:string;published:{'date-parts':number[][]}};
 type Post={title:{rendered:string};content:{rendered:string};link:string;date:string};
 
-export async function searchLiterature(query:string,signal?:AbortSignal,before?:string):Promise<Literature[]>{
+export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf):Promise<Literature[]>{
   const until=before?new Date(Date.parse(before)-86400000).toISOString().slice(0,10):undefined;
   async function read(endpoint:string,params:Record<string,string>){
     const timeout=AbortSignal.timeout(18000);
@@ -38,21 +42,39 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
       return {kind:'paper',title:clean(p.title[0]),url:'https://doi.org/'+p.DOI,text:clean(p.abstract).slice(0,3000),published};
     }));
   }
-  async function papers(){
-    const results=await crossref().catch(()=>[]);
-    if(results.length)return results;
+  async function pdf(item:Literature,url:string){
+    const result=await parse(url,signal);
+    if(!result)return item;
+    const text=passages(result.text,terms);
+    return text.length>=200?{...item,text,pdf:{url,pages:result.pages}}:item;
+  }
+  async function openPapers(){
     const filter='is_oa:true,has_abstract:true,type:article'+(until?',to_publication_date:'+until:'');
     const data=await read('https://api.openalex.org/works',{filter:filter+',title.search:'+query.replace(/[^a-zA-Z0-9 ]/g,' '),per_page:'10',
-      select:'title,open_access,publication_date,abstract_inverted_index'});
-    type Work={title:string;open_access:{oa_url:string|null};publication_date:string;abstract_inverted_index:Record<string,number[]>};
-    return select(data.results.flatMap((work:Work)=>{
+      select:'title,open_access,best_oa_location,publication_date,abstract_inverted_index'});
+    type Work={title:string;best_oa_location?:{pdf_url?:string};open_access:{oa_url:string|null};publication_date:string;abstract_inverted_index:Record<string,number[]>};
+    const links=new Map<string,string>();
+    const papers=select(data.results.flatMap((work:Work)=>{
       const url=work.open_access.oa_url;
       if(!url?.startsWith('https://')||!work.abstract_inverted_index||!work.publication_date)return [];
+      const link=work.best_oa_location?.pdf_url;
+      if(link?.startsWith('https://'))links.set(url,link);
       const words:string[]=[];
       for(const [word,positions] of Object.entries(work.abstract_inverted_index))
         for(const i of positions)words[i]=word;
       return [{kind:'paper',title:work.title,url,published:work.publication_date,text:clean(words.join(' ')).slice(0,3000)}];
     }));
+    return Promise.all(papers.map(p=>links.has(p.url)?pdf(p,links.get(p.url)!):p));
+  }
+  async function papers(){
+    const [journal,open]=await Promise.all([crossref().catch(()=>[]),openPapers().catch(()=>[])]);
+    const candidates=[...open.filter(x=>x.pdf),...journal,...open.filter(x=>!x.pdf)];
+    return candidates.filter((x,i)=>candidates.findIndex(y=>y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,2);
+  }
+  async function institutionalPdfs(){
+    const links=await reportPdfs(query,before,signal);
+    const docs=await Promise.all(links.map(d=>pdf({...d,kind:'report',text:''},d.url)));
+    return docs.filter(d=>d.pdf);
   }
   async function reports(){
     const search=terms.find(t=>/^(intraday|momentum|volatility|liquidity|spread|trading|reversal|execution|turnover|returns)$/.test(t))??(stocks?'liquidity':query);
@@ -66,8 +88,10 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
     return results.length?results:load('equity returns');
   }
   try{
-    const [p,r]=await Promise.all([papers(),reports()]);
-    if(p.length&&r.length)return [...p,...r];
+    const [p,articles,files]=await Promise.all([papers(),reports().catch(()=>[]),institutionalPdfs()]);
+    signal?.throwIfAborted();
+    const reportsFound=[...articles.slice(0,1),...files,...articles.slice(1)].slice(0,2);
+    if(p.length&&reportsFound.length)return [...p,...reportsFound];
   }catch{signal?.throwIfAborted();}
   throw Error('STUDY_LITERATURE_UNAVAILABLE');
 }

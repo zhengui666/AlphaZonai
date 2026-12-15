@@ -62,10 +62,11 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
     {s.query && <p className="small muted">{t('检索词','Search terms')} · {s.query}</p>}
     {!!s.literature?.length && <section>
       <h2>{t('论文和研报','Papers and reports')}</h2>
-      {s.literature.map(({kind,title,url,text,published})=><div key={url} className="bt-line">
+      {s.literature.map(({kind,title,url,text,published,pdf})=><div key={url} className="bt-line">
         <span className="small muted">{kind==='paper' ? t('论文','Paper') : t('研报','Report')} · {published && published+" · "}</span>
         <a href={url} target="_blank" rel="noreferrer">{title}</a>
-        <Details title={t('检索摘要','Retrieved excerpt')}><p className="bt-brief">{text}</p></Details>
+        {pdf && <a href={pdf.url} target="_blank" rel="noreferrer"> · PDF ({pdf.pages} {t('页','pages')})</a>}
+        <Details title={pdf ? t('PDF 正文节选','PDF passages') : t('检索摘要','Retrieved excerpt')}><p className="bt-brief">{text}</p></Details>
       </div>)}
     </section>}
     {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}

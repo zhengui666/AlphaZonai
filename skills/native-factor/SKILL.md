@@ -35,3 +35,7 @@ mechanism supported by each, its limitations and the specific hypothesis
 tested here. Do not claim the sources validate this strategy. For descendants,
 explain the change motivated by the prior native results and how it addresses
 the observed failure or tests robustness. Write in English.
+
+PDF passages include original page numbers. Cite the relevant pages when
+using them and distinguish excerpts from full coverage. Flag differences in
+market, venue or sample period before transferring a mechanism.

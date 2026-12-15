@@ -22,7 +22,7 @@ jobs:
       - run: npm run build:web
       - run: npm run check:codex-protocol
       - run: pip install -r quant/requirements.txt
-      - run: command -v bwrap || (sudo apt-get update && sudo apt-get install -y bubblewrap)
+      - run: (command -v bwrap && command -v pdftotext) || (sudo apt-get update && sudo apt-get install -y bubblewrap poppler-utils)
       - run: npm test
       - name: Build once and verify the image
         id: image
