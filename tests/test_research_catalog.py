@@ -221,14 +221,15 @@ class ResearchCatalog(unittest.TestCase):
         clock = [str(START.value + i * MINUTE) for i in (0, 3, 6)]
         times = [str(int(t) + MINUTE) for t in clock]
         self.catalog.write_data([bar(LAST, j, 100 + j) for j in (0, 3, 6)])
-        self.catalog.write_data([quote(ASSET, j, str(99 + j), str(101 + j)) for j in (70, 80, 90, 250, 260, 270)])
+        self.catalog.write_data([quote(ASSET, j, str(99 + j), str(101 + j)) for j in (70, 80, 90, 125, 250, 260, 270)])
         windows = [[str(START.value + j * 10**9) for j in pair] for pair in [(70, 90), (250, 270)]]
         roster = {"instruments": {ASSET: [[times[0], times[-1]]]}, "decisionClockNs": times,
                   "quoteAudit": {"maxAgeSeconds": 3, "windowsNs": windows}}
         options = dict(evaluation_mode="cross_sectional", target_field="bar.open_to_close", max_label_age_seconds=0,
                        label_clock_ns=clock, decision_roster=roster,
                        benchmark_window={"startNs": clock[0], "endExclusiveNs": windows[1][1]})
-        self.prepare({}, 3, 7, **options)
+        coverage = self.prepare({}, 3, 7, **options)
+        self.assertEqual(coverage["quoteRows"], 5)
         labels = pd.read_parquet(self.output / "decision_labels.parquet")
         self.assertEqual(labels.entryAsk.tolist(), [171, 351])
         self.assertEqual(labels.exitBid[0], 189)
@@ -251,6 +252,18 @@ class ResearchCatalog(unittest.TestCase):
         windows[0][1] = clock[1]
         with self.assertRaisesRegex(ValueError, "precede the next release"):
             self.prepare({}, 3, 7, **options)
+
+    def test_scheduled_quote_minutes_include_boundaries_across_midnight(self):
+        from bridge import _audit_minutes
+        midnight = START.ceil("D").value
+        at = (midnight - START.value) // 1_000_000_000
+        ticks = [quote(ASSET, at + s, "99", "101") for s in (-61, -60, 0, 119, 120, 180, 300)]
+        self.catalog.write_data(ticks)
+        windows = {START.value: (midnight, midnight + 5 * MINUTE)}
+        minute_filter = _audit_minutes(windows, 60, 120)
+        selection = self.catalog.query(data_cls=QuoteTick, identifiers=[ASSET], where=minute_filter)
+        self.assertEqual([t.ts_init for t in selection], [ticks[i].ts_init for i in (1, 2, 3, 4, 6)])
+        self.assertIsNone(_audit_minutes(windows, 86400, None))
 
     def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
         self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])

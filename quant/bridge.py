@@ -432,7 +432,7 @@ def snapshot_digest(snapshots):
     return digest.hexdigest()
 
 
-def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
+def decision_quotes(catalog, frame, data_cls, start_ns, end_ns, *, where=None):
     from nautilus_trader.model.data import QuoteTick
 
     columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price", "bid_size", "ask_size"]
@@ -443,7 +443,7 @@ def decision_quotes(catalog, frame, data_cls, start_ns, end_ns):
     parts = []
     if instruments:
         scale = _fixed_scale()
-        for ticks in catalog_batches(catalog, QuoteTick, identifiers=instruments, start=start_ns, end=end_ns):
+        for ticks in catalog_batches(catalog, QuoteTick, identifiers=instruments, start=start_ns, end=end_ns, where=where):
             part = pd.DataFrame.from_records(
                 ((tick.ts_init, str(tick.instrument_id), tick.ts_event, *_quote_values(tick, scale))
                  for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
@@ -508,6 +508,19 @@ def attach_roster_values(panel, roster):
     panel["roster_value"] = values
 
 
+def _audit_minutes(windows, age, delay):
+    """Read only UTC receipt minutes that could supply a scheduled mark. Exact checks stay in score."""
+    minute = 60_000_000_000
+    if age >= 86400:
+        return None
+    minutes = set()
+    for buy, sell in windows.values():
+        for stamp in (buy, sell, buy + (delay or 0) * 1_000_000_000):
+            start = (stamp - age * 1_000_000_000) // minute
+            minutes.update(t % 1440 for t in range(start, stamp // minute + 1))
+    return f"(CAST(ts_init AS BIGINT) / {minute}) % 1440 IN ({','.join(map(str, sorted(minutes)))})"
+
+
 def audit_bar_quotes(catalog, panel, labels, audit, times, releases, start, end):
     """Private outcome marks only. Never drop a scheduled decision for lack of a later book."""
     age = audit["maxAgeSeconds"]
@@ -533,7 +546,7 @@ def audit_bar_quotes(catalog, panel, labels, audit, times, releases, start, end)
         first = max(0, min(t[0] for t in windows.values()) - age * 1_000_000_000)
         last = min(end - 1, max(t[1] for t in windows.values()))
         from nautilus_trader.model.data import Bar
-        quotes = decision_quotes(catalog, panel, Bar, first, last)
+        quotes = decision_quotes(catalog, panel, Bar, first, last, where=_audit_minutes(windows, age, delay))
     marks = scheduled_quote_marks(panel, quotes, windows, age, end, delay)
     labels[marks.columns] = marks
     return len(quotes)
