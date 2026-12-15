@@ -131,8 +131,10 @@ class CommonSupport(unittest.TestCase):
                                "ask_price": [12, 100, 5, 5, 5, 18, 100, 5, 5, 5, 22, 110, 5, 5, 5]})
         quotes["ts_event"] = quotes.ts
 
-        def measure(ticks, horizon=2, first=3):
+        def measure(ticks, horizon=2, first=3, target="quote_mid"):
             panel, labels = decision_frames(ticks, ticks, start, start + 3 * MINUTE, horizon, 60, 60)
+            if target == "quote.ask_to_bid":
+                labels = labels.assign(midpointTarget=labels.target, target=labels.askToBidTarget)
 
             def score(path, code, *args, **kwargs):
                 if code != "leaders":
@@ -146,12 +148,15 @@ class CommonSupport(unittest.TestCase):
                 labels.to_parquet(path / "decision_labels.parquet", index=False)
                 panel.to_parquet(path / "decisions.parquet", index=False)
                 result = compare_snapshot(path, {"evaluationMode": "cross_sectional", "nanLimit": .3,
-                    "horizon": horizon, "decisionIntervalSeconds": 60, "factors": [
+                    "targetField": target, "horizon": horizon, "decisionIntervalSeconds": 60, "factors": [
                         {"kind": "candidate", "id": "c", "direction": 1, "code": "leaders"}]}, score)
             self.assertEqual(result["scope"]["scoringRows"], labels.target.count())
+            self.assertEqual(result["scope"]["targetField"], target)
             return next(item["topLongQuote"] for item in result["standalone"] if item["id"] == "c")
 
-        pair = measure(quotes)["sameExitLaterEntry"]
+        original = measure(quotes)
+        self.assertEqual(measure(quotes, target="quote.ask_to_bid"), original)
+        pair = original["sameExitLaterEntry"]
         self.assertEqual((pair["delaySeconds"], pair["decisions"], pair["measured"]), (60, 1, 1))
         self.assertAlmostEqual(pair["candidate"]["meanMidpoint"], .55)
         self.assertAlmostEqual(pair["candidate"]["meanAskToBid"], .30)
@@ -362,6 +367,14 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(item["askToBid"]["currentCandidate"], 1.)
         self.assertEqual(item["delayed"], {"minutes": .5, "groups": 1, "currentCandidate": 1.,
                                             "currentReference": -1., "candidate": -1., "reference": 1.})
+        crossed = frame.assign(midpointTarget=frame.target, target=frame.askToBidTarget)
+        delay = delayed_target(crossed, {"evaluationMode": "cross_sectional", "decisionIntervalSeconds": 30})
+        item = self.stability(crossed, "cross_sectional", {"c": -1, "r": 1}, delay)["r"]
+        self.assertAlmostEqual(item["meanGain"], -1.6)
+        self.assertNotIn("askToBid", item)
+        self.assertAlmostEqual(item["midpoint"]["currentCandidate"], -1.)
+        self.assertAlmostEqual(item["midpoint"]["candidate"], 1.)
+        self.assertAlmostEqual(item["delayed"]["candidate"], 1.)
         frame.loc[frame.ts == 9 * step, "ts"] = DAY - step
         frame["targetTs"] = frame.ts + MINUTE
         matched = self.stability(frame, "cross_sectional", {"c": -1, "r": 1}, None)
@@ -473,6 +486,8 @@ class CommonSupport(unittest.TestCase):
                              for t in range(7) for i in range(6)],
                             columns=["ts", "instrument", "target", "signal", "reference"])
         rows.loc[rows.ts == 0, "signal"] = 1.
+        rows["midpointTarget"] = -rows.target
+        rows["askToBidTarget"] = rows.target
         repeated = pd.concat([rows, rows[rows.instrument == 2]], ignore_index=True)
         repeated.index += 100
         repeated.loc[repeated.instrument == 2, "signal"] += [1.] * 7 + [-1.] * 7

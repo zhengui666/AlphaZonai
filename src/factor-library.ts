@@ -2,7 +2,7 @@ import {tableRecord,type Tx} from './store.ts';
 import type {JSONType as JsonValue} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
 import type {Candidate,Revision,FactorInputs,EvaluationMode} from './method.ts';
-import {researchDataSource} from './research-context.ts';
+import {askToBidTarget,researchDataSource} from './research-context.ts';
 import type {FactorSource} from './factor-discovery.ts';
 
 type Source = {name:string;url:string;version:string};
@@ -111,7 +111,7 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
     const labels=(input.labelStats as Partial<Record<EvaluationMode,JsonValue>>|undefined)?.[mode];
     if(labels)scope.labels=labels;
     if(mode==='cross_sectional'&&!(input.evaluationMode===mode&&scope.labelClockNs)){
-      scope.targetField='quote_mid';
+      if(scope.targetField!==askToBidTarget)scope.targetField='quote_mid';
       delete scope.maxLabelAgeSeconds;
       if(input.evaluationMode!==mode){
         delete scope.warmupSeconds;

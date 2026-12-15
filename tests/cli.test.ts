@@ -387,6 +387,20 @@ test('budget and scope are explicit and no preview silently drops incompatible f
     horizon:5,seed:42,serviceTier:null,maxLabelAgeSeconds:0,webResearch:true,localFactorSearch:true});
 });
 
+test('quote panels can request a paid spread on runs and fixed revisions',async()=>{
+  const args=['--id',run,...dates,'--dry-run','--target-field','quote.ask_to_bid'];
+  const start=['runs','start',...limits,...args],panel=[...start,'--evaluation-mode','cross_sectional'];
+  const fixed=['factors','evaluate','--revision','rev-42',...args];
+  for(const command of [panel,fixed]){
+    const result=await invoke([...command,'--max-quote-age-seconds','2']);
+    assert.equal(result.code,0,result.err);
+    assert.equal(JSON.parse(result.out).data.body.targetField,'quote.ask_to_bid');
+  }
+  for(const command of [start,[...start,'--evaluation-mode','time_series'],[...panel,'--max-label-age-seconds','1'],
+    [...fixed,'--label-clock-file','-','--max-label-age-seconds','0'],['events','stats',...args,'--drop-threshold','0.01']])
+    assert.equal((await invoke(command,'["1","2"]')).code,2);
+});
+
 test('the label clock file carries exact nanosecond strings on native runs and factor evaluations',async()=>{
   const clock=['1790816400000000001','1790816400000000002'],input=JSON.stringify(clock);
   const args=['--id',run,...dates,'--dry-run','--label-clock-file','-','--max-label-age-seconds','0'];

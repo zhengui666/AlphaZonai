@@ -6,6 +6,7 @@ import type {DiscoveryControl} from './run-state.ts';
 import {availableModes} from './design-feasibility.ts';
 
 export const MAX_DIRECTION_LENGTH=4000;
+export const askToBidTarget='quote.ask_to_bid';
 export function isEvaluationMode(value:unknown):value is EvaluationMode{
   return value==='time_series'||value==='cross_sectional';
 }
@@ -115,8 +116,9 @@ export function researchScope(raw:Record<string,unknown>,mode?:EvaluationMode){
   if(scheduledPanel){
     if(targetField!=='close'&&targetField!=='bar.open_to_close')invalid('targetField','BAR_TARGET_REQUIRED');
   }else if(mode==='cross_sectional'){
-    for(const key of ['targetField','maxLabelAgeSeconds'])if(raw[key]!==undefined)invalid(key,'TIME_SERIES_ONLY');
-  }
+    if(targetField!==undefined&&targetField!==askToBidTarget)invalid('targetField','TIME_SERIES_ONLY');
+    if(raw.maxLabelAgeSeconds!==undefined)invalid('maxLabelAgeSeconds','TIME_SERIES_ONLY');
+  }else if(targetField===askToBidTarget)invalid('targetField','CROSS_SECTIONAL_ONLY');
   const interval=raw.decisionIntervalSeconds===undefined?60:integer(raw.decisionIntervalSeconds,'decisionIntervalSeconds');
   return {
     start:timestamp('start'),end:timestamp('end'),horizon:integer(raw.horizon===undefined?5:raw.horizon,'horizon'),
@@ -203,6 +205,7 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   const retimed=scheduledPanel&&!!roster?.decisionClockNs;
   const source=input.dataSource??(input.data&&researchDataSource(input.data));
   const native=series||scheduledPanel;
+  const askToBid=!native&&input.targetField===askToBidTarget;
   const selected=mode&&input.fieldCatalog?.[mode];
   const catalog=mode?selected:input.fieldCatalog;
   const fields=selected?.native??input.featureColumns;
@@ -225,7 +228,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
     instruments:input.instruments,medianPositiveNativeGapSeconds:input.medianPositiveNativeGapSeconds,...(catalog?{fieldCatalog:catalog}:{featureColumns:fields}),instrumentField:input.instrumentField,
     fieldUnits,
     ...(series&&{labelRows:input.labelRows}),
-    ...(native&&{targetField:input.targetField,maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
+    ...((native||askToBid)&&{targetField:input.targetField}),
+    ...(native&&{maxLabelAgeSeconds:input.maxLabelAgeSeconds}),
     ...(input.warmupSeconds&&{warmupSeconds:input.warmupSeconds,warmupRows:input.warmupRows,inputStartNs:input.inputStartNs}),
     ...(panel&&!scheduledPanel&&{decisionIntervalSeconds:input.decisionIntervalSeconds,maxQuoteAgeSeconds:input.maxQuoteAgeSeconds}),
     ...(panel&&{decisionLabelRows:input.decisionLabelRows}),
@@ -253,7 +257,8 @@ export function researchPromptContext(input:PromptInputs={},mode=input.evaluatio
   if(panel)lines.push('cross_sectional compares at least five instruments at each UTC decision time ts (ns). '+
     (scheduledPanel?(retimed?'':'Only Bars with ts_init equal to ts participate. ')+
     'Missing releases are never carried forward. Rank before checking future availability. Panel lags count each instrument’s eligible scheduled releases. Native histories can include off-schedule Bars. The fixed-minute delay check is unavailable.':
-    'Each decision row pairs the latest native features with a fresh quote. The three prices are always present together: finite 0 < quote_bid <= quote_ask and quote_mid computed from both. Displayed quote_bid_size and quote_ask_size must be finite and positive when supplied. quote_ts is availability and quote_event_ts is event time (UTC ns). Require quote_event_ts <= quote_ts <= ts and both ages within maxQuoteAgeSeconds. Last arrival wins ties. Invalid latest quotes omit the row without fallback. Lags can be missing during warm-up. Snapshots do not show intervening order flow. Quote freshness does not imply native feature freshness. Returns use fresh midpoints.')+
+    'Each decision row pairs the latest native features with a fresh quote. The three prices are always present together: finite 0 < quote_bid <= quote_ask and quote_mid computed from both. Displayed quote_bid_size and quote_ask_size must be finite and positive when supplied. quote_ts is availability and quote_event_ts is event time (UTC ns). Require quote_event_ts <= quote_ts <= ts and both ages within maxQuoteAgeSeconds. Last arrival wins ties. Invalid latest quotes omit the row without fallback. Lags can be missing during warm-up. Snapshots do not show intervening order flow. Quote freshness does not imply native feature freshness. '+
+    (askToBid?'The target is future fresh bid / current ask − 1 before depth, fill risk and commissions. Never condition eligibility or ranking on future outcomes or their availability.':'Returns use fresh midpoints.'))+
     ' For separate native histories define event_signal_<name>(events) functions. Read each latest value as df.event_signal_<name> at decisions. List the source fields only.'+
     ' Native minHistory is applied before factor(df) receives eligible decisions. A full n-row window inside factor still needs n eligible decisions per instrument. Mark its initial cumsum(1) < n as warm-up with abstain=true and a NaN factor.');
   lines.push('Use only observations available then. Lags count available rows. A typical positive native gap is descriptive. Tied timestamps and session gaps preclude exact conversions to elapsed time. Return one signal vector. A DataFrame with factor and abstain is valid: factor is the sole signal, abstain is a Boolean exclusion mask. Known exclusions require abstain=true and a NaN factor. Missing inputs alone require abstain=false and a NaN factor. Units apply to this selection only. Flag any missing data or units needed to test the hypothesis.');

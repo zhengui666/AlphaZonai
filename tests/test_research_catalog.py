@@ -504,6 +504,34 @@ class ResearchCatalog(unittest.TestCase):
         self.assertEqual(ranked["failure"], "INSUFFICIENT_CROSS_SECTIONS")
         self.assertEqual(ranked["coverage"]["quoteRows"], 2)
 
+    def test_quote_target_changes_the_label_and_keeps_decision_inputs_and_clock(self):
+        self.catalog.write_data([quote(ASSET, 0, "98", "102"), quote(ASSET, 60, "99", "103"),
+                                 quote(ASSET, 120, "101", "105", event_second=111)])
+        data = {"data_cls": "QuoteTick"}
+        options = dict(evaluation_mode="cross_sectional", decision_interval_seconds=60, max_quote_age_seconds=3)
+        base = self.prepare(data, 1, 3, **options)
+        inputs = pd.read_parquet(self.output / "decisions.parquet")
+        old = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertEqual(base["labelStats"]["cross_sectional"]["targetField"], "quote_mid")
+        target = "quote.ask_to_bid"
+        marked = self.prepare(data, 1, 3, target_field=target, **options)
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertNotEqual(base["snapshotId"], marked["snapshotId"])
+        self.assertEqual(marked["targetField"], target)
+        self.assertEqual(marked["labelStats"]["cross_sectional"]["targetField"], target)
+        self.assertEqual(marked["decisionLabelRows"], 1)
+        self.assertAlmostEqual(labels.target.iloc[0], 99 / 102 - 1)
+        self.assertAlmostEqual(labels.midpointTarget.iloc[0], .01)
+        self.assertTrue(np.isnan(labels.target.iloc[1]))
+        pd.testing.assert_series_equal(labels.midpointTarget, old.target, check_names=False)
+        pd.testing.assert_series_equal(labels.target, old.askToBidTarget, check_names=False)
+        pd.testing.assert_series_equal(labels.targetTs, old.targetTs)
+        pd.testing.assert_frame_equal(inputs, pd.read_parquet(self.output / "decisions.parquet"))
+        self.assertFalse({"target", "midpointTarget", "askToBidTarget"}.intersection(inputs))
+        for invalid in ({}, {"evaluation_mode": "time_series"}, {**options, "max_label_age_seconds": 1}):
+            with self.assertRaisesRegex(ValueError, "quote.ask_to_bid"):
+                self.prepare(data, 1, 3, target_field=target, **invalid)
+
     def test_irregular_stream_uses_the_last_update_by_the_horizon_and_requires_followup(self):
         self.catalog.write_data([tick(ASSET, 0, 100, "first"), tick(ASSET, 4, 110, "before"),
                                  tick(ASSET, 6, 130, "after")])

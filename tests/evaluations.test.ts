@@ -8,7 +8,7 @@ import {ctx,withAbortSignal} from '../src/store.ts';
 import {Store} from '../src/store.ts';
 import {EvaluationIndex,EvaluationRecord,createEvaluationTask,reconcileEvaluations,submitEvaluation,submitEvaluationBatch} from '../src/evaluations.ts';
 import {registerWindow} from '../src/run-state.ts';
-import {researchPromptContext} from '../src/research-context.ts';
+import {researchPromptContext,researchScope} from '../src/research-context.ts';
 import {evaluationScope,FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
 import type {Driver} from '../src/driver.ts';
@@ -288,6 +288,22 @@ test('a fixed revision can be measured without models, survives retries and neve
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
 });
 
+test('ask-to-bid targets require an explicit quote panel and stay visible in implementation prompts',()=>{
+  const input={start:'200',end:'400',targetField:'quote.ask_to_bid'};
+  for(const mode of [undefined,'time_series'] as const)
+    assert.throws(()=>researchScope(input,mode),{field:'targetField',reason:'CROSS_SECTIONAL_ONLY'});
+  const mode='cross_sectional';
+  assert.throws(()=>researchScope({...input,maxLabelAgeSeconds:0},mode),{field:'maxLabelAgeSeconds'});
+  assert.throws(()=>researchScope({...input,maxLabelAgeSeconds:0,labelClockNs:['200','300']},mode),{reason:'BAR_TARGET_REQUIRED'});
+  const panel=researchScope({...input,decisionIntervalSeconds:5,maxQuoteAgeSeconds:1},mode);
+  const prompt=researchPromptContext(panel,mode,false);
+  assert.match(prompt,/"targetField":"quote\.ask_to_bid"/);
+  assert.match(prompt,/"decisionIntervalSeconds":5,"maxQuoteAgeSeconds":1/);
+  assert.match(prompt,/future fresh bid \/ current ask − 1 before depth, fill risk and commissions/);
+  assert.match(prompt,/Never condition eligibility or ranking on future outcomes or their availability/);
+  assert.doesNotMatch(prompt,/Returns use fresh midpoints/);
+});
+
 test('scheduled Bar evaluations preserve the saved panel target and separate directions by return leg',async t=>{
   const revision={...publicFactorPins.find(f=>f.evaluationMode==='cross_sectional')!,runId:'r'};
   const decisionRoster={instruments:{'ONE.SIP':[['200','300']]}};
@@ -354,8 +370,17 @@ test('scheduled Bar evaluations preserve the saved panel target and separate dir
     await assert.rejects(delayed(delay),{reason:'INVALID_INTEGER'});
   await assert.rejects(delayed(1,'1700000001000000000'),{reason:'INVALID_QUOTE_WINDOW'});
   await assert.rejects(delayed(2),{reason:'INVALID_QUOTE_WINDOW'});
-  const quoted=await submit({targetField:undefined,maxLabelAgeSeconds:undefined,labelClockNs:undefined,decisionIntervalSeconds:1});
-  assert.equal((await store.snapshot(EvaluationRecord,quoted))!.scope.warmupSeconds,60);
+  const panel={targetField:undefined,maxLabelAgeSeconds:undefined,labelClockNs:undefined,decisionIntervalSeconds:1};
+  const quoted=(await store.snapshot(EvaluationRecord,await submit(panel)))!;
+  assert.equal(quoted.scope.warmupSeconds,60);
+  assert.match(researchPromptContext(quoted.scope),/Returns use fresh midpoints/);
+  const crossing={...panel,targetField:'quote.ask_to_bid'};
+  const marked=(await store.snapshot(EvaluationRecord,await submit(crossing)))!;
+  assert.equal(evaluationScope(marked.scope,revision).targetField,crossing.targetField);
+  await store.waitForJob(quoted.task,withAbortSignal(AbortSignal.timeout(5000)));
+  await store.waitForJob(marked.task,withAbortSignal(AbortSignal.timeout(5000)));
+  await assert.rejects(submit({...panel,directionFrom:marked.id}),{reason:'SCOPE_MISMATCH'});
+  await assert.rejects(submit({...crossing,directionFrom:quoted.id}),{reason:'SCOPE_MISMATCH'});
 });
 
 test('a preparation memory failure records the requested and available bytes',async t=>{

@@ -20,7 +20,7 @@ import pandas as pd
 from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_isolated, field_catalog
 from causal import is_event_signal
 from preflight import scoring_inputs, snapshot_facts
-from score import BAR_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price, roster_mask, scheduled_quote_marks
+from score import BAR_RETURN, QUOTE_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price, roster_mask, scheduled_quote_marks
 from benchmark import compare_snapshot
 from rank_stats import typical_step_ns
 from score_cache import cache_entry, label_file, read_entry, save_entry
@@ -403,7 +403,7 @@ def label_stats(labels, mode, field, horizon, max_age):
     clock = labels.attrs.get("labelClock", "decisions" if panel else "observations")
     gaps = (pd.Series(0., index=labels.index[known]) if clock == "next_release" else
             (labels.ts[known].astype("int64") + horizon * 60_000_000_000 - labels.targetTs[known]) / 1e9)
-    return {"targetField": "quote_mid" if panel else field, "clock": clock,
+    return {"targetField": "quote_mid" if panel and field != QUOTE_RETURN else field, "clock": clock,
             "horizonMinutes": horizon, "maxAgeSeconds": max_age, "validRows": valid,
             "coverage": valid / len(labels) if len(labels) else None,
             "maxGapSeconds": float(gaps.max()) if len(gaps) else None,
@@ -567,6 +567,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if max_label_age_seconds is not None and (type(max_label_age_seconds) is not int or max_label_age_seconds < 0):
         raise ValueError("maxLabelAgeSeconds must be a non-negative integer")
     scheduled_panel = evaluation_mode == "cross_sectional" and label_clock_ns is not None
+    crossed = target_field == QUOTE_RETURN
+    if crossed and (evaluation_mode != "cross_sectional" or scheduled_panel or max_label_age_seconds is not None):
+        raise ValueError("quote.ask_to_bid requires a cross-sectional quote clock")
     roster = times = None
     if decision_roster is not None:
         if evaluation_mode != "cross_sectional":
@@ -608,7 +611,7 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     derived_mid = issubclass(data_cls, QuoteTick) and not frame.empty and "mid" not in frame
     if derived_mid:
         frame["mid"] = (frame.bid_price + frame.ask_price) / 2
-    target_field = native_field(target_field)
+    target_field = None if crossed else native_field(target_field)
     if target_field is None:
         target_field = next((field for field in ("close", "price", "mid", "close_price") if field in frame), None)
         if target_field is None and data_cls.__name__ in ("MarkPriceUpdate", "IndexPriceUpdate"):
@@ -669,6 +672,12 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         decisions, decision_labels = decision_frames(
             frame, quotes, decision_start, last_ns + 1, horizon, decision_interval_seconds, age, roster,
         )
+        if crossed:
+            # Both outcomes use the same fresh books. Change only the private scoring label.
+            target_field = QUOTE_RETURN
+            decision_labels["midpointTarget"] = decision_labels.target
+            decision_labels["target"] = decision_labels.askToBidTarget
+            decision_labels.attrs["targetField"] = target_field
         if warmup_seconds or roster is not None:
             scored = decision_labels
         decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),

@@ -10,6 +10,7 @@ MIN_PAIRS = 5
 MIN_MI_PAIRS = 16
 MIN_NORMAL_NORM = np.sqrt(np.finfo(float).tiny)
 BAR_RETURN = "bar.open_to_close"
+QUOTE_RETURN = "quote.ask_to_bid"
 
 
 def observation_price(target_field):
@@ -609,8 +610,9 @@ def decision_rows(frame, columns):
     if not duplicates.any():
         return frame
     aggregation = dict.fromkeys([*columns, "target"], "mean")
-    if "askToBidTarget" in frame:
-        aggregation["askToBidTarget"] = "mean"
+    for outcome in ("askToBidTarget", "midpointTarget"):
+        if outcome in frame:
+            aggregation[outcome] = "mean"
     if "targetTs" in frame:
         aggregation["targetTs"] = "max"
     merged = frame.groupby(keys, sort=False, as_index=False).agg(aggregation)

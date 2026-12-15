@@ -29,7 +29,7 @@ const market={
   horizon:integer('Forward-return horizon in minutes (default 5).'),
   'data-file':arg('file','Native Nautilus catalog query as JSON. Use - for stdin.'),
   'instrument-field':arg('string','Source column identifying each instrument.'),
-  'target-field':arg('string','Time-series price field or bar.open_to_close for the future bar’s own return. Scheduled Bar panels require close or bar.open_to_close.'),
+  'target-field':arg('string','Time-series price field or bar.open_to_close. Scheduled Bar panels require close or bar.open_to_close. Quote panels default to midpoint returns, or use quote.ask_to_bid for the later bid divided by the current ask minus one.'),
   'max-label-age-seconds':integer('Maximum seconds from the last price to the requested horizon. Zero requires an exact match.',0),
 };
 const factorClock={
@@ -266,6 +266,12 @@ async function requestPlan(name,spec,raw){
     for(const key of ['instrument-field','target-field','decision-interval-seconds','max-quote-age-seconds','max-label-age-seconds','warmup-seconds'])
       if(raw[key]!==undefined)body[camelCase(key)]=raw[key];
     const scheduledPanel=raw['evaluation-mode']==='cross_sectional'&&raw['label-clock-file']!==undefined;
+    const crossed=body.targetField==='quote.ask_to_bid';
+    if(crossed&&(name==='events stats'||raw['label-clock-file']!==undefined||
+      (name==='runs start'&&raw['evaluation-mode']!=='cross_sectional')))
+      throw usage('quote.ask_to_bid requires a cross-sectional quote panel.','target-field','CROSS_SECTIONAL_ONLY');
+    if(crossed&&body.maxLabelAgeSeconds!==undefined)
+      throw usage('Quote panels use --max-quote-age-seconds.','max-label-age-seconds','TIME_SERIES_ONLY');
     const quoteClock=body.decisionIntervalSeconds||body.maxQuoteAgeSeconds;
     if(scheduledPanel&&quoteClock)throw usage('Scheduled Bar panels cannot use a quote clock.','label-clock-file','QUOTE_CLOCK_CONFLICT');
     const implicit=name==='runs start'&&!raw['evaluation-mode'];
@@ -297,8 +303,8 @@ async function requestPlan(name,spec,raw){
       if(raw.connection&&!raw.model)throw usage('--connection requires --model.','connection','MODEL_REQUIRED');
       if(scheduledPanel&&body.targetField!=='close'&&body.targetField!=='bar.open_to_close')
         throw usage('Scheduled Bar panels require --target-field close or bar.open_to_close.','target-field','BAR_TARGET_REQUIRED');
-      if(raw['evaluation-mode']==='cross_sectional'&&!scheduledPanel&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
-        throw usage('Without --label-clock-file, cross-sectional returns use quote midpoints and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
+      if(raw['evaluation-mode']==='cross_sectional'&&!scheduledPanel&&!crossed&&(body.targetField||body.maxLabelAgeSeconds!==undefined))
+        throw usage('Quote panels use midpoint returns or quote.ask_to_bid and --max-quote-age-seconds.',body.targetField?'target-field':'max-label-age-seconds','TIME_SERIES_ONLY');
       const direction=raw.direction??await readText(raw,'direction-file');
       if(direction!==undefined&&direction.length>4000)throw usage('Research direction cannot exceed 4000 characters.','direction','INVALID_TEXT');
       Object.assign(body,{preset:'minute',seed:raw.seed??42,generations:raw.generations??3,direction:direction?.trim(),

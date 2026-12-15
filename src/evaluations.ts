@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {tableRecord,workflowJob,type Tx,type JobId} from './store.ts';
 import type {JSONType as JsonValue} from 'zod';
-import {researchScope,scopeFields} from './research-context.ts';
+import {askToBidTarget,researchScope,scopeFields} from './research-context.ts';
 import {FactorRecord,type FactorEntry} from './factor-library.ts';
 import type {BenchmarkFactor,BenchmarkResult} from './factor-benchmark.ts';
 import type {Coverage,Driver,DriverConfig,EventReport} from './driver.ts';
@@ -70,7 +70,7 @@ function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope
   const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster}=scope;
   const units=Object.entries(scope.fieldUnits??{});
   const quotes=evaluationMode==='cross_sectional'&&!labelClockNs;
-  return {horizon,instrumentField:instrumentField??null,targetField:quotes?'quote_mid':targetField,
+  return {horizon,instrumentField:instrumentField??null,targetField:quotes&&targetField!==askToBidTarget?'quote_mid':targetField,
     ...(units.length&&{fieldUnits:Object.fromEntries(units.sort(([a],[b])=>a<b?-1:a>b?1:0))}),
     evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster,...(quotes&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};

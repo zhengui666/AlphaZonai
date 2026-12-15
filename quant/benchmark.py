@@ -8,7 +8,7 @@ import pyarrow as pa
 
 from rank_stats import (DAY, MINUTE, daily_rank_terms, daily_residuals, decision_terms, equal_assets, groups,
                         shifted_ns, streams, typical_step_ns)
-from score import MIN_PAIRS, _correlations, ambiguous_streams, decision_rows, grouped_scores, observation_price
+from score import MIN_PAIRS, QUOTE_RETURN, _correlations, ambiguous_streams, decision_rows, grouped_scores, observation_price
 from score_cache import label_file
 
 
@@ -158,6 +158,10 @@ def _leader_dates(selected, field):
     return result
 
 
+def _midpoint_field(labels):
+    return "midpointTarget" if "midpointTarget" in labels else "target"
+
+
 def _later_entry_marks(labels, book, delay_seconds):
     """Reprice the original exit from the very next decision, privately in the benchmark."""
     # decision_frames emits one fresh book per instrument and clock in time order.
@@ -170,7 +174,7 @@ def _later_entry_marks(labels, book, delay_seconds):
     available = (following >= 0) & (ts[following] == later) & (receipt > ts) & (receipt <= later)
     valid = available & (labels.targetTs.to_numpy() > later)
     marks = {"ts": ts}
-    for target, field in (("target", "quote_mid"), ("askToBidTarget", "quote_ask")):
+    for target, field in ((_midpoint_field(labels), "quote_mid"), ("askToBidTarget", "quote_ask")):
         entry = book[field].to_numpy()
         move = (1 + labels[target].to_numpy()) * entry / entry[following] - 1
         move[~valid] = np.nan
@@ -217,7 +221,8 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
     """Select before observing outcomes. Never replace a missing winner with a runner-up."""
     quote = "askToBidTarget" in labels
     if quote:
-        fields = {"target": "meanMidpoint", "askToBidTarget": "meanAskToBid"}
+        midpoint = _midpoint_field(labels)
+        fields = {midpoint: "meanMidpoint", "askToBidTarget": "meanAskToBid"}
     elif "gapTarget" in labels:
         fields = {"target": "meanOpenToClose", "gapTarget": "meanGap", "closeToCloseTarget": "meanCloseToClose"}
     else:
@@ -298,8 +303,8 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
         result["positiveLeaders"] = {"decisions": len(positive), "measured": len(priced), **_marks(priced)}
     if quote and "entryCost" in rows and len(selected):
         # Express all legs per dollar at the initial ask, before averaging tied leaders.
-        entries = rows.loc[winners, ["ts", "entryCost", "target"]]
-        move = entries.target * (1 - entries.entryCost)
+        entries = rows.loc[winners, ["ts", "entryCost", midpoint]]
+        move = entries[midpoint] * (1 - entries.entryCost)
         legs = entries.assign(move=move).groupby("ts")[["entryCost", "move"]].mean()
         costs = result["onEntryAsk"] = {"meanEntryCostAll": float(legs.entryCost.mean())}
         # Entry costs are known on every decision, including clocks with missing exits.
@@ -344,7 +349,7 @@ def stability_metrics(frame, columns, directions, panel, delayed, scores, residu
         alternatives["delayed"] = delayed[1]
     if "midpointTarget" in frame:
         alternatives["midpoint"] = frame.midpointTarget
-    if panel and "askToBidTarget" in frame:
+    elif panel and "askToBidTarget" in frame:
         alternatives["askToBid"] = frame.askToBidTarget
     matched = {}
     for name, target in alternatives.items():
@@ -488,7 +493,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         # An evaluation can inherit a configured trailing control from the source discovery.
         lag = next((int(key.rsplit(":", 1)[1]) for key in directions if key.startswith("control:trailing-return:")), None)
     source, units = config.get("dataClass", ""), config.get("fieldUnits", {})
-    price_field = observation_price(config.get("targetField"))
+    target_field = config.get("targetField")
+    price_field = observation_price(target_field)
     # Scheduled Bar panels use native-price controls, still scored across instruments.
     quote_panel = mode == "cross_sectional" and config.get("labelClockNs") is None
     control_mode = "cross_sectional" if quote_panel else "time_series"
@@ -552,7 +558,9 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
                                     "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "warmupSeconds", "labelClockNs",
                                     "decisionRoster") if k in config}
-    scope.update(evaluationMode=mode, targetField="quote_mid" if quote_panel else config.get("targetField"),
+    if quote_panel and target_field != QUOTE_RETURN:
+        target_field = "quote_mid"
+    scope.update(evaluationMode=mode, targetField=target_field,
                  observations=len(labels), scoringRows=scoring_rows, labeledRows=len(labeled),
                  instruments=labeled.instrument.nunique(), firstTsNs=str(labeled.ts.min()) if len(labeled) else None,
                  lastTsNs=str(labeled.ts.max()) if len(labeled) else None,
