@@ -2,7 +2,7 @@ import { memo, useEffect, useEffectEvent, useMemo, useState } from 'react'
 import type { GenerationRecord, RunSummary } from '../../src/run-state.ts'
 import { Back, Details, External, Fields, Icon, Metrics, Notice, Status, fmt, link, short, stamp, useApi, useLang, useMobile, type PageProps } from './shared.tsx'
 import CandidateDetail from './CandidateDetail.tsx'
-import { reportChanged, candidates, filterCandidates, finished, initialFilters, rankIC, reasonText, type Entry, type Filters, type Live, type Run } from './research.ts'
+import { reportChanged, reportLabels, candidates, filterCandidates, finished, initialFilters, rankIC, reasonText, type Entry, type Filters, type Live, type Run } from './research.ts'
 import type { FactorSummary } from '../../src/factor-library.ts'
 import { Mode } from './Factors.tsx'
 import './research.css'
@@ -374,8 +374,11 @@ function Report({ run, status }: { run: Run; status: Live | Run }) {
       {coverage && <Metrics items={[
         [t('发现期品种数', 'Discovery instruments'), fmt(coverage.instruments)],
         [t('观测行数', 'Observations'), fmt(coverage.rows)],
-        [t('标签行数', 'Label rows'), fmt(coverage.labelRows)],
         [t('决策行数', 'Decision rows'), fmt(coverage.decisionRows)],
+        ...reportLabels(coverage, input.evaluationMode).map(({ panel, rows, target }) => [
+          panel ? t('决策标签行数', 'Decision label rows') : t('行情标签行数', 'Native label rows'),
+          <>{fmt(rows)}{target && <div className="small muted">{target}</div>}</>,
+        ] as const),
       ]}/>}
     </section>
     <h2>{t('执行概况', 'Execution')}</h2>

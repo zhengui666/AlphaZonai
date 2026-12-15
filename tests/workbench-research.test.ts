@@ -1,6 +1,18 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { candidates, filterCandidates, initialFilters, rankIC } from '../web/src/research.ts'
+import { candidates, filterCandidates, initialFilters, rankIC, reportLabels } from '../web/src/research.ts'
+
+test('research reports pair each target with its own label count, including zero', () => {
+  const coverage = { labelRows: 90, decisionLabelRows: 0, targetField: 'mid',
+    labelStats: { cross_sectional: { targetField: 'quote.ask_to_bid', validRows: 0 } } }
+  const panel = { panel: true, rows: 0, target: 'quote.ask_to_bid' }
+  const native = { panel: false, rows: 90, target: 'mid' }
+  assert.deepEqual(reportLabels(coverage, 'cross_sectional'), [panel])
+  assert.deepEqual(reportLabels(coverage, 'time_series'), [native])
+  assert.deepEqual(reportLabels(coverage), [native, panel])
+  assert.deepEqual(reportLabels({ labelRows: 90, decisionLabelRows: 7 }, 'cross_sectional'),
+    [{ panel: true, rows: 7, target: undefined }])
+})
 
 test('finalists retain their original generation and follow the run-wide shortlist', () => {
   const base = { parents: [], operation: 'seed', role: 'Liquidity', mode: '', revisions: [], reviews: [] }

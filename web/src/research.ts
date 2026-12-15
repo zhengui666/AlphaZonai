@@ -7,6 +7,17 @@ export type Live = ReturnType<typeof runStatus>
 export const finished = (status: Run['status']) => ['completed', 'stopped', 'failed'].includes(status)
 export const rankIC = (row: Candidate) => (row.selectionScores ?? row.scores)?.rank_ic
 
+export function reportLabels(coverage: NonNullable<Run['coverage']>, mode?: Run['input']['evaluationMode']) {
+  return (['time_series', 'cross_sectional'] as const).flatMap(key => {
+    if (mode && mode !== key) return []
+    const panel = key === 'cross_sectional'
+    const stats = coverage.labelStats?.[key]
+    const rows = stats?.validRows ?? (panel ? coverage.decisionLabelRows : coverage.labelRows)
+    const target = stats?.targetField ?? (panel ? undefined : coverage.targetField)
+    return rows === undefined ? [] : [{ panel, rows, target }]
+  })
+}
+
 // The last generation can promote earlier candidates. Their rows stay in the original generation.
 type Generation = Pick<GenerationRecord, 'index' | 'exploratory' | 'rows' | 'elites' | 'parents' | 'reasons'>
 export function candidates(run: { generations: Generation[]; confirmationShortlist?: { id: string }[] }) {
