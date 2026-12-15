@@ -241,7 +241,7 @@ const audit={version:z.literal(1),status:z.literal('reconciled')};
 const fillClock=z.string().regex(/^[0-9]{1,20}$/);
 const sideCosts=z.strictObject({spreadCost:text,fillVsQuoteCost:text});
 const quoteCosts=sideCosts.extend({midpoint:text,roundingCost:text});
-const buyIoc=z.strictObject({
+const iocTicket=z.strictObject({
   instrument:text,orderId:text,createdNs:fillClock,submittedNs:fillClock.nullable(),
   status:text,terminal:z.boolean(),quantity:text,filled:text,limit:text,
   quote:z.strictObject({eventNs:fillClock,receiptNs:fillClock,bid:text,ask:text,bidSize:text,askSize:text}).nullable(),
@@ -256,7 +256,7 @@ const backtest=z.looseObject({
       firstOpenPosition:z.strictObject({atNs:fillClock,instrument:text,side:text,quantity:text}).optional(),
       execution:z.strictObject({maxQuoteAgeSeconds:z.int().positive(),matchedFills:count,
         freshAtFill:count.optional(),expiredSubmissionQuotes:count.optional(),
-        buyIocs:z.array(buyIoc).optional(),
+        buyIocs:z.array(iocTicket).optional(),sellIocs:z.array(iocTicket).optional(),
         bySide:z.strictObject({buy:sideCosts,sell:sideCosts}).optional(),
         pnl:quoteCosts.extend({beforeFees:text,net:text}).optional()}).optional(),
       daily:z.strictObject({

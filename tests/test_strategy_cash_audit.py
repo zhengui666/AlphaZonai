@@ -55,7 +55,7 @@ def quotes(bid=9.99, ask=10):
 
 class CashAuditTest(unittest.TestCase):
     def exercise(self, offsets, daily_closes=False, trade=True, quote_age=None, latency=None,
-                 strategy=Fixture, buy_iocs=False, **prices):
+                 strategy=Fixture, buy_iocs=False, sell_iocs=False, **prices):
         e = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(e.dispose)
         e.add_venue(INST.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
@@ -65,14 +65,14 @@ class CashAuditTest(unittest.TestCase):
         end = T + max(5 * S, offsets[-1] + S)
         if latency:
             e.add_actor(strategy_backtest.VenueClock({INST.id.venue.value: latency}, end))
-        audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes, quote_age, buy_iocs)
+        audit = CashAudit([str(T + x) for x in offsets], T, end, daily_closes, quote_age, buy_iocs, sell_iocs)
         e.add_actor(audit)
         if trade:
             e.add_strategy(strategy())
         e.run(start=T, end=end)
         return audit, e.cache
 
-    def test_buy_iocs_keep_misses_with_their_own_submission_book(self):
+    def test_iocs_keep_misses_with_their_own_submission_book(self):
         class BuyLimits(Fixture):
             def on_quote_tick(self, quote):
                 if quote.ts_event == T + S:
@@ -80,17 +80,26 @@ class CashAuditTest(unittest.TestCase):
                         self.submit_order(self.order_factory.limit(
                             INST.id, OrderSide.BUY, INST.make_qty(10), INST.make_price(limit),
                             time_in_force=TimeInForce.IOC))
-                elif quote.ts_event == T + 3 * S:
-                    super().on_quote_tick(quote)
+                elif quote.ts_event in (T + 2 * S, T + 3 * S):
+                    price = 10 if quote.ts_event == T + 2 * S else 9.99
+                    self.submit_order(self.order_factory.limit(
+                        INST.id, OrderSide.SELL, INST.make_qty(10), INST.make_price(price),
+                        time_in_force=TimeInForce.IOC))
 
-        def run(enabled):
+        def run(enabled, sell=False):
             audit, cache = self.exercise([S // 2, 4 * S], daily_closes=True, quote_age=1,
-                                         strategy=BuyLimits, buy_iocs=enabled)
+                                         strategy=BuyLimits, buy_iocs=enabled, sell_iocs=sell)
             return audit.reconcile(cache)
 
         result = run(True)
         orders = result["execution"].pop("buyIocs")
         self.assertEqual(result, run(False))
+        sales = run(False, True)
+        tickets = sales["execution"].pop("sellIocs")
+        self.assertEqual(result, sales)
+        self.assertEqual([(r["filled"], r["quote"]["receiptNs"]) for r in tickets],
+                         [("0", str(T + 2*S)), ("10", str(T + 3*S))])
+        self.assertEqual(tickets[0]["quote"]["bid"], "9.99")
         self.assertEqual([(r["limit"], r["filled"]) for r in orders], [("9.98", "0"), ("10", "10")])
         for r in orders:
             self.assertTrue(r["terminal"])
@@ -343,12 +352,14 @@ class CashAuditTest(unittest.TestCase):
                     strategy_receiver.run_backtest({**profile, "cash_audit_checkpoints": ["1", "2"],
                                                     "cash_audit_daily_closes": True, "stream_by_day": True,
                                                     "cash_audit_quote_age_seconds": 2, "cash_audit_buy_iocs": True,
+                                                    "cash_audit_sell_iocs": True,
                                                     "run": {"chunk_size": 1000}}, request)
                 self.assertTrue(json.loads(worker.call_args.args[1])["stream_by_day"])
                 self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_checkpoints"], ["1", "2"])
                 self.assertTrue(json.loads(worker.call_args.args[1])["cash_audit_daily_closes"])
                 self.assertEqual(json.loads(worker.call_args.args[1])["cash_audit_quote_age_seconds"], 2)
                 self.assertTrue(json.loads(worker.call_args.args[1])["cash_audit_buy_iocs"])
+                self.assertTrue(json.loads(worker.call_args.args[1])["cash_audit_sell_iocs"])
 
     @unittest.skipUnless(os.environ.get("ALPHA_TEST_SSH") == "1", "native sandbox CI runner required")
     def test_required_audit_through_receiver_sandbox(self):
