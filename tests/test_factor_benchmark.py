@@ -82,6 +82,8 @@ class CommonSupport(unittest.TestCase):
         pair = paired_leaders(selected, selected.loc[[2]])
         self.assertEqual((pair["decisions"], pair["measured"]), (1, 0))
         self.assertIsNone(pair["difference"]["meanAskToBid"])
+        self.assertEqual(pair["candidateOnly"]["decisions"], 1)
+        self.assertNotIn("referenceOnly", pair)
 
     def test_adjacent_quote_tiers_weight_clocks_equally_and_keep_unpriced_ties(self):
         labels = pd.DataFrame({"ts": np.repeat([1, 2, 3, 4], 6), "instrument": list("ABCDEF") * 4,
@@ -200,6 +202,12 @@ class CommonSupport(unittest.TestCase):
         pair = paired_leaders(a, b)
         self.assertEqual((pair["decisions"], pair["measured"]), (2, 1))
         self.assertAlmostEqual(pair["difference"]["meanOpenToClose"], .04)
+        self.assertAlmostEqual(pair["candidateOnly"]["meanOpenToClose"], .02)
+        disjoint = paired_leaders(a.loc[[2]], b.loc[[1]])
+        self.assertEqual(disjoint["decisions"], 0)
+        self.assertEqual(disjoint["candidateOnly"]["measured"], 0)
+        self.assertIsNone(disjoint["candidateOnly"]["meanGap"])
+        self.assertAlmostEqual(disjoint["referenceOnly"]["meanOpenToClose"], -.02)
 
     def test_disjoint_leader_pools_keep_both_directions_without_a_rank_comparison(self):
         labels = pd.DataFrame({"ts": np.repeat(np.arange(5), 10), "instrument": list("ABCDEFGHIJ") * 5,

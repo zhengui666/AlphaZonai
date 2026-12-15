@@ -103,7 +103,7 @@ For multi-session cash accounts, carry actual cash forward. When unsettled proce
 Implement the formulas on received market events. Multiply each signal by its recorded discovery direction. Respect holdoutChecks. Treat discoveryQuality.adjustedGain as a search penalty heuristic. Where reported, review delayed and midpoint Rank IC against the same rows at the original price and time. Recycled ranks reproduce a reference. Avoid assuming an executable or independent gain from confirmation alone.
 ${quoteGuidance}
 ${barGuidance}
-Use pairedLeaders for differences between original selections at shared decision times. Missing exits remain unpriced.`;
+Use pairedLeaders for differences between original selections at shared decision times. Inspect candidateOnly and referenceOnly for clocks where only one rule produced a leader. Missing exits remain unpriced.`;
 
 export type EvidenceSelector={evaluationMode?:EvaluationMode;signalKind?:'binary'|'continuous'};
 export type Omission={id:string;reason:'FORMULA_TOO_LONG'|'MISSING_REVISION'|'MISSING_EVIDENCE'};

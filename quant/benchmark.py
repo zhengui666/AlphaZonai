@@ -266,8 +266,15 @@ def paired_leaders(candidate, reference):
     left, right = candidate.align(reference, join="inner", axis=0)
     complete = left.notna().all(axis=1) & right.notna().all(axis=1)
     a, b = left.loc[complete], right.loc[complete]
-    return {"decisions": len(left), "measured": len(a), "candidate": _marks(a),
-            "reference": _marks(b), "difference": _marks(a - b)}
+    result = {"decisions": len(left), "measured": len(a), "candidate": _marks(a),
+              "reference": _marks(b), "difference": _marks(a - b)}
+    # A timing rule can keep the same leaders on every shared clock.
+    for key, frame in (("candidateOnly", candidate), ("referenceOnly", reference)):
+        if len(frame) > len(left):
+            exclusive = frame.loc[~frame.index.isin(left.index)]
+            priced = exclusive.dropna()
+            result[key] = {"decisions": len(exclusive), "measured": len(priced), **_marks(priced)}
+    return result
 
 
 def stability_metrics(frame, columns, directions, panel, delayed, scores, residuals):
