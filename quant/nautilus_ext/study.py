@@ -107,14 +107,22 @@ def register(engine, study, venues, latency, calendar):
 
         venue, = venues
         fee = venue.fee_model
-        if (venue.allow_cash_borrowing or not fee or not fee.fee_model_path.endswith(":FixedFeeModel")
-                or not fee.config.get("charge_commission_once", True)):
-            raise ValueError("Expected a cash venue with a fixed fee per order")
-        amount = Money.from_str(fee.config["commission"])
-        if amount.currency != USD or venue.latency_model and venue.name not in latency:
-            raise ValueError("Expected USD fees and a fixed native latency")
+        if venue.allow_cash_borrowing or not fee or (venue.latency_model and venue.name not in latency):
+            raise ValueError("Expected a cash venue with supported USD fees and fixed native latency")
         delay = latency[venue.name].insert_latency_nanos if venue.name in latency else 0
-        strategy = CashExecution(max_age_ns=age, fee_usd=amount.as_decimal(), order_latency_ns=delay,
+        if (fee.fee_model_path == "nautilus_ext.fees:PerShareBaseFeeModel"
+                and fee.config_path == "nautilus_ext.fees:PerShareBaseFeeConfig"):
+            from .fees import PerShareRule
+
+            settings = {"fee_rule": PerShareRule.from_fields(fee.config)}
+        elif fee.fee_model_path.endswith(":FixedFeeModel") and fee.config.get("charge_commission_once", True):
+            amount = Money.from_str(fee.config["commission"])
+            if amount.currency != USD:
+                raise ValueError("Expected USD fees")
+            settings = {"fee_usd": amount.as_decimal()}
+        else:
+            raise ValueError("Expected fixed-order or supported per-share USD fees")
+        strategy = CashExecution(max_age_ns=age, order_latency_ns=delay, **settings,
                                  **study.get("execution", {}))
         sessions, costs = TradingSessions(), ExecutionCosts(age)
         observer.selected_marks = costs.selected_marks

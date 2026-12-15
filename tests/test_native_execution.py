@@ -1,5 +1,6 @@
 """Cash execution on synthetic, timestamped L1 events in the native backtest engine."""
 from datetime import datetime, timezone
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 import json
@@ -20,6 +21,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.execution import CashExecution
 from nautilus_ext.factor import Decision
+from nautilus_ext.fees import PerShareBaseFeeConfig, PerShareBaseFeeModel
 from nautilus_ext.opening_book import OpeningBooks
 from strategy_backtest import SessionSchedule, VenueClock
 
@@ -51,12 +53,12 @@ class Publisher(Actor):
 
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
-               opening_snapshot=False, **execution):
+               opening_snapshot=False, fee_model=None, **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
         engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("101 USD")],
-                         fee_model=FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
+                         fee_model=fee_model or FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
                          liquidity_consumption=liquidity_consumption, latency_model=delay)
         for instrument in (A, B):
             engine.add_instrument(instrument)
@@ -81,6 +83,25 @@ class CashExecutionTest(unittest.TestCase):
         engine.run(start=start, end=end)
         orders = sorted(engine.cache.orders(), key=lambda o: (o.ts_init, str(o.instrument_id)))
         return orders, json.loads(json.dumps(strategy.report()))
+
+    def test_per_share_base_fee_changes_affordable_quantity_and_native_commission(self):
+        model = PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0.25", minimum="1", cap_fraction="0.5"))
+        orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))],
+                                     fee_model=model, fee_rule=model.rule)
+        self.assertEqual([int(o.filled_qty) for o in orders], [9, 9])
+        self.assertEqual([o.commissions()[0].as_decimal() for o in orders], [Decimal("2.25")]*2)
+        self.assertEqual(report["feeSchedule"]["kind"], "per_share_base")
+        self.assertEqual(report["reservedUsd"], "0")
+
+    def test_per_share_minimum_and_cap_accrue_across_fills_only_within_one_order(self):
+        model = PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0.005", minimum="1", cap_fraction="0.01"))
+        order = SimpleNamespace(client_order_id="order-a", quantity=A.make_qty(300))
+        one = A.make_qty(1)
+        units = [one, A.make_qty(99), A.make_qty(200)]
+        paid = [model.get_commission(order, q, A.make_price(5), A).as_decimal() for q in units]
+        self.assertEqual(paid, [Decimal("0.05"), Decimal("0.95"), Decimal("0.50")])
+        other = SimpleNamespace(client_order_id="order-b", quantity=one)
+        self.assertEqual(model.get_commission(other, one, A.make_price(5), A).as_decimal(), Decimal("0.05"))
 
     def test_release_from_actual_net_sales_and_idle_open(self):
         ticks = [tick(d*DAY + s*S) for d in range(3) for s in (1, 3)]

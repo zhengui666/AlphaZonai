@@ -13,12 +13,13 @@ from .factor import fresh_quote
 
 
 class CashExecution(Strategy):
-    """Whole-share IOC orders with a fixed USD commission per filled order."""
+    """Whole-share IOC orders with the venue's USD commission."""
 
     def __init__(self, *, fee_usd="1", allocation_divisor=3, max_age_ns=60_000_000_000,
-                 retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000):
+                 retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
+        self._fee_rule = fee_rule
         if (any(type(n) is not int for n in (allocation_divisor, max_age_ns, retry_ns, order_latency_ns))
                 or not self._fee.is_finite() or self._fee < 0 or allocation_divisor < 1
                 or max_age_ns < 0 or retry_ns <= 0 or order_latency_ns < 0
@@ -102,7 +103,13 @@ class CashExecution(Strategy):
             if not self._fresh(quote, now) or quote.instrument_id != iid or quote != self.cache.quote_tick(iid):
                 self._counts["invalidEntryQuote"] += 1
                 continue
-            affordable = int((ticket - self._fee) // quote.ask_price.as_decimal())
+            price = quote.ask_price.as_decimal()
+            if self._fee_rule:
+                def notional_for(qty):
+                    return instrument.notional_value(instrument.make_qty(qty), quote.ask_price).as_decimal()
+                affordable = self._fee_rule.affordable(ticket, price, notional_for)
+            else:
+                affordable = int((ticket - self._fee) // price)
             if affordable < 1:
                 self._counts["unfunded"] += 1
                 continue
@@ -131,7 +138,10 @@ class CashExecution(Strategy):
         order = self.order_factory.limit(
             instrument.id, side, instrument.make_qty(qty), price,
             time_in_force=TimeInForce.IOC, reduce_only=not buy)
-        reserved = instrument.notional_value(order.quantity, price).as_decimal() + self._fee if buy else 0
+        reserved = 0
+        if buy:
+            notional = instrument.notional_value(order.quantity, price).as_decimal()
+            reserved = notional + (self._fee_rule.charge(qty, notional) if self._fee_rule else self._fee)
         self._pending[order.client_order_id] = (order, reserved)
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if buy else position.id)
@@ -180,7 +190,8 @@ class CashExecution(Strategy):
             self._counts[side + "Partial"] += 1
 
     def report(self):
-        return {**self._counts, "release": self._release, "feeUsd": str(self._fee),
+        return {**self._counts, "release": self._release,
+                **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 "allocationDivisor": self._divisor, "retryNs": str(self._retry),
                 "orderLatencyNs": str(self._latency), "maxAgeNs": str(self._age),
                 "unsettledUsd": str(sum(self._unsettled.values())),
