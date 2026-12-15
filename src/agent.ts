@@ -27,7 +27,7 @@ export function createAgent(connect:Connect):Ask{
       (await readFile(new URL('../skills/native-factor/SKILL.md',import.meta.url),'utf8')).replace(/^---[\s\S]*?---\s*/, '').trim():
       reviewInstructions;
     const request:Request={taskId:api.taskId,ownerType:purpose==='factor'?'study':'review',ownerId,
-      requestKey:id,sessionKey:api.taskId+':'+purpose,purpose,model,instructions,prompt,tools:[]};
+      requestKey:id,sessionKey:(purpose==='factor'?ownerId:api.taskId)+':'+purpose,purpose,model,instructions,prompt,tools:[]};
     const call=await api.transaction(tx=>reserveCall(tx,request,true),ctx);
     if(['failed','blocked','cancelled'].includes(call.status))throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
     const contract=outputContract(purpose);

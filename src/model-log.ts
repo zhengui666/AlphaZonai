@@ -160,11 +160,12 @@ export async function updateOwner(tx:Tx,request:Request,reason?:string){
     else delete review.error;
     return;
   }
-  const item=await tx.edit((await import('./studies.ts')).StudyRecord,ownerId,null);
-  item.status=reason?'blocked':'generating';
-  item.blockedCallId=blocked?String(blocked.id):undefined;
-  if(reason)item.error=reason;
-  else delete item.error;
+  const {StudyRecord}=await import('./studies.ts');
+  const factor=await tx.edit(StudyRecord,ownerId,null);
+  const progress={status:reason?'blocked' as const:'generating' as const,
+    blockedCallId:blocked?String(blocked.id):undefined,error:reason};
+  Object.assign(factor,progress);
+  if(factor.researchId)Object.assign(await tx.edit(StudyRecord,factor.researchId,null),progress);
 }
 export function modelUsage(tx:Tx){
   const models:Record<string,Partial<Usage>&{incomplete:boolean}>={};

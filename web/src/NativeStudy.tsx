@@ -7,7 +7,7 @@ import {Details, Fields, Icon, Metrics, Notice, Source, Status, fmt, link, pct, 
   request, errorText, useApi, useLang, useMobile} from './shared.tsx'
 
 export default function NativeStudy({id,studies}: {id: string;studies:StudySummary[]}) {
-  const {t} = useLang()
+  const {t,lang} = useLang()
   const Heading = useMobile() ? 'h1' : 'h2'
   const {data: s, error, reload} = useApi<StudyRecord>('/api/studies/' + encodeURIComponent(id),
     study => active(study.status) ? 4000 : 0)
@@ -27,7 +27,7 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
         <button className="ghost" aria-label={t('刷新研究','Refresh study')} onClick={reload}><Icon name="refresh" size={16}/></button>
       </div>
       <div className="row bt-title">
-        <Heading>{s.title || (s.action === 'generate' ? t('生成因子','Factor generation') :
+        <Heading>{s.title || (s.action === 'research' ? t('自动研究','Auto research') : s.action === 'generate' ? t('生成因子','Factor generation') :
           s.execute === false ? t('仅预测回放','Forecast-only replay') : t('原生回放','Native replay'))}</Heading>
         <Status value={s.status}/>
       </div>
@@ -42,8 +42,32 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
       {s.brief && <p className="bt-brief">{s.brief}</p>}
     </header>
     {error && <Notice error={error} retry={reload}/>}
-    {s.error && <Notice error={s.error}/>}
+    {s.error && <Notice error={errorText(s.error,lang)}/>}
     {s.blockedCallId && <ResolveCall id={s.blockedCallId} reload={reload}/>}
+    {s.researchId && <a href={link('research',s.researchId)}>{t('查看自动研究','View auto research')}</a>}
+    {s.action==='research' && <section>
+      <h2>{t('代际进度','Generations')} · {s.rounds?.length ?? 0}/{s.generations}</h2>
+      {s.rounds?.map(({factor,replay},index)=>{
+        const signal=studies.find(item=>item.id===factor)
+        const run=studies.find(item=>item.id===replay)
+        const status=run?.status ?? signal?.status
+        return <div key={factor} className="row bt-line">
+          <strong>G{index+1}</strong>
+          <a href={link('research',factor)}>{signal?.title || t('因子','Factor')}</a>
+          {replay && <a href={link('research',replay)}>{run ? run.start+' → '+run.end : t('回放','Replay')}</a>}
+          {status && <Status value={status}/>}
+        </div>
+      })}
+    </section>}
+    {s.query && <p className="small muted">{t('检索词','Search terms')} · {s.query}</p>}
+    {!!s.literature?.length && <section>
+      <h2>{t('论文和研报','Papers and reports')}</h2>
+      {s.literature.map(({kind,title,url,text,published})=><div key={url} className="bt-line">
+        <span className="small muted">{kind==='paper' ? t('论文','Paper') : t('研报','Report')} · {published && published+" · "}</span>
+        <a href={url} target="_blank" rel="noreferrer">{title}</a>
+        <Details title={t('检索摘要','Retrieved excerpt')}><p className="bt-brief">{text}</p></Details>
+      </div>)}
+    </section>}
     {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}
     {related(t('来源因子','Source factors'),s.factors)}
     {s.action==='generate' && <>

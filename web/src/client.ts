@@ -33,6 +33,8 @@ export async function request<T>(path: string, body?: unknown, signal?: AbortSig
 }
 
 const errors: Record<string, [string,string]> = {
+  STUDY_RESEARCH_DATES:['研究区间至少需覆盖每代一个日历日','Allow at least one calendar day per generation'],
+  STUDY_LITERATURE_UNAVAILABLE:['未能同时获取截止日前的论文和研报，请检查网络和检索词','Could not retrieve both papers and reports before the cutoff. Check connectivity and search terms.'],
   BAD_REQUEST:['请检查输入内容','Check the supplied values'],
   NOT_FOUND:['未找到该记录','Record not found'],
   SERVER_ERROR:['服务器暂时无法处理请求','Server error'],

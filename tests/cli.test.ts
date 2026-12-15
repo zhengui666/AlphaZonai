@@ -289,15 +289,34 @@ test('study generation reconciles an uncertain write at its original origin with
     assert.equal(req.headers.authorization,'Bearer test-key');
     let body='';
     for await(const chunk of req)body+=chunk;
-    assert.deepEqual(JSON.parse(body),{action:'generate',id:run,brief:'Test',config:{top:1},parents:[strategy],feedback:[run],researchEnd:'2026-10-01'});
+    assert.deepEqual(JSON.parse(body),{action:'generate',id:run,brief:'Test',query:'liquidity',config:{top:1},parents:[strategy],feedback:[run],researchEnd:'2026-10-01'});
     res.destroy();
   },async origin=>{
     const brief=join(dir,'brief.txt');
     await writeFile(brief,'Test');
     const result=await invoke(['studies','generate','--id',run,'--brief-file',brief,'--config-file',config,
-      '--parents',strategy,'--feedback',run,'--research-end','2026-10-01','--url',origin,'--token-file','-'],'test-key');
+      '--query','liquidity','--parents',strategy,'--feedback',run,'--research-end','2026-10-01','--url',origin,'--token-file','-'],'test-key');
     assert.equal(result.code,4,result.err);
     assert.equal(submissions,1);
     assert.deepEqual(JSON.parse(result.err).error.reconcile,{origin,command:'studies get',id:run});
   });
+});
+
+test('automatic research defaults to three generations and literature search starts no study',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'alpha-research-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const config=join(dir,'config.json');
+  await writeFile(config,'{"top":1}');
+  const query='small cap liquidity';
+  const args=['studies','research','--id',run,'--brief-file','-','--config-file',config,'--query',query,'--target','history',...dates,'--dry-run'];
+  const result=await invoke(args,'Test');
+  assert.equal(result.code,0,result.err);
+  assert.deepEqual(JSON.parse(result.out).data.body,{action:'research',id:run,brief:'Test',config:{top:1},query,
+    target:'history',start:'2026-10-01',end:'2026-10-08',generations:3,execute:false});
+  assert.equal(JSON.parse((await invoke([...args,'--generations','5'],'Test')).out).data.body.generations,5);
+  const search=await invoke(['literature','search','--query',query,'--before','2026-01-01','--dry-run']);
+  assert.equal(search.code,0,search.err);
+  const plan=JSON.parse(search.out).data;
+  assert.equal(new URL(plan.url).pathname,'/api/literature');
+  assert.deepEqual(plan.body,{query,before:'2026-01-01'});
 });

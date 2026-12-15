@@ -17,6 +17,9 @@ const target=arg('string','Target ID from strategies targets.',true);
 const start=arg('date','UTC start date, inclusive (YYYY-MM-DD).',true);
 const end=arg('date','UTC end date, exclusive (YYYY-MM-DD).',true);
 const file=arg('file','Read UTF-8 from a file or use - for stdin.');
+const query=arg('string','Public English keywords for papers and institutional reports.',true);
+const inputs={id:study,query,'brief-file':{...file,required:true},'config-file':{...file,required:true}};
+const cashExecution=arg('boolean','Include the native historical cash strategy on the same decisions.');
 const output=arg('file','New file for the raw JSON export.');
 const waiting={'wait-ms':integer('Maximum wait in milliseconds (default 30000).',1,2147483647),
   'interval-ms':integer('Polling interval in milliseconds (default 1000).',1,2147483647)};
@@ -41,13 +44,17 @@ const commands={
   'calls show':{description:'Inspect one call and its attempts.',method:'GET',path:'/api/model-calls/:id',auth:'strategy',options:{id:callId}},
   'calls resolve':{description:'Fail a blocked call or authorize one extra attempt with possible duplicate charges.',method:'POST',path:'/api/model-calls/:id/resolve',auth:'strategy',
     options:{id:callId,action:pick('Accept possible duplicate charges with retry, or fail this call.',['retry','fail'],true)}},
+  'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
+    options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
+  'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
+    options:{...inputs,target,start,end,execute:cashExecution,generations:integer('Number of generations (default 3).')}},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{id:study,parents:arg('string','Comma-separated parent factor UUIDs.'),
+    options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),
       feedback:arg('string','Comma-separated completed parent replay UUIDs to inform the child.'),
-      'brief-file':{...file,required:true},'config-file':{...file,required:true},'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
+      'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
-      execute:arg('boolean','Include the native historical cash strategy on the same decisions.'),
+      execute:cashExecution,
       retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
   'factors list':{description:'List ready Nautilus factors with generations, relatives and replay IDs.',method:'GET',path:'/api/factor-library',options:{}},
   'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
@@ -68,8 +75,8 @@ const commands={
 };
 const globalOptions={
   url:arg('url','Service origin (default '+defaults.url+').'),
-  'token-file':arg('file','Cloudflare Access JWT for remote settings, strategy token for study and performance writes. Use - for stdin.'),
-  'timeout-ms':integer('Per-request timeout in milliseconds (default 10000).',1,2147483647),
+  'token-file':arg('file','Cloudflare Access JWT for remote settings, strategy token for literature, study and performance requests. Use - for stdin.'),
+  'timeout-ms':integer('Per-request timeout in milliseconds (default 60000 for literature search, otherwise 10000).',1,2147483647),
   'dry-run':arg('boolean','Preview a POST without making a request or sending credentials.'),
   pretty:arg('boolean','Indent the JSON response.'),
 };
@@ -134,7 +141,8 @@ function parse(argv){
   }
   for(const [k,v] of Object.entries(spec.options))if(v.required&&!Object.hasOwn(raw,k))throw usage('Missing --'+k+'.',k,'REQUIRED');
   if(Object.keys(raw).filter(k=>opt[k].type==='file'&&k!=='output'&&raw[k]==='-').length>1)throw usage('Only one input file can use stdin.');
-  if(selected==='studies replay'&&raw.start>=raw.end)throw usage('--end must be after --start.');
+  if(raw.query?.trim().length>300)throw usage('--query can have up to 300 characters.');
+  if(raw.start>=raw.end)throw usage('--end must be after --start.');
   if(raw['dry-run']&&spec.method!=='POST')throw usage('--dry-run applies only to write commands.');
   return {name:selected,raw,spec};
 }
@@ -168,12 +176,17 @@ async function requestPlan(name,spec,raw){
   if(name.startsWith('calls ')){
     if(raw.id==='.'||raw.id==='..')throw usage('Invalid call ID.');
     if(raw.action)body={action:raw.action};
-  }else if(name==='studies generate'){
+  }else if(name==='literature search'){
+    body={query:raw.query,before:raw.before};
+  }else if(name==='studies generate'||name==='studies research'){
     const brief=await readText(raw,'brief-file');
     const text=await readText(raw,'config-file');
     let config;
     try{config=JSON.parse(text);}catch{throw usage('--config-file must contain valid JSON.');}
-    body={action:'generate',id:raw.id,brief,config,researchEnd:raw['research-end']};
+    const common={id:raw.id,brief,config,query:raw.query};
+    body=name==='studies research'?
+      {...common,action:'research',target:raw.target,start:raw.start,end:raw.end,generations:raw.generations??3,execute:!!raw.execute}:
+      {...common,action:'generate',researchEnd:raw['research-end']};
     if(raw.parents!==undefined)body.parents=ids('parents');
     if(raw.feedback!==undefined)body.feedback=ids('feedback');
   }else if(name==='studies replay'){
@@ -202,7 +215,7 @@ async function requestPlan(name,spec,raw){
     body={id:raw.review,reportIds:[raw.id,...others],kind:raw.kind??'question',date:raw.date};
     for(const key of ['objective','language'])if(raw[key]!==undefined)body[key]=raw[key];
   }
-  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??defaults.timeout};
+  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??(name==='literature search'?60000:defaults.timeout)};
 }
 function recovery(name,raw,body,lastStatus){
   const resource=lookupCommand(name,raw,body);
@@ -250,7 +263,7 @@ async function request(req,name,raw,waitSignal){
       headers.Cookie='CF_Authorization='+token;
     }else headers.Authorization='Bearer '+token;
   }
-  const write=req.method==='POST';
+  const write=req.method==='POST'&&name!=='literature search';
   const state=write?{outcome:'unknown',reconcile:recovery(name,raw,req.body)}:{};
   const timeout=AbortSignal.timeout(req.timeout);
   const signal=waitSignal?AbortSignal.any([waitSignal,timeout]):timeout;

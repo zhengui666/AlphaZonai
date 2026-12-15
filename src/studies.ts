@@ -1,3 +1,6 @@
+import {randomUUID} from 'node:crypto';
+import {searchLiterature} from './literature.ts';
+import {researchWindow} from './windows.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType} from 'zod';
 import {json,type Ask} from './agent.ts';
@@ -10,20 +13,26 @@ import {callTarget,strategyId,type ReceiverSettings,type StudyReceipt} from './s
 export type Workers={nautilusSettings:()=>Promise<ReceiverSettings>};
 const id=z.string().regex(strategyId),date=z.iso.date();
 const ids=z.array(id).min(1).refine(values=>new Set(values).size===values.length);
+const generationInput={id,brief:z.string().max(8000).trim().min(1),query:z.string().max(300).trim().min(1),
+  config:z.record(z.string(),z.json())};
 const request=z.discriminatedUnion('action',[
-  z.strictObject({action:z.literal('generate'),id,brief:z.string().max(8000).trim().min(1),
-    parents:ids.optional(),feedback:ids.optional(),researchEnd:date,config:z.record(z.string(),z.json())}),
+  z.strictObject({action:z.literal('generate'),...generationInput,
+    parents:ids.optional(),feedback:ids.optional(),researchEnd:date}),
+  z.strictObject({action:z.literal('research'),...generationInput,target:z.string().min(1),
+    start:date,end:date,generations:z.int().positive().default(3),execute:z.boolean()}),
   z.strictObject({action:z.literal('replay'),id,factors:ids,
     target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
 ]);
 export type StudyRecord={
-  id:string;action:'generate'|'replay';task:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
+  id:string;action:'generate'|'replay'|'research';task:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
+  researchId?:string;query?:string;generations?:number;rounds?:{factor:string;replay?:string}[];
+  literature?:Awaited<ReturnType<typeof searchLiterature>>;
   parents?:string[];feedback?:string[];generation?:number;
   brief?:string;title?:string;source?:string;factors?:string[];target?:string;start?:string;end?:string;execute?:boolean;
   retrospective?:boolean;receipt?:StudyReceipt;
 };
-export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'>;
+export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'|'literature'>;
 export const StudyRecord=tableRecord<StudyRecord,StudyRecord|null>({table:'studies',initial:item=>{
   if(!item)throw Error('STUDY_NOT_FOUND');
   return item;
@@ -33,30 +42,57 @@ export function getStudy(tx:Tx,id:string):StudyRecord|undefined{
   return row&&JSON.parse(String(row.data));
 }
 export function listStudies(tx:Tx):StudySummary[]{
-  return tx.db.prepare("SELECT json_remove(data,'$.brief','$.source','$.receipt') AS item FROM studies ORDER BY rowid DESC")
+  return tx.db.prepare("SELECT json_remove(data,'$.brief','$.source','$.receipt','$.literature') AS item FROM studies ORDER BY rowid DESC")
     .all().map(row=>JSON.parse(String(row.item)));
 }
 function destination(settings:ReceiverSettings,id:string){
   const target=settings.targets.find(t=>t.id===id&&t.kind==='local'&&t.roles.includes('backtest'));
   return target&&{python:settings.python,target};
 }
-type Input={id:string;model:ModelChoice}|{id:string;destination:NonNullable<ReturnType<typeof destination>>};
+type Input={id:string;model?:ModelChoice;destination?:NonNullable<ReturnType<typeof destination>>};
+
+async function nextFactor(tx:Tx,root:StudyRecord){
+  const rounds=root.rounds!,previous=rounds.at(-1);
+  const id=randomUUID();
+  rounds.push({factor:id});
+  root.status='generating';
+  await tx.edit(StudyRecord,id,{action:'generate',id,task:root.task,researchId:root.id,createdAt:Date.now(),
+    config:root.config,brief:root.brief,query:root.query,generation:rounds.length,
+    researchEnd:previous?(await tx.edit(StudyRecord,previous.replay!,null)).end!:root.start!,status:'generating',
+    ...(previous?{parents:[previous.factor],feedback:[previous.replay!]}:{})});
+}
+function activeId(root:StudyRecord){
+  const current=root.rounds?.at(-1);
+  return current?.replay??current?.factor??root.id;
+}
+
 const iso=(date:string)=>new Date(date).toISOString();
 
-export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget){
+export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,search=searchLiterature){
   return workflowJob<Input,{phase:'run'},null>({
     name:'alphazonai.study',initial:()=>({phase:'run'}),
     abort:({input},api,ctx)=>api.commit(async tx=>{
-      Object.assign(await tx.edit(StudyRecord,input.id,null),{status:'failed',error:'STUDY_ABORTED'});
+      const root=await tx.edit(StudyRecord,input.id,null);
+      const failure={status:'failed',error:'STUDY_ABORTED'};
+      Object.assign(root,failure);
+      if(root.rounds)Object.assign(await tx.edit(StudyRecord,activeId(root),null),failure);
       return {status:'terminal',outcome:{status:'aborted'}};
     },ctx),
     phases:{run:async({input},api,ctx)=>{
-      const {id}=input;
+      const root=(await api.snapshot(StudyRecord,input.id,ctx))!;
+      const id=activeId(root);
       let update:Partial<StudyRecord>;
       try{
-        const record=(await api.snapshot(StudyRecord,id,ctx))!;
+        const record=root.id===id?root:(await api.snapshot(StudyRecord,id,ctx))!;
         const {config,researchEnd}=record;
-        if('model' in input){
+        if(record.action==='generate'){
+          let literature=record.literature;
+          if(!literature){
+            if(!record.query)throw Error('STUDY_QUERY_REQUIRED');
+            const results=await search(record.query,api.signal,researchEnd);
+            await api.transaction(async tx=>{(await tx.edit(StudyRecord,id,null)).literature=results;});
+            literature=results;
+          }
           const lineage=record.parents&&await api.transaction(tx=>({
             generation:record.generation,
             parents:record.parents!.map(key=>{
@@ -72,8 +108,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget){
                   invalidSessions:sessions.invalidSessions.length}};
             }),
           }));
-          const prompt=JSON.stringify({brief:record.brief,config,researchEnd,...lineage});
-          const answer=await ask(api,ctx,'study:factor',prompt,{ownerId:id,model:input.model});
+          const prompt=JSON.stringify({brief:record.brief,config,researchEnd,query:record.query,literature,...lineage});
+          const answer=await ask(api,ctx,'study:factor',prompt,{ownerId:id,model:input.model!});
           const {title,source}=nativeFactor.parse(json(answer));
           if(!title.trim()||!title.isWellFormed()||[...title.trim()].length>96||!source.trim()||
              !source.isWellFormed()||Buffer.byteLength(source)>256000)throw Error('STUDY_FACTOR_INVALID');
@@ -93,11 +129,27 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget){
       }catch(e){
         if(api.signal.aborted)throw e;
         const error=e instanceof Error&&/^(STUDY|STRATEGY|MODEL)_[A-Z_]+$/.test(e.message)?e.message:
-          'model' in input?'STUDY_FACTOR_INVALID':'STRATEGY_BACKTEST_FAILED';
+          root.status==='generating'?'STUDY_FACTOR_INVALID':'STRATEGY_BACKTEST_FAILED';
         update={status:'failed',error};
       }
       return api.commit(async tx=>{
         Object.assign(await tx.edit(StudyRecord,id,null),update);
+        if(root.rounds){
+          const plan=await tx.edit(StudyRecord,input.id,null),rounds=plan.rounds!;
+          if(update.status==='failed')Object.assign(plan,update);
+          else if(update.status==='ready'){
+            const replay=randomUUID();
+            rounds.at(-1)!.replay=replay;
+            const window=researchWindow(plan.start!,plan.end!,plan.generations!,rounds.length-1);
+            const factor=await tx.edit(StudyRecord,id,null);
+            await tx.edit(StudyRecord,replay,{id:replay,task:plan.task,action:'replay',researchId:plan.id,
+              createdAt:Date.now(),status:'backtesting',target:plan.target,config:plan.config,execute:plan.execute,
+              factors:[id],researchEnd:factor.researchEnd,...window});
+            plan.status='backtesting';
+          }else if(rounds.length<plan.generations!)await nextFactor(tx,plan);
+          else plan.status='completed';
+          if(plan.status==='generating'||plan.status==='backtesting')return {status:'running',checkpoint:{phase:'run'}};
+        }
         return {status:'terminal',outcome:{status:'completed',result:null}};
       },ctx);
     }},
@@ -121,13 +173,20 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
   }
   const existing=await root.commit(prior,ctx);
   if(existing)return existing;
-  const choice=data.action==='generate'?await model():undefined;
+  const choice=data.action!=='replay'?await model():undefined;
   return root.commit(async tx=>{
     const duplicate=prior(tx);
     if(duplicate)return duplicate;
     const createdAt=Date.now();
     let item:StudyRecord;
-    if(data.action==='generate'){
+    if(data.action==='research'){
+      const local=destination(settings,data.target);
+      if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
+      try{researchWindow(data.start,data.end,data.generations);}catch{return failure(400,'STUDY_RESEARCH_DATES');}
+      const task=await tx.enqueue(Study,{id,model:choice!,destination:local});
+      item={...data,task,createdAt,status:'generating',researchEnd:data.start,rounds:[]};
+      await nextFactor(tx,item);
+    }else if(data.action==='generate'){
       let generation=1;
       for(const key of data.parents??[]){
         const parent=getStudy(tx,key);

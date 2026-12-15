@@ -8,6 +8,8 @@ import {createCogAlpha} from './extension.ts';
 import {configureCodex,closeCodex} from './codex/client.ts';
 import {modelRoutes} from './model-routes.ts';
 import {listCalls,showCall,resolveCall,modelUsage} from './model-log.ts';
+import {z} from 'zod';
+import {searchLiterature} from './literature.ts';
 import {factorLibrary} from './factor-library.ts';
 import {getStudy,listStudies,submitStudy} from './studies.ts';
 import {bindAccount,choice,type ModelChoice,type ResearchProfile} from './model-settings.ts';
@@ -112,10 +114,17 @@ const server=createServer(async (req,res)=>{
     const origin=req.headers.origin;
     if(method==='POST'&&((origin!==undefined&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host))||
        !req.headers['content-type']?.startsWith('application/json')))return send(res,403,{code:'BAD_REQUEST'});
-    if(path==='/api/studies'&&method==='POST'){
+    if((path==='/api/studies'||path==='/api/literature')&&method==='POST'){
       const settings=await nautilusSettings();
       if(!authorizedStrategyWrite(req.headers.authorization,settings.strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
-      const result=await submitStudy({root,ctx,raw:await body(req),settings,model:()=>selectedModel("coder"),Study});
+      const raw=await body(req);
+      if(path==='/api/literature'){
+        const parsed=z.strictObject({query:z.string().trim().min(1).max(300),before:z.iso.date().optional()}).safeParse(raw);
+        if(!parsed.success)throw Error('BAD_REQUEST');
+        const {query,before}=parsed.data;
+        return send(res,200,{literature:await searchLiterature(query,undefined,before)});
+      }
+      const result=await submitStudy({root,ctx,raw,settings,model:()=>selectedModel("coder"),Study});
       if(result.status===202)root.resume();
       return send(res,result.status,result.body);
     }
@@ -241,7 +250,7 @@ const server=createServer(async (req,res)=>{
     const invalid=['BAD_REQUEST','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','MODEL_CONNECTION_REQUIRED','MODEL_LIST_FORBIDDEN','EFFORT_UNSUPPORTED',
       'SERVICE_TIER_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
       'INVALID_PERFORMANCE_REPORT'];
-    const status=message==='SANDBOX_UNAVAILABLE'?503:invalid.includes(message)?400:
+    const status=['SANDBOX_UNAVAILABLE','STUDY_LITERATURE_UNAVAILABLE'].includes(message)?503:invalid.includes(message)?400:
       ['MODEL_CALL_INACTIVE','TARGETS_CHANGED'].includes(message)?409:
       message==='PERFORMANCE_REPORT_TOO_LARGE'?413:500;
     if(status===500)console.error(error);

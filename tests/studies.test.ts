@@ -8,17 +8,17 @@ import {createStudyTask,getStudy,listStudies,submitStudy} from '../src/studies.t
 import {until} from './workflow-fixture.ts';
 
 const config={offset_ns:0,horizon_ns:1,max_age_ns:1};
-const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,researchEnd:'2016-12-01'});
+const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,query:'market liquidity',researchEnd:'2016-12-01'});
 const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,target:'history',
   start:'2016-12-01',end:'2026-12-01',execute:false});
-function service(t,execute,receive){
+function service(t,execute,receive,search=async()=>[{kind:'paper'},{kind:'report'}]){
   const ask=createAgent(async()=>({
     createThread:async()=>randomUUID(),resumeThread:async()=>{},unsubscribe:async()=>{},reconcile:async()=>null,execute,
   }));
   const target={kind:'local',id:'history',roles:['backtest'],profile:'/history'};
   const settings={python:'python',targets:[target,{...target,id:'remote',kind:'ssh'}]};
   const workers={nautilusSettings:async()=>settings};
-  const Study=createStudyTask(workers,ask,receive),root=new Store(':memory:',[Study]);
+  const Study=createStudyTask(workers,ask,receive,search),root=new Store(':memory:',[Study]);
   t.after(()=>root.close());
   const model=async()=>({connection:'chatgpt',model:'test',effort:'low',serviceTier:null});
   const submit=raw=>submitStudy({root,ctx,raw,settings,model,Study});
@@ -125,4 +125,77 @@ test('descendants use selected parents and completed native feedback only throug
   assert.equal((await app.submit(child)).status,200);
   assert.equal((await app.submit({...child,feedback:undefined})).status,409);
   assert.equal((await app.finish({...generate('D'),parents:[child.id,a.id],researchEnd:r.end})).generation,3);
+});
+
+test('automatic research searches before every generation and reuses only earlier receipts',async t=>{
+  const prompts=[],requests=[],queries=[];
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    prompts.push(JSON.parse(prompt));
+    return {turnId,retryCount:0,text:JSON.stringify({title:'signal',source:'code '+prompts.length})};
+  },async(_settings,_target,input)=>{
+    requests.push(input);
+    return {metrics:{study:{rank:{askToBid:{rankIC:requests.length/10}}}}};
+  },async(query,_signal,cutoff)=>{
+    queries.push([query,cutoff]);
+    return [{kind:'paper',text:'abstract'},{kind:'report',text:'report'}];
+  });
+  const request={action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-31',execute:true};
+  assert.equal((await app.submit({...request,query:''})).status,400);
+  assert.equal((await app.submit({...request,end:'2016-12-02'})).status,400);
+  const plan=await app.finish(request);
+  assert.equal(plan.status,'completed');
+  assert.equal((await app.submit(request)).status,200);
+  assert.equal(plan.rounds.length,3);
+  assert.deepEqual(queries,['01','11','21'].map(day=>['liquidity','2016-12-'+day]));
+  for(const [i,round] of plan.rounds.entries()){
+    const factor=await app.read(round.factor),run=await app.read(round.replay);
+    assert.equal(factor.generation,i+1);
+    assert.equal(factor.researchId,plan.id);
+    assert.deepEqual(prompts[i].literature,factor.literature);
+    assert.equal(requests[i].study.factors[0].source,factor.source);
+    assert.equal(requests[i].study.execute,true);
+    assert.equal(run.status,'completed');
+    if(i){
+      assert.equal(prompts[i].parents[0].source,'code '+i);
+      assert.equal(prompts[i].feedback[0].rank.askToBid.rankIC,i/10);
+      assert.equal(prompts[i].feedback[0].end,run.start);
+    }
+  }
+});
+
+test('missing literature stops the workflow before calling the model or receiver',async t=>{
+  const app=service(t,assert.fail,assert.fail,async()=>{throw Error('STUDY_LITERATURE_UNAVAILABLE');});
+  const item=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-31',execute:false});
+  assert.equal(item.error,'STUDY_LITERATURE_UNAVAILABLE');
+  assert.equal(item.rounds.length,1);
+  assert.equal((await app.read(item.rounds[0].factor)).error,item.error);
+});
+
+test('a blocked research turn resumes the same factor and reuses its saved literature',async t=>{
+  let searches=0,attempts=0;
+  const app=service(t,async({onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    if(++attempts<=2)throw Error('disconnected');
+    return {turnId,retryCount:0,text:JSON.stringify({title:'signal',source:'code'})};
+  },async()=>({metrics:{study:{}}}),async()=>{
+    searches++;
+    return [{kind:'paper'},{kind:'report'}];
+  });
+  const id=randomUUID();
+  await app.submit({action:'research',id,brief:'private',query:'liquidity',config,generations:2,
+    target:'history',start:'2016-12-01',end:'2016-12-31',execute:false});
+  app.root.resume();
+  await until(async()=> (await app.read(id)).status==='blocked');
+  const plan=await app.read(id);
+  assert.equal((await app.read(plan.rounds[0].factor)).blockedCallId,plan.blockedCallId);
+  await app.root.commit(tx=>resolveCall(tx,plan.blockedCallId,'retry'));
+  app.root.resume();
+  await until(async()=> (await app.read(id)).status==='completed');
+  assert.equal((await app.read(id)).rounds[0].factor,plan.rounds[0].factor);
+  assert.equal(searches,2);
 });
