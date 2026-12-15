@@ -1,4 +1,5 @@
 """Attribute native USD equity fills to the book visible at order submission."""
+from collections import Counter
 from decimal import Decimal
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
@@ -41,11 +42,43 @@ class ExecutionCosts(Actor):
         self._totals = dict.fromkeys(("midpoint", "spreadCost", "fillVsQuoteCost", "roundingCost", "commission"),
                                     Decimal(0))
         self._effect = Decimal(0)
+        self._groups = {k: Counter() for k in ("fullyPriced", "missingMarks", "unmatched")}
+        self._batch = Counter()
+        self._bought = Counter()
+        self._submitted = None
+        self._group = "unmatched"
         self._examples = []
         self.msgbus.subscribe("events.order.*", self._order)
 
     def on_stop(self):
         self.msgbus.unsubscribe("events.order.*", self._order)
+
+    def selected_marks(self, at_ns, marks):
+        """Match only funded names, but require the whole original selection for a paid mark."""
+        if at_ns != self._submitted or not self._bought.keys() <= marks.keys():
+            return
+        if None in marks.values():
+            self._group = "missingMarks"
+        else:
+            self._group = "fullyPriced"
+            self._batch["paidMarkUsd"] = sum(qty * marks[i] for i, qty in self._bought.items())
+
+    def _finish_batch(self):
+        self._groups[self._group].update(self._batch)
+        self._batch.clear()
+        self._bought.clear()
+        self._submitted = None
+        self._group = "unmatched"
+
+    def _by_selection(self):
+        self._finish_batch()
+        if sum(g["beforeFees"] - g["commission"] for g in self._groups.values()) != self._effect:
+            raise ValueError("Selection groups do not reconcile to fill cash")
+        return {key: dict(decisions=g["decisions"], purchases=g["purchases"], fills=g["fills"],
+                          shares=str(g["shares"]), beforeFees=str(g["beforeFees"]),
+                          commission=str(g["commission"]), net=str(g["beforeFees"] - g["commission"]),
+                          paidMarkUsd=str(g["paidMarkUsd"]) if "paidMarkUsd" in g else None)
+                for key, g in self._groups.items()}
 
     def _quote(self, event, selling, group):
         q = self.cache.quote_tick(event.instrument_id)
@@ -97,6 +130,20 @@ class ExecutionCosts(Actor):
         amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
         self._effect += (amount if sell else -amount) - fee
         self._totals["commission"] += fee
+        # CashExecution cannot start another basket until the last sale, including retries.
+        iid = event.instrument_id
+        if not sell:
+            if submitted != self._submitted:
+                self._finish_batch()
+                self._submitted = submitted
+            self._bought[iid] += qty
+            self._batch["decisions"] = 1
+            self._batch["purchases"] = len(self._bought)
+            self._batch["shares"] += qty
+        group = self._batch if iid in self._bought else self._groups["unmatched"]
+        group["fills"] += 1
+        group["beforeFees"] += amount if sell else -amount
+        group["commission"] += fee
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
                                        side=event.order_side.name, quantity=str(qty), price=str(price),
@@ -133,6 +180,7 @@ class ExecutionCosts(Actor):
             pnl = {k: format(v, "f") for k, v in dict(t, beforeFees=gross, net=self._effect).items()}
         return dict(currency="USD", status=status, **self._counts, **self._quotes,
                     pendingOrders=len(self._pending), openPositions=positions,
+                    bySelection=self._by_selection() if reconciled and not positions and not self._pending else None,
                     openingBalance=str(self._opening), closingBalance=str(closing),
                     cashEffect=str(self._effect), commission=str(self._totals["commission"]),
                     cashReconciled=reconciled, pnl=pnl, examples=self._examples)

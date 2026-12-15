@@ -3,11 +3,13 @@ import sys
 import unittest
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 from nautilus_trader.backtest.config import BacktestEngineConfig
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import FixedFeeModel, LatencyModel
 from nautilus_trader.config import LoggingConfig
+from nautilus_trader.model.data import QuoteTick
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
 from nautilus_trader.model.instruments import Equity
 from nautilus_trader.model.objects import Money
@@ -17,7 +19,10 @@ from nautilus_trader.trading.strategy import Strategy
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.costs import ExecutionCosts
-from strategy_backtest import VenueClock
+from nautilus_ext.execution import CashExecution
+from nautilus_ext.factor import Factor
+from nautilus_ext.rank import RankIC
+from strategy_backtest import SessionSchedule, VenueClock
 
 
 STOCK = TestInstrumentProvider.equity(symbol="AAA", venue="XSIM")
@@ -66,6 +71,8 @@ class NativeCostTest(unittest.TestCase):
                          dict(midpoint=Decimal(".33"), spreadCost=Decimal(".03"), fillVsQuoteCost=Decimal(".15"),
                               roundingCost=0, commission=2, beforeFees=Decimal(".15"), net=Decimal("-1.85")))
         self.assertEqual(Decimal(out["closingBalance"]), Decimal("998.15"))
+        self.assertEqual(out["bySelection"]["unmatched"]["net"], out["cashEffect"])
+        self.assertIsNone(out["bySelection"]["unmatched"]["paidMarkUsd"])
         buy = out["examples"][0]
         self.assertEqual(buy["submissionQuote"], dict(eventNs=str(T + 100*MS - 1), receiptNs=str(T + 100*MS),
                                                       bid="9.99", ask="10.00"))
@@ -120,7 +127,57 @@ class NativeCostTest(unittest.TestCase):
         opened = self.replay([(100, 9.99, 10)], {100: (3, 11)})
         self.assertEqual(opened["status"], "open_positions")
         self.assertIsNone(opened["pnl"])
+        self.assertIsNone(opened["bySelection"])
         missed = self.replay([(100, 9.99, 10)], {100: (3, 9)})
         self.assertEqual(missed["status"], "no_fills")
         self.assertEqual(missed["unfilledOrders"], 1)
         self.assertIsNone(missed["pnl"])
+
+    def test_paid_marks_on_funded_shares_and_missing_basket_retry_cash(self):
+        class SelectBoth(Factor):
+            def score(self, quotes):
+                return {i: q.ask_price.raw for i, q in quotes.items()}
+
+        a, b = STOCK, TestInstrumentProvider.equity(symbol="BBB", venue="XSIM")
+        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=False))
+        self.addCleanup(engine.dispose)
+        delay = LatencyModel(base_latency_nanos=10*MS)
+        engine.add_venue(a.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
+                         fee_model=FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
+                         latency_model=delay, liquidity_consumption=True)
+        for i in (a, b):
+            engine.add_instrument(i)
+        end = T + 600*MS
+        row = dict(date="2023-11-14", settlement_date="2023-11-16", at_ns=T-MS, open_ns=T, close_ns=end)
+        data = SimpleNamespace(data_type=QuoteTick, instrument_id=None, instrument_ids=[a.id, b.id], start_time_nanos=T,
+                               end_time_nanos=end)
+        engine.add_actor(SessionSchedule([row], [data], T-MS, end))
+        engine.add_actor(VenueClock({a.id.venue.value: delay}, end))
+        age = 75*MS
+        engine.add_actor(SelectBoth(offset_ns=100*MS, interval_ns=200*MS, horizon_ns=100*MS,
+                                    max_age_ns=age, top=2, end_buffer_ns=MS))
+        rank, costs = RankIC(age), ExecutionCosts(age)
+        rank.selected_marks = costs.selected_marks
+        engine.add_actor(rank)
+        engine.add_actor(costs)
+        engine.add_strategy(CashExecution(max_age_ns=age, retry_ns=30*MS))
+        # First basket: partial A entry, B misses, A's planned sell misses then retries.
+        # Second: A is priced, B has no new quote at 400 and sells in two later pieces.
+        tape = [(100, a, 9.99, 10, 5), (100, b, 19.99, 20, 2), (105, a, 9.99, 10, 3), (105, b, 20, 21, 2),
+                (200, a, 10.20, 10.21, 5), (200, b, 21, 22, 2), (205, a, 10.09, 10.10, 5), (230, a, 10.10, 10.11, 5),
+                (300, a, 9.99, 10, 1), (300, b, 19.99, 20, 2), (400, a, 10.10, 10.11, 5),
+                (430, b, 18, 19, 1), (460, b, 17, 18, 1)]
+        engine.add_data([TestDataStubs.quote_tick(i, bid, ask, n, n, ts_event=T+t*MS, ts_init=T+t*MS)
+                         for t, i, bid, ask, n in tape], validate=False)
+        engine.run(start=T-MS, end=end)
+        self.assertEqual(rank.report()["selectedMeasured"], 1)
+        self.assertGreater(rank.report()["askToBid"]["selectedMean"], 0)
+        result = costs.report()
+        groups = result["bySelection"]
+        self.assertEqual(groups["fullyPriced"], dict(decisions=1, purchases=1, fills=2, shares="3",
+                         beforeFees="0.3", commission="2", net="-1.7", paidMarkUsd="0.6"))
+        self.assertEqual(groups["missingMarks"], dict(decisions=1, purchases=2, fills=5, shares="3",
+                         beforeFees="-4.9", commission="5", net="-9.9", paidMarkUsd=None))
+        self.assertEqual(groups["unmatched"]["fills"], 0)
+        self.assertEqual(Decimal(result["cashEffect"]), Decimal("-11.60"))
+        self.assertEqual(result, costs.report())

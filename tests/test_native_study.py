@@ -93,12 +93,16 @@ class NativeStudyTest(unittest.TestCase):
             self.assertEqual(account["sessions"]["fills"], 2)
             self.assertEqual(account["sessions"]["invalidSessions"], [])
             self.assertEqual(account["costs"]["closingBalance"], account["sessions"]["latestBalance"])
+            priced = account["costs"]["bySelection"]["fullyPriced"]
+            self.assertEqual(priced["decisions"], 1)
+            self.assertEqual(priced["paidMarkUsd"], priced["beforeFees"])
             study["factors"].append(dict(source=SCORE.replace("VALUE", "-q.bid_price.raw")))
             profile["benchmark"] = dict(instrument_id="AAA.XSIM", threshold=0.005)
             combined = replay()
             self.assertEqual(combined["sessions"]["daily"][0]["regime"], "unclassified")
             self.assertEqual(combined["factor"]["ties"], 1)
             self.assertEqual(combined["sessions"]["zeroTradeDays"], 1)
+            self.assertIsNone(combined["costs"]["bySelection"]["fullyPriced"]["paidMarkUsd"])
             self.assertEqual(combined["sessions"]["daily"][0]["return"], 0)
             self.assertIsNone(combined["sessions"]["annualizedSharpe"])
             profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model.data:Bar",

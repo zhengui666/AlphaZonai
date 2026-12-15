@@ -117,6 +117,7 @@ def register(engine, study, venues, latency, calendar):
         strategy = CashExecution(max_age_ns=age, fee_usd=amount.as_decimal(), order_latency_ns=delay,
                                  **study.get("execution", {}))
         sessions, costs = TradingSessions(), ExecutionCosts(age)
+        observer.selected_marks = costs.selected_marks
         engine.add_actor(sessions)
         engine.add_actor(costs)
         engine.add_strategy(strategy)

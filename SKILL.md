@@ -23,6 +23,8 @@ Use `metrics.study.coverage` for scheduled, assigned and observed counts. The op
 
 The target needs a dated `session_schedule` and native QuoteTick selectors spanning the open for the eligible names. Each pre-open message provides the ISO date, settlement date, times and optional dated metadata. The cash extension uses one native USD cash venue, whole-share Equity instruments, a fixed fee per order, and a fixed latency if configured. Optional profile `execution` fields include `allocation_divisor` (3), `retry_ns` (60 seconds) and `release` (`after` by default, or `open` if the broker releases funds before trading on the settlement date). The calendar and depth units must come from the data provider. A snapshot cannot establish the book between arrivals.
 
+For a reconciled flat account, `costs.bySelection` separates funded decisions with complete planned marks, incomplete marks and unmatched orders. Compare `fullyPriced.paidMarkUsd` on purchased quantities with that group's `beforeFees` and `net`. Missing planned marks do not erase subsequent liquidation cash or fees. The rank observer's selected mean uses equal weights and only complete selections.
+
 Use `--retrospective` on `studies replay` for previously examined dates. It is required when the start precedes any factor’s research cutoff. Keep the original cutoff even for a ten-year replay. The saved study labels the result as retrospective, which cannot establish independent validation.
 
 Use `studies list` for the job history. Native studies support historical replay only. Older columnar `runs` and `evaluations` use separate implementations. Their scores cannot validate the identity or account performance of a native actor.

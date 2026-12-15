@@ -28,6 +28,7 @@ class RankIC(Actor):
         if type(max_age_ns) is not int or max_age_ns < 0:
             raise ValueError("Expected nonnegative integer max_age_ns")
         self.max_age_ns = max_age_ns
+        self.selected_marks = None
         self.on_reset()
 
     def on_reset(self):
@@ -95,6 +96,11 @@ class RankIC(Actor):
         c["selectedPriced"] += len(selected)
         c["selectedUnpriced"] += len(d.selected) - len(selected)
         c["selectedMeasured"] += complete
+        if self.selected_marks and d.selected:
+            self.selected_marks(d.at_ns, {
+                i: self.cache.quote_tick(i).bid_price.as_decimal() - d.quotes[i].ask_price.as_decimal()
+                if i in marks else None for i in d.selected
+            })
         if example is not None:
             example["priced"] = len(marks)
             for item, iid in zip(example["marks"], d.selected):
