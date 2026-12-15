@@ -20,7 +20,7 @@ import pandas as pd
 from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_isolated, field_catalog
 from causal import is_event_signal
 from preflight import scoring_inputs, snapshot_facts
-from score import BAR_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price, roster_mask
+from score import BAR_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price, roster_mask, scheduled_quote_marks
 from benchmark import compare_snapshot
 from rank_stats import typical_step_ns
 from score_cache import cache_entry, label_file, read_entry, save_entry
@@ -508,6 +508,32 @@ def attach_roster_values(panel, roster):
     panel["roster_value"] = values
 
 
+def audit_bar_quotes(catalog, panel, labels, audit, times, releases, start, end):
+    """Private outcome marks only. Never drop a scheduled decision for lack of a later book."""
+    age = audit["maxAgeSeconds"]
+    spans = audit["windowsNs"]
+    if times is None or len(spans) != len(times) - 1 or type(age) is not int or age <= 0:
+        raise ValueError("Quote audit requires a decision schedule, one window per release pair and a positive quote age")
+    windows = {}
+    for i, pair in enumerate(spans):
+        if pair is None:
+            continue
+        buy, sell = map(int, pair)
+        if not times[i] <= buy < sell < int(releases[i + 1]):
+            raise ValueError("Quote audit times must follow the decision and precede the next release")
+        if start <= times[i] < end and buy < end:
+            windows[int(times[i])] = buy, sell
+    quotes = pd.DataFrame(columns=["instrument"])
+    if windows:
+        first = max(0, min(t[0] for t in windows.values()) - age * 1_000_000_000)
+        last = min(end - 1, max(t[1] for t in windows.values()))
+        from nautilus_trader.model.data import Bar
+        quotes = decision_quotes(catalog, panel, Bar, first, last)
+    marks = scheduled_quote_marks(panel, quotes, windows, age, end)
+    labels[marks.columns] = marks
+    return len(quotes)
+
+
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
             decision_interval_seconds=None, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
             max_label_age_seconds=None, field_units=None, warmup_seconds=None, label_clock_ns=None, decision_roster=None):
@@ -612,6 +638,10 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         scored = decision_labels.iloc[decisions.ts.searchsorted(requested_start.value):]
         decision_coverage = {"decisionInputRows": len(decisions), "decisionRows": len(scored),
                              "decisionLabelRows": int(scored.target.count())}
+        if decision_roster and "quoteAudit" in decision_roster:
+            decision_coverage["quoteRows"] = audit_bar_quotes(
+                catalog, decisions, decision_labels, decision_roster["quoteAudit"], times, label_clock_ns,
+                requested_start.value, last_ns + 1)
         mode_labels.append(("cross_sectional", scored))
         snapshots.extend([("decisions", decisions), ("decision_labels", decision_labels)])
     elif evaluation_mode != "time_series" and not conflict:

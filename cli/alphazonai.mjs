@@ -35,7 +35,7 @@ const market={
 const factorClock={
   'warmup-seconds':integer('Load unscored native history before each scoring window. Quote panels use it for event_signal_ functions only.'),
   'label-clock-file':arg('file','JSON array of strictly increasing Unix nanosecond strings. Use --max-label-age-seconds 0 for the exact next Bar within --horizon minutes. Cross-sectional scoring uses simultaneous scheduled releases. Use - for stdin.'),
-  'decision-roster-file':arg('file','Cross-sectional JSON roster of eligible [fromNs,endExclusiveNs) ranges by instrument. Optional decisionClockNs requires scheduled Bars. Use - for stdin.'),
+  'decision-roster-file':arg('file','Cross-sectional JSON roster of eligible [fromNs,endExclusiveNs) ranges by instrument. Scheduled Bars support decisionClockNs and an optional private quoteAudit. Use - for stdin.'),
   'decision-interval-seconds':integer('Decision interval for quote panels or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
 };

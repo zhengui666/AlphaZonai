@@ -230,6 +230,26 @@ class CommonSupport(unittest.TestCase):
         self.assertIsNone(disjoint["candidateOnly"]["meanGap"])
         self.assertAlmostEqual(disjoint["referenceOnly"]["meanOpenToClose"], -.02)
 
+    def test_quote_audit_preserves_selected_bar_names_and_separate_missing_outcomes(self):
+        labels = pd.DataFrame({"ts": np.repeat(np.arange(4) * 1440 * MINUTE, 2), "instrument": ["A", "B"] * 4,
+                               "target": [.1, .2, .3, .4, .5, .6, np.nan, .7], "gapTarget": .01,
+                               "closeToCloseTarget": .02, "entryBid": 99., "entryAsk": 101.,
+                               "exitBid": [100., 200.] * 4, "exitAsk": [102., 202.] * 4})
+        labels.loc[2, ["entryBid", "entryAsk"]] = np.nan
+        labels.loc[4, ["exitBid", "exitAsk"]] = np.nan
+        signals = pd.DataFrame({"factor": [-1, -2] * 4})
+        top = top_long_marks(labels, signals, 1)[0]["firstUnique"]
+        audit = top["quoteAudit"]
+        self.assertEqual((top["measured"], audit["decisions"], audit["entries"], audit["measured"]), (3, 4, 3, 2))
+        self.assertEqual(audit["matched"]["measured"], 1)
+        self.assertAlmostEqual(audit["matched"]["meanBar"], .1)
+        self.assertAlmostEqual(audit["meanMidpoint"], .01)
+        self.assertAlmostEqual(audit["meanAskToBid"], -1/101)
+        self.assertAlmostEqual(audit["meanMidpointMove"] - audit["meanEntryCost"] - audit["meanExitCost"], -1/101)
+        self.assertEqual(audit["byDate"]["complete"], 2)
+        labels["entryAsk"] = np.nan
+        self.assertIsNone(top_long_marks(labels, signals, 1)[0]["firstUnique"]["quoteAudit"]["meanAskToBid"])
+
     def test_sparse_fixed_selector_reports_raw_ticket_without_a_direction(self):
         labels = pd.DataFrame({"ts": [1] * 5, "instrument": list("ABCDE"),
                                "target": [.04, .02, .01, .03, 0], "askToBidTarget": [-.01, 0, 0, 0, 0]})

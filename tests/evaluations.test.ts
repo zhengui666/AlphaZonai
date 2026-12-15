@@ -8,6 +8,7 @@ import {ctx,withAbortSignal} from '../src/store.ts';
 import {Store} from '../src/store.ts';
 import {EvaluationIndex,EvaluationRecord,createEvaluationTask,reconcileEvaluations,submitEvaluation,submitEvaluationBatch} from '../src/evaluations.ts';
 import {registerWindow} from '../src/run-state.ts';
+import {researchPromptContext} from '../src/research-context.ts';
 import {evaluationScope,FactorRecord,saveLibraryRevision,setLibraryEvaluation} from '../src/factor-library.ts';
 import {publicFactorPins} from '../src/factor-parents.ts';
 import type {Driver} from '../src/driver.ts';
@@ -327,6 +328,22 @@ test('scheduled Bar evaluations preserve the saved panel target and separate dir
   await assert.rejects(submit({directionFrom:id,decisionRoster:{...decisionRoster,decisionClockNs:['210','310']}}),{reason:'SCOPE_MISMATCH'});
   await assert.rejects(submit({targetField:'open'}),{reason:'BAR_TARGET_REQUIRED'});
   await assert.rejects(submit({maxQuoteAgeSeconds:1}),{reason:'QUOTE_CLOCK_CONFLICT'});
+  const quoteAudit={maxAgeSeconds:60,windowsNs:[['210','299'],null]};
+  const roster={...decisionRoster,decisionClockNs:['210','310','360']};
+  const audited={targetField:'close',labelClockNs:['200','300','350'],decisionRoster:{...roster,quoteAudit}};
+  const audit=(await store.snapshot(EvaluationRecord,await submit(audited)))!;
+  assert.deepEqual(audit.scope.decisionRoster,audited.decisionRoster);
+  assert.doesNotMatch(researchPromptContext(audit.scope),/quoteAudit|windowsNs|maxAgeSeconds/);
+  await store.waitForJob(audit.task,withAbortSignal(AbortSignal.timeout(5000)));
+  for(const change of [{maxAgeSeconds:30},{windowsNs:[['211','299'],null]}])
+    await assert.rejects(submit({...audited,directionFrom:audit.id,decisionRoster:{...roster,quoteAudit:{...quoteAudit,...change}}}),
+      {reason:'SCOPE_MISMATCH'});
+  await assert.rejects(submit({...audited,decisionRoster:{...decisionRoster,quoteAudit}}),{reason:'INVALID_QUOTE_AUDIT'});
+  for(const change of [{extra:true},{windowsNs:[]},{maxAgeSeconds:0},{maxAgeSeconds:1.5},{maxAgeSeconds:2**53}])
+    await assert.rejects(submit({...audited,decisionRoster:{...roster,quoteAudit:{...quoteAudit,...change}}}),{field:'decisionRoster'});
+  for(const pair of [['209','299'],['210','210'],['210','300'],['0210','299'],[210,'299'],['210']])
+    await assert.rejects(submit({...audited,decisionRoster:{...roster,quoteAudit:{...quoteAudit,windowsNs:[pair,null]}}}),
+      {reason:'INVALID_QUOTE_WINDOW'});
   const quoted=await submit({targetField:undefined,maxLabelAgeSeconds:undefined,labelClockNs:undefined,decisionIntervalSeconds:1});
   assert.equal((await store.snapshot(EvaluationRecord,quoted))!.scope.warmupSeconds,60);
 });

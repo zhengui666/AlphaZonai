@@ -46,6 +46,51 @@ def roster_mask(times, intervals):
     return edges.searchsorted(times, side="right") % 2 == 1
 
 
+def _quote_lookup(book, max_age):
+    received = book.ts.to_numpy(dtype=np.int64)
+    exchange = book.ts_event.to_numpy(dtype=np.int64)
+    bid = book.bid_price.to_numpy(dtype=float)
+    ask = book.ask_price.to_numpy(dtype=float)
+    mid = bid / 2 + ask / 2
+    valid = np.isfinite(mid) & (bid > 0) & (ask >= bid) & (exchange <= received)
+    for field in ("bid_size", "ask_size"):
+        if field in book:
+            size = book[field].to_numpy(dtype=float)
+            valid &= np.isfinite(size) & (size > 0)
+
+    def asof(times):
+        # Last arrival wins ties. Never search past a bad quote for a better one.
+        at = received.searchsorted(times, side="right") - 1
+        age = times - exchange[at]
+        fresh = (at >= 0) & valid[at] & (age >= 0) & (age <= max_age) & (times - received[at] <= max_age)
+        return at, fresh
+
+    return received, exchange, bid, ask, mid, asof
+
+
+def scheduled_quote_marks(decisions, quotes, windows, age_seconds, end_ns):
+    """Keep both legs of each scheduled decision independently, including missing books."""
+    marks = np.full((len(decisions), 4), np.nan)
+    stamps = decisions.ts.to_numpy(dtype=np.int64)
+    clocks = np.asarray([windows.get(t, (end_ns, end_ns)) for t in stamps], dtype=np.int64)
+    native = decisions.groupby("instrument", sort=False).indices
+    for asset, book in quotes.groupby("instrument", sort=False):
+        rows = native.get(asset)
+        if rows is None:
+            continue
+        book = book.sort_values("ts", kind="stable")
+        received, _, bid, ask, _, asof = _quote_lookup(book, age_seconds * 1_000_000_000)
+        entry, exit_ns = clocks[rows].T
+        for column, times in ((0, entry), (2, exit_ns)):
+            at, fresh = asof(times)
+            fresh &= (entry >= stamps[rows]) & (times < end_ns) & (bid[at] < ask[at])
+            if column == 2:
+                fresh &= received[at] > entry
+            marks[rows[fresh], column] = bid[at[fresh]]
+            marks[rows[fresh], column + 1] = ask[at[fresh]]
+    return pd.DataFrame(marks, index=decisions.index, columns=["entryBid", "entryAsk", "exitBid", "exitAsk"])
+
+
 def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
                     decision_interval_seconds, max_quote_age_seconds, roster=None):
     """Map UTC decisions into the receipt-ordered native frame and price their horizons."""
@@ -69,28 +114,13 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
         if rows is None or (roster is not None and not roster.get(asset)):
             continue
         book = book.sort_values("ts", kind="stable")
-        received = book.ts.to_numpy(dtype=np.int64)
-        exchange = book.ts_event.to_numpy(dtype=np.int64)
-        bid = book.bid_price.to_numpy(dtype=float)
-        ask = book.ask_price.to_numpy(dtype=float)
-        mid = bid / 2 + ask / 2
-        valid = np.isfinite(mid) & (bid > 0) & (ask >= bid) & (exchange <= received)
-        for field in sizes:
-            size = book[field].to_numpy(dtype=float)
-            valid &= np.isfinite(size) & (size > 0)
+        received, exchange, bid, ask, mid, asof = _quote_lookup(book, max_age)
         event_times = native_ts[rows]
         decisions = _decision_clock(received, max(start_ns, int(event_times[0])),
                                     end_exclusive_ns, interval, max_age)
         if roster is not None:
             # Only entries require membership. Keep the full book for subsequent marks.
             decisions = decisions[roster_mask(decisions, roster[asset])]
-
-        def asof(times):
-            # The clock starts at or after the first receipt. Last arrival wins ties.
-            at = received.searchsorted(times, side="right") - 1
-            age = times - exchange[at]
-            fresh = valid[at] & (age >= 0) & (age <= max_age) & (times - received[at] <= max_age)
-            return at, fresh
 
         at, fresh = asof(decisions)
         decisions, at = decisions[fresh], at[fresh]

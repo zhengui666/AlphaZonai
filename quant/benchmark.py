@@ -108,6 +108,24 @@ def _marks(means):
     return {col: float(means[col].mean()) if len(means) else None for col in means}
 
 
+def _bar_quote_audit(chosen):
+    """Price only the names selected on the scheduled panel, even when their bar is missing."""
+    entry = (chosen.entryBid + chosen.entryAsk) / 2
+    exit_mid = (chosen.exitBid + chosen.exitAsk) / 2
+    marks = pd.DataFrame({
+        "meanMidpoint": exit_mid / entry - 1,
+        "meanAskToBid": chosen.exitBid / chosen.entryAsk - 1,
+        "meanMidpointMove": (exit_mid - entry) / chosen.entryAsk,
+        "meanEntryCost": (chosen.entryAsk - entry) / chosen.entryAsk,
+        "meanExitCost": (exit_mid - chosen.exitBid) / chosen.entryAsk,
+    })
+    priced = marks.dropna()
+    paired = priced[["meanMidpoint", "meanAskToBid"]].assign(meanBar=chosen.target).dropna()
+    marks.index = chosen.ts
+    return {"decisions": len(chosen), "entries": int(entry.count()), "measured": len(priced), **_marks(priced),
+            "matched": {"measured": len(paired), **_marks(paired)}, "byDate": _leader_dates(marks, "meanAskToBid")}
+
+
 def _leader_dates(selected, field):
     """Give each UTC decision date one vote. Keep every selected clock on that date."""
     groups = selected[field].groupby(selected.index // DAY)
@@ -253,6 +271,8 @@ def top_long_marks(labels, signals, direction, later_entry=None):
             result["firstSinglePositive"]["sameExitLaterEntry"] = _first_entry(first, later, marks.loc[tickets], delay)
             ticket["sameExitLaterEntry"] = _first_entry(booked, outcomes(chosen, marks), marks.loc[chosen], delay)
     else:
+        if "entryAsk" in rows:
+            ticket["quoteAudit"] = _bar_quote_audit(rows.loc[chosen])
         positive = selected.loc[rows.ts[winners & (rows.score > 0)].unique()]
         priced = positive.dropna()
         result["positiveLeaders"] = {"decisions": len(positive), "measured": len(priced), **_marks(priced)}

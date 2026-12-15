@@ -8,7 +8,43 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from rank_stats import decision_terms
-from score import grouped_scores
+from score import grouped_scores, scheduled_quote_marks
+
+
+class ScheduledQuoteMarks(unittest.TestCase):
+    def test_receipt_order_and_missing_legs_keep_the_decision_index(self):
+        t = 1_800_000_000_000_000_017
+        s = 1_000_000_000
+        entry, close = t + 2*s, t + 3*s
+        decisions = pd.DataFrame({"instrument": ["B", "A", "X", "C", "A", "A"],
+                                  "ts": [t, t, t, t, t + 1, t + 2]}, index=[7, 3, 8, 1, 3, 9])
+        quotes = pd.DataFrame([
+            ("A", close + 1, close, 90, 91), ("A", close, close, 12, 13),
+            ("A", entry, entry, 8, 9), ("A", entry, entry - s, 10, 11),
+            ("B", entry + 1, entry, 20, 21), ("C", entry, entry, 30, 31),
+        ], columns=["instrument", "ts", "ts_event", "bid_price", "ask_price"])
+        windows = {t: (entry, close), t + 2: (entry, close + 1)}
+        marks = scheduled_quote_marks(decisions, quotes, windows, 1, close + 1)
+        missing = [np.nan, np.nan]
+        expected = pd.DataFrame([[*missing, 20, 21], [10, 11, 12, 13], missing * 2,
+                                 [30, 31, *missing], missing * 2, [10, 11, *missing]],
+                                columns=["entryBid", "entryAsk", "exitBid", "exitAsk"],
+                                index=decisions.index, dtype=float)
+        pd.testing.assert_frame_equal(marks, expected)
+        self.assertTrue(scheduled_quote_marks(decisions, quotes.iloc[:0], windows, 1, close + 1).isna().all().all())
+
+    def test_bad_last_book_does_not_restore_an_earlier_quote(self):
+        s = 1_000_000_000
+        decisions = pd.DataFrame({"instrument": ["A"], "ts": [0]})
+        base = dict(instrument="A", bid_price=10, ask_price=11, bid_size=2, ask_size=1)
+        for bad in (dict(ask_price=10), dict(ask_price=9), dict(bid_price=0), dict(ask_price=np.nan),
+                    dict(bid_size=0), dict(ask_size=np.inf), dict(ts_event=s - 1), dict(ts_event=2*s)):
+            with self.subTest(bad=bad):
+                latest = dict(base, ts=2*s - 1, ts_event=2*s - 1)
+                quotes = pd.DataFrame([dict(base, ts=s, ts_event=s), {**latest, **bad},
+                                       dict(base, ts=3*s, ts_event=3*s)])
+                marks = scheduled_quote_marks(decisions, quotes, {0: (2*s, 3*s)}, 1, 4*s)
+                np.testing.assert_equal(marks.to_numpy(), [[np.nan, np.nan, 10, 11]])
 
 
 class DecisionRanks(unittest.TestCase):

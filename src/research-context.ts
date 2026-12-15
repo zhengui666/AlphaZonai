@@ -31,15 +31,19 @@ export function researchDirection(raw:unknown){
   return raw.trim();
 }
 
-export type DecisionRoster={instruments:Record<string,([string,string]|[string,string,number])[]>;decisionClockNs?:string[]};
+export type DecisionRoster={
+  instruments:Record<string,([string,string]|[string,string,number])[]>;
+  decisionClockNs?:string[];
+  quoteAudit?:{maxAgeSeconds:number;windowsNs:([string,string]|null)[]};
+};
 function unixNs(t:unknown):t is string{
   return typeof t==='string'&&/^(0|[1-9]\d{0,18})$/.test(t)&&BigInt(t)<=9223372036854775807n;
 }
 function validateRoster(value:unknown,mode?:EvaluationMode,labels?:string[]):asserts value is DecisionRoster{
   if(mode!=='cross_sectional')invalid('decisionRoster','CROSS_SECTIONAL_ONLY');
   if(!value||typeof value!=='object'||Array.isArray(value)||
-    Object.keys(value).some(k=>k!=='instruments'&&k!=='decisionClockNs'))invalid('decisionRoster','INVALID_ROSTER');
-  const {instruments,decisionClockNs}=value as DecisionRoster;
+    Object.keys(value).some(k=>k!=='instruments'&&k!=='decisionClockNs'&&k!=='quoteAudit'))invalid('decisionRoster','INVALID_ROSTER');
+  const {instruments,decisionClockNs,quoteAudit}=value as DecisionRoster;
   if(!instruments||typeof instruments!=='object'||Array.isArray(instruments))invalid('decisionRoster','INVALID_ROSTER');
   for(const [id,ranges] of Object.entries(instruments)){
     if(!id||!Array.isArray(ranges))invalid('decisionRoster','INVALID_ROSTER');
@@ -54,6 +58,19 @@ function validateRoster(value:unknown,mode?:EvaluationMode,labels?:string[]):ass
   if(decisionClockNs!==undefined&&(!labels||!Array.isArray(decisionClockNs)||decisionClockNs.length!==labels.length||
     decisionClockNs.some((t,i)=>!unixNs(t)||BigInt(t)<BigInt(labels[i])||
       (i+1<labels.length&&BigInt(t)>=BigInt(labels[i+1])))))invalid('decisionRoster','INVALID_DECISION_CLOCK');
+  if(quoteAudit!==undefined){
+    if(!labels||!decisionClockNs||!quoteAudit||typeof quoteAudit!=='object'||Array.isArray(quoteAudit)||
+      Object.keys(quoteAudit).some(k=>k!=='maxAgeSeconds'&&k!=='windowsNs'))invalid('decisionRoster','INVALID_QUOTE_AUDIT');
+    integer(quoteAudit.maxAgeSeconds,'decisionRoster');
+    const {windowsNs}=quoteAudit;
+    if(!Array.isArray(windowsNs)||windowsNs.length!==labels.length-1)invalid('decisionRoster','INVALID_QUOTE_AUDIT');
+    for(const [i,pair] of windowsNs.entries()){
+      if(pair===null)continue;
+      if(!Array.isArray(pair)||pair.length!==2||!unixNs(pair[0])||!unixNs(pair[1])||
+        BigInt(pair[0])<BigInt(decisionClockNs[i])||BigInt(pair[0])>=BigInt(pair[1])||
+        BigInt(pair[1])>=BigInt(labels[i+1]))invalid('decisionRoster','INVALID_QUOTE_WINDOW');
+    }
+  }
 }
 
 export const scopeFields=['start','end','horizon','data','fieldUnits','instrumentField','targetField',

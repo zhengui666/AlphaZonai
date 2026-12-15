@@ -412,7 +412,8 @@ test('decision rosters preserve exact eligibility intervals and optional schedul
   const file=join(dir,'clock.json'),clock=['1790816400000000001','1790816400000000004'];
   await writeFile(file,JSON.stringify(clock));
   const roster={instruments:{'ABC.SIP':[clock]}};
-  const shifted={...roster,decisionClockNs:['1790816400000000002',clock[1]]};
+  const shifted={...roster,decisionClockNs:['1790816400000000002',clock[1]],
+    quoteAudit:{maxAgeSeconds:30,windowsNs:[['1790816400000000002','1790816400000000003']]}};
   const args=['--id',run,...dates,'--dry-run','--decision-roster-file','-'];
   const start=['runs','start',...limits,...args],panel=[...start,'--evaluation-mode','cross_sectional'];
   const factor=['factors','evaluate','--revision','rev-42',...args];

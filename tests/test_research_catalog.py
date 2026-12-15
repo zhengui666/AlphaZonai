@@ -217,6 +217,29 @@ class ResearchCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "decisionClockNs"):
             self.prepare({}, 4 * day, 6 * day, **options)
 
+    def test_scheduled_quotes_are_private_and_respect_the_scoring_window(self):
+        clock = [str(START.value + i * MINUTE) for i in (0, 3, 6)]
+        times = [str(int(t) + MINUTE) for t in clock]
+        self.catalog.write_data([bar(LAST, j, 100 + j) for j in (0, 3, 6)])
+        self.catalog.write_data([quote(ASSET, j, str(99 + j), str(101 + j)) for j in (70, 90, 250, 270)])
+        windows = [[str(START.value + j * 10**9) for j in pair] for pair in [(70, 90), (250, 270)]]
+        roster = {"instruments": {ASSET: [[times[0], times[-1]]]}, "decisionClockNs": times,
+                  "quoteAudit": {"maxAgeSeconds": 3, "windowsNs": windows}}
+        options = dict(evaluation_mode="cross_sectional", target_field="bar.open_to_close", max_label_age_seconds=0,
+                       label_clock_ns=clock, decision_roster=roster,
+                       benchmark_window={"startNs": clock[0], "endExclusiveNs": windows[1][1]})
+        self.prepare({}, 3, 7, **options)
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertEqual(labels.entryAsk.tolist(), [171, 351])
+        self.assertEqual(labels.exitBid[0], 189)
+        self.assertTrue(np.isnan(labels.exitBid[1]))
+        for filename in ("features", "decisions"):
+            cols = pd.read_parquet(self.output / (filename + ".parquet")).columns
+            self.assertFalse({"entryBid", "entryAsk", "exitBid", "exitAsk"}.intersection(cols))
+        windows[0][1] = clock[1]
+        with self.assertRaisesRegex(ValueError, "precede the next release"):
+            self.prepare({}, 3, 7, **options)
+
     def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
         self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])
         query = {"start": str(START.value + MINUTE), "end": str(START.value + 3 * MINUTE)}
