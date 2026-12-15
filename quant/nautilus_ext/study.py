@@ -1,7 +1,9 @@
 """Register a set of native signals and their observers on one BacktestEngine."""
 from importlib import import_module
 
+from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Money
 
 from .execution import CashExecution
@@ -37,7 +39,49 @@ class EqualRanks(Factor):
             self.emit(decision.at_ns, decision.quotes, scores)
 
 
-def register(engine, study, venues, latency):
+class QuoteCoverage(Actor):
+    """Keep assigned and quoted names separate, even on idle days."""
+
+    def __init__(self, sessions):
+        super().__init__()
+        dates = [s["date"] for s in sessions.values()]
+        self.stats = dict(scheduled=len(dates), firstScheduled=min(dates, default=None),
+                          lastScheduled=max(dates, default=None), closed=0, quotedDays=0,
+                          rosterNames=0, assigned=0, observed=0, noQuotes=[], missingExamples=[])
+
+    def on_start(self):
+        self.msgbus.subscribe("alphazonai.session", self._open)
+
+    def on_stop(self):
+        self.msgbus.unsubscribe("alphazonai.session", self._open)
+
+    def _open(self, row):
+        self._row = row
+        self.clock.set_time_alert_ns("coverage", int(row["close_ns"]), self._close, allow_past=False)
+
+    def _close(self, event):
+        row, stats = self._row, self.stats
+        names, start = row["instrument_ids"], int(row["open_ns"])
+        observed = 0
+        for key in names:
+            q = self.cache.quote_tick(InstrumentId.from_str(key))
+            if q is not None and start <= q.ts_init < event.ts_event:
+                observed += 1
+            elif len(stats["missingExamples"]) < 10:
+                stats["missingExamples"].append(dict(date=row["date"], instrument=key))
+        stats["closed"] += 1
+        stats["rosterNames"] += len(row.get("roster_value", names))
+        stats["assigned"] += len(names)
+        stats["observed"] += observed
+        stats["quotedDays"] += bool(observed)
+        if not observed:
+            stats["noQuotes"].append(row["date"])
+
+    def report(self):
+        return self.stats
+
+
+def register(engine, study, venues, latency, calendar):
     config = study["config"]
     age = config["max_age_ns"]
     modules = study["modules"]
@@ -54,7 +98,9 @@ def register(engine, study, venues, latency):
         engine.add_actor(signal)
     observer = RankIC(age)
     engine.add_actor(observer)
-    reporters = dict(factor=signal, rank=observer)
+    coverage = QuoteCoverage(calendar)
+    engine.add_actor(coverage)
+    reporters = dict(factor=signal, rank=observer, coverage=coverage)
     if study["execute"]:
         from .costs import ExecutionCosts
 
@@ -75,3 +121,25 @@ def register(engine, study, venues, latency):
         engine.add_strategy(strategy)
         reporters.update(sessions=sessions, execution=strategy, costs=costs)
     return reporters
+
+
+def results(observers, study, config, sessions):
+    """Only the reporting engine receives the benchmark, after the account replay."""
+    report = {key: actor.report() for key, actor in observers.items() if key != "sessions"}
+    venue, = config.venues
+    report["retrospective"] = study.get("retrospective", False)
+    report["market"] = dict(venue=venue.name, selectors=len(config.data),
+                            liquidityConsumption=venue.liquidity_consumption,
+                            barExecution=venue.bar_execution, tradeExecution=venue.trade_execution)
+    if "sessions" in observers:
+        values = None
+        if rule := study.get("benchmark"):
+            from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
+            from .benchmark import benchmark_regimes
+
+            values = benchmark_regimes(ParquetDataCatalog(config.data[0].catalog_path),
+                                       rule["instrument_id"], (s["date"] for s in sessions.values()),
+                                       rule["threshold"])
+            report["benchmark"] = rule
+        report["sessions"] = observers["sessions"].report(values)
+    return report

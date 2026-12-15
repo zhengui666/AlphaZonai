@@ -113,7 +113,9 @@ const commands={
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,'brief-file':{...file,required:true},'config-file':{...file,required:true},'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,execute:arg('boolean','Include the native historical cash strategy on the same decisions.')}},
+    options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
+      execute:arg('boolean','Include the native historical cash strategy on the same decisions.'),
+      retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
   'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
   'studies get':{description:'Read the native definition or historical replay report.',method:'GET',path:'/api/studies/:id',options:{id:study,output}},
   'studies wait':{description:'Wait for a native factor or historical replay to finish.',method:'GET',path:'/api/studies/:id',options:{id:study,output,...waiting}},
@@ -333,6 +335,7 @@ async function requestPlan(name,spec,raw){
     const factors=raw.factors.split(',').map(id=>id.trim());
     if(factors.some(id=>!uuid.test(id)))throw usage('--factors must contain comma-separated UUIDs.');
     body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};
+    if(raw.retrospective)body.retrospective=true;
   }else if(name==='strategies build'){
     const brief=raw.brief??await readText(raw,'brief-file');
     if(brief!==undefined&&brief.length>2000)throw usage('Strategy brief cannot exceed 2000 characters.');

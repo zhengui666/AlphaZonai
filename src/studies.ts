@@ -12,13 +12,13 @@ const request=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('generate'),id,brief:z.string().max(8000).trim().min(1),
     researchEnd:date,config:z.record(z.string(),z.json())}),
   z.strictObject({action:z.literal('replay'),id,factors:z.array(id).min(1).refine(ids=>new Set(ids).size===ids.length),
-    target:z.string().min(1),start:date,end:date,execute:z.boolean()}),
+    target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
 ]);
 export type StudyRecord={
   id:string;action:'generate'|'replay';task:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
   brief?:string;title?:string;source?:string;factors?:string[];target?:string;start?:string;end?:string;execute?:boolean;
-  receipt?:StudyReceipt;
+  retrospective?:boolean;receipt?:StudyReceipt;
 };
 export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'>;
 export const StudyRecord=tableRecord<StudyRecord,StudyRecord|null>({table:'studies',initial:item=>{
@@ -68,7 +68,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget){
           const settings=await workers.nautilusSettings();
           if(!isDeepStrictEqual(destination(settings,record.target!),input.destination))throw Error('STRATEGY_TARGET_CHANGED');
           const receipt=await receive(settings,record.target!,'backtest',{id,start:iso(record.start!),end:iso(record.end!),
-            research_end:iso(researchEnd),study:{config,execute:record.execute!,factors}},api.signal,{study:true});
+            research_end:iso(researchEnd),study:{config,execute:record.execute!,factors,
+              ...(record.retrospective?{retrospective:true}:{})}},api.signal,{study:true});
           update={status:'completed',receipt};
         }
       }catch(e){
@@ -94,8 +95,10 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
   const data=parsed.data,{id}=data;
   function prior(tx:Tx){
     const item=getStudy(tx,id);
-    if(item)return isDeepStrictEqual(item,{...item,...data})?{status:200,body:{id,status:item.status}}:
-      failure(409,'STUDY_ID_CONFLICT');
+    if(!item)return;
+    // An omitted flag must not inherit retrospective permission from an earlier request.
+    return isDeepStrictEqual({retrospective:false,...item},{...item,retrospective:false,...data})?
+      {status:200,body:{id,status:item.status}}:failure(409,'STUDY_ID_CONFLICT');
   }
   const existing=await root.commit(prior,ctx);
   if(existing)return existing;
@@ -116,7 +119,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
       const config=factors[0]!.config;
       if(factors.some(f=>!isDeepStrictEqual(f!.config,config)))return failure(409,'STUDY_CONFIG_MISMATCH');
       const researchEnd=factors.map(f=>f!.researchEnd).sort().at(-1)!;
-      if(data.start<researchEnd||data.start>=data.end)return failure(400,'STUDY_REPLAY_DATES');
+      if(data.start>=data.end||(!data.retrospective&&data.start<researchEnd))return failure(400,'STUDY_REPLAY_DATES');
       const task=await tx.enqueue(Study,{id,destination:local});
       item={...data,config,researchEnd,task,createdAt,status:'backtesting'};
     }

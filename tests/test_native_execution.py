@@ -20,6 +20,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.execution import CashExecution
 from nautilus_ext.factor import Decision
+from nautilus_ext.opening_book import OpeningBooks
 from strategy_backtest import SessionSchedule, VenueClock
 
 S = 1_000_000_000
@@ -49,13 +50,14 @@ class Publisher(Actor):
 
 
 class CashExecutionTest(unittest.TestCase):
-    def replay(self, ticks, selections, *, days=1, close=6*S, **execution):
+    def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
+               opening_snapshot=False, **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
         engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("101 USD")],
                          fee_model=FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
-                         liquidity_consumption=True, latency_model=delay)
+                         liquidity_consumption=liquidity_consumption, latency_model=delay)
         for instrument in (A, B):
             engine.add_instrument(instrument)
         start, end = T - S, T + (days - 1) * DAY + close + S
@@ -64,8 +66,14 @@ class CashExecutionTest(unittest.TestCase):
                      close_ns=str(T + d * DAY + close)) for d in range(days)]
         data = SimpleNamespace(data_type=QuoteTick, instrument_id=None, instrument_ids=[A.id, B.id],
                                start_time_nanos=start, end_time_nanos=end)
-        engine.add_data([tick(-S), *ticks, tick(end - T)])
-        engine.add_actor(SessionSchedule(rows, [data], start, end))
+        calendar = SessionSchedule(rows, [data], start, end)
+        events = [tick(-S), *ticks, tick(end - T)]
+        if opening_snapshot:
+            books = OpeningBooks(calendar, execution["max_age_ns"])
+            events = books.apply(events[:2]) + books.apply(events[2:])
+            self.assertEqual(books.count, days)
+        engine.add_data(events, validate=False)
+        engine.add_actor(calendar)
         engine.add_actor(VenueClock({A.id.venue.value: delay}, end))
         engine.add_actor(Publisher(selections))
         strategy = CashExecution(allocation_divisor=1, retry_ns=S, **execution)
@@ -131,4 +139,48 @@ class CashExecutionTest(unittest.TestCase):
         orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (4*S, 5*S, (A.id,))])
         self.assertEqual([int(o.quantity) for o in orders], [2, 2, 7, 7])
         self.assertEqual(report["fundingLimited"], 1)
+        self.assertEqual(report["openPositions"], 0)
+
+    def test_independent_receipts_allow_same_price_and_depth_next_session(self):
+        for excursion in ([], [tick(4*S, bid=10.99, ask=11)]):
+            with self.subTest(excursion=bool(excursion)):
+                ticks = [tick(S, ask_size=4), tick(3*S, bid_size=4), *excursion,
+                         tick(DAY+S, ask_size=4), tick(DAY+3*S, bid_size=4)]
+                orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (DAY+S, DAY+3*S, (A.id,))],
+                                             days=2, liquidity_consumption=False, max_age_ns=S)
+                self.assertEqual([int(o.filled_qty) for o in orders], [4, 4, 4, 4])
+                self.assertEqual(report["openPositions"], 0)
+                self.assertEqual((report["allocationDivisor"], report["retryNs"], report["orderLatencyNs"],
+                                  report["maxAgeNs"]), (1, str(S), "10000000", str(S)))
+
+    def test_opening_snapshot_resets_consumption_only_across_sessions(self):
+        quotes = [tick(S, ask_size=4), tick(3*S, bid_size=4), tick(4*S, bid=11, ask=12),
+                  tick(DAY, age=S), tick(DAY+S, ask_size=4), tick(DAY+3*S, bid_size=4)]
+        orders, report = self.replay(quotes, [(S, 3*S, (A.id,)), (DAY+S, DAY+3*S, (A.id,))],
+                                     days=2, opening_snapshot=True, max_age_ns=S)
+        self.assertEqual([int(o.filled_qty) for o in orders], [4, 4, 4, 4])
+        self.assertEqual(report["openPositions"], 0)
+        ticks = [tick(S, ask_size=5), tick(3*S, bid_size=2), tick(4*S, bid_size=2, ask=11),
+                 tick(5*S, bid_size=3)]
+        orders, _ = self.replay(ticks, [(S, 3*S, (A.id,))], opening_snapshot=True, max_age_ns=S)
+        self.assertEqual([int(o.filled_qty) for o in orders], [5, 2, 0, 3])
+
+    def test_partial_sale_cannot_reuse_depth_seen_during_latency(self):
+        ticks = [tick(S, ask_size=5), tick(3*S, bid_size=5),
+                 tick(3*S+5_000_000, bid_size=2), tick(5*S, bid_size=3)]
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id,))], liquidity_consumption=False)
+        self.assertEqual([int(o.filled_qty) for o in orders], [5, 2, 3])
+        self.assertEqual(orders[-1].ts_init, T+5*S)
+        self.assertEqual(report["exitQuoteAlreadyUsed"], 1)
+        self.assertEqual(report["exitRetries"], 1)
+        self.assertEqual(report["sellPartial"], 1)
+        self.assertEqual(report["openPositions"], 0)
+
+    def test_new_entry_needs_a_receipt_after_the_last_buy_fill(self):
+        ticks = [tick(S, ask_size=5), tick(S+10_000_000, ask_size=3), tick(4*S, ask_size=3), tick(5*S)]
+        signals = [(S, 2*S, (A.id,)), (3*S, 4*S, (A.id,)), (4*S, 5*S, (A.id,))]
+        orders, report = self.replay(ticks, signals, liquidity_consumption=False)
+        self.assertEqual([o.ts_init for o in orders], [T+S, T+2*S, T+4*S, T+5*S])
+        self.assertEqual([int(o.filled_qty) for o in orders], [3, 3, 3, 3])
+        self.assertEqual(report["entryQuoteAlreadyUsed"], 1)
         self.assertEqual(report["openPositions"], 0)

@@ -11,7 +11,7 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from strategy_receiver import receive
+from strategy_receiver import ReceiverError, receive
 
 BASE = datetime(2024, 1, 2, tzinfo=timezone.utc)
 SECOND = 1_000_000_000
@@ -21,6 +21,7 @@ from nautilus_ext.factor import Factor
 
 class Signal(Factor):
     def score(self, quotes):
+        assert 'regime' not in self.session and 'outcome' not in self.session
         return {i: VALUE for i, q in quotes.items()}
 """
 
@@ -49,6 +50,7 @@ class NativeStudyTest(unittest.TestCase):
             data = dict(data_cls="nautilus_trader.model.data:QuoteTick", instrument_ids=ids,
                         start_time=OPEN, end_time=OPEN + 6*SECOND)
             session = dict(date="2024-01-02", settlement_date="2024-01-04", at_ns=str(OPEN-SECOND),
+                           regime="bad", outcome=1,
                            open_ns=str(OPEN), close_ns=str(OPEN+6*SECOND))
             profile = dict(allow=["backtest"], catalog=root, stream_by_day=True, session_schedule=[session],
                            run=dict(venues=[venue], data=[data], chunk_size=1))
@@ -64,16 +66,31 @@ class NativeStudyTest(unittest.TestCase):
             study["factors"] = [dict(source=SCORE.replace("VALUE", "q.ask_price.raw"))]
             forecast = replay()
             self.assertNotIn("execution", forecast)
+            self.assertEqual(forecast["coverage"]["quotedDays"], 1)
+            self.assertEqual(forecast["coverage"]["observed"], 2)
+            self.assertEqual(forecast["coverage"]["firstScheduled"], "2024-01-02")
+            self.assertFalse(forecast["retrospective"])
             self.assertEqual(forecast["factor"]["examples"][0]["selected"], ["AAA.XSIM"])
+            request["research_end"] = request["end"]
+            with self.assertRaises(ReceiverError) as error:
+                replay()
+            self.assertEqual(error.exception.code, "STRATEGY_BACKTEST_DATES")
+            study["retrospective"] = True
             study["execute"] = True
+            profile["opening_snapshot"] = True
             account = replay()
+            self.assertEqual(account["market"]["openingSnapshots"], 2)
+            self.assertTrue(account["retrospective"])
+            self.assertNotIn("regime", account["sessions"]["daily"][0])
             self.assertEqual(account["factor"], forecast["factor"])
             self.assertEqual(account["rank"], forecast["rank"])
             self.assertEqual(account["sessions"]["fills"], 2)
             self.assertEqual(account["sessions"]["invalidSessions"], [])
             self.assertEqual(account["costs"]["closingBalance"], account["sessions"]["latestBalance"])
             study["factors"].append(dict(source=SCORE.replace("VALUE", "-q.bid_price.raw")))
+            profile["benchmark"] = dict(instrument_id="AAA.XSIM", threshold=0.005)
             combined = replay()
+            self.assertEqual(combined["sessions"]["daily"][0]["regime"], "unclassified")
             self.assertEqual(combined["factor"]["ties"], 1)
             self.assertEqual(combined["sessions"]["zeroTradeDays"], 1)
             self.assertEqual(combined["sessions"]["daily"][0]["return"], 0)

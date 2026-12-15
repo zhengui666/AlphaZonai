@@ -62,8 +62,6 @@ class TradingSessions(Actor):
             raise ValueError("Expected one ordered pre-open message per session")
         self._open_ns, self._close_ns = start, end
         row = {"date": day, "balance": None, "return": None, "fills": 0}
-        if message.get("regime"):
-            row["regime"] = message["regime"]
         self._rows.append(row)
         self.clock.set_time_alert_ns(f"cash-{day}", end, self._close, allow_past=False)
 
@@ -104,13 +102,15 @@ class TradingSessions(Actor):
             self._invalid("nonpositive_balance")
         self._rows[-1].update(balance=str(cash), close_ns=event.ts_event)
 
-    def report(self):
+    def report(self, observations=None):
         """Use actual closing timestamps, including idle sessions and early closes."""
         samples, groups, daily = {}, defaultdict(dict), []
         roc = RateOfChange(2)
         roc.update_raw(float(self._opening))
         for saved in self._rows:
             row = saved.copy()
+            if observations is not None:
+                row.update(observations[row["date"]])
             stamp = row.pop("close_ns", None)
             if stamp is None or row["date"] in self._errors:
                 roc.reset()

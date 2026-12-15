@@ -33,10 +33,11 @@ class CashExecution(Strategy):
         self._open = self._close = 0
         self._unsettled = defaultdict(Decimal)
         self._pending = {}
-        self._last_sell = {}
+        self._used_through = {}
         self._counts = dict.fromkeys((
             "decisions", "selected", "outsideWindow", "overlapping", "ineligible", "fundingLimited",
-            "unfunded", "invalidEntryQuote", "invalidExitQuote", "entryDepthLimited", "exitDepthLimited",
+            "unfunded", "invalidEntryQuote", "invalidExitQuote", "entryQuoteAlreadyUsed", "exitQuoteAlreadyUsed",
+            "entryDepthLimited", "exitDepthLimited",
             "buyOrders", "buyRejected", "buyMissed", "buyPartial", "sellOrders", "sellRejected",
             "sellMissed", "sellPartial", "exitRetries"), 0)
 
@@ -92,7 +93,6 @@ class CashExecution(Strategy):
         # Reserve equal slices up front. No other decision enters until all orders and positions clear.
         ticket = (min(settled, target) / len(ids)).quantize(Decimal("0.01"), ROUND_DOWN)
         self._decision_ns = now
-        self._last_sell.clear()
         for iid in ids:
             instrument = self.cache.instrument(iid)
             if str(iid) not in self._members or not isinstance(instrument, Equity) or instrument.quote_currency != USD:
@@ -106,19 +106,30 @@ class CashExecution(Strategy):
             if affordable < 1:
                 self._counts["unfunded"] += 1
                 continue
-            qty = min(affordable, int(quote.ask_size))
-            if qty < affordable:
-                self._counts["entryDepthLimited"] += 1
-            if qty:
-                self._ioc(instrument, qty, quote.ask_price)
+            self._ioc(instrument, affordable, quote)
         if self._pending or self.cache.positions_open(strategy_id=self.id):
             self._exit_timer = f"liquidate-{now}"
             self.clock.set_time_alert_ns(self._exit_timer, decision.exit_ns, self._liquidate, allow_past=False)
 
-    def _ioc(self, instrument, qty, price, position=None):
+    def _ioc(self, instrument, requested, quote, position=None):
         buy = position is None
+        side = OrderSide.BUY if buy else OrderSide.SELL
+        key = instrument.id, side
+        used = self._used_through.get(key, -1)
+        if quote.ts_init <= used:
+            self._counts["entryQuoteAlreadyUsed" if buy else "exitQuoteAlreadyUsed"] += 1
+            return
+        price, depth = (quote.ask_price, quote.ask_size) if buy else (quote.bid_price, quote.bid_size)
+        qty = min(requested, int(depth))
+        if qty < requested:
+            self._counts["entryDepthLimited" if buy else "exitDepthLimited"] += 1
+        if not qty:
+            return
+        if not buy and used > self._decision_ns:
+            self._counts["exitRetries"] += 1
+        self._used_through[key] = quote.ts_init
         order = self.order_factory.limit(
-            instrument.id, OrderSide.BUY if buy else OrderSide.SELL, instrument.make_qty(qty), price,
+            instrument.id, side, instrument.make_qty(qty), price,
             time_in_force=TimeInForce.IOC, reduce_only=not buy)
         reserved = instrument.notional_value(order.quantity, price).as_decimal() + self._fee if buy else 0
         self._pending[order.client_order_id] = (order, reserved)
@@ -140,21 +151,14 @@ class CashExecution(Strategy):
             if not self._fresh(quote, now, selling=True) or quote.ts_init <= self._decision_ns:
                 self._counts["invalidExitQuote"] += 1
                 continue
-            if quote.ts_init <= self._last_sell.get(iid, -1):
-                continue
-            qty = min(int(position.quantity), int(quote.bid_size))
-            if qty < position.quantity:
-                self._counts["exitDepthLimited"] += 1
-            if qty:
-                if iid in self._last_sell:
-                    self._counts["exitRetries"] += 1
-                self._last_sell[iid] = quote.ts_init
-                self._ioc(self.cache.instrument(iid), qty, quote.bid_price, position)
+            self._ioc(self.cache.instrument(iid), int(position.quantity), quote, position)
         if now < last and (positions or self._pending):
             self.clock.set_time_alert_ns(event.name, min(now + self._retry, last),
                                          self._liquidate, allow_past=False)
 
     def on_order_filled(self, event):
+        # A fill may consume a newer quote received while the order was in flight.
+        self._used_through[event.instrument_id, event.order_side] = event.ts_event
         if event.order_side == OrderSide.SELL:
             instrument = self.cache.instrument(event.instrument_id)
             credit = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
@@ -177,6 +181,8 @@ class CashExecution(Strategy):
 
     def report(self):
         return {**self._counts, "release": self._release, "feeUsd": str(self._fee),
+                "allocationDivisor": self._divisor, "retryNs": str(self._retry),
+                "orderLatencyNs": str(self._latency), "maxAgeNs": str(self._age),
                 "unsettledUsd": str(sum(self._unsettled.values())),
                 "pendingOrders": len(self._pending),
                 "reservedUsd": str(sum(reserved for _, reserved in self._pending.values())),

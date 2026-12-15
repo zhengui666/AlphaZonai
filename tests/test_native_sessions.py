@@ -65,7 +65,8 @@ class NativeSessionsTest(unittest.TestCase):
         if trades or deposit:
             engine.add_strategy(Orders())
         engine.run(start=start, end=end)
-        return json.loads(json.dumps(actor.report(), allow_nan=False))
+        labels = {s["date"]: {"regime": s["regime"]} for s in sessions if "regime" in s}
+        return json.loads(json.dumps(actor.report(labels or None), allow_nan=False))
 
     def test_native_stats_use_exact_closes_including_idle_early_close(self):
         days = [dict(session(d), regime=r) for d, r in [(0, "up"), (2, "up"), (5, "down")]]

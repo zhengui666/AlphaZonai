@@ -54,6 +54,9 @@ test('native replays reference saved factors and opt into historical orders expl
     assert.deepEqual(JSON.parse(result.out).data.body,{action:'replay',id:run,factors:[strategy,run],
       target:'native',start:'2026-10-01',end:'2026-10-08',execute});
   }
+  const retrospective=await invoke([...args,'--retrospective']);
+  assert.equal(JSON.parse(retrospective.out).data.body.retrospective,true);
+  assert.match((await invoke(['studies','generate','--retrospective'])).err,/Unknown option --retrospective/);
   await fixture((req,res)=>json(res,200,{id:run,status:'ready'}),async origin=>{
     const result=await invoke(['studies','wait','--id',run,'--url',origin]);
     assert.equal(result.code,0,result.err);

@@ -22,6 +22,7 @@ export default function NativeStudy({id}: {id: string}) {
         <Status value={s.status}/>
       </div>
       <div className="row small muted">
+        {s.retrospective && <strong>{t('回顾性回放','Retrospective replay')}</strong>}
         <span>{t('研究截止日','Research cutoff')} · {s.researchEnd}</span>
         {s.start && <span>{s.start} → {s.end} UTC {t('（不含结束日）','(end exclusive)')}</span>}
         {s.target && <span>{s.target}</span>}

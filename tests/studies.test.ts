@@ -65,12 +65,20 @@ test('native replays reuse the same source and calendar without another model tu
   assert.equal((await app.submit(replay(a.id,a.id))).status,400);
   assert.equal((await app.submit(replay(pair.id))).status,409);
   assert.equal((await app.submit({...replay(a.id,b.id),start:'2016-11-30'})).body.code,'STUDY_REPLAY_DATES');
+  const earlier={...replay(a.id,b.id),start:'2016-11-30'};
+  const historical=await app.finish({...earlier,retrospective:true});
+  assert.equal(historical.retrospective,true);
+  assert.equal(historical.researchEnd,b.researchEnd);
+  assert.equal(requests[2].input.research_end,requests[0].input.research_end);
+  assert.equal(requests[2].input.study.retrospective,true);
+  assert.equal((await app.submit(earlier)).body.code,'STUDY_ID_CONFLICT');
+  assert.equal((await app.submit({...replay(a.id),retrospective:true,end:pair.start})).body.code,'STUDY_REPLAY_DATES');
   assert.equal((await app.submit({...replay(b.id),target:'remote'})).status,404);
   const changed=replay(a.id);
   await app.submit(changed);
   app.target.profile='/other';
   await until(async()=> (await app.read(changed.id)).error==='STRATEGY_TARGET_CHANGED');
-  assert.equal(requests.length,2);
+  assert.equal(requests.length,3);
 });
 
 test('native study turns preserve the independent owner when blocked and on manual resolution',async t=>{

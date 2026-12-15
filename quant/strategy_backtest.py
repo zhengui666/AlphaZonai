@@ -116,10 +116,14 @@ class SessionSchedule(Actor):
 class AlignedCatalogNode(BacktestNode):
     """Keep equal receipt times together when Nautilus splits data by row count."""
 
+    opening_books = None
+
     def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
         pending = []
 
         def replay(rows):
+            if self.opening_books is not None:
+                rows = self.opening_books.apply(rows)
             engine.add_data(data=rows, validate=False, sort=True)
             engine.run(start=start, end=end, run_config_id=run_config_id, streaming=True)
             engine.clear_data()
@@ -274,6 +278,9 @@ def main():
     engine.setdefault("logging", {})["bypass_logging"] = True
     sys.path.insert(0, "/work")
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
+    if study:
+        config = replace(config, data=[d for d in config.data
+                                       if d.start_time_nanos <= end_ns and d.end_time_nanos >= ns(start)])
     session_audit = None
     if "session_audit" in request:
         from strategy_session_audit import SessionAudit
@@ -300,7 +307,11 @@ def main():
         if models or "cash_audit_checkpoints" in request or session_audit is not None or streaming_catalog or schedule:
             node.build()
         if schedule:
-            node.get_engine(config.id).add_actor(SessionSchedule(schedule, config.data, ns(start), end_ns))
+            if study:
+                fields = ("date", "at_ns", "open_ns", "close_ns", "settlement_date", "roster_value")
+                schedule = [{k: row[k] for k in fields if k in row} for row in schedule]
+            calendar = SessionSchedule(schedule, config.data, ns(start), end_ns)
+            node.get_engine(config.id).add_actor(calendar)
         if streaming_catalog:
             use_streamed_data(node.get_engine(config.id), config.data)
         if models:
@@ -308,7 +319,14 @@ def main():
         if study:
             from nautilus_ext.study import register
 
-            observers = register(node.get_engine(config.id), study, config.venues, models)
+            if study["opening_snapshot"]:
+                from nautilus_ext.opening_book import OpeningBooks
+
+                if (not config.chunk_size or any(d.data_type is not QuoteTick for d in config.data)
+                        or any(v.book_type != "L1_MBP" for v in config.venues)):
+                    raise ValueError("Opening snapshots require streamed L1 quotes")
+                node.opening_books = OpeningBooks(calendar, study["config"]["max_age_ns"])
+            observers = register(node.get_engine(config.id), study, config.venues, models, calendar.sessions)
         if "cash_audit_checkpoints" in request:
             from strategy_cash_audit import CashAudit
 
@@ -353,7 +371,11 @@ def main():
         if session_audit is not None:
             metrics["sessionAudit"] = session_audit.reconcile(engine.cache)
         if study:
-            metrics["study"] = {key: actor.report() for key, actor in observers.items()}
+            from nautilus_ext.study import results
+
+            metrics["study"] = results(observers, study, config, calendar.sessions)
+            if node.opening_books is not None:
+                metrics["study"]["market"]["openingSnapshots"] = node.opening_books.count
         elif "terminalReceipt" not in metrics and settlement is None:
             from strategy_statistics import statistics
 

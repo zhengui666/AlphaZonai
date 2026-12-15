@@ -142,9 +142,10 @@ def isolated_result(command, payload, seconds):
 
 def run_backtest(profile, request, *, deadline=None):
     start, end, research_end = map(normalize_time, (request["start"], request["end"], request["research_end"]))
-    if start < research_end or end <= start:
-        raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
     study = request.get("study")
+    retrospective = study is not None and study.get("retrospective") is True
+    if end <= start or (start < research_end and not retrospective):
+        raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
     if study is not None:
         if (not profile.get("session_schedule") or type(study["execute"]) is not bool
                 or not study["factors"] or "plan" in request or request.get("include_terminal_receipt")
@@ -152,7 +153,9 @@ def run_backtest(profile, request, *, deadline=None):
             raise ReceiverError("STRATEGY_PLAN_INVALID", "Expected a scheduled native factor study")
         sources = {f"signal_{i}": item["source"] for i, item in enumerate(study["factors"])}
         native = {"modules": list(sources), "config": study["config"], "execute": study["execute"],
-                  "execution": profile.get("execution", {})}
+                  "execution": profile.get("execution", {}), "retrospective": retrospective,
+                  "benchmark": profile.get("benchmark"),
+                  "opening_snapshot": profile.get("opening_snapshot") is True}
     else:
         module, native = package_definition(request["id"], request["plan"])
         sources = {module: request["plan"]["source"]}
