@@ -38,7 +38,8 @@ class NativeStudyTest(unittest.TestCase):
                 ids.append(str(inst.id))
                 catalog.write_data([inst])
                 catalog.write_data([TestDataStubs.quote_tick(inst, price, price + 0.01,
-                                    ts_event=t, ts_init=t) for t in (OPEN + SECOND, OPEN + 4*SECOND)])
+                                    ts_event=t-1, ts_init=t)
+                                    for t in (OPEN + SECOND, OPEN + 4*SECOND, OPEN + 6*SECOND)])
             venue = dict(name="XSIM", account_type="CASH", oms_type="NETTING",
                          starting_balances=["6000 USD"], liquidity_consumption=True,
                          fee_model=dict(fee_model_path="nautilus_trader.backtest.models:FixedFeeModel",

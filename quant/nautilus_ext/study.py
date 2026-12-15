@@ -65,7 +65,8 @@ class QuoteCoverage(Actor):
         observed = 0
         for key in names:
             q = self.cache.quote_tick(InstrumentId.from_str(key))
-            if q is not None and start <= q.ts_init < event.ts_event:
+            # The final minute's pre-close market events are released at the close.
+            if q is not None and start <= q.ts_init <= event.ts_event:
                 observed += 1
             elif len(stats["missingExamples"]) < 10:
                 stats["missingExamples"].append(dict(date=row["date"], instrument=key))
