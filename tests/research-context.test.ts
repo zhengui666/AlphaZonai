@@ -108,6 +108,42 @@ test('scheduled Bar panels compare exact releases without quote clocks or future
   assert.throws(()=>admit({...params,data:{data_cls:'TradeTick'}}),{reason:'BAR_ONLY'});
 });
 
+test('dated rosters narrow only explicit panels and keep future members and clocks out of prompts',()=>{
+  const instruments={'A.SIP':[['0','3'],['3','4'],['6','9']],custom:[]};
+  const decisionRoster={instruments};
+  const panel={evaluationMode:'cross_sectional',decisionRoster};
+  const quote=admit({...panel,data:{data_cls:'QuoteTick',identifiers:['A.SIP']}});
+  assert.deepEqual(quote.decisionRoster,decisionRoster);
+  assert.ok(!sameRunAdmission(quote,admit({...quote,decisionRoster:{instruments:{}}})));
+  assert.match(researchPromptContext(quote),/roster limits participation/);
+  assert.doesNotMatch(researchPromptContext(quote),/A\.SIP|custom/);
+  for(const evaluationMode of [undefined,'time_series'])
+    assert.throws(()=>admit({evaluationMode,decisionRoster}),{field:'decisionRoster',reason:'CROSS_SECTIONAL_ONLY'});
+  for(const bad of [null,{},[],{instruments:[]},{instruments,extra:true},{instruments:{'':[]}},{instruments:{custom:null}},
+    {instruments,decisionClockNs:['1','2']}])
+    assert.throws(()=>admit({...panel,decisionRoster:bad}),{field:'decisionRoster'});
+  for(const bad of [[['1']],[[1,'3']],[['1','2','3']],[['01','3']],[['-1','2']],
+    [['1','9223372036854775808']],[['1','1']],[['3','1']],[['5','9'],['3','5']],[['1','4'],['3','6']]])
+    assert.throws(()=>admit({...panel,decisionRoster:{instruments:{custom:bad}}}),{reason:'INVALID_INTERVAL'});
+});
+
+test('scheduled decision clocks stay between each source release and its successor at nanosecond precision',()=>{
+  const labelClockNs=['1790816400000000001','1790816400000000003'];
+  const decisionClockNs=['1790816400000000002','1790816400000000003'];
+  const instruments={custom:[['1790816400000000001','9223372036854775807']]};
+  const params={evaluationMode:'cross_sectional',labelClockNs,targetField:'close',maxLabelAgeSeconds:0};
+  const run=admit({...params,decisionRoster:{instruments,decisionClockNs}});
+  assert.deepEqual(run.decisionRoster?.decisionClockNs,decisionClockNs);
+  const prompt=researchPromptContext(run);
+  assert.match(prompt,/"decisionClockCount":2/);
+  assert.match(prompt,/supplied decision clock.*df.ts is the decision time.*assigned exact Bar release/);
+  assert.match(prompt,/events.ts remains the native release time/);
+  assert.doesNotMatch(prompt,/179081640|922337203|custom|ts_init equal to ts|Decisions use exact scheduled Bar releases/);
+  for(const clock of [null,[],[labelClockNs[0]],['0',labelClockNs[1]],['01',labelClockNs[1]],
+    [labelClockNs[1],labelClockNs[1]],[labelClockNs[0],decisionClockNs[0]],[labelClockNs[0],'9223372036854775808']])
+    assert.throws(()=>admit({...params,decisionRoster:{instruments,decisionClockNs:clock}}),{reason:'INVALID_DECISION_CLOCK'});
+});
+
 test('catalog scope, order and units belong to the immutable request',()=>{
   const data={data_cls:'nautilus_trader.model.data:TradeTick',start:'1790816400000000001',identifiers:['ONE.VENUE'],metadata:{size:1,venue:'X'}};
   const params={data,targetField:'price',parentRevisionIds:['a','b'],fieldUnits:{volume:' BASE quantity ',size:'contracts'}};

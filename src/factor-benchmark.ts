@@ -197,7 +197,7 @@ function validWindow(group:ModeBenchmark,result:BenchmarkResult,phase:Phase,wind
     !isDeepStrictEqual(scope.benchmarkWindow,window))return false;
   const first=group.prepared?.discovery;
   if(phase==='confirmation'&&(receipt.digest===first?.digest||scope.targetField!==group.discovery.scope.targetField))return false;
-  return ['horizon','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','warmupSeconds','labelClockNs'].every(k=>
+  return ['horizon','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','warmupSeconds','labelClockNs','decisionRoster'].every(k=>
     isDeepStrictEqual(spec[k]??null,scope[k]??null)&&(phase==='discovery'||isDeepStrictEqual(spec[k],first?.spec[k])));
 }
 

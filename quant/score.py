@@ -40,8 +40,14 @@ def ambiguous_streams(frame):
         return "Choose a single bar stream per instrument in data.identifiers. Found: " + ", ".join(names[:12])
 
 
+def roster_mask(times, intervals):
+    """Count half-open membership boundaries reached at each decision."""
+    edges = np.asarray(intervals, dtype=np.int64).ravel()
+    return edges.searchsorted(times, side="right") % 2 == 1
+
+
 def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
-                    decision_interval_seconds, max_quote_age_seconds):
+                    decision_interval_seconds, max_quote_age_seconds, roster=None):
     """Map UTC decisions into the receipt-ordered native frame and price their horizons."""
     interval = decision_interval_seconds * 1_000_000_000
     max_age = interval if max_quote_age_seconds is None else max_quote_age_seconds * 1_000_000_000
@@ -60,7 +66,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     native_ts = frame.ts.to_numpy(dtype=np.int64)
     for asset, book in quotes.groupby("instrument", sort=False):
         rows = native.get(asset)
-        if rows is None:
+        if rows is None or (roster is not None and not roster.get(asset)):
             continue
         book = book.sort_values("ts", kind="stable")
         received = book.ts.to_numpy(dtype=np.int64)
@@ -75,6 +81,9 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
         event_times = native_ts[rows]
         decisions = _decision_clock(received, max(start_ns, int(event_times[0])),
                                     end_exclusive_ns, interval, max_age)
+        if roster is not None:
+            # Only entries require membership. Keep the full book for subsequent marks.
+            decisions = decisions[roster_mask(decisions, roster[asset])]
 
         def asof(times):
             # The clock starts at or after the first receipt. Last arrival wins ties.

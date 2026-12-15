@@ -188,6 +188,30 @@ class ResearchCatalog(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single bar stream"):
             self.prepare({}, 4 * day, 6 * day, **options)
 
+    def test_decisions_use_the_released_roster_and_only_the_previous_bar(self):
+        day = 1440
+        clock = [str(START.value + j * day * MINUTE) for j in (0, 3, 4, 5)]
+        times = [str(START.value + j * day * MINUTE - MINUTE) for j in (3, 4, 5, 6)]
+        self.catalog.write_data([bar(LAST, j * day, 100 + j) for j in (0, 3, 4, 5)])
+        roster = {"instruments": {ASSET: [[times[0], times[1]], [times[2], times[3]]]},
+                  "decisionClockNs": times}
+        options = dict(evaluation_mode="cross_sectional", target_field="close", max_label_age_seconds=0,
+                       label_clock_ns=clock, warmup_seconds=4 * 86400, decision_roster=roster,
+                       benchmark_window={"startNs": times[0], "endExclusiveNs": clock[-1]})
+        result = self.prepare({}, 4 * day, 6 * day, **options)
+        self.assertEqual((result["warmupRows"], result["decisionRows"], result["decisionLabelRows"]), (1, 2, 1))
+        panel = pd.read_parquet(self.output / "decisions.parquet")
+        labels = pd.read_parquet(self.output / "decision_labels.parquet")
+        self.assertEqual(panel.ts.tolist(), [int(times[0]), int(times[2])])
+        self.assertEqual(panel.source_row.tolist(), [0, 2])
+        self.assertEqual(labels.ts.tolist(), panel.ts.tolist())
+        self.assertFalse(labels.warmup.any())
+        self.assertAlmostEqual(labels.target[0], .03)
+        self.assertTrue(np.isnan(labels.target[1]))
+        roster["decisionClockNs"] = [clock[1], *times[1:]]
+        with self.assertRaisesRegex(ValueError, "decisionClockNs"):
+            self.prepare({}, 4 * day, 6 * day, **options)
+
     def test_planned_window_matches_inclusive_native_end_before_the_catalog_is_read(self):
         self.catalog.write_data([bar(MID, i, 100 + i) for i in range(5)])
         query = {"start": str(START.value + MINUTE), "end": str(START.value + 3 * MINUTE)}

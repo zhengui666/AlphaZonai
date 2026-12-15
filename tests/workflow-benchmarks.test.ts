@@ -112,6 +112,7 @@ test('both windows must match their own receipts, reference set, directions and 
     (r:BenchmarkResult)=>{r.scope.verifiedBenchmarkReceipt=prepared.discovery;},
     (r:BenchmarkResult)=>{r.scope.warmupSeconds=3600;},
     (r:BenchmarkResult)=>{r.scope.labelClockNs=['100','200'];},
+    (r:BenchmarkResult)=>{r.scope.decisionRoster={instruments:{'ONE.SIP':[['100','200']]}};},
     (r:BenchmarkResult)=>{r.standalone=r.standalone.filter(f=>f.id!==controls[0]);r.comparisons=r.comparisons.filter(p=>p.referenceId!==controls[0]);},
     (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===fixedId)!.version='1';},
     (r:BenchmarkResult)=>{r.standalone.find(f=>f.id===controls[0])!.code='drift';},

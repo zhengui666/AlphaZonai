@@ -7,13 +7,13 @@ import type {FactorLibrary,FactorSources} from './factor-discovery.ts';
 import type {ModeBenchmark,Window} from './factor-benchmark.ts';
 import type {ResearchSearch,WebSearch} from './public-research.ts';
 import type {StrategyRecord} from './strategy-tasks.ts';
-import type {researchDataSource} from './research-context.ts';
+import type {DecisionRoster,researchDataSource} from './research-context.ts';
 import {interruptResearchCalls,type ResearchCall} from './provider-timings.ts';
 
 export type RunInput={
   start:number|string;end:number|string;horizon:number;seed:number;direction:string;
   rules:Rules;webResearch:boolean;localFactorSearch:boolean;parentRevisionIds?:string[];
-  decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;warmupSeconds?:number;labelClockNs?:string[];
+  decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;maxLabelAgeSeconds?:number;warmupSeconds?:number;labelClockNs?:string[];decisionRoster?:DecisionRoster;
   data:{data_cls?:string;identifiers?:string[]}&Record<string,JsonValue>;
   evaluationMode?:EvaluationMode;benchmarkComparisons?:'all';fixedReturnControlLag?:number;
   instrumentField?:string;targetField?:string;fieldUnits?:Record<string,string>;

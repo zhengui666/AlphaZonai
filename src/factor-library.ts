@@ -97,7 +97,7 @@ export function evaluationScope(input:Record<string,unknown>,revision?:Pick<Revi
   const scope:FactorEvaluation['scope']={};
   for(const key of ['start','end','horizon','discoveryWindow','instrumentField','targetField',
     'evaluationMode','decisionIntervalSeconds','maxQuoteAgeSeconds','maxLabelAgeSeconds','fieldUnits','snapshotId','featureColumns',
-    'warmupSeconds','warmupRows','inputStartNs','labelClockNs']){
+    'warmupSeconds','warmupRows','inputStartNs','labelClockNs','decisionRoster']){
     if(input[key]!==undefined)scope[key]=input[key] as JsonValue;
   }
   // The evaluation's runId locates its full catalog query, including long file lists.

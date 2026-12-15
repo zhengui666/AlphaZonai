@@ -20,7 +20,7 @@ import pandas as pd
 from factor_plan import FACTOR_RUNTIME_VERSION, MODES, PANEL_FIELDS, compile_isolated, field_catalog
 from causal import is_event_signal
 from preflight import scoring_inputs, snapshot_facts
-from score import BAR_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price
+from score import BAR_RETURN, ambiguous_streams, decision_frames, evaluate, observation_price, roster_mask
 from benchmark import compare_snapshot
 from rank_stats import typical_step_ns
 from score_cache import cache_entry, label_file, read_entry, save_entry
@@ -481,9 +481,25 @@ def window_description(start, end, lo, hi):
             "queryWindow": {"startNs": str(lo.value), "endExclusiveNs": str(hi.value + 1)}}
 
 
+def scheduled_decisions(frame, clock, times, roster, end):
+    """Match exact source releases before applying membership on the decision clock."""
+    rows = np.flatnonzero(frame.ts.isin(clock))
+    panel = frame.iloc[rows][["ts", "instrument"]].reset_index(drop=True)
+    if panel.duplicated().any():
+        raise ValueError("A scheduled Bar panel requires one row per instrument and release")
+    panel["source_row"] = rows
+    if times is not None:
+        panel["ts"] = times[clock.searchsorted(panel.ts)]
+    keep = (panel.ts < end).to_numpy(copy=True)
+    if roster is not None:
+        for asset, indices in panel.groupby("instrument", sort=False, dropna=False).indices.items():
+            keep[indices] &= roster_mask(panel.ts.to_numpy()[indices], roster.get(asset, []))
+    return panel.loc[keep].reset_index(drop=True)
+
+
 def prepare(catalog_path, start, end, horizon, data, out, target_field=None, instrument_field=None,
             decision_interval_seconds=None, max_quote_age_seconds=None, evaluation_mode=None, benchmark_window=None,
-            max_label_age_seconds=None, field_units=None, warmup_seconds=None, label_clock_ns=None):
+            max_label_age_seconds=None, field_units=None, warmup_seconds=None, label_clock_ns=None, decision_roster=None):
     import nautilus_trader
     from nautilus_trader.model.data import Bar, MarkPriceUpdate, OrderBookDelta, OrderBookDepth10, QuoteTick, TradeTick
     from nautilus_trader.persistence.catalog import ParquetDataCatalog
@@ -496,6 +512,17 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if max_label_age_seconds is not None and (type(max_label_age_seconds) is not int or max_label_age_seconds < 0):
         raise ValueError("maxLabelAgeSeconds must be a non-negative integer")
     scheduled_panel = evaluation_mode == "cross_sectional" and label_clock_ns is not None
+    roster = times = None
+    if decision_roster is not None:
+        if evaluation_mode != "cross_sectional":
+            raise ValueError("A decision roster requires a cross-sectional panel")
+        roster = decision_roster["instruments"]
+        if "decisionClockNs" in decision_roster:
+            times = np.asarray(decision_roster["decisionClockNs"], dtype=np.int64)
+            source = np.asarray(label_clock_ns or [], dtype=np.int64)
+            if (not scheduled_panel or times.shape != source.shape or np.any(times < source)
+                    or np.any(times[:-1] >= source[1:])):
+                raise ValueError("Each decisionClockNs entry must fall between its source and the next release")
     if label_clock_ns is not None and (evaluation_mode is None or max_quote_age_seconds is not None or
                                        decision_interval_seconds is not None or
                                        (scheduled_panel and target_field not in ("close", BAR_RETURN))):
@@ -542,8 +569,14 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if warmup_seconds:
         prefix = int(frame.ts.searchsorted(requested_start.value))
         warmup = {"warmupSeconds": warmup_seconds, "warmupRows": prefix, "inputStartNs": str(lo.value)}
+    label_prefix = prefix
+    if times is not None and prefix:
+        # A Friday release in the input history may be Monday's first eligible decision.
+        first = times.searchsorted(requested_start.value)
+        if first < len(times):
+            label_prefix = min(prefix, int(frame.ts.searchsorted(source[first])))
     labels = return_labels(frame, horizon, target_field, issubclass(data_cls, Bar), max_label_age_seconds,
-                           warmup_rows=prefix, label_clock_ns=label_clock_ns)
+                           warmup_rows=label_prefix, label_clock_ns=label_clock_ns)
     if prefix:
         # Keep complete native rows for the causal worker. Only private labels mark the boundary.
         labels["warmup"] = labels.ts < requested_start.value
@@ -560,14 +593,12 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     if conflict and evaluation_mode == "cross_sectional":
         raise ValueError(conflict)
     if scheduled_panel:
-        # Membership depends only on this release. Keep unpriced and final decisions in the panel.
-        rows = np.flatnonzero(frame.ts.isin(np.asarray(label_clock_ns, dtype=np.int64)))
-        decisions = frame.iloc[rows][["ts", "instrument"]].reset_index(drop=True)
-        if decisions.duplicated().any():
-            raise ValueError("A scheduled Bar panel requires one row per instrument and release")
-        decisions["source_row"] = rows
-        decision_labels = labels.iloc[rows].reset_index(drop=True)
-        scored = decision_labels.iloc[rows.searchsorted(prefix):]
+        decisions = scheduled_decisions(frame, np.asarray(label_clock_ns, dtype=np.int64), times, roster, last_ns + 1)
+        decision_labels = labels.iloc[decisions.source_row.to_numpy()].reset_index(drop=True)
+        decision_labels["ts"] = decisions.ts
+        if prefix:
+            decision_labels["warmup"] = decisions.ts < requested_start.value
+        scored = decision_labels.iloc[decisions.ts.searchsorted(requested_start.value):]
         decision_coverage = {"decisionInputRows": len(decisions), "decisionRows": len(scored),
                              "decisionLabelRows": int(scored.target.count())}
         mode_labels.append(("cross_sectional", scored))
@@ -577,9 +608,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
         decision_start = max(first_ns, requested_start.value)
         quotes = decision_quotes(catalog, frame, data_cls, max(0, decision_start - age * 1_000_000_000), last_ns)
         decisions, decision_labels = decision_frames(
-            frame, quotes, decision_start, last_ns + 1, horizon, decision_interval_seconds, age,
+            frame, quotes, decision_start, last_ns + 1, horizon, decision_interval_seconds, age, roster,
         )
-        if warmup_seconds:
+        if warmup_seconds or roster is not None:
             scored = decision_labels
         decision_coverage = {"quoteRows":len(quotes), "decisionRows":len(decisions),
                              "decisionLabelRows":int(decision_labels.target.count())}
@@ -807,7 +838,7 @@ def _fixed_snapshot_spec(cfg):
         "benchmarkPhase", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
         "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "fixedReturnControlLag",
     )}
-    for field in ("warmupSeconds", "labelClockNs"):
+    for field in ("warmupSeconds", "labelClockNs", "decisionRoster"):
         if cfg.get(field) is not None:
             spec[field] = cfg[field]
     return spec
@@ -875,7 +906,7 @@ if __name__=="__main__":
                                    data,args.path,cfg.get("targetField"),cfg.get("instrumentField"),
                                    cfg.get("decisionIntervalSeconds"),cfg.get("maxQuoteAgeSeconds"),cfg.get("evaluationMode"),
                                    cfg.get("benchmarkWindow"),cfg.get("maxLabelAgeSeconds"),cfg.get("fieldUnits"),
-                                   cfg.get("warmupSeconds"),cfg.get("labelClockNs"))
+                                   cfg.get("warmupSeconds"),cfg.get("labelClockNs"),cfg.get("decisionRoster"))
                     if cfg.get("benchmarkWindow"):
                         result["preparedBenchmarkReceipt"] = _fixed_prepare_receipt(cfg, args.path, result["fieldCatalog"])
                     result["preparePeakBytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024

@@ -82,6 +82,18 @@ class LabelAndSupportTests(unittest.TestCase):
         self.assertEqual(decisions[["ts", "quote_bid", "quote_ask", "quote_mid"]].values.tolist(),
                          [[3 * MINUTE, 100, 100, 100]])
 
+    def test_roster_limits_quote_entries_without_removing_exit_prices_or_history(self):
+        frame = pd.DataFrame({"ts": np.arange(4) * MINUTE, "instrument": "A"})
+        quotes = frame.assign(ts_event=frame.ts, bid_price=[99, 101, 98, 97], ask_price=[101, 103, 100, 99])
+        roster = {"A": [["0", str(MINUTE)], [str(3 * MINUTE), str(4 * MINUTE)]]}
+        panel, labels = decision_frames(frame, quotes, 0, 4 * MINUTE, 1, 60, 15, roster)
+        self.assertEqual(panel.source_row.tolist(), [0, 3])
+        self.assertEqual(labels.ts.tolist(), [0, 3 * MINUTE])
+        self.assertAlmostEqual(labels.target[0], .02)
+        self.assertEqual(labels.askToBidTarget[0], 0)
+        self.assertTrue(np.isnan(labels.target[1]))
+        self.assertTrue(decision_frames(frame, quotes, 0, 4 * MINUTE, 1, 60, 15, {})[0].empty)
+
     def test_withdrawals_and_inverted_clocks_cannot_price_either_end(self):
         frame = pd.DataFrame({"ts": np.arange(5) * MINUTE, "instrument": "A"})
         quotes = frame.assign(ts_event=frame.ts, bid_price=99, ask_price=101,

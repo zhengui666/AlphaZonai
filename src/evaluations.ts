@@ -42,7 +42,7 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
   if(typeof id!=='string'||!uuid.test(id))invalid('id','INVALID_UUID');
   const fields=new Set(['id','kind',...scopeFields,...(kind==='factor'?['revisionId','directionFrom','referenceIds']:['dropThreshold','cooldown'])]);
   for(const k of Object.keys(raw))if(!fields.has(k))invalid(k,'UNKNOWN_FIELD');
-  if(kind==='event')for(const key of ['warmupSeconds','labelClockNs'])if(raw[key]!==undefined)invalid(key,'FACTOR_ONLY');
+  if(kind==='event')for(const key of ['warmupSeconds','labelClockNs','decisionRoster'])if(raw[key]!==undefined)invalid(key,'FACTOR_ONLY');
   const base=researchScope(raw,mode);
   if(kind==='event'){
     for(const k of ['decisionIntervalSeconds','maxQuoteAgeSeconds'])if(raw[k]!==undefined)invalid(k,'CROSS_SECTIONAL_ONLY');
@@ -64,10 +64,10 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
 }
 
 function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope.data??scope.dataSource){
-  const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds,warmupSeconds,labelClockNs}=scope;
+  const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster}=scope;
   const quotes=evaluationMode==='cross_sectional'&&!labelClockNs;
   return {horizon,instrumentField:instrumentField??null,targetField:quotes?'quote_mid':targetField,
-    evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,labelClockNs,...(quotes&&{
+    evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster,...(quotes&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
 }
 // A midpoint diagnostic changes the snapshot, but leaves native signal and control directions intact.

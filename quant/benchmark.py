@@ -497,7 +497,8 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     labeled = labels.loc[labels.instrument.notna() & labels.target.notna(), ["ts", "instrument"]]
     scoring_rows = len(labeled)
     scope = {k: config[k] for k in ("snapshotId", "benchmarkWindow", "horizon", "decisionIntervalSeconds",
-                                    "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "warmupSeconds", "labelClockNs") if k in config}
+                                    "maxQuoteAgeSeconds", "maxLabelAgeSeconds", "warmupSeconds", "labelClockNs",
+                                    "decisionRoster") if k in config}
     scope.update(evaluationMode=mode, targetField="quote_mid" if quote_panel else config.get("targetField"),
                  observations=len(labels), scoringRows=scoring_rows, labeledRows=len(labeled),
                  instruments=labeled.instrument.nunique(), firstTsNs=str(labeled.ts.min()) if len(labeled) else None,

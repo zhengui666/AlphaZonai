@@ -406,6 +406,27 @@ test('the label clock file carries exact nanosecond strings on native runs and f
     assert.equal((await invoke(command,input)).code,2);
 });
 
+test('decision rosters preserve exact eligibility intervals and optional scheduled Bar decision times',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'alphazonai-roster-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=join(dir,'clock.json'),clock=['1790816400000000001','1790816400000000004'];
+  await writeFile(file,JSON.stringify(clock));
+  const roster={instruments:{'ABC.SIP':[clock]}};
+  const shifted={...roster,decisionClockNs:['1790816400000000002',clock[1]]};
+  const args=['--id',run,...dates,'--dry-run','--decision-roster-file','-'];
+  const start=['runs','start',...limits,...args],panel=[...start,'--evaluation-mode','cross_sectional'];
+  const factor=['factors','evaluate','--revision','rev-42',...args];
+  const quote=await invoke(panel,JSON.stringify(roster));
+  assert.equal(quote.code,0,quote.err);
+  assert.deepEqual(JSON.parse(quote.out).data.body.decisionRoster,roster);
+  const bar=await invoke([...factor,'--label-clock-file',file,'--max-label-age-seconds','0','--target-field','close'],JSON.stringify(shifted));
+  assert.equal(bar.code,0,bar.err);
+  assert.deepEqual(JSON.parse(bar.out).data.body.decisionRoster,shifted);
+  for(const command of [start,[...start,'--evaluation-mode','time_series'],['events','stats',...args,'--drop-threshold','0.01']])
+    assert.equal((await invoke(command,JSON.stringify(roster))).code,2);
+  for(const bad of ['[]','invalid',JSON.stringify(shifted)])assert.equal((await invoke(panel,bad)).code,2);
+});
+
 test('measurements and events have separate inputs and share the read command',async()=>{
   const args=['--id',run,...dates,'--max-label-age-seconds','30'];
   const factor=await invoke(['factors','evaluate',...args,'--revision','rev-42','--direction-from',strategy,'--warmup-seconds','600','--dry-run']);

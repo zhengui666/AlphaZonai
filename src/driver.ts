@@ -10,6 +10,7 @@ import {ScoreResources,batchWorkingSet,scoreWorkingSet,prepareWorkingSet,type Sn
 import {TimeSeriesBatches} from './score-batches.ts';
 import {TurnQueue} from './provider-timings.ts';
 import type {BenchmarkFactor,BenchmarkResult,BenchmarkReceipt,Window} from './factor-benchmark.ts';
+import type {DecisionRoster} from './research-context.ts';
 
 export type FieldCatalog = {native:string[];index:string[];derived:string[];aliases:Record<string,string>};
 export type LabelStats = {
@@ -34,7 +35,8 @@ export type DriverConfig=SnapshotShape & {
   id:string;rules:{parallel?:number;nanLimit:number};horizon:number;
   catalog?:string;data?:object;fieldUnits?:Record<string,string>;start?:string|number;end?:string|number;evaluationMode?:EvaluationMode;
   targetField?:string|null;instrumentField?:string|null;decisionIntervalSeconds?:number;maxQuoteAgeSeconds?:number;
-  maxLabelAgeSeconds?:number;warmupSeconds?:number;labelClockNs?:string[];benchmarkPhase?:'discovery'|'confirmation'|'evaluation';benchmarkWindow?:Window;
+  maxLabelAgeSeconds?:number;warmupSeconds?:number;labelClockNs?:string[];decisionRoster?:DecisionRoster;
+  benchmarkPhase?:'discovery'|'confirmation'|'evaluation';benchmarkWindow?:Window;
   fieldCatalog?:Coverage['fieldCatalog'];provenance?:Coverage['provenance'];snapshotId?:string;preflightFacts?:PreflightFacts|null;preparedBenchmarkReceipt?:BenchmarkReceipt;
   benchmarkComparisons?:'all';fixedReturnControlLag?:number;directions?:Record<string,number>;
 };
@@ -137,7 +139,7 @@ export function nautilusDriver(workers:Workers):Driver {
       {start:c.start,end:c.end,data:c.data},s),
     prepare:async(c,s)=>prepareSnapshot(c.benchmarkPhase,s,async()=>{
       const {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,
-        decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,warmupSeconds,labelClockNs,benchmarkPhase,benchmarkWindow,fixedReturnControlLag}=c;
+        decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster,benchmarkPhase,benchmarkWindow,fixedReturnControlLag}=c;
       // An explicit quote clock adds midpoint diagnostics only during preparation.
       const evaluationMode=c.evaluationMode==='time_series'&&decisionIntervalSeconds?undefined:c.evaluationMode;
       const query=data as {identifiers?:string[];data_cls?:string}|undefined;
@@ -150,7 +152,7 @@ export function nautilusDriver(workers:Workers):Driver {
         const {preparePeakBytes,...coverage}=await python<Coverage & {preparePeakBytes?:number}>(
           (await workers.nautilusSettings()).python,'prepare',snapshotDir(c),
           {catalog,start,end,data,horizon,targetField,instrumentField,fieldUnits,evaluationMode,
-            decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,warmupSeconds,labelClockNs,benchmarkPhase,benchmarkWindow,fixedReturnControlLag},s);
+            decisionIntervalSeconds,maxQuoteAgeSeconds,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster,benchmarkPhase,benchmarkWindow,fixedReturnControlLag},s);
         if(preparePeakBytes){
           if(peaks.size>=64)peaks.delete(peaks.keys().next().value!);
           peaks.set(key,preparePeakBytes);
@@ -170,7 +172,8 @@ export function nautilusDriver(workers:Workers):Driver {
       const directory=snapshotDir(c);
       const [settings,bytes]=await Promise.all([workers.nautilusSettings(),scoreWorkingSet(directory,c,evaluationMode==='cross_sectional')]);
       const body={factors,dataClass:c.provenance?.dataClass,fieldUnits:c.fieldUnits,evaluationMode,nanLimit:c.rules.nanLimit,targetField:c.targetField,benchmarkWindow:c.benchmarkWindow,snapshotId:c.snapshotId,
-        horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds,maxQuoteAgeSeconds:c.maxQuoteAgeSeconds,maxLabelAgeSeconds:c.maxLabelAgeSeconds,warmupSeconds:c.warmupSeconds,labelClockNs:c.labelClockNs,
+        horizon:c.horizon,decisionIntervalSeconds:c.decisionIntervalSeconds,maxQuoteAgeSeconds:c.maxQuoteAgeSeconds,maxLabelAgeSeconds:c.maxLabelAgeSeconds,
+        warmupSeconds:c.warmupSeconds,labelClockNs:c.labelClockNs,decisionRoster:c.decisionRoster,
         benchmarkComparisons:c.benchmarkComparisons,fixedReturnControlLag:c.fixedReturnControlLag,preparedBenchmarkReceipt:c.preparedBenchmarkReceipt,benchmarkPhase:c.benchmarkPhase,directions:c.directions};
       return localScores.run(bytes,signal,()=>python<BenchmarkResult>(settings.python,'compare',directory,body,signal));
     },

@@ -35,6 +35,7 @@ const market={
 const factorClock={
   'warmup-seconds':integer('Load unscored native history before each scoring window. Quote panels use it for event_signal_ functions only.'),
   'label-clock-file':arg('file','JSON array of strictly increasing Unix nanosecond strings. Use --max-label-age-seconds 0 for the exact next Bar within --horizon minutes. Cross-sectional scoring uses simultaneous scheduled releases. Use - for stdin.'),
+  'decision-roster-file':arg('file','Cross-sectional JSON roster of eligible [fromNs,endExclusiveNs) ranges by instrument. Optional decisionClockNs requires scheduled Bars. Use - for stdin.'),
   'decision-interval-seconds':integer('Decision interval for quote panels or optional time-series midpoint diagnostics (default 60 seconds).'),
   'max-quote-age-seconds':integer('Maximum quote age in seconds (default one decision interval).'),
 };
@@ -242,12 +243,19 @@ async function requestPlan(name,spec,raw){
     if(params.size)path+='?'+params;
   }else if(['runs start','events stats','factors evaluate'].includes(name)){
     body={id:raw.id,start:raw.start,end:raw.end,horizon:raw.horizon??5};
-    if(raw['data-file']!==undefined){
-      const contents=await readText(raw,'data-file');
-      try{body.data=JSON.parse(contents,exactNumbers);}
-      catch{throw usage('--data-file must contain valid JSON.');}
-      if(!body.data||typeof body.data!=='object'||Array.isArray(body.data)||JSON.isRawJSON(body.data))throw usage('--data-file must contain a JSON object.');
+    if(raw['decision-roster-file']!==undefined&&name==='runs start'&&raw['evaluation-mode']!=='cross_sectional')
+      throw usage('--decision-roster-file requires --evaluation-mode cross_sectional.','decision-roster-file','CROSS_SECTIONAL_ONLY');
+    for(const [flag,key] of [['data-file','data'],['decision-roster-file','decisionRoster']]){
+      if(raw[flag]===undefined)continue;
+      const contents=await readText(raw,flag);
+      let value;
+      try{value=JSON.parse(contents,exactNumbers);}
+      catch{throw usage('--'+flag+' must contain valid JSON.');}
+      if(!value||typeof value!=='object'||Array.isArray(value)||JSON.isRawJSON(value))throw usage('--'+flag+' must contain a JSON object.');
+      body[key]=value;
     }
+    if(body.decisionRoster?.decisionClockNs!==undefined&&raw['label-clock-file']===undefined)
+      throw usage('decisionClockNs requires --label-clock-file.','decision-roster-file','LABEL_CLOCK_REQUIRED');
     if(raw['field-units']!==undefined){
       let units;
       try{units=JSON.parse(raw['field-units']);}catch{}

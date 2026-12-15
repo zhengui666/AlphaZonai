@@ -174,6 +174,7 @@ test('a fixed revision can be measured without models, survives retries and neve
   const event={kind:'event',start:'200',end:'400',dropThreshold:.02,id:randomUUID()};
   await assert.rejects(submit({...event,warmupSeconds:60}),{field:'warmupSeconds',reason:'FACTOR_ONLY'});
   await assert.rejects(submit({...event,labelClockNs:['1','2']}),{field:'labelClockNs',reason:'FACTOR_ONLY'});
+  await assert.rejects(submit({...event,decisionRoster:{instruments:{}}}),{field:'decisionRoster',reason:'FACTOR_ONLY'});
   await assert.rejects(submit({...event,decisionIntervalSeconds:60}),{reason:'CROSS_SECTIONAL_ONLY'});
   assert.equal((await wait(await submit(event))).result.meanReturn,-.03);
   assert.equal((await wait(await submit({...event,id:randomUUID(),dropThreshold:.01}))).error,'EVENT_CONDITION_MISMATCH');
@@ -269,15 +270,18 @@ test('a fixed revision can be measured without models, survives retries and neve
 
 test('scheduled Bar evaluations preserve the saved panel target and separate directions by return leg',async t=>{
   const revision={...publicFactorPins.find(f=>f.evaluationMode==='cross_sectional')!,runId:'r'};
-  const input={targetField:'bar.open_to_close',maxLabelAgeSeconds:0,warmupSeconds:60,labelClockNs:['200','300'],horizon:5,data:{data_cls:'Bar'}};
+  const decisionRoster={instruments:{'ONE.SIP':[['200','300']]}};
+  const input={targetField:'bar.open_to_close',maxLabelAgeSeconds:0,warmupSeconds:60,labelClockNs:['200','300'],decisionRoster,horizon:5,data:{data_cls:'Bar'}};
   const scope=evaluationScope({...input,evaluationMode:revision.evaluationMode,warmupRows:8},revision);
   assert.equal(scope.warmupRows,8);
   assert.deepEqual(scope.labelClockNs,input.labelClockNs);
+  assert.deepEqual(scope.decisionRoster,decisionRoster);
   const quote=evaluationScope({...input,evaluationMode:revision.evaluationMode,labelClockNs:undefined,
     decisionIntervalSeconds:1,warmupRows:8},revision);
   assert.equal(quote.targetField,'quote_mid');
   assert.equal(quote.warmupRows,8);
   assert.equal(quote.warmupSeconds,60);
+  assert.deepEqual(quote.decisionRoster,decisionRoster);
   const task=createEvaluationTask({
     keys:[],contract:'',score:async()=>assert.fail('unexpected score'),
     prepare:async c=>({snapshotId:'panel',targetField:c.targetField,decisionLabelRows:10}),
@@ -299,6 +303,9 @@ test('scheduled Bar evaluations preserve the saved panel target and separate dir
   const result=(await store.snapshot(EvaluationRecord,id))!.result;
   assert.ok(result&&'scopeMatch' in result&&result.scopeMatch==='same');
   await assert.rejects(submit({directionFrom:id,targetField:'close'}),{reason:'SCOPE_MISMATCH'});
+  await assert.rejects(submit({directionFrom:id,decisionRoster:undefined}),{reason:'SCOPE_MISMATCH'});
+  await assert.rejects(submit({directionFrom:id,decisionRoster:{instruments:{}}}),{reason:'SCOPE_MISMATCH'});
+  await assert.rejects(submit({directionFrom:id,decisionRoster:{...decisionRoster,decisionClockNs:['210','310']}}),{reason:'SCOPE_MISMATCH'});
   await assert.rejects(submit({targetField:'open'}),{reason:'BAR_TARGET_REQUIRED'});
   await assert.rejects(submit({maxQuoteAgeSeconds:1}),{reason:'QUOTE_CLOCK_CONFLICT'});
   const quoted=await submit({targetField:undefined,maxLabelAgeSeconds:undefined,labelClockNs:undefined,decisionIntervalSeconds:1});
