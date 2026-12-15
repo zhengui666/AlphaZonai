@@ -322,9 +322,11 @@ def main():
             if study["opening_snapshot"]:
                 from nautilus_ext.opening_book import OpeningBooks
 
-                if (not config.chunk_size or any(d.data_type is not QuoteTick for d in config.data)
-                        or any(v.book_type != "L1_MBP" for v in config.venues)):
-                    raise ValueError("Opening snapshots require streamed L1 quotes")
+                kinds = {d.data_type for d in config.data}
+                if (not config.chunk_size or QuoteTick not in kinds or kinds - {QuoteTick, Bar}
+                        or any(v.book_type != "L1_MBP" or (Bar in kinds and v.bar_execution)
+                               for v in config.venues)):
+                    raise ValueError("Opening snapshots require streamed L1 quotes with quote-only execution")
                 node.opening_books = OpeningBooks(calendar, study["config"]["max_age_ns"])
             observers = register(node.get_engine(config.id), study, config.venues, models, calendar.sessions)
         if "cash_audit_checkpoints" in request:

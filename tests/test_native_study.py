@@ -6,6 +6,7 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
+from nautilus_trader.model.data import Bar, BarType
 from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
 from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
@@ -40,6 +41,10 @@ class NativeStudyTest(unittest.TestCase):
                 catalog.write_data([TestDataStubs.quote_tick(inst, price, price + 0.01,
                                     ts_event=t-1, ts_init=t)
                                     for t in (OPEN + SECOND, OPEN + 4*SECOND, OPEN + 6*SECOND)])
+                kind = BarType.from_str(f"{inst.id}-1-MINUTE-LAST-EXTERNAL")
+                p = inst.make_price(100)
+                catalog.write_data([Bar(kind, p, p, p, p, inst.make_qty(price),
+                                        OPEN + SECOND, OPEN + SECOND)])
             venue = dict(name="XSIM", account_type="CASH", oms_type="NETTING",
                          starting_balances=["6000 USD"], liquidity_consumption=True,
                          fee_model=dict(fee_model_path="nautilus_trader.backtest.models:FixedFeeModel",
@@ -96,3 +101,15 @@ class NativeStudyTest(unittest.TestCase):
             self.assertEqual(combined["sessions"]["zeroTradeDays"], 1)
             self.assertEqual(combined["sessions"]["daily"][0]["return"], 0)
             self.assertIsNone(combined["sessions"]["annualizedSharpe"])
+            profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model.data:Bar",
+                                               bar_spec="1-MINUTE-LAST"))
+            with self.assertRaises(ReceiverError):
+                replay()
+            venue["bar_execution"] = False
+            study["factors"] = [dict(source="from nautilus_trader.model.data import BarType\n" + SCORE.replace(
+                "VALUE", 'int(self.cache.bar(BarType.from_str(f"{i}-1-MINUTE-LAST-EXTERNAL")).volume)'))]
+            observed = replay()
+            self.assertFalse(observed["market"]["barExecution"])
+            self.assertEqual(observed["market"]["openingSnapshots"], 2)
+            self.assertEqual(observed["factor"]["examples"][0]["selected"], ["AAA.XSIM"])
+            self.assertEqual(observed["costs"], account["costs"])
