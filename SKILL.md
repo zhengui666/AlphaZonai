@@ -29,6 +29,12 @@ For a reconciled flat account, `costs.bySelection` separates funded decisions wi
 
 Use `--retrospective` on `studies replay` for previously examined dates. It is required when the start precedes any factor’s research cutoff. Keep the original cutoff even for a ten-year replay. The saved study labels the result as retrospective, which cannot establish independent validation.
 
+## Factor library and generations
+
+Use `alphazonai factors list` to find reusable definitions, parents, children and replay IDs. Inspect source and individual receipts with `studies get --id UUID`. Generation 1 includes existing native definitions without lineage.
+
+To evolve a factor, use the same `studies generate` command with a new ID and `--parents UUID,UUID` (one or more). Optionally pass `--feedback REPLAY_UUID,REPLAY_UUID` for completed parent replays. Use the parents' configuration and a research cutoff covering all inputs, including feedback. Describe the specific hypothesis or change in the brief. Codex receives the saved definitions and selected feedback. Each child is a standalone definition one generation beyond its latest parent. Keep alternative branches separate. Replay the child explicitly on fresh dates before drawing conclusions. Generating a child never starts a replay.
+
 Use `studies list` for the job history. Native studies support historical replay only.
 
 ### Historical SIP trade archives

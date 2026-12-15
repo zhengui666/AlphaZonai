@@ -9,20 +9,23 @@ export default function Research({parts}: PageProps) {
   const {t} = useLang()
   const mobile = useMobile()
   const [search,setSearch] = useState('')
+  const library = parts[0] === 'library'
+  const section = library ? 'library' : 'research'
   const id = parts[1]
-  const creating = id === 'generate' || id === 'replay'
+  const creating = !library && (id === 'generate' || id === 'replay')
   const list = useApi<{studies:StudySummary[]}>('/api/studies', data =>
     data.studies.some(s=>active(s.status)) ? 4000 : 30000)
-  const studies = filterStudies(list.data?.studies ?? [],search)
+  const all = list.data?.studies ?? []
+  const studies = filterStudies(all,search,library)
   const selected = id || (!mobile && studies[0]?.id)
-  const detail = creating ? <StudyForm key={id} action={id} studies={list.data?.studies ?? []} reload={list.reload}/> :
-    selected ? <NativeStudy key={selected} id={selected}/> : null
-  if (mobile && detail) return <div className="page bt"><Back href={link('research')}/>{detail}</div>
+  const detail = creating ? <StudyForm key={parts.join('/')} action={id} seed={parts[2]} studies={all} reload={list.reload}/> :
+    selected ? <NativeStudy key={selected} id={selected} studies={all}/> : null
+  if (mobile && detail) return <div className="page bt"><Back href={link(section)}/>{detail}</div>
   return <div className="bt split">
     <aside className="rail">
       <div className="stack bt-header">
         <div className="row bt-top">
-          <h1>{t('研究','Research')}</h1>
+          <h1>{library ? t('因子库','Factor library') : t('研究','Research')}</h1>
           <button className="ghost" onClick={list.reload} aria-label={t('刷新','Refresh')}><Icon name="refresh"/></button>
         </div>
         <div className="row">
@@ -35,11 +38,11 @@ export default function Research({parts}: PageProps) {
       {list.error && <Notice error={list.error} retry={list.reload}/>}
       {list.loading && <Notice loading/>}
       {list.data && !studies.length && <Notice>{t('暂无匹配的研究','No matching studies')}</Notice>}
-      {studies.map(s => <a key={s.id} href={link('research',s.id)}
+      {studies.map(s => <a key={s.id} href={link(section,s.id)}
         className={'item bt-item' + (selected === s.id ? ' active' : '')} aria-current={selected === s.id ? 'page' : undefined}>
         <strong>{s.title || [s.target,short(s.id)].filter(Boolean).join(' · ')}</strong>
         <span className="row small muted"><Status value={s.status}/>
-          {s.action === 'replay' ? t('回放','Replay') : t('生成','Generate')} · {stamp(s.createdAt)}
+          {s.action === 'replay' ? t('回放','Replay') : 'G' + (s.generation ?? 1)} · {stamp(s.createdAt)}
         </span>
       </a>)}
     </aside>
@@ -47,12 +50,16 @@ export default function Research({parts}: PageProps) {
   </div>
 }
 
-function StudyForm({action,studies,reload}:{action:string;studies:StudySummary[];reload:()=>void}) {
+function StudyForm({action,studies,reload,seed}:{seed?:string;action:string;studies:StudySummary[];reload:()=>void}) {
   const {t,lang} = useLang()
   const [id] = useState(()=>crypto.randomUUID())
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState('')
   const replay = action === 'replay'
+  const [parents,setParents] = useState<string[]>(seed ? [seed] : [])
+  const ready = studies.filter(s=>s.status==='ready')
+  const base = ready.find(s=>s.id===parents[0])
+  const feedback = parents.length ? studies.filter(s=>s.status==='completed' && s.factors?.some(f=>parents.includes(f))) : []
   const targets = useApi<{targets:{id:string;label:string}[]}>(replay ? '/api/strategy-targets' : null)
   const title = replay ? t('回放因子或组合','Replay a factor or combination') : t('生成因子','Generate factor')
   async function submit(event:FormEvent<HTMLFormElement>) {
@@ -61,9 +68,10 @@ function StudyForm({action,studies,reload}:{action:string;studies:StudySummary[]
     setBusy(true)
     setError('')
     try {
+      const selected = data.getAll('feedback')
       const body = replay ? {action,id,target:data.get('target'),factors:data.getAll('factors'),
         start:data.get('start'),end:data.get('end'),execute:data.has('execute'),retrospective:data.has('retrospective')} :
-        {action,id,brief:data.get('brief'),researchEnd:data.get('researchEnd'),config:JSON.parse(String(data.get('config')))}
+        {action,id,...(parents.length ? {parents} : {}),...(selected.length ? {feedback:selected} : {}),brief:data.get('brief'),researchEnd:data.get('researchEnd'),config:JSON.parse(String(data.get('config')))}
       await request('/api/studies',body,undefined,String(data.get('token')).trim())
       reload()
       location.hash = link('research',id)
@@ -76,7 +84,7 @@ function StudyForm({action,studies,reload}:{action:string;studies:StudySummary[]
     {replay ? <>
       <label>{t('就绪因子（可多选，配置须相同）','Ready factors (multi-select, same configuration)')}
         <select name="factors" multiple required size={8}>
-          {studies.filter(s=>s.status==='ready').map(s=><option key={s.id} value={s.id}>{s.title} · {short(s.id)}</option>)}
+          {ready.map(s=><option key={s.id} value={s.id}>{s.title} · {short(s.id)}</option>)}
         </select>
       </label>
       {targets.error && <Notice error={targets.error} retry={targets.reload}/>}
@@ -91,14 +99,24 @@ function StudyForm({action,studies,reload}:{action:string;studies:StudySummary[]
       <label className="row"><input type="checkbox" name="execute" defaultChecked/>{t('回测现金账户','Backtest cash account')}</label>
       <label className="row"><input type="checkbox" name="retrospective"/>{t('允许在研究截止日前回顾性回放','Allow retrospective replay before the research cutoff')}</label>
     </> : <>
+      <label>{t('父因子（可多选，配置须相同，留空创建第一代）','Parents (same configuration, leave empty for generation 1)')}
+        <select multiple size={5} value={parents} onChange={e=>setParents(Array.from(e.target.selectedOptions,o=>o.value))}>
+          {ready.map(s=><option key={s.id} value={s.id}>G{s.generation ?? 1} · {s.title} · {short(s.id)}</option>)}
+        </select>
+      </label>
+      {feedback.length>0 && <label>{t('参考回放（可多选，研究截止日须覆盖所选回放）','Replay feedback (optional, include selected periods in the cutoff)')}
+        <select multiple name="feedback" size={4}>
+          {feedback.map(s=><option key={s.id} value={s.id}>{s.start} → {s.end} · {s.id}</option>)}
+        </select>
+      </label>}
       <label>{t('研究要求','Research brief')}<textarea required name="brief" maxLength={8000} rows={6}/></label>
-      <label>{t('研究截止日（不含）','Research cutoff (exclusive)')} UTC<input required name="researchEnd" type="date"/></label>
+      <label>{t('研究截止日（不含）','Research cutoff (exclusive)')} UTC<input required name="researchEnd" type="date" min={ready.filter(s=>parents.includes(s.id)).map(s=>s.researchEnd).sort().at(-1)}/></label>
       <label>{t('因子配置（JSON，时间单位为纳秒）','Factor configuration (JSON, nanoseconds)')}
-        <textarea required name="config" rows={6} defaultValue={JSON.stringify({offset_ns:300000000000,horizon_ns:60000000000,max_age_ns:1000000000},null,2)}/>
+        <textarea readOnly={!!base} key={base?.id} required name="config" rows={6} defaultValue={JSON.stringify(base?.config ?? {offset_ns:300000000000,horizon_ns:60000000000,max_age_ns:1000000000},null,2)}/>
       </label>
     </>}
     <label>{t('策略令牌','Strategy token')}<input required type="password" name="token" autoComplete="off"/></label>
     {error && <Notice error={error}/>}
-    <div><button className="primary" disabled={busy}>{busy?t('提交中…','Submitting…'):title}</button></div>
+    <div><button className="primary" disabled={busy || (!!seed && !studies.length)}>{busy?t('提交中…','Submitting…'):title}</button></div>
   </form>
 }

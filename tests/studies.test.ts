@@ -104,3 +104,25 @@ test('native study turns preserve the independent owner when blocked and on manu
   assert.equal((await read(factor.id)).error,'MODEL_UNANSWERED');
   assert.equal(attempts,3);
 });
+
+test('descendants use selected parents and completed native feedback only through the cutoff',async t=>{
+  const prompts=[];
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    prompts.push(JSON.parse(prompt));
+    return {turnId,retryCount:0,text:JSON.stringify({title:'A',source:'parent code'})};
+  },async()=>({metrics:{study:{rank:{askToBid:{rankIC:0.1}}}}}));
+  const a=await app.finish(generate('A')),b=await app.finish(generate('B'));
+  const r=await app.finish(replay(a.id));
+  const child={...generate('C'),parents:[a.id,b.id],feedback:[r.id],researchEnd:r.end};
+  assert.equal((await app.submit({...child,researchEnd:a.researchEnd})).body.code,'STUDY_LINEAGE_DATES');
+  assert.equal((await app.submit({...child,parents:[b.id]})).body.code,'STUDY_FEEDBACK_INVALID');
+  assert.equal((await app.submit({...child,config:{}})).body.code,'STUDY_CONFIG_MISMATCH');
+  assert.equal((await app.finish(child)).generation,2);
+  assert.equal(prompts[2].parents[0].source,a.source);
+  assert.equal(prompts[2].feedback[0].rank.askToBid.rankIC,0.1);
+  assert.equal((await app.submit(child)).status,200);
+  assert.equal((await app.submit({...child,feedback:undefined})).status,409);
+  assert.equal((await app.finish({...generate('D'),parents:[child.id,a.id],researchEnd:r.end})).generation,3);
+});

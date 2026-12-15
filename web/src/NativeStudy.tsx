@@ -1,16 +1,25 @@
+import {factorLibrary} from '../../src/factor-library.ts'
 import {useState, type FormEvent} from 'react'
-import type {StudyRecord} from '../../src/studies.ts'
+import type {StudyRecord, StudySummary} from '../../src/studies.ts'
 import type {StudyReceipt} from '../../src/strategy.ts'
 import {active, validAccount} from './BacktestsData.ts'
 import {Details, Fields, Icon, Metrics, Notice, Source, Status, fmt, link, pct, stamp,
   request, errorText, useApi, useLang, useMobile} from './shared.tsx'
 
-export default function NativeStudy({id}: {id: string}) {
+export default function NativeStudy({id,studies}: {id: string;studies:StudySummary[]}) {
   const {t} = useLang()
   const Heading = useMobile() ? 'h1' : 'h2'
   const {data: s, error, reload} = useApi<StudyRecord>('/api/studies/' + encodeURIComponent(id),
     study => active(study.status) ? 4000 : 0)
   if (!s) return error ? <Notice error={error} retry={reload}/> : <Notice loading/>
+  const entry = s.action==='generate' ? factorLibrary(studies).find(f=>f.id===id) : undefined
+  function related(label:string, ids:string[] = [], section='library') {
+    return ids.length ? <section><h2>{label}</h2>
+      {ids.map(key=><a className="row bt-line" key={key} href={link(section,key)}>
+        {studies.find(item=>item.id===key)?.title || key}<Icon name="arrow" size={14}/>
+      </a>)}
+    </section> : null
+  }
   return <article className="stack bt-detail">
     <header>
       <div className="row bt-top small muted">
@@ -23,6 +32,7 @@ export default function NativeStudy({id}: {id: string}) {
         <Status value={s.status}/>
       </div>
       <div className="row small muted">
+        {s.action==='generate' && <strong>G{s.generation ?? 1}</strong>}
         {s.retrospective && <strong>{t('回顾性回放','Retrospective replay')}</strong>}
         <span>{t('研究截止日','Research cutoff')} · {s.researchEnd}</span>
         {s.start && <span>{s.start} → {s.end} UTC {t('（不含结束日）','(end exclusive)')}</span>}
@@ -35,10 +45,14 @@ export default function NativeStudy({id}: {id: string}) {
     {s.error && <Notice error={s.error}/>}
     {s.blockedCallId && <ResolveCall id={s.blockedCallId} reload={reload}/>}
     {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}
-    {s.factors && <section>
-      <h2>{t('来源因子','Source factors')}</h2>
-      {s.factors.map(f => <a className="row bt-line" key={f} href={link('research',f)}>{f}<Icon name="arrow" size={14}/></a>)}
-    </section>}
+    {related(t('来源因子','Source factors'),s.factors)}
+    {s.action==='generate' && <>
+      {s.status==='ready' && <div><a className="button primary" href={link('research','generate',s.id)}>{t('生成下一代','Generate next generation')}</a></div>}
+      {related(t('父因子','Parents'),s.parents)}
+      {related(t('参考回放','Replay feedback'),s.feedback,'research')}
+      {related(t('子因子','Children'),entry?.children)}
+      {related(t('关联回放','Related replays'),entry?.replays,'research')}
+    </>}
     <Details title={t('研究配置','Study configuration')}><Fields value={s.config}/></Details>
     {s.source && <Source code={s.source}/>}
   </article>

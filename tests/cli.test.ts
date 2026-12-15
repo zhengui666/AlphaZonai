@@ -289,13 +289,13 @@ test('study generation reconciles an uncertain write at its original origin with
     assert.equal(req.headers.authorization,'Bearer test-key');
     let body='';
     for await(const chunk of req)body+=chunk;
-    assert.deepEqual(JSON.parse(body),{action:'generate',id:run,brief:'Test',config:{top:1},researchEnd:'2026-10-01'});
+    assert.deepEqual(JSON.parse(body),{action:'generate',id:run,brief:'Test',config:{top:1},parents:[strategy],feedback:[run],researchEnd:'2026-10-01'});
     res.destroy();
   },async origin=>{
     const brief=join(dir,'brief.txt');
     await writeFile(brief,'Test');
     const result=await invoke(['studies','generate','--id',run,'--brief-file',brief,'--config-file',config,
-      '--research-end','2026-10-01','--url',origin,'--token-file','-'],'test-key');
+      '--parents',strategy,'--feedback',run,'--research-end','2026-10-01','--url',origin,'--token-file','-'],'test-key');
     assert.equal(result.code,4,result.err);
     assert.equal(submissions,1);
     assert.deepEqual(JSON.parse(result.err).error.reconcile,{origin,command:'studies get',id:run});

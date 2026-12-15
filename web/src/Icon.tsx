@@ -1,4 +1,5 @@
 const paths: Record<string,string> = {
+  library:'M3 3h4v18H3zM10 3h4v18h-4zM16 4l3-1 4 17-3 1z',
   research:'M9 3h6m-5 0v7L4.5 19A1.35 1.35 0 0 0 5.7 21h12.6a1.35 1.35 0 0 0 1.2-2L14 10V3M8 14q2-1.3 4 0t4 0',
   factors:'M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5',
   backtests:'M4 7a9 9 0 1 1-.5 9M4 2v5h5M12 7v5l3.5 2',

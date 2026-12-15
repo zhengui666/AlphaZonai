@@ -9,6 +9,7 @@ import logo from './logo.svg';
 
 const pages = {
   research: [Research, '研究', 'Research'],
+  library: [Research, '因子库', 'Factor library'],
   performance: [Performance, '绩效', 'Performance'],
   settings: [Settings, '设置', 'Settings'],
 } as const;

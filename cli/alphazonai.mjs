@@ -42,11 +42,14 @@ const commands={
   'calls resolve':{description:'Fail a blocked call or authorize one extra attempt with possible duplicate charges.',method:'POST',path:'/api/model-calls/:id/resolve',auth:'strategy',
     options:{id:callId,action:pick('Accept possible duplicate charges with retry, or fail this call.',['retry','fail'],true)}},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{id:study,'brief-file':{...file,required:true},'config-file':{...file,required:true},'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
+    options:{id:study,parents:arg('string','Comma-separated parent factor UUIDs.'),
+      feedback:arg('string','Comma-separated completed parent replay UUIDs to inform the child.'),
+      'brief-file':{...file,required:true},'config-file':{...file,required:true},'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
       execute:arg('boolean','Include the native historical cash strategy on the same decisions.'),
       retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
+  'factors list':{description:'List ready Nautilus factors with generations, relatives and replay IDs.',method:'GET',path:'/api/factor-library',options:{}},
   'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
   'studies get':{description:'Read the native definition or historical replay report.',method:'GET',path:'/api/studies/:id',options:{id:study,output}},
   'studies wait':{description:'Wait for a native factor or historical replay to finish.',method:'GET',path:'/api/studies/:id',options:{id:study,output,...waiting}},
@@ -156,6 +159,11 @@ async function readText(raw,k){
 async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
   const path=spec.path.replace(/:(id|review|section)/g,(_,key)=>encodeURIComponent(raw[key]));
+  function ids(key){
+    const values=raw[key].split(',').map(id=>id.trim());
+    if(values.some(id=>!uuid.test(id)))throw usage('--'+key+' must contain comma-separated UUIDs.');
+    return values;
+  }
   let body;
   if(name.startsWith('calls ')){
     if(raw.id==='.'||raw.id==='..')throw usage('Invalid call ID.');
@@ -166,9 +174,10 @@ async function requestPlan(name,spec,raw){
     let config;
     try{config=JSON.parse(text);}catch{throw usage('--config-file must contain valid JSON.');}
     body={action:'generate',id:raw.id,brief,config,researchEnd:raw['research-end']};
+    if(raw.parents!==undefined)body.parents=ids('parents');
+    if(raw.feedback!==undefined)body.feedback=ids('feedback');
   }else if(name==='studies replay'){
-    const factors=raw.factors.split(',').map(id=>id.trim());
-    if(factors.some(id=>!uuid.test(id)))throw usage('--factors must contain comma-separated UUIDs.');
+    const factors=ids('factors');
     body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};
     if(raw.retrospective)body.retrospective=true;
   }else if(name==='performance import'||name==='settings set'){

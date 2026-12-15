@@ -8,6 +8,7 @@ import {createCogAlpha} from './extension.ts';
 import {configureCodex,closeCodex} from './codex/client.ts';
 import {modelRoutes} from './model-routes.ts';
 import {listCalls,showCall,resolveCall,modelUsage} from './model-log.ts';
+import {factorLibrary} from './factor-library.ts';
 import {getStudy,listStudies,submitStudy} from './studies.ts';
 import {bindAccount,choice,type ModelChoice,type ResearchProfile} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
@@ -118,6 +119,7 @@ const server=createServer(async (req,res)=>{
       if(result.status===202)root.resume();
       return send(res,result.status,result.body);
     }
+    if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx))});
     if(path==='/api/studies'&&method==='GET')return send(res,200,{studies:await root.commit(listStudies,ctx)});
     if(path.startsWith('/api/studies/')&&method==='GET'){
       const id=path.slice('/api/studies/'.length);

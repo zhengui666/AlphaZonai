@@ -19,3 +19,10 @@ test('native account performance requires a valid session report even when balan
   assert.equal(validAccount({...report, latestBalance:null}), false)
   assert.equal(validAccount({...report, invalidSessions:[{date:'2020-01-02', reasons:['open_at_close']}]}), false)
 })
+
+test('library lists ready factors and searches generation and parent', () => {
+  const base = {action:'generate',status:'ready',task:'task',createdAt:1,researchEnd:'2019-01-01',config:{}} as const
+  const child = {...base,id:'child',parents:['ancestor'],generation:2}
+  const rows = [child,{...base,id:'new',status:'generating' as const}]
+  for (const query of ['', 'ancestor', 'g2']) assert.deepEqual(filterStudies(rows,query,true),[{...child,feedback:[],children:[],replays:[]}])
+})
