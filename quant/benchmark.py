@@ -286,6 +286,14 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
     }
     audit = None
     if quote:
+        if "entryCost" in rows:
+            # Share the Bar audit's clock alignment, including sparse first choices.
+            audit = booked.assign(meanEntryCost=rows.loc[chosen].set_index("ts").entryCost)
+            audit["meanMidpointMove"] = audit.meanMidpoint * (1 - audit.meanEntryCost)
+            audit["meanExitCost"] = audit.meanMidpointMove - audit.meanEntryCost - audit.meanAskToBid
+            if len(audit):
+                costs = audit.loc[observed.index, ["meanEntryCost", "meanMidpointMove", "meanExitCost"]]
+                ticket["onEntryAsk"] = {"meanEntryCostAll": float(audit.meanEntryCost.mean()), **_marks(costs)}
         adjacent = outcomes(runners)
         pair = result["topVsNext"] = paired_leaders(selected, adjacent)
         pair["referenceMeasured"] = len(adjacent.dropna())

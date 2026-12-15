@@ -174,6 +174,11 @@ class CommonSupport(unittest.TestCase):
         only = single(quotes)
         ticket = measure(quotes, first=4)["firstUnique"]
         self.assertEqual(ticket["belowRankMinimum"], 0)
+        self.assertEqual(measure(quotes, first=4, target="quote.ask_to_bid")["firstUnique"], ticket)
+        entry = ticket["onEntryAsk"]
+        self.assertAlmostEqual(entry["meanEntryCostAll"], 2/12)
+        self.assertAlmostEqual(entry["meanMidpointMove"], 10/12)
+        self.assertAlmostEqual(entry["meanExitCost"], 2/12)
         self.assertEqual(ticket["sameExitLaterEntry"], only)
         self.assertEqual((only["decisions"], only["entries"], only["measured"]), (1, 1, 1))
         self.assertAlmostEqual(only["meanAskChange"], .5)
@@ -188,6 +193,9 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(missing["withoutLaterEntry"]["meanAskToBid"], .5)
         no_exit = single(quotes.drop(index=10))
         self.assertEqual((no_exit["entries"], no_exit["measured"]), (1, 0))
+        costs = measure(quotes.drop(index=10), first=4)["firstUnique"]["onEntryAsk"]
+        self.assertAlmostEqual(costs["meanEntryCostAll"], 2/12)
+        self.assertIsNone(costs["meanExitCost"])
         self.assertAlmostEqual(no_exit["meanAskChange"], .5)
         self.assertNotIn("pairedAskChange", no_exit)
         self.assertEqual(no_exit["unpricedByDate"], {date: "exit"})
@@ -310,6 +318,10 @@ class CommonSupport(unittest.TestCase):
             self.assertEqual(ticket["belowRankMinimum"], int(key == "c"))
             self.assertEqual(ticket["meanAskToBid"], -.01)
         self.assertFalse(any("pairedLeaders" in p for p in result["comparisons"]))
+        paired = next(p["pairedQuoteAudit"] for p in result["comparisons"] if p["referenceId"] == "r")
+        self.assertEqual((paired["decisions"], paired["measured"]), (1, 1))
+        self.assertEqual(paired["candidate"]["meanAskToBid"], -.01)
+        self.assertEqual(paired["difference"]["meanAskToBid"], 0)
 
     def test_disjoint_leader_pools_keep_both_directions_without_a_rank_comparison(self):
         labels = pd.DataFrame({"ts": np.repeat(np.arange(5), 10), "instrument": list("ABCDEFGHIJ") * 5,

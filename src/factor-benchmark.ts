@@ -24,10 +24,11 @@ type LaterQuote=PairedLeaders<QuoteMeans> & {delaySeconds:number};
 type FirstEntry=LaterQuote & {entries:number;lockedEntries:number;lockedExits?:number;withoutLaterEntry:Counted & QuoteMeans;
   unpricedByDate?:Record<string,'entry'|'exit'|'both'|'exit_not_newer'>;
   meanAskChange?:number;meanMidpointDrift?:number;meanHalfSpreadChange?:number;pairedAskChange?:number;meanLaterOnInitialAsk?:number};
+type EntryCosts={meanEntryCostAll:number;meanMidpointMove?:number|null;meanEntryCost?:number|null;meanExitCost?:number|null};
 type TopLongQuote=LongMarks<QuoteMeans> & {
-  firstUnique?:{sameExitLaterEntry?:FirstEntry};
+  firstUnique?:{sameExitLaterEntry?:FirstEntry;onEntryAsk?:EntryCosts};
   sameExitLaterEntry?:LaterQuote;firstSinglePositive?:Counted & QuoteMeans & {sameExitLaterEntry?:FirstEntry};
-  onEntryAsk?:{meanEntryCostAll:number;meanMidpointMove?:number;meanEntryCost?:number;meanExitCost?:number}};
+  onEntryAsk?:EntryCosts};
 type AuditMeans=QuoteMeans & {meanMidpointMove:number|null;meanEntryCost:number|null;meanExitCost:number|null};
 type BarQuoteAudit=Counted & AuditMeans & {entries:number;meanEntryCostAll:number|null;
   sameExitLaterEntry?:PairedLeaders<AuditMeans> & {delaySeconds:number;entries:number;pairedEntries:number;
