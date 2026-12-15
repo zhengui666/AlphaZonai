@@ -206,17 +206,22 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.plan(day, ["ABC", "MISSING"], "selection")
         rows = [{"t": f"{day}T{t}Z", "bp": bid, "ap": 11, "bs": 3, "as": 5} for t, bid in [
             ("14:30:00", 8), ("14:30:00.000000001", 9), ("14:30:00.000000001", 10),
-            ("14:30:01", 0), ("14:30:02", 12), ("14:30:03", 11), ("18:00:00", 8)]]
+            ("14:30:01", 0), ("14:30:02", 12), ("14:30:03", 11), ("14:30:04", 9), ("18:00:00", 8)]]
+        rows[6].update(ap=0, bs=0)
         self.block("ABC", "20191129T1430-20191129T2100", rows, [day], "quotes")
         manifest = str(self.inputs / "selection")
         with patch("sip_trade_bars.TICK_BATCH", 2):
             [summary] = self.load(quote_ticks=True, manifest=manifest)
-        self.assertEqual((summary["raw_quotes"], summary["invalid_ticks"], summary["quotes"]), (6, 2, 4))
+        self.assertEqual((summary["raw_quotes"], summary["quotes"]), (7, 7))
+        self.assertEqual(summary["withdrawn_or_crossed"], 3)
         self.assertEqual((summary["size_unit"], summary["missing_days"]), ("round_lots", 1))
         ticks = ParquetDataCatalog(str(self.output)).quote_ticks()
-        self.assertEqual([float(q.bid_price) for q in ticks], [8, 9, 10, 11])
+        self.assertEqual([float(q.bid_price) for q in ticks], [8, 9, 10, 0, 12, 11, 9])
+        self.assertEqual([int(q.bid_size) for q in ticks], [3, 3, 3, 0, 3, 3, 0])
+        self.assertEqual([int(q.ask_size) for q in ticks], [5, 5, 5, 5, 5, 5, 0])
         self.assertTrue(all(q.ts_event == q.ts_init for q in ticks))
-        self.assertEqual([q.ts_init - ticks[0].ts_init for q in ticks], [0, 1, 1, 3_000_000_000])
+        self.assertEqual([q.ts_init - ticks[0].ts_init for q in ticks],
+                         [0, 1, 1, 1_000_000_000, 2_000_000_000, 3_000_000_000, 4_000_000_000])
         self.assertTrue(self.load(quote_ticks=True, manifest=manifest)[0]["resumed"])
         with self.assertRaisesRegex(ValueError, "round lots"):
             import_equity_quotes(self.output, self.output.parent / "shares", assume_equities="USD")

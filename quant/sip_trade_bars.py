@@ -41,8 +41,8 @@ DECODE = msgspec.json.Decoder(float_hook=Decimal).decode
 QUOTE_SCOPE = ("Last SIP update strictly before each observed minute end. Original event ns, "
                "minute-end publication. No carried quotes, arrival measurement or condition model. "
                "Raw feed sizes, not comparable across the November 2025 unit change.")
-TICK_SCOPE = ("Regular-hours SIP updates with positive sizes and 0 < bid <= ask. "
-              "Receipt equals event ns, not measured arrival. Withdrawals and crossed quotes omitted. "
+TICK_SCOPE = ("Regular-hours SIP updates including withdrawals and crossed books. "
+              "A side without a price has zero size. Receipt equals event ns, not measured arrival. "
               "Raw feed sizes, not comparable across the November 2025 unit change.")
 
 
@@ -118,8 +118,13 @@ def update_lines(stream, path, expected):
 
 def quote_tick(identifier, minute, row, *, snapshot):
     bid, ask, bid_size, ask_size = row["bp"], row["ap"], row["bs"], row["as"]
-    if not 0 < bid <= ask or min(bid_size, ask_size) <= 0:
+    if snapshot and (not 0 < bid <= ask or min(bid_size, ask_size) <= 0):
         return None
+    # A zero-size side removes that ladder in the native L1 book.
+    if bid <= 0:
+        bid_size = 0
+    if ask <= 0:
+        ask_size = 0
     if int(bid_size) != bid_size or int(ask_size) != ask_size or any(
             isinstance(x, Decimal) and x.as_tuple().exponent < -8 for x in (bid, ask)):
         raise ValueError(f"Unsupported quote precision at {row['t']}")
@@ -138,7 +143,7 @@ def import_symbol(task):
     audit = destination is None
     block_rows = {} if audit else None
     blocks, missing = select_blocks(source / symbol / ("quotes" if quotes else "trades"), sessions, block_rows)
-    raw = accepted = 0
+    raw = accepted = withdrawn_or_crossed = 0
     updates = Counter()
     exclude = EXCLUDED_UPDATES[trade_updates]
     key = InstrumentId.from_str(f"{symbol}.SIP")
@@ -183,14 +188,14 @@ def import_symbol(task):
                 previous = clock
                 if quotes == "ticks":
                     tick = quote_tick(key, minute, row, snapshot=False)
-                    if tick is not None:
-                        # Keep equal event times together, even across a batch boundary.
-                        if len(ticks) >= TICK_BATCH and ticks[-1].ts_init < tick.ts_init:
-                            catalog.write_data(ticks)
-                            ticks.clear()
-                        ticks.append(tick)
-                        populated.add(day)
-                        accepted += 1
+                    # Keep equal event times together, even across a batch boundary.
+                    if len(ticks) >= TICK_BATCH and ticks[-1].ts_init < tick.ts_init:
+                        catalog.write_data(ticks)
+                        ticks.clear()
+                    ticks.append(tick)
+                    populated.add(day)
+                    if not tick.bid_size.raw or not tick.ask_size.raw or tick.bid_price > tick.ask_price:
+                        withdrawn_or_crossed += 1
                     continue
                 if quotes:
                     minutes[minute] = line
@@ -222,7 +227,7 @@ def import_symbol(task):
         return symbol, sum(block_rows[p] for p in blocks), minutes, missing, updates
     count = len(minutes)
     if quotes == "ticks":
-        accepted, count = raw - accepted, accepted
+        accepted, count = withdrawn_or_crossed, raw
     elif quotes:
         # Filter after selection so a withdrawal invalidates the entire minute.
         for minute, line in sorted(minutes.items()):
@@ -276,7 +281,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
     reports = output / ("sip-trade-updates" if audit_trade_updates else
                         f"sip-quote-{quotes}" if quotes else "sip-trade-bars")
     kind = "quote_tick" if quotes else "bar"
-    fields = (("raw_quotes", "invalid_ticks" if quote_ticks else "invalid_minutes", "quotes")
+    fields = (("raw_quotes", "withdrawn_or_crossed" if quote_ticks else "invalid_minutes", "quotes")
               if quotes else ("raw_trades", "accepted_trades", "bars"))
     count_field = fields[-1]
     if source == output or source in output.parents or (
@@ -304,6 +309,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
             if report.exists() and report.stat().st_size:
                 previous = json.loads(report.read_bytes())
                 if (previous["manifest"] != manifest or previous["sessions"] != chosen or
+                        quote_ticks and "withdrawn_or_crossed" not in previous or
                         not audit_trade_updates and previous.get("trade_updates", "reported") != trade_updates):
                     raise ValueError(f"Different import already completed for {month}")
                 # Retry missing inputs only when there are no existing rows to duplicate.

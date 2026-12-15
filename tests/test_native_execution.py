@@ -117,6 +117,13 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(report["exitRetries"], 2)
         self.assertEqual(report["openPositions"], 0)
 
+    def test_withdrawal_during_order_latency_clears_the_side_until_requoted(self):
+        ticks = [tick(S), tick(S + 5_000_000, ask_size=0), tick(2*S),
+                 tick(3*S), tick(3*S + 5_000_000, bid_size=0), tick(4*S)]
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (2*S, 3*S, (A.id,))])
+        self.assertEqual([int(o.filled_qty) for o in orders], [0, 10, 0, 10])
+        self.assertEqual(report["openPositions"], 0)
+
     def test_expired_at_arrival_and_no_execution_after_close(self):
         ticks = [tick(S, age=S), tick(2*S), tick(3*S, age=S), tick(4*S)]
         orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (2*S, 3*S, (A.id,))],
