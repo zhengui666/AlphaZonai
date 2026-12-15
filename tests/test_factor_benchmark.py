@@ -20,7 +20,7 @@ class CommonSupport(unittest.TestCase):
                                "instrument": list("ABABABXAB"), "target": .01,
                                "askToBidTarget": [.3, .4, .7, .6, .1, np.nan, -.02, .05, .03]})
         scores = pd.DataFrame({"factor": [-1, -1, -2, -1, -2, -1, -3, -1, -1]})
-        summary, selected, _ = top_long_marks(labels, scores, 1)
+        summary, selected, *_ = top_long_marks(labels, scores, 1)
         self.assertTrue(selected.empty)
         self.assertEqual(summary["firstSinglePositive"]["decisions"], 0)
         ticket = summary["firstUnique"]
@@ -50,7 +50,7 @@ class CommonSupport(unittest.TestCase):
                                "askToBidTarget": np.repeat([.04, .12, np.nan, .08, -.02, .11], 5)})
         signals = pd.DataFrame({"factor": [-1, -1, 0, 1, 2] + [-1, 0, 1, 2, 3] * 2
                                 + [0, 1, 2, 3, 4] + [-1, 0, 1, 2, 3] + [1, 2, 3, 4, 5]})
-        result, _, _ = top_long_marks(labels, signals, -1)
+        result, _, *_ = top_long_marks(labels, signals, -1)
         self.assertEqual(result["tiedDecisions"], 1)
         self.assertEqual(result["firstSinglePositive"], dict(decisions=2, measured=1,
                                                              meanMidpoint=.05, meanAskToBid=-.02))
@@ -60,7 +60,7 @@ class CommonSupport(unittest.TestCase):
                                "instrument": list("ABCDE") * 6, "target": .01,
                                "askToBidTarget": np.repeat([-.01, -.03, 0., .05, .20, np.nan], 5)})
         signals = pd.DataFrame({"factor": [1, 1, 0, -1, -2] * 6})
-        summary, _, _ = top_long_marks(labels, signals, 1)
+        summary, _, *_ = top_long_marks(labels, signals, 1)
         dates = summary["byDate"]
         gains = summary["midpointGains"]
         self.assertEqual([gains[k] for k in ("count", "positive", "flat", "negative")], [5, 2, 1, 2])
@@ -71,7 +71,7 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(dates["mean"], .01)
         self.assertAlmostEqual(dates["meanWithoutBest"], -.01)
         self.assertEqual((dates["minimum"], dates["maximum"]), (-.02, .05))
-        one, _, _ = top_long_marks(labels.iloc[:5], signals.iloc[:5], 1)
+        one, _, *_ = top_long_marks(labels.iloc[:5], signals.iloc[:5], 1)
         self.assertNotIn("meanWithoutBest", one["byDate"])
 
     def test_top_long_selects_before_label_availability_and_keeps_ties(self):
@@ -85,7 +85,7 @@ class CommonSupport(unittest.TestCase):
         labels.loc[7, "askToBidTarget"] = np.nan
         signals.loc[13, "abstain"] = True
         signals.loc[18:, "factor"] = 2.
-        result, selected, _ = top_long_marks(labels, signals, -1)
+        result, selected, *_ = top_long_marks(labels, signals, -1)
         self.assertEqual((result["decisions"], result["measured"]), (2, 1))
         self.assertAlmostEqual(result["meanMidpoint"], .03)
         self.assertAlmostEqual(result["meanAskToBid"], -.02)
@@ -105,7 +105,7 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(matched["equalWeight"]["meanMidpoint"], .032)
         self.assertAlmostEqual(matched["topExcess"]["meanAskToBid"], -.002)
         labels.loc[5, "target"] = np.nan
-        result, _, _ = top_long_marks(labels, signals, -1)
+        result, _, *_ = top_long_marks(labels, signals, -1)
         self.assertEqual(result["measured"], 1)
         self.assertEqual(result["matchedUniverse"], {"measured": 0})
         self.assertEqual(result["topVsNext"]["measured"], 1)
@@ -126,7 +126,7 @@ class CommonSupport(unittest.TestCase):
         signals = pd.DataFrame({"factor": [3, 3, 2, 2, 1, 0] + [3, 2, 2, 1, 0, -1] * 2 + [3, 3, 2, 1, 0, -1]})
         labels.loc[14, "target"] = np.nan  # Next tier on clock 3.
         labels.loc[19, "askToBidTarget"] = np.nan  # Top tier on clock 4.
-        result, selected, _ = top_long_marks(labels, signals, 1)
+        result, selected, *_ = top_long_marks(labels, signals, 1)
         pair = result["topVsNext"]
         self.assertEqual((len(selected), result["measured"], pair["referenceMeasured"]), (4, 3, 3))
         self.assertEqual((pair["decisions"], pair["measured"]), (4, 2))
@@ -261,7 +261,7 @@ class CommonSupport(unittest.TestCase):
                                "closeToCloseTarget": [.0908, .1124, .1016, .134, .0584] * 3})
         labels.loc[6, "target"] = np.nan
         signals = pd.DataFrame({"factor": [1, 1, 0, -1, -2] * 2 + [0, 0, -1, -2, -3]})
-        summary, a, _ = top_long_marks(labels, signals, 1)
+        summary, a, *_ = top_long_marks(labels, signals, 1)
         self.assertNotIn("topVsNext", summary)
         self.assertEqual((summary["decisions"], summary["measured"]), (3, 2))
         self.assertAlmostEqual(summary["meanOpenToClose"], .02)
@@ -275,7 +275,7 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(summary["positiveLeaders"]["decisions"], 2)
         self.assertEqual(summary["positiveLeaders"]["measured"], 1)
         self.assertEqual(summary["matchedUniverse"]["measured"], 2)
-        _, b, _ = top_long_marks(labels, signals.assign(inputEligible=labels.ts < 3), -1)
+        _, b, *_ = top_long_marks(labels, signals.assign(inputEligible=labels.ts < 3), -1)
         pair = paired_leaders(a, b)
         self.assertEqual((pair["decisions"], pair["measured"]), (2, 1))
         self.assertAlmostEqual(pair["difference"]["meanOpenToClose"], .04)
@@ -349,6 +349,11 @@ class CommonSupport(unittest.TestCase):
         pair = next(p for p in bars["comparisons"] if p["referenceId"] == "r")
         self.assertEqual(pair["status"], "unavailable")
         self.assertNotIn("pairedLeaders", pair)
+        first = pair["pairedFirstUnique"]
+        self.assertEqual((first["measured"], first["candidate"]["meanOpenToClose"]), (1, .04))
+        self.assertEqual(first["difference"]["meanOpenToClose"], 0)
+        self.assertIsNone(first["candidateDirection"])
+        self.assertIsNone(first["referenceDirection"])
         self.assertEqual(pair["pairedQuoteAudit"]["measured"], 1)
         self.assertEqual(pair["pairedQuoteAudit"]["difference"]["meanEntryCost"], 0)
         mark = next(r["rawTopLongBar"] for r in bars["standalone"] if r["id"] == "c")

@@ -404,7 +404,7 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
             entry, gross = legs.loc[top.index].mean()
             costs.update(meanMidpointMove=float(gross), meanEntryCost=float(entry),
                          meanExitCost=float(gross - entry - result["meanAskToBid"]))
-    return result, selected, audit
+    return result, selected, audit, booked if trace and not quote else None
 
 
 def paired_leaders(candidate, reference):
@@ -665,7 +665,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
     standalone = {}
     results = {}
     signals = {}
-    leaders, audits = {}, {}
+    leaders, audits, tickets = {}, {}, {}
     audit_delay = (config.get("decisionRoster") or {}).get("quoteAudit", {}).get("entryDelaySeconds")
     measure_legs = "topLongQuote" if "askToBidTarget" in labels else None
     scheduled_close = (mode == "cross_sectional" and config.get("labelClockNs") is not None
@@ -721,14 +721,14 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             definition = [mode, entry["code"], entry.get("inputs") or {}]
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         if frame is not None and result.get("direction") and measure_legs:
-            row[measure_legs], leaders[key], audits[key] = top_long_marks(
+            row[measure_legs], leaders[key], audits[key], tickets[key] = top_long_marks(
                 labels, frame, result["direction"], later_entry, audit_delay, trace=retest and entry["kind"] != "control")
         elif (retest and measure_legs and entry["kind"] != "control"
               and frame is not None and result.get("failure") in
               (None, "INSUFFICIENT_SIGNAL_COVERAGE", "INSUFFICIENT_CROSS_SECTIONS")):
             # A sparse or unsigned selector can still pick a name. Never sign a paired test from this mark.
             field = "rawTopLongQuote" if quote_panel else "rawTopLongBar"
-            row[field], _, audits[key] = top_long_marks(labels, frame, 1, later_entry, audit_delay, trace=True)
+            row[field], _, audits[key], tickets[key] = top_long_marks(labels, frame, 1, later_entry, audit_delay, trace=True)
         standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:
@@ -783,6 +783,13 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
                 comparison["candidate"] = {"direction": results[key]["direction"]}
                 comparison["reference"] = {"direction": results[rid]["direction"]}
                 comparison["pairedLeaders"] = paired_leaders(leaders[key], leaders[rid])
+            if tickets.get(key) is not None and tickets.get(rid) is not None:
+                # The first choice is economic even when a rank test has too few names.
+                comparison["pairedFirstUnique"] = dict(
+                    paired_leaders(tickets[key], tickets[rid]),
+                    candidateDirection=results[key].get("direction"),
+                    referenceDirection=results[rid].get("direction"),
+                )
             if audits.get(key) is not None and audits.get(rid) is not None:
                 # Align the actual unique winners, even if one rank panel is too thin to sign.
                 comparison["pairedQuoteAudit"] = paired_leaders(audits[key], audits[rid])
@@ -844,6 +851,7 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             if last_use[i] == key:
                 leaders.pop(i, None)
                 audits.pop(i, None)
+                tickets.pop(i, None)
                 signals.pop(i, None)
                 abstentions.pop(i, None)
                 eligibility.pop(i, None)
