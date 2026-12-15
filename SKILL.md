@@ -25,6 +25,8 @@ The target needs a dated `session_schedule` and native QuoteTick selectors spann
 
 For a reconciled flat account, `costs.bySelection` separates funded decisions with complete planned marks, incomplete marks and unmatched orders. Compare `fullyPriced.paidMarkUsd` on purchased quantities with that group's `beforeFees` and `net`. Missing planned marks do not erase subsequent liquidation cash or fees. The rank observer's selected mean uses equal weights and only complete selections.
 
+`costs.missingMarkExamples` shows up to four funded selections with incomplete marks. Inspect the latest book at the scheduled exit for up to four missing names, the last actual sale and the whole basket's cash result. A stale book is not an executable price.
+
 Use `--retrospective` on `studies replay` for previously examined dates. It is required when the start precedes any factor’s research cutoff. Keep the original cutoff even for a ten-year replay. The saved study labels the result as retrospective, which cannot establish independent validation.
 
 Use `studies list` for the job history. Native studies support historical replay only. Older columnar `runs` and `evaluations` use separate implementations. Their scores cannot validate the identity or account performance of a native actor.

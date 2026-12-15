@@ -178,6 +178,14 @@ class NativeCostTest(unittest.TestCase):
                          beforeFees="0.3", commission="2", net="-1.7", paidMarkUsd="0.6"))
         self.assertEqual(groups["missingMarks"], dict(decisions=1, purchases=2, fills=5, shares="3",
                          beforeFees="-4.9", commission="5", net="-9.9", paidMarkUsd=None))
+        gap, = result["missingMarkExamples"]
+        self.assertEqual(gap["basket"], groups["missingMarks"])
+        self.assertEqual((gap["decisionNs"], gap["plannedExitNs"]), (str(T + 300*MS), str(T + 400*MS)))
+        missing, = gap["missing"]
+        self.assertEqual((missing["instrument"], missing["bought"]), (str(b.id), "2"))
+        self.assertEqual(missing["latestQuote"]["receiptNs"], str(T + 300*MS))
+        self.assertEqual(gap["lastSale"]["fillNs"], str(T + 470*MS))
+        self.assertEqual(Decimal(gap["lastSale"]["price"]), Decimal(17))
         self.assertEqual(groups["unmatched"]["fills"], 0)
         self.assertEqual(Decimal(result["cashEffect"]), Decimal("-11.60"))
         self.assertEqual(result, costs.report())

@@ -48,6 +48,8 @@ class ExecutionCosts(Actor):
         self._submitted = None
         self._group = "unmatched"
         self._examples = []
+        self._missing_examples = []
+        self._missing = None
         self.msgbus.subscribe("events.order.*", self._order)
 
     def on_stop(self):
@@ -59,26 +61,38 @@ class ExecutionCosts(Actor):
             return
         if None in marks.values():
             self._group = "missingMarks"
+            if len(self._missing_examples) < 4:
+                missing = [i for i, mark in marks.items() if mark is None]
+                self._missing = dict(decisionNs=str(at_ns), plannedExitNs=str(self.clock.timestamp_ns()),
+                                     missing=[dict(instrument=str(i), bought=str(self._bought[i]),
+                                                   latestQuote=_book(self.cache.quote_tick(i))) for i in missing[:4]])
         else:
             self._group = "fullyPriced"
             self._batch["paidMarkUsd"] = sum(qty * marks[i] for i, qty in self._bought.items())
 
     def _finish_batch(self):
+        if self._missing is not None:
+            self._missing["basket"] = self._summary(self._batch)
+            self._missing_examples.append(self._missing)
+            self._missing = None
         self._groups[self._group].update(self._batch)
         self._batch.clear()
         self._bought.clear()
         self._submitted = None
         self._group = "unmatched"
 
+    @staticmethod
+    def _summary(g):
+        return dict(decisions=g["decisions"], purchases=g["purchases"], fills=g["fills"],
+                    shares=str(g["shares"]), beforeFees=str(g["beforeFees"]),
+                    commission=str(g["commission"]), net=str(g["beforeFees"] - g["commission"]),
+                    paidMarkUsd=str(g["paidMarkUsd"]) if "paidMarkUsd" in g else None)
+
     def _by_selection(self):
         self._finish_batch()
         if sum(g["beforeFees"] - g["commission"] for g in self._groups.values()) != self._effect:
             raise ValueError("Selection groups do not reconcile to fill cash")
-        return {key: dict(decisions=g["decisions"], purchases=g["purchases"], fills=g["fills"],
-                          shares=str(g["shares"]), beforeFees=str(g["beforeFees"]),
-                          commission=str(g["commission"]), net=str(g["beforeFees"] - g["commission"]),
-                          paidMarkUsd=str(g["paidMarkUsd"]) if "paidMarkUsd" in g else None)
-                for key, g in self._groups.items()}
+        return {key: self._summary(g) for key, g in self._groups.items()}
 
     def _quote(self, event, selling, group):
         q = self.cache.quote_tick(event.instrument_id)
@@ -144,6 +158,9 @@ class ExecutionCosts(Actor):
         group["fills"] += 1
         group["beforeFees"] += amount if sell else -amount
         group["commission"] += fee
+        if sell and self._missing is not None and iid in self._bought:
+            self._missing["lastSale"] = dict(instrument=str(iid), fillNs=str(now), price=str(price),
+                                             quantity=str(qty), submissionQuote=_book(reference))
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
                                        side=event.order_side.name, quantity=str(qty), price=str(price),
@@ -181,6 +198,7 @@ class ExecutionCosts(Actor):
         return dict(currency="USD", status=status, **self._counts, **self._quotes,
                     pendingOrders=len(self._pending), openPositions=positions,
                     bySelection=self._by_selection() if reconciled and not positions and not self._pending else None,
+                    missingMarkExamples=self._missing_examples,
                     openingBalance=str(self._opening), closingBalance=str(closing),
                     cashEffect=str(self._effect), commission=str(self._totals["commission"]),
                     cashReconciled=reconciled, pnl=pnl, examples=self._examples)
