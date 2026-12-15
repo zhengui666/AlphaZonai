@@ -127,7 +127,6 @@ function Ledger({report:r}:{report:Report}) {
 function Snapshot({id,history}:{id:string;history?:ReviewIndex}) {
   const {t} = useLang()
   const {data:r,error,reload} = useApi<Report>('/api/performance/'+encodeURIComponent(id))
-  if (r && !r.id) return <Notice>{t('未找到该快照','Snapshot not found')}</Notice>
   if (!r) return error ? <Notice error={error} retry={reload}/> : <Notice loading/>
   const related = history?.reviews.filter(item=>item.reportIds.includes(id)).length
   return <div className="stack">

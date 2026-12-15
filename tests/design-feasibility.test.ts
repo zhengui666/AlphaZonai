@@ -9,13 +9,13 @@ const cross={...native,native:['close','native.quote_bid'],derived:['quote_bid',
 const catalog={fieldCatalog:{time_series:native,cross_sectional:cross},labelRows:10,decisionLabelRows:100};
 test('clock, baseline and allowed columns come from the prepared branch, including index and renamed native fields',()=>{
   const fields=['ts','quote_ts','native.quote_bid','instrument'];
-  assert.deepEqual(designFeasibility(catalog,'cross_sectional',fields,'baseline'),{plan:{
+  assert.deepEqual(designFeasibility(catalog,'cross_sectional',fields,'baseline','exploratory'),{plan:{
     mode:'cross_sectional',expectedDirection:'exploratory',clock:'decisions',method:'aligned_baseline',baselineId:'baseline',fields,
   }});
-  assert.deepEqual(designFeasibility(catalog,'time_series',['close','close']),{plan:{
+  assert.deepEqual(designFeasibility(catalog,'time_series',['close','close'],undefined,'exploratory'),{plan:{
     mode:'time_series',expectedDirection:'exploratory',clock:'observations',method:'predictive_association',fields:['close'],
   }});
-  const result=designFeasibility(catalog,'time_series',['quote_ts']);
+  const result=designFeasibility(catalog,'time_series',['quote_ts'],undefined,'exploratory');
   assert.ok('reason' in result&&result.reason.includes('quote_ts'));
   assert.deepEqual(availableModes({...catalog,decisionLabelRows:0}),['time_series']);
 });

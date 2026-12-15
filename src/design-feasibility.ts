@@ -21,7 +21,7 @@ export function availableModes(config:Snapshot,inherited?:EvaluationMode){
     (mode==='cross_sectional'?config.decisionLabelRows:config.labelRows)!==0);
 }
 
-export function designFeasibility(config:Snapshot,mode:EvaluationMode,fields:string[],baselineId?:string,expectedDirection:ResearchEvaluationPlan['expectedDirection']='exploratory'):
+export function designFeasibility(config:Snapshot,mode:EvaluationMode,fields:string[],baselineId:string|undefined,expectedDirection:ResearchEvaluationPlan['expectedDirection']):
   {plan:ResearchEvaluationPlan}|{reason:string}{
   if(!availableModes(config).includes(mode))return {reason:config.preflightFacts?.modes[mode]?.detail??'No eligible observations for '+mode+'.'};
   const columns=config.fieldCatalog?.[mode];

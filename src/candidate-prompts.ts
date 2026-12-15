@@ -119,10 +119,11 @@ export function reviewPrompt(input:CandidateInput,revision:Revision,plan?:Factor
     'You may give a minimal counterexample in codeQuality.counterexample. For a declaration-only defect, give the entire corrected inputs object in codeQuality.inputCorrection. Preserve real requirements. If a missing unit blocks the verdict, reject and identify the field in missingUnit.',
     verdictFormat,nativeInputs,
     plan&&'preflight.nativeFields lists every physical column read, including event inputs. An empty list is valid.',
-    unread&&'Reconsider the declaration. Your proposed additions are not native inputs read by this code: '+unread.join(', '),
     revision.code.includes('abstain')&&sparseReview,
     inputChange&&'Review the proposed input change and its effect on eligible observations. Reject codeQuality if unjustified.',
-    researchPromptContext(input.config,revision.evaluationMode,false),JSON.stringify({revision,preflight:plan,inputChange,evidence,
+    researchPromptContext(input.config,revision.evaluationMode,false),
+    unread&&'Reconsider the declaration. Your proposed additions are not native inputs read by this code: '+unread.join(', '),
+    JSON.stringify({revision,preflight:plan,inputChange,evidence,
       ...(input.benchmarkParents?.length&&{parent:parentSummary(input.ancestors[0].revisions.at(-1)!)})})].filter(Boolean).join('\n');
 }
 

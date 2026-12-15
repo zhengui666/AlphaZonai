@@ -490,7 +490,7 @@ def scheduled_decisions(frame, clock, times, roster, end):
     panel["source_row"] = rows
     if times is not None:
         panel["ts"] = times[clock.searchsorted(panel.ts)]
-    keep = (panel.ts < end).to_numpy(copy=True)
+    keep = (panel.ts < end).to_numpy()
     if roster is not None:
         for asset, indices in panel.groupby("instrument", sort=False, dropna=False).indices.items():
             keep[indices] &= roster_mask(panel.ts.to_numpy()[indices], roster.get(asset, []))

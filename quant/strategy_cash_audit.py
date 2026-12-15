@@ -110,7 +110,7 @@ class CashAudit(Actor):
             if (self.ticket_quotes is not None and order.side == OrderSide.BUY
                     and order.order_type == OrderType.LIMIT and order.time_in_force == TimeInForce.IOC):
                 tickets.append(buy_ticket(order, submissions, self.ticket_quotes.get(order.client_order_id)))
-            mark = self.submitted.get(order.client_order_id) if self.quote_age else None
+            mark = self.submitted.get(order.client_order_id)
             for e in fills:
                 instrument = cache.instrument(e.instrument_id)
                 if (e.account_id != account or e.currency != currency or e.commission.currency != currency
