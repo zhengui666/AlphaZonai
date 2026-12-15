@@ -27,6 +27,22 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual((ticket["decisions"], ticket["measured"], ticket["belowRankMinimum"]), (2, 1, 2))
         self.assertEqual(ticket["meanAskToBid"], -.02)
         self.assertEqual(ticket["byDate"]["dates"], 2)
+        self.assertNotIn("instrumentsByTs", ticket)
+        traced = top_long_marks(labels, scores, 1, trace=True)[0]["firstUnique"]
+        self.assertEqual(traced.pop("instrumentsByTs"), {"2": "B", str(DAY): "X"})
+        self.assertEqual(traced.pop("firstTiesByTs"), {"1": 2, str(2 * DAY): 2})
+        self.assertEqual(traced, ticket)
+
+    def test_fixed_choices_keep_nanoseconds_and_first_tie_per_date(self):
+        t = 18_000 * DAY + 1
+        labels = pd.DataFrame({"ts": [t+2]*3 + [t]*3 + [t+1]*3, "instrument": list("ABC")*3,
+                               "target": np.nan, "askToBidTarget": np.nan})
+        signals = pd.DataFrame({"factor": [1, 1, 1, 1, 1, 0, 1, 2, 3]})
+        ticket = top_long_marks(labels, signals, 1, trace=True)[0]["firstUnique"]
+        self.assertEqual(ticket["firstTiesByTs"], {str(t): 2})
+        self.assertEqual(ticket["instrumentsByTs"], {str(t+1): "C"})
+        empty = top_long_marks(labels, signals.assign(abstain=True), 1, trace=True)[0]["firstUnique"]
+        self.assertEqual((empty["firstTiesByTs"], empty["instrumentsByTs"]), ({}, {}))
 
     def test_first_single_positive_leader_precedes_exit_availability(self):
         labels = pd.DataFrame({"ts": np.repeat([1, 3, 2, DAY, DAY+1, 2*DAY], 5),
@@ -309,12 +325,15 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(pair["pairedQuoteAudit"]["difference"]["meanEntryCost"], 0)
         mark = next(r["rawTopLongBar"] for r in bars["standalone"] if r["id"] == "c")
         self.assertEqual(mark["firstUnique"]["meanOpenToClose"], .04)
+        self.assertEqual(mark["firstUnique"]["instrumentsByTs"], {"1": "A"})
         rows = {r["id"]: r for r in result["standalone"]}
         self.assertEqual(rows["c"]["failure"], "INSUFFICIENT_SIGNAL_COVERAGE")
         for key in ("c", "r"):
             self.assertNotIn("direction", rows[key])
             self.assertNotIn("topLongQuote", rows[key])
             ticket = rows[key]["rawTopLongQuote"]["firstUnique"]
+            self.assertEqual(ticket["instrumentsByTs"], {"1": "A"})
+            self.assertEqual(ticket["firstTiesByTs"], {})
             self.assertEqual(ticket["belowRankMinimum"], int(key == "c"))
             self.assertEqual(ticket["meanAskToBid"], -.01)
         self.assertFalse(any("pairedLeaders" in p for p in result["comparisons"]))

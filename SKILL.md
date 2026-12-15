@@ -123,7 +123,9 @@ For either leader summary, `byDate` groups decisions by UTC origin date. Compare
 
 `tiedDecisions` counts clocks with multiple leaders. For a rule that skips ties and trades once per day, `firstSinglePositive` uses the first clock per UTC origin date with a unique strictly positive signed leader. An unpriced exit remains unmeasured. No later clock replaces it. Check its decision count against `byDate.dates` and the full session calendar before interpreting the mean.
 
-For QuoteTick widths use `spread` in native features and `quote_spread` in ordinary quote decisions. Both subtract fixed-point prices before conversion. Ranking the difference of two floats can turn equal tick widths into false unique winners.
+For QuoteTick widths use `spread` in native features and `quote_spread` in ordinary quote decisions. Both subtract fixed-point prices before conversion. Ranking the difference of two floats can turn equal tick widths into false unique winners. An explicitly requested historical arithmetic control can still use the original subtraction.
+
+In fixed evaluations, non-control `firstUnique` records include `instrumentsByTs` for original choices, including unpriced ones, and `firstTiesByTs` for the number of co-leaders at the first tied clock each UTC day. Keys are decision nanoseconds as decimal strings. A day can contain both. Compare these names and clocks with the entry requests before attributing missing orders to fills.
 
 For quote selectors such as a negative spread score, `topLongQuote.firstUnique` takes the first unique highest signed score per UTC date at any score level or pool size. It respects input eligibility and abstention. `belowRankMinimum` counts selected clocks with fewer than five scored instruments. Inspect `byDate`, `onEntryAsk` and `sameExitLaterEntry` on this same ticket. Use `comparisons[].pairedQuoteAudit` for the two original choices at identical clocks. Only `meanEntryCostAll` includes missing exits. This diagnostic leaves rank tests and promotion unchanged. It omits dates without a unique leader and makes no fill assumption.
 

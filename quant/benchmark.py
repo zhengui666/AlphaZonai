@@ -217,7 +217,7 @@ def _first_entry(first, later, tickets, delay):
     return result
 
 
-def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=None):
+def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=None, *, trace=False):
     """Select before observing outcomes. Never replace a missing winner with a runner-up."""
     quote = "askToBidTarget" in labels
     if quote:
@@ -284,6 +284,14 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
         "belowRankMinimum": int((~eligible.loc[chosen]).sum()),
         "byDate": _leader_dates(booked, result["byDate"]["field"]),
     }
+    if trace:
+        # Keep the original choice even without an exit. A tie need not last all day.
+        picks = rows.loc[chosen, ["ts", "instrument"]]
+        ticket["instrumentsByTs"] = {str(t): str(i) for t, i in picks.itertuples(index=False, name=None)}
+        counts = clocks.value_counts(sort=False)
+        ties = counts[counts > 1].sort_index()
+        first_ties = ties[~(ties.index // DAY).duplicated()]
+        ticket["firstTiesByTs"] = {str(t): int(n) for t, n in first_ties.items()}
     audit = None
     if quote:
         if "entryCost" in rows:
@@ -637,13 +645,14 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             definition = [mode, entry["code"], entry.get("inputs") or {}]
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         if frame is not None and result.get("direction") and measure_legs:
-            row[measure_legs], leaders[key], audits[key] = top_long_marks(labels, frame, result["direction"], later_entry, audit_delay)
+            row[measure_legs], leaders[key], audits[key] = top_long_marks(
+                labels, frame, result["direction"], later_entry, audit_delay, trace=retest and entry["kind"] != "control")
         elif (retest and measure_legs and entry["kind"] != "control"
               and frame is not None and result.get("failure") in
               (None, "INSUFFICIENT_SIGNAL_COVERAGE", "INSUFFICIENT_CROSS_SECTIONS")):
             # A sparse or unsigned selector can still pick a name. Never sign a paired test from this mark.
             field = "rawTopLongQuote" if quote_panel else "rawTopLongBar"
-            row[field], _, audits[key] = top_long_marks(labels, frame, 1, later_entry, audit_delay)
+            row[field], _, audits[key] = top_long_marks(labels, frame, 1, later_entry, audit_delay, trace=True)
         standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:
