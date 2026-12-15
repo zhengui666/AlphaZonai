@@ -209,6 +209,7 @@ class SIPTradeBarsTest(unittest.TestCase):
             sale("2019-11-29T14:30:05", 11, 1, codes=["@", "F"]),
             sale("2019-11-29T14:30:06", 90, 500, codes=["@", "I"]),
             sale("2019-11-29T14:30:59.999999999", 9.5, 2),
+            sale("2019-11-29T14:30:59.999999999", 10.99999999, 4),
             sale("2019-11-29T14:31:00", 12, 2, "A", [" "]),
             sale("2019-11-29T14:31:04", 55, 2, "A", ["@"]),
             sale("2019-11-29T17:59:58", 13, 3, "B", [" ", "F"]),
@@ -220,7 +221,7 @@ class SIPTradeBarsTest(unittest.TestCase):
             sale("2019-11-29T14:30:01", 0),
         ], ["2019-11-29"])
         [summary] = self.load(workers=2)
-        self.assertEqual((summary["bars"], summary["raw_trades"], summary["accepted_trades"]), (3, 9, 5))
+        self.assertEqual((summary["bars"], summary["raw_trades"], summary["accepted_trades"]), (3, 10, 6))
         report = json.loads((self.output / "sip-trade-bars/2019-11.json").read_bytes())
         self.assertEqual(report["empty"], [["EMPTY", "2019-11-29"]])
         self.assertEqual(report["missing"], [["MISSING", "2019-11-29"]])
@@ -228,13 +229,21 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual((resumed["resumed"], resumed["missing_days"], resumed["empty_days"]), (True, 1, 1))
         bars = ParquetDataCatalog(str(self.output)).bars()
         self.assertEqual(str(bars[0].bar_type), "ABC.SIP-1-MINUTE-LAST-EXTERNAL")
-        self.assertEqual([float(getattr(bars[0], field)) for field in ("open", "high", "low", "close")],
-                         [10.001, 11, 9.5, 9.5])
-        self.assertEqual([int(b.volume) for b in bars], [24, 2, 3])
+        self.assertEqual([str(getattr(bars[0], field)) for field in ("open", "high", "low", "close")],
+                         ["10.00100000", "11.00000000", "9.50000000", "10.99999999"])
+        self.assertEqual([int(b.volume) for b in bars], [28, 2, 3])
         self.assertTrue(all(b.volume.precision == 0 for b in bars))
         for bar, clock in zip(bars, ["14:31", "14:32", "18:00"], strict=True):
             ns = int(datetime.fromisoformat(f"2019-11-29T{clock}").replace(tzinfo=timezone.utc).timestamp()) * 10**9
             self.assertEqual((bar.ts_event, bar.ts_init), (ns, ns))
+
+    def test_rejects_out_of_order_reports_before_builder_can_drop_them(self):
+        day = "2019-11-29"
+        self.plan(day, ["ABC"])
+        self.block("ABC", "20191129T1430-20191129T1800", [
+            sale(day + "T14:30:00.000000002"), sale(day + "T14:30:00.000000001")], [day])
+        with self.assertRaisesRegex(ValueError, "ordered UTC"):
+            self.load()
 
     def test_trade_update_views_keep_original_reports_separate_from_revisions(self):
         day = "2019-11-29"

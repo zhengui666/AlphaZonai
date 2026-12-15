@@ -17,13 +17,18 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 import msgspec
-from nautilus_trader.model.data import Bar, BarType, QuoteTick
+from nautilus_trader.core.datetime import dt_to_unix_nanos
+from nautilus_trader.data.aggregation import BarBuilder
+from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.data import BarSpecification, BarType, QuoteTick
 from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model.instruments import Equity
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
 
 NY = ZoneInfo("America/New_York")
+MINUTE = BarSpecification.from_str("1-MINUTE-LAST")
 SCOPE = ("Observed SIP reports in regular hours. Tape A/B space or C @, alone or with F. "
          "Positive prices and whole shares, provider order, minute-end release. "
          "No correction lineage, observed arrival times, official consolidated bars or quote data.")
@@ -51,8 +56,7 @@ def utc_minute(day, clock):
 
 @lru_cache(maxsize=10000)
 def endpoint(minute):
-    start = datetime.fromisoformat(minute).replace(tzinfo=timezone.utc)
-    return (int(start.timestamp()) + 60) * 1_000_000_000
+    return dt_to_unix_nanos(minute) + MINUTE.get_interval_ns()
 
 
 def select_blocks(directory, sessions, block_rows=None):
@@ -136,7 +140,14 @@ def import_symbol(task):
     raw = accepted = 0
     updates = Counter()
     exclude = EXCLUDED_UPDATES[trade_updates]
-    minutes = {}
+    if quotes or audit:
+        minutes = {}
+    else:
+        # Only the builder uses this instrument's precision. No listing metadata is published.
+        key = InstrumentId.from_str(f"{symbol}.SIP")
+        instrument = Equity(key, key.symbol, USD, 8, Price.from_str("0.00000001"), Quantity.from_int(1), 0, 0)
+        kind = BarType(key, MINUTE)
+        minutes = defaultdict(lambda: BarBuilder(instrument, kind))
     populated = set()
     for path, windows in sorted(blocks.items()):
         counts = Counter()
@@ -186,14 +197,8 @@ def import_symbol(task):
                     continue
                 accepted += 1
                 populated.add(day)
-                if minute in minutes:
-                    bar = minutes[minute]
-                    bar[1] = max(bar[1], price)
-                    bar[2] = min(bar[2], price)
-                    bar[3] = price
-                    bar[4] += int(size)
-                else:
-                    minutes[minute] = [price, price, price, price, int(size)]
+                minutes[minute].update(Price.from_str(f"{price:.8f}"), Quantity.from_int(int(size)),
+                                       dt_to_unix_nanos(stamp))
         if not audit and any(counts[d] != expected for d, (_, _, expected) in windows.items()):
             raise ValueError(f"Daily report counts disagree with receipt: {path}")
     if audit:
@@ -207,12 +212,10 @@ def import_symbol(task):
                      for q in ticks}
         accepted, count = len(minutes) - len(ticks), len(ticks)
     elif minutes:
-        kind = BarType.from_str(f"{symbol}.SIP-1-MINUTE-LAST-EXTERNAL")
         bars = []
-        for minute, values in sorted(minutes.items()):
+        for minute, builder in sorted(minutes.items()):
             end = endpoint(minute)
-            prices = [Price.from_str(f"{x:.8f}") for x in values[:4]]
-            bars.append(Bar(kind, *prices, Quantity.from_int(values[4]), end, end))
+            bars.append(builder.build(end, end))
         ParquetDataCatalog(str(destination)).write_data(bars)
     empty = sorted(set(sessions) - populated - set(missing))
     return symbol, raw, accepted, count, missing, empty, updates
