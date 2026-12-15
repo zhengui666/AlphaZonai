@@ -165,7 +165,10 @@ class CashAuditTest(unittest.TestCase):
         audit, cache = self.exercise(offsets, daily_closes=True, trade=False)
         self.assertIsNone(audit.reconcile(cache)["daily"]["annualizedSharpe"])
         audit, cache = self.exercise([S // 2, 2 * S, DAY + 4 * S], daily_closes=True)
-        self.assertNotIn("daily", audit.reconcile(cache))
+        report = audit.reconcile(cache)
+        self.assertNotIn("daily", report)
+        self.assertEqual(report["firstOpenPosition"], {"atNs": str(T + 2 * S),
+                         "instrument": str(INST.id), "side": "LONG", "quantity": "10"})
         with self.assertRaisesRegex(ValueError, "one cash close"):
             CashAudit(["1", "2", "3"], 0, 4, daily_closes=True)
 

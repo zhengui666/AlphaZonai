@@ -253,6 +253,7 @@ const backtest=z.looseObject({
     disposition:z.literal('completed_no_fills').optional(),terminalReceipt:terminal.optional(),statistics:statistic.optional(),
     cashAudit:z.strictObject({...audit,scope:z.literal('simulated_equity_cash'),currency:text,checkpoints:count,fills:count,
       openingCash:text,closingCash:text,chargedCommission:text,
+      firstOpenPosition:z.strictObject({atNs:fillClock,instrument:text,side:text,quantity:text}).optional(),
       execution:z.strictObject({maxQuoteAgeSeconds:z.int().positive(),matchedFills:count,
         freshAtFill:count.optional(),expiredSubmissionQuotes:count.optional(),
         buyIocs:z.array(buyIoc).optional(),
@@ -289,7 +290,7 @@ export function validateReceipt(value:unknown,operation:Operation,id:string,
   if(filledOrders===0?(!allowZeroFills||!metrics.disposition||!metrics.iterations):!!metrics.disposition)throw invalid();
   if((requireCashAudit&&!cashAudit)||(requireSessionAudit&&!sessionAudit))throw invalid();
   if((cashAudit&&cashAudit.fills<filledOrders)||(sessionAudit&&sessionAudit.fills<filledOrders))throw invalid();
-  if(cashAudit?.daily&&cashAudit.daily.samples.length!==cashAudit.checkpoints-1)throw invalid();
+  if(cashAudit?.daily&&(cashAudit.firstOpenPosition||cashAudit.daily.samples.length!==cashAudit.checkpoints-1))throw invalid();
   cashAudit?.daily?.samples.forEach(({fillTimeNs:range,atNs,fills},i,rows)=>{
     if(range&&(!fills||BigInt(range[0])>BigInt(range[1])||BigInt(range[1])>=BigInt(atNs)||
       (i>0&&BigInt(range[0])<=BigInt(rows[i-1].atNs))))throw invalid();

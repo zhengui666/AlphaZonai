@@ -42,6 +42,7 @@ class CashAudit(Actor):
         if self.report_daily and len({t // 86_400_000_000_000 for t in self.checkpoints[1:]}) != len(checkpoints) - 1:
             raise ValueError("Expected one cash close per UTC day")
         self.samples = {}
+        self.first_open = None
         if quote_age_seconds is not None and (type(quote_age_seconds) is not int or quote_age_seconds <= 0):
             raise ValueError("Expected a positive whole-second quote age")
         self.quote_age = quote_age_seconds
@@ -84,7 +85,10 @@ class CashAudit(Actor):
             raise ValueError("Cash audit requires one cash currency")
         ccy = next(iter(balances))
         b = account.balance(ccy)
-        if self.report_daily and self.cache.positions_open():
+        if self.report_daily and (positions := self.cache.positions_open()):
+            position = positions[0]
+            self.first_open = {"atNs": str(event.ts_event), "instrument": str(position.instrument_id),
+                               "side": position.side.name, "quantity": str(position.quantity.as_decimal())}
             self.report_daily = False
         self.samples[event.ts_event] = (account.id, ccy, b.total.as_decimal(),
                                         b.free.as_decimal(), b.locked.as_decimal())
@@ -184,7 +188,9 @@ class CashAudit(Actor):
         report = {"version": 1, "status": "reconciled", "scope": "simulated_equity_cash",
                   "currency": str(currency), "checkpoints": len(self.checkpoints), "fills": fill_count,
                   "openingCash": str(opening), "closingCash": str(value), "chargedCommission": str(fees)}
-        if len(daily) == len(self.checkpoints) - 1:
+        if self.first_open:
+            report["firstOpenPosition"] = self.first_open
+        elif len(daily) == len(self.checkpoints) - 1:
             returns = [row["netReturn"] for row in daily]
             mean = fmean(returns)
             deviation = stdev(returns) if len(returns) > 1 else None

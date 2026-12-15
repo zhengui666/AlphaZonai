@@ -151,6 +151,9 @@ test('only the requested diagnostic can satisfy its audit requirement',()=>{
   const daily={samples:[{atNs:'1',closingCash:'101',netReturn:.01}],mean:.01,sampleStdDev:null,
     annualizedSharpe:null,periodsPerYear:252,riskFreeRate:0};
   check({...normal,cashAudit:{...cashAudit,daily},sessionAudit},required);
+  const firstOpenPosition={atNs:'1',instrument:'ABC.SIP',side:'LONG',quantity:'4'};
+  check({...normal,cashAudit:{...cashAudit,firstOpenPosition}});
+  assert.throws(()=>check({...normal,cashAudit:{...cashAudit,firstOpenPosition,daily}}),/STRATEGY_RECEIPT_INVALID/);
   const execution={maxQuoteAgeSeconds:1,matchedFills:2,pnl:{
     midpoint:'1.3',spreadCost:'0.1',fillVsQuoteCost:'0',roundingCost:'0',beforeFees:'1.2',net:'1'}};
   check({...normal,cashAudit:{...cashAudit,daily,execution}});

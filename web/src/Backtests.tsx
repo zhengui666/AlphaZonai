@@ -181,6 +181,7 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
   const attribution = cash?.execution?.pnl
   const costs = cash?.execution?.bySide
   const daily = cash?.daily
+  const open = cash?.firstOpenPosition
   return <>
     <section className="bt-summary">
       <Metrics items={[
@@ -251,6 +252,8 @@ function Results({metrics: m}: {metrics: BacktestMetrics}) {
         </div>)}
       </Details>
     </section>}
+    {open && <p>{t('首次未平仓，无法计算每日回报','First non-flat checkpoint. Daily returns unavailable')}
+      {' · '}{utc(open.atNs)} · {open.instrument} {open.side} {open.quantity}</p>}
     {cash && <Details title={t('现金核对通过','Cash reconciled') + ' · ' + cash.currency}>
       <Metrics items={[
         [t('期初现金','Opening cash'), cash.openingCash], [t('期末现金','Closing cash'), cash.closingCash],
