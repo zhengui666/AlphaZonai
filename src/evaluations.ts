@@ -63,10 +63,15 @@ function requestFrom(raw:Record<string,unknown>,mode:EvaluationMode):Request{
   return {kind,id,scope,revisionId,...(ids.length&&{referenceIds:[...new Set<string>(ids)]}),...(directionFrom&&{directionFrom})};
 }
 
+function withUnits(scope:Scope,snapshot?:Coverage){
+  return {...scope,fieldUnits:{...snapshot?.fieldUnits,...scope.fieldUnits}};
+}
 function comparable(scope:Record<string,JsonValue>,data=scope.queryDigest??scope.data??scope.dataSource){
   const {horizon,instrumentField,targetField,evaluationMode,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster}=scope;
+  const units=Object.entries(scope.fieldUnits??{});
   const quotes=evaluationMode==='cross_sectional'&&!labelClockNs;
   return {horizon,instrumentField:instrumentField??null,targetField:quotes?'quote_mid':targetField,
+    ...(units.length&&{fieldUnits:Object.fromEntries(units.sort(([a],[b])=>a<b?-1:a>b?1:0))}),
     evaluationMode,data,maxLabelAgeSeconds,warmupSeconds,labelClockNs,decisionRoster,...(quotes&&{
       decisionIntervalSeconds:scope.decisionIntervalSeconds,maxQuoteAgeSeconds:scope.maxQuoteAgeSeconds})};
 }
@@ -167,7 +172,7 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
       }
       const targetField=prev.snapshot?.targetField;
       const queryDigest=prev.snapshot?.provenance?.queryDigest;
-      input.sourceScope={...prev.scope,...(targetField&&{targetField}),...(queryDigest&&{queryDigest})};
+      input.sourceScope={...withUnits(prev.scope,prev.snapshot),...(targetField&&{targetField}),...(queryDigest&&{queryDigest})};
     }else{
       if(revision.evaluation?.direction){
         input.direction=revision.evaluation.direction;
@@ -211,7 +216,7 @@ export async function submitEvaluationBatch(tx:Tx,task:EvaluateTask,items:unknow
 }
 
 function comparisonScope({request,sourceScope,changedUniverse,controlDirections}:Input,snapshot:Coverage,config:DriverConfig){
-  const scope={...request.scope,...(config.targetField&&{targetField:config.targetField}),
+  const scope={...withUnits(request.scope,snapshot),...(config.targetField&&{targetField:config.targetField}),
     ...(sourceScope?.queryDigest&&{queryDigest:snapshot.provenance?.queryDigest})};
   const scopeMatch:FactorResult['scopeMatch']=!sourceScope?'unknown':isDeepStrictEqual(comparable(sourceScope),comparable(scope))?'same':'changed';
   const transfer=changedUniverse&&sourceScope&&isDeepStrictEqual(comparable(sourceScope,null),comparable(scope,null))
@@ -274,7 +279,7 @@ async function finish(tx:Tx,id:string,now:number,measurement:Measurement){
   if(result&&window)record.exposure=await registerWindow(tx,id,'evaluation',window,snapshot?.provenance?.queryDigest);
   if(result&&snapshot?.snapshotId&&record.kind==='factor'){
     const key=createHash('sha256').update(JSON.stringify([record.revisionId,snapshot.queryWindow??[snapshot.startNs,snapshot.endExclusiveNs],
-      measurementScope({...record.scope,targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');
+      measurementScope({...withUnits(record.scope,snapshot),targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');
     const last=await tx.edit(LastMeasurement,key,null);
     if(last.id&&last.snapshotId)record.previousMeasurement={id:last.id,snapshotId:last.snapshotId,
       content:last.snapshotId===snapshot.snapshotId?'same':'changed'};

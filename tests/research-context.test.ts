@@ -180,6 +180,9 @@ test('each role gets the selected clock and documented units only',()=>{
   const prompt=researchPromptContext(input,'cross_sectional',false);
   assert.match(prompt,/finite 0 < quote_bid <= quote_ask and quote_mid computed from both/);
   assert.match(prompt,/quote_ts is availability and quote_event_ts is event time/);
+  assert.match(prompt,/quote_event_ts <= quote_ts <= ts/);
+  assert.match(prompt,/positive when supplied/);
+  assert.match(prompt,/without fallback/);
   assert.match(prompt,/n eligible decisions per instrument/);
   assert.match(prompt,/one signal vector/);
   assert.match(prompt,/factor is the sole signal, abstain is a Boolean exclusion mask/);

@@ -52,10 +52,11 @@ test('a fixed revision can be measured without models, survives retries and neve
   const crossover={...revision,id:'local:r:0.2@1',candidateId:'0.2',revisionId:'0.2@1'};
   const failed={...revision,id:'local:r:0.1@1',revisionId:'0.1@1'};
   let prepares=0,measurements=0,joined=0,failOnce=true,snapshotId='snapshot',targetField='close';
+  let inferred:Record<string,string>|undefined;
   const driver:Driver={keys:['rank_ic','ic'],contract:'',
     prepare:async c=>{prepares++;assert.equal(c.benchmarkPhase,'evaluation');assert.equal(c.benchmarkWindow,undefined);
       assert.equal(c.evaluationMode,'time_series');
-      return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,
+      return {snapshotId,startNs:String(c.start),endExclusiveNs:String(c.end),targetField,fieldUnits:inferred,
         ...(c.start==='900'&&(c.warmupSeconds?{rows:3,warmupRows:3}:{rows:0}))};},
     score:async()=>assert.fail('unexpected extra measurement'),
     compare:async(factors,config,signal,mode)=>{
@@ -258,13 +259,31 @@ test('a fixed revision can be measured without models, survives retries and neve
   const repeat=await wait(await submit({...pool,id:randomUUID(),directionFrom:transfer.id}));
   assert.equal(repeat.result.controlDirectionSource,'original_universe');
   await assert.rejects(submit({...pool,id:randomUUID(),directionFrom:transfer.id,data:bars('CCC')}),{reason:'SCOPE_MISMATCH'});
-  for(const change of [{horizon:10},{maxLabelAgeSeconds:30},{warmupSeconds:60},{data:{...pool.data,filter:'custom'}},
+  for(const change of [{horizon:10},{maxLabelAgeSeconds:30},{warmupSeconds:60},{fieldUnits:{volume:'round lots'}},{data:{...pool.data,filter:'custom'}},
     {data:{identifiers:['BBB.SIP-5-MINUTE-LAST-EXTERNAL']}},{data:{identifiers:['BBB.OTHER-1-MINUTE-LAST-EXTERNAL']}}]){
     const other=await wait(await submit({...pool,...change,id:randomUUID()}));
     assert.equal(other.result.scopeMatch,'changed');
     assert.equal(other.result.controlDirectionSource,undefined);
     assert.equal(other.result.comparison.standalone[0].direction,undefined);
   }
+  const shares={...base,fieldUnits:{volume:'shares',ts_init:'receipt ns'}};
+  const reported=await wait(await submit({...shares,id:randomUUID()}));
+  assert.equal(reported.result.scopeMatch,'changed');
+  assert.equal(reported.result.direction,-1);
+  assert.equal(reported.result.comparison.standalone[0].direction,undefined);
+  for(const fieldUnits of [{volume:'round lots',ts_init:'receipt ns'},{volume:'shares',ts_init:'minute end ns'}]){
+    await assert.rejects(submit({...base,id:randomUUID(),fieldUnits,directionFrom:reported.id}),{reason:'SCOPE_MISMATCH'});
+    const other=await wait(await submit({...base,id:randomUUID(),fieldUnits}));
+    assert.equal(other.previousMeasurement,undefined);
+  }
+  inferred={ts_init:'receipt ns',volume:'shares'};
+  const auto=await wait(await submit({...base,id:randomUUID()}));
+  assert.equal(auto.previousMeasurement.id,reported.id);
+  const carry=await wait(await submit({...base,id:randomUUID(),directionFrom:auto.id}));
+  assert.equal(carry.result.scopeMatch,'same');
+  inferred.volume='round lots';
+  const changedUnits=await wait(await submit({...base,id:randomUUID(),directionFrom:auto.id}));
+  assert.equal(changedUnits.error,'DIRECTION_SCOPE_CHANGED');
   await assert.rejects(root.commit(tx=>submitEvaluationBatch(tx,task,[base,base],'catalog'),ctx),{reason:'DUPLICATE_ID'});
 });
 

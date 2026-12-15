@@ -81,6 +81,8 @@ alphazonai evaluations wait --id "$MEASUREMENT_ID"
 
 Use the exact library ID. Report the frozen direction if known, raw statistics, support, sample overlap and changes in scope. Both measurement commands use one interval and require no model or web search. If scoring fails, use `evaluations show --id "$MEASUREMENT_ID"` to inspect `error` and any `detail` and `coverage` returned by the evaluator.
 
+The scope includes declared and inferred field units, including timestamp meanings. Keep the same unit declarations when using `--direction-from`. A new unit or clock interpretation requires a separate measurement. An existing revision retains its recorded sign, while controls cannot inherit directions across different units.
+
 ### Explore new formulas
 
 Use `cs_rank`, `cs_sum`, `cs_mean` and `cs_count` in `factor(df)` at a cross-sectional decision. They use only the current eligible panel. Mask the inputs before summing, averaging or counting. Missing values do not contribute. An all-missing group has count zero and missing sum and mean. Keep native event histories per stream.
