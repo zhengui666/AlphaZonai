@@ -20,7 +20,7 @@ BINARY = {ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.M
           ast.Pow: "pow", ast.BitAnd: "and", ast.BitOr: "or", ast.Eq: "eq", ast.NotEq: "ne",
           ast.Gt: "gt", ast.GtE: "ge", ast.Lt: "lt", ast.LtE: "le"}
 ROLLING = {"rolling_mean", "rolling_sum", "rolling_std", "rolling_min", "rolling_max"}
-HISTORY = {"lag", "diff", "pct_change", "cumsum"} | ROLLING
+HISTORY = {"lag", "lag_seconds", "diff", "pct_change", "cumsum"} | ROLLING
 PANEL_OPS = {"cs_rank", "cs_sum", "cs_mean", "cs_count"}
 
 
@@ -54,6 +54,12 @@ def compile_entry(fn):
             options = []
             if args:
                 reject(node, "cumsum takes only its input.")
+        elif op == "lag_seconds":
+            if len(args) != 1 or type(args[0]) is not int or args[0] == 0:
+                reject(node, "lag_seconds requires a positive integer number of seconds.")
+            if args[0] < 0:
+                reject(node, "A negative time lag reads future observations.", "LOOKAHEAD")
+            options = args
         else:
             periods = args[0] if args else kwargs.pop("periods", 1)
             if type(periods) is not int or len(args) > 1:

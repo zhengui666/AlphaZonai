@@ -57,6 +57,8 @@ For an explicit evaluation mode, `--warmup-seconds N` on `runs start` or `factor
 
 For an intraday factor, `local_minute("America/New_York")` returns 0–1439 from the current row's UTC receipt or decision time. Use the exchange's IANA zone for daylight saving transitions. This clock does not determine holiday or early-close dates.
 
+Use `lag_seconds(x, 300)` to retrieve the exact value five minutes earlier in the same instrument and Bar stream, even if intermediate rows are missing. The lag must be a positive integer in seconds. Tied historical times use the last receipt. Missing endpoints stay missing. Use `lag(x, n)` when the intended distance is n observed rows.
+
 ### Conditional event rate
 
 ```sh

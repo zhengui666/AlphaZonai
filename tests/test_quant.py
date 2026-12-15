@@ -385,7 +385,7 @@ class CandidateRunner(unittest.TestCase):
                 with self.subTest(limit=limit):
                     result = score(path, source, limit, "time_series", inputs)
                     self.assertEqual(result.get("failure"), failure, result)
-                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v7")
+                    self.assertEqual(result["coverage"]["factorRuntime"], "causal-v8")
                     self.assertEqual("scores" in result, failure is None)
                     counts = {"scoringRows":20, "eligibleRows":17, "inputUnavailable":3, "abstained":2,
                               "outputMissing":1, "scoredRows":14, "missing":0.3}
@@ -566,6 +566,24 @@ class CandidateRunner(unittest.TestCase):
         for zone in ('"Unknown/Zone"', 'df.instrument', '2'):
             with self.assertRaises(FactorSyntax):
                 compile_factor(f"def factor(df): return local_minute({zone})")
+
+    def test_elapsed_lag_uses_exact_endpoints_across_missing_rows_and_ties(self):
+        start = 1_800_000_000_000_000_001
+        frame = pd.DataFrame({"ts": start + np.array([0, 0, 0, 2, 3, 3]) * 1_000_000_000,
+                              "instrument": list("ABAABA"), "price": [1., 4., 2., 8., 3., 5.]})
+        frame["ts_event"] = frame.ts - 1
+        def apply(expression, data=frame, panel=True):
+            plan = compile_factor("def factor(df): return " + expression)
+            return evaluate_entry(plan["factor"], data, panel, "factor")[0]
+        expected = [np.nan] * 4 + [4., 2.]
+        np.testing.assert_equal(apply("lag_seconds(df.price, 3)"), expected)
+        np.testing.assert_equal(apply("df.ts - lag_seconds(df.ts_event, 3)"), [np.nan]*4 + [3_000_000_001.]*2)
+        bars = frame.assign(bar_type=["x", "y", "x", "x", "x", "x"])
+        np.testing.assert_equal(apply("lag_seconds(df.price, 3)", bars, False), [np.nan]*5 + [2.])
+        self.assertTrue(np.isnan(apply("lag_seconds(df.price, 4)")).all())
+        for arg in ("0", "-2", "1.5", "df.ts", "True"):
+            with self.assertRaises(FactorSyntax):
+                apply(f"lag_seconds(df.price, {arg})")
 
     def test_nanosecond_lags_survive_warmup_and_panel_alignment(self):
         base = 1_800_000_000_000_000_000

@@ -161,6 +161,16 @@ def evaluate_entry(steps, frame, panel, name):
                 # Batch scoring often supplies one complete stream. Keep grouped semantics for null keys.
                 single_stream = not panel and all(not key.hasnans and key.nunique() == 1 for key in keys)
             current = series(unpack(apply(child)))
+            if method == "lag_seconds":
+                from rank_stats import shifted_ns
+                delay = options[0] * 1_000_000_000
+                if frame.empty or delay > int(frame.ts.iat[-1]) - int(frame.ts.iat[0]):
+                    return current.shift(len(frame))
+                result = shifted_ns(frame, current, -delay)
+                for key in keys:
+                    if key.hasnans:
+                        result = result.where(key.notna())
+                return result
             by_stream = current if single_stream and method not in ("diff", "cumsum") else current.groupby(
                 keys, observed=True, sort=False)
             if method == "lag":

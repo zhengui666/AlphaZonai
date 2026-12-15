@@ -24,6 +24,11 @@ A column expression returns a value aligned to each observation.
   zone. It uses the native receipt or the decision clock, including daylight
   saving changes. Check exact spacing separately. Session holidays and
   early closes require a market calendar.
+- **Exact time:** `lag_seconds(x, seconds)` looks up the value exactly a
+  positive integer number of seconds earlier on the same stream. It uses
+  the last receipt at a tied historical time and returns missing if the
+  exact time is absent. Intermediate observations may be missing.
+  Use `lag_seconds(x, 300)` for endpoints five minutes apart.
 - **History:** `lag(x, n)`, `diff(x, n)`, `pct_change(x, n)`, `cumsum(x)`,
   and `rolling_mean`, `rolling_sum`, `rolling_std`, `rolling_min`,
   `rolling_max` with arguments `(x, window[, min_periods])`.

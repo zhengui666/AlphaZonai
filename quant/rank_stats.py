@@ -24,8 +24,9 @@ def shifted_ns(labels, values, delay):
     keys = streams(labels)
     index = pd.MultiIndex.from_arrays([*keys, labels.ts])
     at = pd.MultiIndex.from_arrays([*keys, labels.ts + delay])
-    source = pd.Series(values.to_numpy(), index=index)
-    return pd.Series(source[~index.duplicated(keep="last")].reindex(at).to_numpy(), index=labels.index)
+    # Keep nullable nanosecond fields exact when unmatched timestamps introduce gaps.
+    source = values.set_axis(index)
+    return source[~index.duplicated(keep="last")].reindex(at).set_axis(labels.index)
 
 
 def _rank_block(frame, ids, pairs):
