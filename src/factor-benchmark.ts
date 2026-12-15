@@ -24,6 +24,7 @@ type FirstEntry=LaterQuote & {entries:number;lockedEntries:number;lockedExits?:n
   unpricedByDate?:Record<string,'entry'|'exit'|'both'|'exit_not_newer'>;
   meanAskChange?:number;meanMidpointDrift?:number;meanHalfSpreadChange?:number;pairedAskChange?:number;meanLaterOnInitialAsk?:number};
 type TopLongQuote=LongMarks<QuoteMeans> & {
+  firstUnique?:Counted & QuoteMeans & {belowRankMinimum:number;byDate:LeaderDates;sameExitLaterEntry?:FirstEntry};
   sameExitLaterEntry?:LaterQuote;firstSinglePositive?:Counted & QuoteMeans & {sameExitLaterEntry?:FirstEntry};
   onEntryAsk?:{meanEntryCostAll:number;meanMidpointMove?:number;meanEntryCost?:number;meanExitCost?:number}};
 type TopLongBar=LongMarks<BarMeans> & {positiveLeaders?:Counted & BarMeans};

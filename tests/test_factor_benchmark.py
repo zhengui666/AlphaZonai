@@ -15,6 +15,19 @@ from score import decision_frames, evaluate
 
 
 class CommonSupport(unittest.TestCase):
+    def test_first_unique_quote_keeps_tightest_negative_score_and_sparse_days(self):
+        labels = pd.DataFrame({"ts": [1, 1, 3, 3, 2, 2, DAY, 2*DAY, 2*DAY],
+                               "instrument": list("ABABABXAB"), "target": .01,
+                               "askToBidTarget": [.3, .4, .7, .6, .1, np.nan, -.02, .05, .03]})
+        scores = pd.DataFrame({"factor": [-1, -1, -2, -1, -2, -1, -3, -1, -1]})
+        summary, selected = top_long_marks(labels, scores, 1)
+        self.assertTrue(selected.empty)
+        self.assertEqual(summary["firstSinglePositive"]["decisions"], 0)
+        ticket = summary["firstUnique"]
+        self.assertEqual((ticket["decisions"], ticket["measured"], ticket["belowRankMinimum"]), (2, 1, 2))
+        self.assertEqual(ticket["meanAskToBid"], -.02)
+        self.assertEqual(ticket["byDate"]["dates"], 2)
+
     def test_first_single_positive_leader_precedes_exit_availability(self):
         labels = pd.DataFrame({"ts": np.repeat([1, 3, 2, DAY, DAY+1, 2*DAY], 5),
                                "instrument": list("ABCDE") * 6, "target": .05,
@@ -146,6 +159,7 @@ class CommonSupport(unittest.TestCase):
         self.assertAlmostEqual(pair["reference"]["meanAskToBid"], .05)
         self.assertAlmostEqual(pair["difference"]["meanMidpoint"], .375)
         self.assertAlmostEqual(pair["difference"]["meanAskToBid"], .25)
+        self.assertEqual(measure(quotes)["firstUnique"]["decisions"], 0)
         self.assertNotIn("sameExitLaterEntry", measure(quotes, 1))
 
         def single(ticks, first=4):
@@ -153,6 +167,9 @@ class CommonSupport(unittest.TestCase):
 
         self.assertEqual(single(quotes, 3)["decisions"], 0)
         only = single(quotes)
+        ticket = measure(quotes, first=4)["firstUnique"]
+        self.assertEqual(ticket["belowRankMinimum"], 0)
+        self.assertEqual(ticket["sameExitLaterEntry"], only)
         self.assertEqual((only["decisions"], only["entries"], only["measured"]), (1, 1, 1))
         self.assertAlmostEqual(only["meanAskChange"], .5)
         self.assertAlmostEqual(only["meanMidpointDrift"], .5)

@@ -202,7 +202,8 @@ def top_long_marks(labels, signals, direction, later_entry=None):
         return group.mean().rename(columns=fields).where(complete, axis=0)
 
     # Keep the original leader result even when a peer's exit is unknown.
-    winners = eligible & (rows.score == best)
+    highest = rows.score == best
+    winners = eligible & highest
     del scores, best
     if quote:
         # Exclude the entire first tier before selecting the next distinct score.
@@ -231,6 +232,17 @@ def top_long_marks(labels, signals, direction, later_entry=None):
               "byDate": _leader_dates(selected, fields["askToBidTarget" if quote else "target"]),
               "matchedUniverse": matched}
     if quote:
+        # A single-name choice need not be positive or form a five-name rank panel.
+        clocks = rows.ts[highest]
+        unique = clocks[~clocks.duplicated(keep=False)]
+        chosen = unique.groupby(unique // DAY).idxmin()
+        booked = outcomes(chosen)
+        observed = booked.dropna()
+        ticket = result["firstUnique"] = {
+            "decisions": len(booked), "measured": len(observed), **_marks(observed),
+            "belowRankMinimum": int((~eligible.loc[chosen]).sum()),
+            "byDate": _leader_dates(booked, "meanAskToBid"),
+        }
         adjacent = outcomes(runners)
         pair = result["topVsNext"] = paired_leaders(selected, adjacent)
         pair["referenceMeasured"] = len(adjacent.dropna())
@@ -239,6 +251,7 @@ def top_long_marks(labels, signals, direction, later_entry=None):
             later = outcomes(rows.index[winners], marks)
             result["sameExitLaterEntry"] = {"delaySeconds": delay, **paired_leaders(selected, later)}
             result["firstSinglePositive"]["sameExitLaterEntry"] = _first_entry(first, later, marks.loc[tickets], delay)
+            ticket["sameExitLaterEntry"] = _first_entry(booked, outcomes(chosen, marks), marks.loc[chosen], delay)
     else:
         positive = selected.loc[rows.ts[winners & (rows.score > 0)].unique()]
         priced = positive.dropna()
