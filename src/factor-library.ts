@@ -1,7 +1,7 @@
-import type {StudySummary} from './studies.ts';
+import {readyFactor,type StudySummary} from './studies.ts';
 
 export function factorLibrary(studies:StudySummary[]){
-  const entries=studies.filter(s=>s.action==='generate'&&s.status==='ready').map(s=>({
+  const entries=studies.filter(readyFactor).map(s=>({
     ...s,generation:s.generation??1,parents:s.parents??[],feedback:s.feedback??[],
     children:[] as string[],replays:[] as string[],
   }));

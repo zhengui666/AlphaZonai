@@ -55,8 +55,8 @@ await syncDailySchedule();
 const site=fileURLToPath(new URL('../web/dist/',import.meta.url));
 const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
 const send=(res:ServerResponse,status:number,result:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
-async function body(req:IncomingMessage,kind?:'report'|'settings'){
-  const limit=kind==='report'?32*1024*1024:kind==='settings'?1024*1024:16000;
+async function body(req:IncomingMessage,kind?:'report'|'settings'|'factor-import'){
+  const limit=kind==='report'?32*1024*1024:kind==='factor-import'?2*1024*1024:kind==='settings'?1024*1024:16000;
   let data='',size=0;
   req.setEncoding('utf8');
   for await(const chunk of req.iterator({destroyOnReturn:false})){
@@ -115,10 +115,14 @@ const server=createServer(async (req,res)=>{
     const origin=req.headers.origin;
     if(method==='POST'&&((origin!==undefined&&(!URL.canParse(origin)||new URL(origin).host!==req.headers.host))||
        !req.headers['content-type']?.startsWith('application/json')))return send(res,403,{code:'BAD_REQUEST'});
-    if((path==='/api/studies'||path==='/api/literature')&&method==='POST'){
+    if((path==='/api/studies'||path==='/api/studies/import'||path==='/api/literature')&&method==='POST'){
       const settings=await nautilusSettings();
       if(!authorizedStrategyWrite(req.headers.authorization,settings.strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
-      const raw=await body(req);
+      const importing=path==='/api/studies/import';
+      if(importing&&(!local||process.env.ALPHAZONAI_TRUSTED_FACTOR_IMPORT!=='1'))
+        return send(res,403,{code:'STUDY_IMPORT_DISABLED'});
+      const raw=await body(req,importing?'factor-import':undefined);
+      if(importing!==(raw.action==='import'))return send(res,400,{code:'BAD_REQUEST'});
       if(path==='/api/literature'){
         const before=z.iso.date().optional();
         const parsed=z.union([z.strictObject({query:z.string().trim().min(1).max(300),before,source:z.literal('arxiv').optional()}),

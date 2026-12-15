@@ -56,6 +56,9 @@ const commands={
     options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),
       feedback:arg('string','Comma-separated completed parent replay UUIDs to inform the child.'),
       'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
+  'studies import':{description:'Save a trusted local Nautilus factor without calling a model. Requires server opt-in.',method:'POST',path:'/api/studies/import',auth:'strategy',
+    options:{id:study,title:arg('string','Factor title.',true),'source-file':{...file,required:true},'config-file':{...file,required:true},
+      'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
       execute:cashExecution,
@@ -193,6 +196,13 @@ async function requestPlan(name,spec,raw){
       {...common,action:'generate',researchEnd:raw['research-end']};
     if(raw.parents!==undefined)body.parents=ids('parents');
     if(raw.feedback!==undefined)body.feedback=ids('feedback');
+  }else if(name==='studies import'){
+    if([raw['source-file'],raw['config-file'],raw['token-file']].filter(value=>value==='-').length>1)
+      throw usage('Use stdin for only one of --source-file, --config-file or --token-file.');
+    const source=await readText(raw,'source-file'),text=await readText(raw,'config-file');
+    let config;
+    try{config=JSON.parse(text);}catch{throw usage('--config-file must contain valid JSON.');}
+    body={action:'import',id:raw.id,title:raw.title,source,config,researchEnd:raw['research-end']};
   }else if(name==='studies replay'){
     const factors=ids('factors');
     body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};

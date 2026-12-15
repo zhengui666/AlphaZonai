@@ -199,3 +199,25 @@ test('a blocked research turn resumes the same factor and reuses its saved liter
   assert.equal((await app.read(id)).rounds[0].factor,plan.rounds[0].factor);
   assert.equal(searches,2);
 });
+
+test("trusted imports are ready without a model and replay the exact source",async t=>{
+  const requests=[];
+  const app=service(t,assert.fail,async(_settings,_target,input)=>{
+    requests.push(input);
+    return {id:input.id};
+  },assert.fail);
+  const factor={action:"import",id:randomUUID(),title:" Manual signal ",source:"class Signal: pass\n",config,researchEnd:"2016-12-01"};
+  assert.deepEqual(await app.submit(factor),{status:201,body:{id:factor.id,status:"ready"}});
+  const ready=await app.read(factor.id);
+  assert.equal(ready.task,undefined);
+  assert.equal(ready.title,"Manual signal");
+  assert.equal(ready.source,factor.source);
+  assert.equal((await app.submit({...factor,title:"Manual signal"})).status,200);
+  assert.equal((await app.submit({...factor,source:factor.source+"\n"})).body.code,"STUDY_ID_CONFLICT");
+  assert.equal((await app.submit({...factor,id:randomUUID(),source:"\n"})).status,400);
+  assert.equal((await app.submit({...factor,id:randomUUID(),source:"€".repeat(90000)})).status,400);
+  assert.equal((await app.submit({...replay(factor.id),start:"2016-11-30"})).body.code,"STUDY_REPLAY_DATES");
+  assert.equal((await app.finish(replay(factor.id))).status,"completed");
+  assert.deepEqual(requests[0].study,{config,execute:false,factors:[{id:factor.id,title:"Manual signal",source:factor.source}]});
+  assert.deepEqual(await app.root.commit(tx=>listCalls(tx)),[]);
+});

@@ -49,6 +49,8 @@ Use `--retrospective` on `studies replay` for previously examined dates. It is r
 
 Use `alphazonai factors list` to find reusable definitions, parents, children and replay IDs. Inspect source and individual receipts with `studies get --id UUID`. Generation 1 includes existing native definitions without lineage.
 
+To save a factor authored outside the model, set `ALPHAZONAI_TRUSTED_FACTOR_IMPORT=1` on a trusted local instance and use `alphazonai studies import --id UUID --title TITLE --source-file SIGNAL.py --config-file CONFIG.json --research-end YYYY-MM-DD --token-file TOKEN` through loopback. Import stores the definition at generation 1 without running Python, starting a model, or scheduling a replay. The file must contain trusted source: the existing isolated historical receiver loads it when you explicitly replay. Reusing an ID is allowed only with the same definition.
+
 To evolve a factor, use the same `studies generate` command with a new ID and `--parents UUID,UUID` (one or more). Optionally pass `--feedback REPLAY_UUID,REPLAY_UUID` for completed parent replays. Use the parents' configuration and a research cutoff covering all inputs, including feedback. Describe the specific hypothesis or change in the brief. Codex receives the saved definitions and selected feedback. Each child is a standalone definition one generation beyond its latest parent. Keep alternative branches separate. Replay the child explicitly on fresh dates before drawing conclusions. Generating a child never starts a replay.
 
 Use `studies list` for the job history. Native studies support historical replay only.

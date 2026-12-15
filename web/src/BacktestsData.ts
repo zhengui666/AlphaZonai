@@ -5,7 +5,7 @@ export function filterStudies(studies: StudySummary[], search: string, library =
   if (library) studies = factorLibrary(studies)
   const q = search.trim().toLowerCase()
   return q ? studies.filter(s => [s.id, s.title, s.query, s.target, ...(s.factors ?? []), ...(s.parents ?? []),
-    s.action === 'generate' ? `G${s.generation ?? 1}` : undefined]
+    (s.action === 'generate'||s.action==='import') ? `G${s.generation ?? 1}` : undefined]
     .some(field => field?.toLowerCase().includes(q))) : studies
 }
 

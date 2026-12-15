@@ -15,7 +15,11 @@ const id=z.string().regex(strategyId),date=z.iso.date();
 const ids=z.array(id).min(1).refine(values=>new Set(values).size===values.length);
 const generationInput={id,brief:z.string().max(8000).trim().min(1),query:z.string().max(300).trim().min(1),
   config:z.record(z.string(),z.json())};
+const validSource=(source:string)=>source.trim().length>0&&source.isWellFormed()&&Buffer.byteLength(source)<=256000;
+const validTitle=(title:string)=>title.trim().length>0&&title.isWellFormed()&&[...title.trim()].length<=96;
 const request=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('import'),id,title:z.string().refine(validTitle).transform(value=>value.trim()),
+    source:z.string().refine(validSource),config:generationInput.config,researchEnd:date}),
   z.strictObject({action:z.literal('generate'),...generationInput,
     parents:ids.optional(),feedback:ids.optional(),researchEnd:date}),
   z.strictObject({action:z.literal('research'),...generationInput,target:z.string().min(1),
@@ -24,7 +28,7 @@ const request=z.discriminatedUnion('action',[
     target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
 ]);
 export type StudyRecord={
-  id:string;action:'generate'|'replay'|'research';task:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
+  id:string;action:'generate'|'import'|'replay'|'research';task?:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
   researchId?:string;query?:string;generations?:number;rounds?:{factor:string;replay?:string}[];
   literature?:Awaited<ReturnType<typeof searchLiterature>>;
@@ -32,6 +36,9 @@ export type StudyRecord={
   brief?:string;title?:string;source?:string;factors?:string[];target?:string;start?:string;end?:string;execute?:boolean;
   retrospective?:boolean;receipt?:StudyReceipt;
 };
+export function readyFactor(s:Pick<StudyRecord,'action'|'status'>|undefined){
+  return s?.status==='ready'&&(s.action==='generate'||s.action==='import');
+}
 export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'|'literature'>;
 export const StudyRecord=tableRecord<StudyRecord,StudyRecord|null>({table:'studies',initial:item=>{
   if(!item)throw Error('STUDY_NOT_FOUND');
@@ -111,8 +118,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const prompt=JSON.stringify({brief:record.brief,config,researchEnd,query:record.query,literature,...lineage});
           const answer=await ask(api,ctx,'study:factor',prompt,{ownerId:id,model:input.model!});
           const {title,source}=nativeFactor.parse(json(answer));
-          if(!title.trim()||!title.isWellFormed()||[...title.trim()].length>96||!source.trim()||
-             !source.isWellFormed()||Buffer.byteLength(source)>256000)throw Error('STUDY_FACTOR_INVALID');
+          if(!validTitle(title)||!validSource(source))throw Error('STUDY_FACTOR_INVALID');
           update={status:'ready',title:title.trim(),source};
         }else{
           const factors=await api.transaction(tx=>record.factors!.map(id=>{
@@ -173,12 +179,16 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
   }
   const existing=await root.commit(prior,ctx);
   if(existing)return existing;
-  const choice=data.action!=='replay'?await model():undefined;
+  const choice=data.action==='generate'||data.action==='research'?await model():undefined;
   return root.commit(async tx=>{
     const duplicate=prior(tx);
     if(duplicate)return duplicate;
     const createdAt=Date.now();
     let item:StudyRecord;
+    if(data.action==='import'){
+      await tx.edit(StudyRecord,id,{...data,createdAt,generation:1,status:'ready'});
+      return {status:201,body:{id,status:'ready'}};
+    }
     if(data.action==='research'){
       const local=destination(settings,data.target);
       if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
@@ -190,7 +200,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
       let generation=1;
       for(const key of data.parents??[]){
         const parent=getStudy(tx,key);
-        if(parent?.action!=='generate'||parent.status!=='ready')return failure(409,'STUDY_FACTOR_NOT_READY');
+        if(!parent||!readyFactor(parent))return failure(409,'STUDY_FACTOR_NOT_READY');
         if(!isDeepStrictEqual(parent.config,data.config))return failure(409,'STUDY_CONFIG_MISMATCH');
         if(parent.researchEnd>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
         generation=Math.max(generation,(parent.generation??1)+1);
@@ -207,7 +217,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
       const local=destination(settings,data.target);
       if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
       const factors=data.factors.map(id=>getStudy(tx,id));
-      if(factors.some(f=>f?.action!=='generate'||f.status!=='ready'))return failure(409,'STUDY_FACTOR_NOT_READY');
+      if(factors.some(f=>!readyFactor(f)))return failure(409,'STUDY_FACTOR_NOT_READY');
       const config=factors[0]!.config;
       if(factors.some(f=>!isDeepStrictEqual(f!.config,config)))return failure(409,'STUDY_CONFIG_MISMATCH');
       const researchEnd=factors.map(f=>f!.researchEnd).sort().at(-1)!;

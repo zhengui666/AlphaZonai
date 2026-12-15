@@ -12,7 +12,7 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
   const {data: s, error, reload} = useApi<StudyRecord>('/api/studies/' + encodeURIComponent(id),
     study => active(study.status) ? 4000 : 0)
   if (!s) return error ? <Notice error={error} retry={reload}/> : <Notice loading/>
-  const entry = s.action==='generate' ? factorLibrary(studies).find(f=>f.id===id) : undefined
+  const entry = (s.action==='generate'||s.action==='import') ? factorLibrary(studies).find(f=>f.id===id) : undefined
   function related(label:string, ids:string[] = [], section='library') {
     return ids.length ? <section><h2>{label}</h2>
       {ids.map(key=><a className="row bt-line" key={key} href={link(section,key)}>
@@ -32,7 +32,7 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
         <Status value={s.status}/>
       </div>
       <div className="row small muted">
-        {s.action==='generate' && <strong>G{s.generation ?? 1}</strong>}
+        {(s.action==='generate'||s.action==='import') && <strong>G{s.generation ?? 1}</strong>}
         {s.retrospective && <strong>{t('回顾性回放','Retrospective replay')}</strong>}
         <span>{t('研究截止日','Research cutoff')} · {s.researchEnd}</span>
         {s.start && <span>{s.start} → {s.end} UTC {t('（不含结束日）','(end exclusive)')}</span>}
@@ -73,7 +73,7 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
     </section>}
     {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}
     {related(t('来源因子','Source factors'),s.factors)}
-    {s.action==='generate' && <>
+    {(s.action==='generate'||s.action==='import') && <>
       {s.status==='ready' && <div><a className="button primary" href={link('research','generate',s.id)}>{t('生成下一代','Generate next generation')}</a></div>}
       {related(t('父因子','Parents'),s.parents)}
       {related(t('参考回放','Replay feedback'),s.feedback,'research')}
