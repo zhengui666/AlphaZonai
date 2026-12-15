@@ -146,6 +146,14 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual(unknown["eligibility"], "outside_range")
         [short] = classify(catalog, days, [fresh], 100, 150, 3, 180, [split])
         self.assertEqual((short["observed_sessions"], short["eligibility"]), (1, "incomplete_history"))
+        spin = dict(split, basis_kind="price")
+        ex, old = classify(catalog, days, [requests[-1], later], 100, 150, 1, 180, [spin])
+        self.assertEqual((ex["eligibility"], old["market_cap"]), ("price_basis_change", 999))
+        [short] = classify(catalog, days, [later], 100, 150, 3, 180, [spin])
+        self.assertEqual((short["observed_sessions"], short["eligibility"]), (1, "incomplete_history"))
+        [old] = classify(catalog, days, [later], 100, 150, 1, 180,
+                         [dict(split, effective_date="2019-11-05"), spin])
+        self.assertEqual(old["eligibility"], "share_basis_change")
 
     def test_daily_archive_uses_the_source_request_size(self):
         (self.inputs / "candidate-symbols.json").write_text('["ABC","DEF"]')

@@ -35,7 +35,7 @@ def released_closes(catalog, requested):
     return closes
 
 
-def assess(row, prior, history, prices, lower, upper, max_age, basis=None):
+def assess(row, prior, history, prices, lower, upper, max_age, basis="", price_basis=""):
     if row["status"] != "ready":
         return "unresolved"
     if row["instrument_id"] != row["prior_instrument_id"]:
@@ -54,6 +54,8 @@ def assess(row, prior, history, prices, lower, upper, max_age, basis=None):
         return "stale_shares"
     if basis and (row["as_of"] < basis or day < basis):
         return "share_basis_change"
+    if day < price_basis:
+        return "price_basis_change"
     row["observed_sessions"] = len(prices)
     if stamp not in prices:
         return "missing_close"
@@ -77,7 +79,10 @@ def classify(catalog, sessions, requests, lower, upper, history, max_age, change
         available = int(change["available_ns"])
         if available <= 0:
             raise ValueError("Expected a public timestamp for each share basis change")
-        effective[change["instrument_id"]].append((start, available))
+        kind = change.get("basis_kind") or "shares"
+        if kind not in ("shares", "price"):
+            raise ValueError("Expected basis_kind shares or price")
+        effective[change["instrument_id"]].append((start, available, kind))
     groups = defaultdict(list)
     for row in requests:
         groups[int(row["formation_ns"])].append(row)
@@ -101,12 +106,15 @@ def classify(catalog, sessions, requests, lower, upper, history, max_age, change
                 row = request.copy()
                 key = row["instrument_id"]
                 stream = closes[key]
-                # A release after a split can still describe a pre-split session.
-                basis = max((d for d, t in effective.get(key, ()) if d <= day and t < int(row["formation_ns"])), default="")
+                # A spin-off can change the raw price basis without changing parent share units.
+                known = [(d, kind) for d, t, kind in effective.get(key, ())
+                         if d <= day and t < int(row["formation_ns"])]
+                basis = max((d for d, _ in known), default="")
+                shares = max((d for d, kind in known if kind == "shares"), default="")
                 if basis:
                     row["basis_from"] = basis
                 prices = {t: stream[t] for t, d in stamps.items() if t in stream and d >= basis}
-                row["eligibility"] = assess(row, prior, history, prices, lower, upper, max_age, basis)
+                row["eligibility"] = assess(row, prior, history, prices, lower, upper, max_age, shares, basis)
                 yield row
 
 
@@ -118,7 +126,7 @@ if __name__ == "__main__":
     parser.add_argument("--max-cap", type=Decimal, required=True)
     parser.add_argument("--history-sessions", type=int, default=1)
     parser.add_argument("--max-share-age-days", type=int, required=True)
-    parser.add_argument("--share-basis-changes", type=Path, help="CSV with instrument_id,effective_date,available_ns")
+    parser.add_argument("--share-basis-changes", type=Path, help="CSV with instrument_id,effective_date,available_ns and optional basis_kind (shares or price)")
     args = parser.parse_args()
     requests = records(args.requests)
     rows = classify(ParquetDataCatalog(str(args.catalog.resolve())), records(args.sessions), requests,
