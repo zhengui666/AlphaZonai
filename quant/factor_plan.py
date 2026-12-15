@@ -11,7 +11,7 @@ from causal import PANEL_OPS, is_event_signal
 FACTOR_RUNTIME_VERSION = "causal-v8"
 MODES = ("time_series", "cross_sectional")
 QUOTE_FIELDS = ("quote_bid", "quote_ask", "quote_mid", "quote_ts", "quote_event_ts",
-                "quote_bid_size", "quote_ask_size")
+                "quote_bid_size", "quote_ask_size", "quote_spread")
 PANEL_FIELDS = (*QUOTE_FIELDS, "event_signal")
 
 

@@ -169,8 +169,13 @@ def _fixed_scale():
 
 
 def _quote_values(tick, scale):
-    return (tick.bid_price.raw / scale, tick.ask_price.raw / scale,
-            tick.bid_size.raw / scale, tick.ask_size.raw / scale)
+    bid, ask = tick.bid_price.raw, tick.ask_price.raw
+    # Equal tick widths must still tie across price levels.
+    return (bid / scale, ask / scale, tick.bid_size.raw / scale, tick.ask_size.raw / scale,
+            tick.ts_event, tick.ts_init, (ask - bid) / scale)
+
+
+_QUOTE_COLUMNS = ["instrument_id", "bid_price", "ask_price", "bid_size", "ask_size", "ts_event", "ts_init", "spread"]
 
 
 def _feature_batch(observations, instrument_field, data_cls=None):
@@ -194,8 +199,8 @@ def _feature_batch(observations, instrument_field, data_cls=None):
             "type", "bar_type", "open", "high", "low", "close", "volume", "ts_event", "ts_init", "ts", "instrument"])
     if instrument_field is None and data_cls is QuoteTick:
         quotes = pd.DataFrame.from_records(
-            (("QuoteTick", str(q.instrument_id), *_quote_values(q, scale), q.ts_event, q.ts_init) for q in observations),
-            columns=["type", "instrument_id", "bid_price", "ask_price", "bid_size", "ask_size", "ts_event", "ts_init"])
+            (("QuoteTick", str(q.instrument_id), *_quote_values(q, scale)) for q in observations),
+            columns=["type", *_QUOTE_COLUMNS])
         return quotes.assign(ts=quotes.ts_init, instrument=quotes.instrument_id)
 
     rows, timestamps, instruments = [], [], []
@@ -218,6 +223,8 @@ def _feature_batch(observations, instrument_field, data_cls=None):
                 row[key] = float(value)
             elif isinstance(value, Identifier):
                 row[key] = str(value)
+        if isinstance(record, QuoteTick):
+            row["spread"] = (record.ask_price.raw - record.bid_price.raw) / scale
         instrument = getattr(record, "instrument_id", None)
         if instrument is None:
             instrument = getattr(getattr(record, "bar_type", None), "instrument_id", None)
@@ -435,17 +442,17 @@ def snapshot_digest(snapshots):
 def decision_quotes(catalog, frame, data_cls, start_ns, end_ns, *, where=None):
     from nautilus_trader.model.data import QuoteTick
 
-    columns = ["ts", "instrument", "ts_event", "bid_price", "ask_price", "bid_size", "ask_size"]
+    columns = ["instrument", "bid_price", "ask_price", "bid_size", "ask_size", "ts_event", "ts", "spread"]
     if issubclass(data_cls, QuoteTick) and not frame.empty:
         frame = frame.iloc[frame.ts.searchsorted(start_ns):]
-        return frame[["ts", "instrument_id", *columns[2:]]].set_axis(columns, axis=1)
+        return frame[_QUOTE_COLUMNS].set_axis(columns, axis=1)
     instruments = frame.instrument.dropna().unique().tolist()
     parts = []
     if instruments:
         scale = _fixed_scale()
         for ticks in catalog_batches(catalog, QuoteTick, identifiers=instruments, start=start_ns, end=end_ns, where=where):
             part = pd.DataFrame.from_records(
-                ((tick.ts_init, str(tick.instrument_id), tick.ts_event, *_quote_values(tick, scale))
+                ((str(tick.instrument_id), *_quote_values(tick, scale))
                  for tick in ticks if start_ns <= tick.ts_init <= end_ns), columns=columns,
             )
             del ticks
@@ -722,6 +729,9 @@ def prepare(catalog_path, start, end, horizon, data, out, target_field=None, ins
     clock_units.update(field_units or {})
     if derived_mid and clock_units.get("bid_price") and clock_units["bid_price"] == clock_units.get("ask_price"):
         clock_units.setdefault("mid", clock_units["bid_price"])
+        clock_units.setdefault("spread", clock_units["bid_price"])
+        if not scheduled_panel and evaluation_mode != "time_series":
+            clock_units.setdefault("quote_spread", clock_units["bid_price"])
     facts = snapshot_facts(frame, mode_labels)
     if conflict:
         facts["modes"]["cross_sectional"] = {"status": "insufficient", "detail": conflict}

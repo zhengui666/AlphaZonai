@@ -117,9 +117,9 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
     if conflict:
         raise ValueError(conflict)
     horizon_ns = horizon * 60_000_000_000
-    sizes = [field for field in ("bid_size", "ask_size") if field in quotes]
+    extras = [field for field in ("bid_size", "ask_size", "spread") if field in quotes]
     columns = ["ts", "instrument", "source_row", "quote_ts", "quote_event_ts", "quote_bid", "quote_ask",
-               "quote_mid", *("quote_" + field for field in sizes), "target", "targetTs", "askToBidTarget", "targetLocked"]
+               "quote_mid", *("quote_" + field for field in extras), "target", "targetTs", "askToBidTarget", "targetLocked"]
     parts = []
     quote_ages, target_ages, source_ages = [], [], []
     native = frame.groupby("instrument", sort=False).indices
@@ -163,7 +163,7 @@ def decision_frames(frame, quotes, start_ns, end_exclusive_ns, horizon,
                 source_ages.append(origins - native_ts[source[selected]])
         parts.append(pd.DataFrame({"ts": decisions, "instrument": asset, "source_row": source,
                                    "quote_ts": received[at], "quote_event_ts": exchange[at],
-                                   **{"quote_" + field: book[field].to_numpy()[at] for field in sizes},
+                                   **{"quote_" + field: book[field].to_numpy()[at] for field in extras},
                                    "quote_bid": bid[at], "quote_ask": ask[at],
                                    "quote_mid": mid[at], "target": targets, "targetTs": target_ts,
                                    "askToBidTarget": ask_to_bid, "targetLocked": locked}))

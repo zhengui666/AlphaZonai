@@ -414,6 +414,19 @@ class ResearchCatalog(unittest.TestCase):
             self.assertEqual(frame.bid_price.item(), 59031.25)
             self.assertEqual(frame.bid_size.item(), 59031)
             self.assertEqual(frame.ask_size.item(), 59031.125)
+            self.assertEqual(frame.spread.item(), 0.75)
+
+    def test_quote_width_ties_survive_price_conversion(self):
+        for asset, bid, ask in [(ASSET, "1.00", "1.01"), ("ETH.SIM", "101.00", "101.01")]:
+            self.catalog.write_data([quote(asset, t, bid, ask) for t in (0, 60)])
+        coverage = self.prepare({"data_cls": "nautilus_trader.model.data:QuoteTick"}, 1, 2,
+                                field_units={"bid_price": "USD", "ask_price": "USD"})
+        self.assertEqual(coverage["fieldUnits"]["quote_spread"], "USD")
+        native = self.snapshot()
+        self.assertGreater((native.ask_price - native.bid_price).nunique(), 1)
+        self.assertEqual(native.spread.tolist(), [0.01] * 4)
+        panel = pd.read_parquet(self.output / "decisions.parquet")
+        self.assertEqual(panel.quote_spread.tolist(), [0.01] * 4)
 
     def test_unsigned_native_sequences_keep_their_precision_across_batches(self):
         sequences = [1, 2, 3, 2**63 + 1]
@@ -656,6 +669,7 @@ class ResearchCatalog(unittest.TestCase):
                          (99, 101, 100, START.value - 4_000_000_000))
         self.assertEqual((row.quote_bid_size, row.quote_ask_size, row.quote_event_ts),
                          (3, 3, START.value - 7_000_000_000))
+        self.assertEqual(row.quote_spread, 2)
         self.assertEqual(row.source_row, raw.index[raw.instrument == ASSET][-1])
         labels = pd.read_parquet(self.output / "decision_labels.parquet")
         self.assertAlmostEqual(labels.loc[labels.ts == START.value, "target"].item(), 0.10)
