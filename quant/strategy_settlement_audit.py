@@ -103,6 +103,37 @@ def reconcile(evidence, opening, fills):
             "insufficientGroups": insufficient, "unresolvedGroups": unresolved}
 
 
+def execution_days(samples):
+    """Hold executed quantities fixed as each daily mark moves from midpoint to cash."""
+    gains = dict(count=0, positiveAtQuotes=0, positiveBeforeFees=0, positiveNet=0, flatNet=0,
+                 negativeNet=0, lostAtQuotes=0, lostAtFill=0, lostAtFees=0)
+    result = dict(idle=0, unpriced=0, measured=0, otherNetWins=0, midpointGains=gains)
+    for row in samples:
+        if not row["fills"]:
+            result["idle"] += 1
+            continue
+        if "execution" not in row:
+            result["unpriced"] += 1
+            continue
+        result["measured"] += 1
+        legs = row["execution"]
+        mid = Decimal(legs["midpoint"])
+        net = Decimal(row["saleCredit"]) - Decimal(row["buyDebit"])
+        if mid <= 0:
+            result["otherNetWins"] += net > 0
+            continue
+        crossed = mid - Decimal(legs["spreadCost"])
+        gross = net + Decimal(legs["commission"])
+        gains["count"] += 1
+        gains["positiveAtQuotes"] += crossed > 0
+        gains["positiveBeforeFees"] += gross > 0
+        gains["positiveNet" if net > 0 else "flatNet" if net == 0 else "negativeNet"] += 1
+        if net <= 0:
+            # A favorable fill can restore a crossed loss before commissions.
+            gains["lostAtFees" if gross > 0 else "lostAtFill" if crossed > 0 else "lostAtQuotes"] += 1
+    return result
+
+
 def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False, breadth_catalog=None, breadth_band=0.2):
     """Review a flat daily receipt with settled opening cash and a specified sale credit convention."""
     cash = metrics["cashAudit"]
@@ -158,6 +189,7 @@ def daily_funding(metrics, sessions, calendar_zone, *, after_settlement=False, b
         raise ValueError("Incomplete trading calendar for daily receipt")
     timing = "first_open_after_settlement_date" if after_settlement else "before_settlement_date_open"
     result = {"sessions": i, "currency": cash["currency"], "release": timing,
+              "executionDays": execution_days(samples),
               "closingSettledCash": str(settled), "unsettledSales": str(sum(pending.values())),
               "shortfalls": shortfalls, "untimedSessions": untimed, "outsideSessions": outside}
     if breadth_catalog is not None:

@@ -108,6 +108,14 @@ def _marks(means):
     return {col: float(means[col].mean()) if len(means) else None for col in means}
 
 
+def _midpoint_gains(priced):
+    """Compare positive midpoint moves with crossing both sides on the same complete decisions."""
+    gains = priced.loc[priced.meanMidpoint > 0, ["meanMidpoint", "meanAskToBid"]]
+    paid = gains.meanAskToBid
+    return {"count": len(gains), "positive": int((paid > 0).sum()), "flat": int((paid == 0).sum()),
+            "negative": int((paid < 0).sum()), **_marks(gains)}
+
+
 def _audit_legs(entry_bid, entry_ask, exit_bid, exit_ask):
     mid = (entry_bid + entry_ask) / 2
     end = (exit_bid + exit_ask) / 2
@@ -126,6 +134,7 @@ def _bar_quote_audit(chosen, delay):
     priced = marks.dropna()
     paired = priced[["meanMidpoint", "meanAskToBid"]].assign(meanBar=chosen.target).dropna()
     summary = {"decisions": len(chosen), "entries": len(entry), "measured": len(priced), **_marks(priced),
+               "midpointGains": _midpoint_gains(priced),
                "meanEntryCostAll": float(entry.mean()) if len(entry) else None,
                "matched": {"measured": len(paired), **_marks(paired)}, "byDate": _leader_dates(marks, "meanAskToBid")}
     if delay:
@@ -294,6 +303,8 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
         ticket["firstTiesByTs"] = {str(t): int(n) for t, n in first_ties.items()}
     audit = None
     if quote:
+        result["midpointGains"] = _midpoint_gains(top)
+        ticket["midpointGains"] = _midpoint_gains(observed)
         if "entryCost" in rows:
             # Share the Bar audit's clock alignment, including sparse first choices.
             audit = booked.assign(meanEntryCost=rows.loc[chosen].set_index("ts").entryCost)

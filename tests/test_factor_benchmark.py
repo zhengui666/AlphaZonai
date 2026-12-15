@@ -62,6 +62,10 @@ class CommonSupport(unittest.TestCase):
         signals = pd.DataFrame({"factor": [1, 1, 0, -1, -2] * 6})
         summary, _, _ = top_long_marks(labels, signals, 1)
         dates = summary["byDate"]
+        gains = summary["midpointGains"]
+        self.assertEqual([gains[k] for k in ("count", "positive", "flat", "negative")], [5, 2, 1, 2])
+        self.assertAlmostEqual(gains["meanAskToBid"], .042)
+        self.assertEqual(summary["firstUnique"]["midpointGains"]["count"], 0)
         self.assertEqual((dates["field"], dates["dates"], dates["complete"]), ("meanAskToBid", 4, 3))
         self.assertEqual((dates["positive"], dates["flat"], dates["median"]), (1, 1, 0.))
         self.assertAlmostEqual(dates["mean"], .01)
@@ -271,6 +275,7 @@ class CommonSupport(unittest.TestCase):
         audit = top["quoteAudit"]
         self.assertEqual((top["measured"], audit["decisions"], audit["entries"], audit["measured"]), (3, 4, 3, 2))
         self.assertEqual(audit["matched"]["measured"], 1)
+        self.assertEqual(audit["midpointGains"]["negative"], 2)
         self.assertAlmostEqual(audit["matched"]["meanBar"], .1)
         self.assertAlmostEqual(audit["meanMidpoint"], .01)
         self.assertAlmostEqual(audit["meanAskToBid"], -1/101)

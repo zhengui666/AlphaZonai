@@ -16,7 +16,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 QUANT = Path(__file__).resolve().parents[1] / "quant"
 sys.path.insert(0, str(QUANT))
-from strategy_settlement_audit import daily_funding, reconcile, validate
+from strategy_settlement_audit import daily_funding, execution_days, reconcile, validate
 
 S = 10**9
 def ts(day, hour, minute=0):
@@ -64,6 +64,17 @@ def diagnostic(p, fills):
 
 
 class SettlementAuditTest(unittest.TestCase):
+    def test_midpoint_gains_at_quotes_fills_and_after_commission(self):
+        def day(mid, spread, net):
+            return dict(fills=2, buyDebit="100", saleCredit=str(100 + net),
+                        execution=dict(midpoint=str(mid), spreadCost=str(spread), commission="2"))
+        rows = [day(6, 3, 1), day(1, 4, -5), day(4, 3, -2), day(2, 3, 0),
+                day(2, 1, -1), day(-1, 1, 1), {"fills": 0}, {"fills": 2}]
+        self.assertEqual(execution_days(rows), dict(
+            idle=1, unpriced=1, measured=6, otherNetWins=1,
+            midpointGains=dict(count=5, positiveAtQuotes=3, positiveBeforeFees=3, positiveNet=1,
+                               flatNet=1, negativeNet=3, lostAtQuotes=1, lostAtFill=1, lostAtFees=2)))
+
     def test_daily_funding_withholds_sales_and_keeps_idle_and_early_closes(self):
         sessions = [{"date": f"2031-05-{day}", "open": "13:30", "close": "17:00",
                      "settlement_date": "2031-05-30" if day < 30 else "2031-06-02"}
@@ -76,6 +87,8 @@ class SettlementAuditTest(unittest.TestCase):
                 "currency": "USD", "status": "reconciled", "checkpoints": 4}
         metrics = {"first": "2031-05-28T12:00:00Z", "endExclusive": "2031-05-31T00:00:00Z", "cashAudit": cash}
         summary = daily_funding(metrics, sessions, "UTC")
+        self.assertEqual(summary["executionDays"]["unpriced"], 2)
+        self.assertEqual(summary["executionDays"]["idle"], 1)
         self.assertEqual(summary["shortfalls"], {"2031-05-29": "10"})
         self.assertEqual(summary["untimedSessions"], ["2031-05-29"])
         self.assertEqual((summary["sessions"], summary["closingSettledCash"]), (3, "100"))
