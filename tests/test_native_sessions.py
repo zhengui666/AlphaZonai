@@ -7,7 +7,7 @@ from pathlib import Path
 from nautilus_trader.analysis import ReturnsVolatility, SharpeRatio
 from nautilus_trader.backtest.config import BacktestEngineConfig
 from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import FixedFeeModel
+from nautilus_trader.backtest.models import FixedFeeModel, LatencyModel
 from nautilus_trader.config import LoggingConfig
 from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
 from nautilus_trader.model.objects import AccountBalance, Money
@@ -34,7 +34,7 @@ def session(day):
 
 
 class NativeSessionsTest(unittest.TestCase):
-    def replay(self, sessions, orders=(), end=None, deposit=False):
+    def replay(self, sessions, orders=(), end=None, deposit=False, resting=False, latency=None):
         trades = {START + d * DAY + minute * MINUTE: (side, price) for d, minute, side, price in orders}
 
         class Orders(Strategy):
@@ -46,13 +46,16 @@ class NativeSessionsTest(unittest.TestCase):
                     total = Money.from_str("1100 USD")
                     self.cache.accounts()[0].update_balances([AccountBalance(total, Money.from_str("0 USD"), total)])
                 if tick.ts_event in trades:
-                    self.submit_order(self.order_factory.market(
-                        EQUITY.id, trades[tick.ts_event][0], EQUITY.make_qty(10), time_in_force=TimeInForce.IOC))
+                    args = EQUITY.id, trades[tick.ts_event][0], EQUITY.make_qty(10)
+                    if resting:
+                        self.submit_order(self.order_factory.limit(*args, EQUITY.make_price(9)))
+                    else:
+                        self.submit_order(self.order_factory.market(*args, time_in_force=TimeInForce.IOC))
 
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=False))
         self.addCleanup(engine.dispose)
         engine.add_venue(EQUITY.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
-                         fee_model=FixedFeeModel(Money.from_str("1 USD")))
+                         fee_model=FixedFeeModel(Money.from_str("1 USD")), latency_model=latency)
         engine.add_instrument(EQUITY)
         start = int(sessions[0]["at_ns"]) - 1
         end = end or int(sessions[-1]["close_ns"]) + MINUTE
@@ -73,6 +76,7 @@ class NativeSessionsTest(unittest.TestCase):
         out = self.replay(days, [(0, 1, OrderSide.BUY, 10), (0, 2, OrderSide.SELL, 11.2)])
         self.assertEqual(out["invalidSessions"], [])
         self.assertEqual(out["zeroTradeDays"], 2)
+        self.assertEqual(out["invalidZeroTradeDays"], 0)
         self.assertEqual(out["fills"], 2)
         self.assertEqual(float(out["openingBalance"]), 1000)
         self.assertEqual(float(out["latestBalance"]), 1010)
@@ -118,6 +122,17 @@ class NativeSessionsTest(unittest.TestCase):
         self.assertIn("outside_session", out["invalidSessions"][0]["reasons"])
         self.assertIsNone(out["daily"][0]["return"])
         self.assertIsNone(out["mean"])
+
+    def test_unfilled_buy_at_early_close_is_not_an_idle_return(self):
+        for latency, reasons in [(None, ["locked_cash_at_close", "open_orders_at_close"]),
+                                 (LatencyModel(base_latency_nanos=2*MINUTE), ["inflight_orders_at_close"])]:
+            with self.subTest(reasons=reasons):
+                out = self.replay([session(2)], [(2, 209, OrderSide.BUY, 10)], resting=True, latency=latency)
+                self.assertEqual(out["invalidSessions"], [{"date": "2026-11-27", "reasons": reasons}])
+                self.assertEqual(out["zeroTradeDays"], 1)
+                self.assertEqual(out["invalidZeroTradeDays"], 1)
+                self.assertIsNone(out["daily"][0]["return"])
+                self.assertIsNone(out["mean"])
 
     def test_inventory_or_missing_close_does_not_create_a_cash_return(self):
         out = self.replay([session(0)], [(0, 5, OrderSide.BUY, 10)])

@@ -94,8 +94,15 @@ class TradingSessions(Actor):
     def _close(self, event):
         balance = self._account.balance(USD)
         cash = balance.total.as_decimal()
-        if cash != self._ledger or cash != balance.free.as_decimal() + balance.locked.as_decimal():
+        locked = balance.locked.as_decimal()
+        if cash != self._ledger or cash != balance.free.as_decimal() + locked:
             self._invalid("cash_mismatch")
+        if locked:
+            self._invalid("locked_cash_at_close")
+        if self.cache.orders_open():
+            self._invalid("open_orders_at_close")
+        if self.cache.orders_inflight():
+            self._invalid("inflight_orders_at_close")
         if self.cache.positions_open():
             self._invalid("open_at_close")
         if cash <= 0:
@@ -128,6 +135,8 @@ class TradingSessions(Actor):
         return dict(currency="USD", sessions=len(daily), openingBalance=str(self._opening),
                     latestBalance=daily[-1]["balance"] if daily else None,
                     fills=sum(r["fills"] for r in daily) + self._outside, outsideFills=self._outside,
-                    zeroTradeDays=sum(r["fills"] == 0 for r in daily), invalidSessions=errors,
+                    zeroTradeDays=sum(r["fills"] == 0 for r in daily),
+                    invalidZeroTradeDays=sum(r["fills"] == 0 and r["date"] in self._errors for r in daily),
+                    invalidSessions=errors,
                     maxFillExposure=str(self._peak) if self._peak is not None else None,
                     daily=daily, **summary)
