@@ -105,8 +105,8 @@ def reconcile(evidence, opening, fills):
 
 def execution_days(samples):
     """Hold executed quantities fixed as each daily mark moves from midpoint to cash."""
-    gains = dict(count=0, positiveAtQuotes=0, positiveBeforeFees=0, positiveNet=0, flatNet=0,
-                 negativeNet=0, lostAtQuotes=0, lostAtFill=0, lostAtFees=0)
+    gains = dict(count=0, positiveAtQuotes=0, positiveAtFill=0, positiveBeforeFees=0, positiveNet=0, flatNet=0,
+                 negativeNet=0, lostAtQuotes=0, lostAtFill=0, lostAtRounding=0, lostAtFees=0)
     result = dict(idle=0, unpriced=0, measured=0, otherNetWins=0, midpointGains=gains)
     for row in samples:
         if not row["fills"]:
@@ -124,13 +124,20 @@ def execution_days(samples):
             continue
         crossed = mid - Decimal(legs["spreadCost"])
         gross = net + Decimal(legs["commission"])
+        filled = gross + Decimal(legs.get("roundingCost", "0"))
         gains["count"] += 1
         gains["positiveAtQuotes"] += crossed > 0
+        gains["positiveAtFill"] += filled > 0
         gains["positiveBeforeFees"] += gross > 0
         gains["positiveNet" if net > 0 else "flatNet" if net == 0 else "negativeNet"] += 1
         if net <= 0:
             # A favorable fill can restore a crossed loss before commissions.
-            gains["lostAtFees" if gross > 0 else "lostAtFill" if crossed > 0 else "lostAtQuotes"] += 1
+            if gross > 0:
+                gains["lostAtFees"] += 1
+            elif filled > 0:
+                gains["lostAtRounding"] += 1
+            else:
+                gains["lostAtFill" if crossed > 0 else "lostAtQuotes"] += 1
     return result
 
 

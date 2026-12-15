@@ -143,6 +143,24 @@ class CommonSupport(unittest.TestCase):
         self.assertIsNone(pair["difference"]["meanMidpoint"])
         self.assertNotIn("meanEntryCostAll", pair["candidate"])
 
+    def test_unlocked_price_sides_for_first_unique_selection(self):
+        exits = [(10, 10.6), (10.1, 10.2), (10.1, 10.4), (10.2, 10.3), (10.4, 10.5),
+                 (10.2, 10.2), (np.nan, np.nan), (10.05, 10.15)]
+        labels = pd.DataFrame({"ts": np.arange(len(exits)) * DAY, "instrument": "A",
+                               "entryBid": 10., "entryAsk": 10.2})
+        labels[["exitBid", "exitAsk"]] = exits
+        labels["target"] = (labels.exitBid + labels.exitAsk) / 20.2 - 1
+        labels["askToBidTarget"] = labels.exitBid / 10.2 - 1
+        signals = pd.DataFrame({"factor": np.ones(len(exits))})
+        summary = top_long_marks(labels, signals, 1, trace=True)[0]["firstUnique"]["sideMoves"]
+        self.assertEqual([summary[k] for k in ("decisions", "measured", "locked", "missing", "midpointGains")],
+                         [8, 6, 1, 1, 5])
+        self.assertEqual([summary[k] for k in ("bidNotUp", "offerNotUp", "bothUpShort", "flat", "positive")],
+                         [1, 1, 1, 1, 1])
+        self.assertEqual(summary["bidNotUpLossShare"], 1/3)
+        self.assertEqual(summary["nextTier"]["absent"], 8)
+        self.assertIsNone(summary["nextTier"]["other"]["bidNotUpLossShare"])
+
     def test_later_entry_uses_original_tied_names_and_the_same_exit(self):
         start = 30_000_000 * MINUTE
         quotes = pd.DataFrame({"ts": np.repeat([start, start + 1, start + MINUTE + 1], 5),
@@ -168,7 +186,7 @@ class CommonSupport(unittest.TestCase):
                 labels.to_parquet(path / "decision_labels.parquet", index=False)
                 panel.to_parquet(path / "decisions.parquet", index=False)
                 result = compare_snapshot(path, {"evaluationMode": "cross_sectional", "nanLimit": .3,
-                    "targetField": target, "horizon": horizon, "decisionIntervalSeconds": 60, "factors": [
+                    "benchmarkPhase": "evaluation", "targetField": target, "horizon": horizon, "decisionIntervalSeconds": 60, "factors": [
                         {"kind": "candidate", "id": "c", "direction": 1, "code": "leaders"}]}, score)
             self.assertEqual(result["scope"]["scoringRows"], labels.target.count())
             self.assertEqual(result["scope"]["targetField"], target)
@@ -193,6 +211,11 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(single(quotes, 3)["decisions"], 0)
         only = single(quotes)
         ticket = measure(quotes, first=4)["firstUnique"]
+        moves = ticket["sideMoves"]
+        self.assertEqual((moves["positive"], moves["nextTier"]["other"]["locked"]), (1, 1))
+        self.assertEqual(moves["nextTier"]["pairedFirst"]["measured"], 0)
+        self.assertEqual((moves["later"]["pairedFirst"]["positive"], moves["later"]["pairedOther"]["flat"]), (1, 1))
+        self.assertEqual(measure(quotes.drop(index=5), first=4)["firstUnique"]["sideMoves"]["later"]["other"]["missing"], 1)
         self.assertEqual(ticket["belowRankMinimum"], 0)
         self.assertEqual(measure(quotes, first=4, target="quote.ask_to_bid")["firstUnique"], ticket)
         entry = ticket["onEntryAsk"]

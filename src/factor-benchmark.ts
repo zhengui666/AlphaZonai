@@ -14,6 +14,11 @@ type Stability={days:number;meanGain:number;standardError?:number;overlappingDay
   delayed?:PairedRanks & {minutes:number};midpoint?:PairedRanks;askToBid?:PairedRanks};
 type QuoteMeans={meanMidpoint:number|null;meanAskToBid:number|null};
 type MidpointGains=QuoteMeans & {count:number;positive:number;flat:number;negative:number};
+type SideMoves=Counted & {missing:number;locked:number;midpointGains:number;bidNotUp:number;offerNotUp:number;
+  bothUpShort:number;flat:number;positive:number;bidNotUpLossShare:number|null;meanAskToBid:number|null};
+type SideComparison={other:SideMoves;pairedFirst:SideMoves;pairedOther:SideMoves};
+type FirstSideMoves=SideMoves & {nextTier:SideComparison & {tied:number;absent:number};
+  later?:SideComparison & {delaySeconds:number}};
 type BarMeans={meanOpenToClose?:number|null;meanGap?:number|null;meanCloseToClose:number|null};
 type Counted={decisions:number;measured:number};
 type LeaderDates={field:string;dates:number;complete:number;mean?:number;median?:number;positive?:number;flat?:number;
@@ -29,7 +34,7 @@ type FirstEntry=LaterQuote & {entries:number;lockedEntries:number;lockedExits?:n
 type EntryCosts={meanEntryCostAll:number;meanMidpointMove?:number|null;meanEntryCost?:number|null;meanExitCost?:number|null};
 type TopLongQuote=LongMarks<QuoteMeans> & {
   midpointGains?:MidpointGains;
-  firstUnique?:{sameExitLaterEntry?:FirstEntry;onEntryAsk?:EntryCosts;midpointGains?:MidpointGains};
+  firstUnique?:{sameExitLaterEntry?:FirstEntry;onEntryAsk?:EntryCosts;midpointGains?:MidpointGains;sideMoves?:FirstSideMoves};
   sameExitLaterEntry?:LaterQuote;firstSinglePositive?:Counted & QuoteMeans & {sameExitLaterEntry?:FirstEntry};
   onEntryAsk?:EntryCosts};
 type AuditMeans=QuoteMeans & {meanMidpointMove:number|null;meanEntryCost:number|null;meanExitCost:number|null};

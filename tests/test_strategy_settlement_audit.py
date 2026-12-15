@@ -72,8 +72,13 @@ class SettlementAuditTest(unittest.TestCase):
                 day(2, 1, -1), day(-1, 1, 1), {"fills": 0}, {"fills": 2}]
         self.assertEqual(execution_days(rows), dict(
             idle=1, unpriced=1, measured=6, otherNetWins=1,
-            midpointGains=dict(count=5, positiveAtQuotes=3, positiveBeforeFees=3, positiveNet=1,
-                               flatNet=1, negativeNet=3, lostAtQuotes=1, lostAtFill=1, lostAtFees=2)))
+            midpointGains=dict(count=5, positiveAtQuotes=3, positiveAtFill=3, positiveBeforeFees=3, positiveNet=1,
+                               flatNet=1, negativeNet=3, lostAtQuotes=1, lostAtFill=1, lostAtRounding=0, lostAtFees=2)))
+        rounded = day(".005", ".002", -2)
+        rounded["execution"].update(roundingCost=".003", fillVsQuoteCost="0")
+        gains = execution_days([rounded])["midpointGains"]
+        self.assertEqual([gains[k] for k in ("positiveAtFill", "positiveBeforeFees", "lostAtRounding", "lostAtFill")],
+                         [1, 0, 1, 0])
 
     def test_daily_funding_withholds_sales_and_keeps_idle_and_early_closes(self):
         sessions = [{"date": f"2031-05-{day}", "open": "13:30", "close": "17:00",

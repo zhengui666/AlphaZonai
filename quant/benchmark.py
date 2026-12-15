@@ -1,4 +1,5 @@
 """Factor comparisons on one immutable snapshot. Factor code runs only in score_frame's sandbox."""
+from decimal import Decimal
 from hashlib import sha256
 import json
 
@@ -116,6 +117,55 @@ def _midpoint_gains(priced):
             "negative": int((paid < 0).sum()), **_marks(gains)}
 
 
+def _side_moves(books):
+    """Classify one actual book per selected name. Never average prices across tied leaders."""
+    complete = books.dropna()
+    opened = complete.loc[(complete.entryBid < complete.entryAsk) & (complete.exitBid < complete.exitAsk)]
+    counts = dict(bidNotUp=0, offerNotUp=0, bothUpShort=0, flat=0, positive=0)
+    for bid, ask, end_bid, end_ask in opened.itertuples(index=False, name=None):
+        # Equal decimal midpoints can otherwise differ by a floating point unit.
+        if Decimal(str(end_bid)) + Decimal(str(end_ask)) <= Decimal(str(bid)) + Decimal(str(ask)):
+            continue
+        if end_bid <= bid:
+            counts["bidNotUp"] += 1
+        elif end_ask <= ask:
+            counts["offerNotUp"] += 1
+        elif end_bid < ask:
+            counts["bothUpShort"] += 1
+        else:
+            counts["flat" if end_bid == ask else "positive"] += 1
+    losses = counts["bidNotUp"] + counts["offerNotUp"] + counts["bothUpShort"]
+    return dict(decisions=len(books), missing=len(books)-len(complete), locked=len(complete)-len(opened),
+                measured=len(opened), midpointGains=sum(counts.values()), **counts,
+                bidNotUpLossShare=counts["bidNotUp"] / losses if losses else None,
+                meanAskToBid=float((opened.exitBid / opened.entryAsk - 1).mean()) if len(opened) else None)
+
+
+def _side_comparison(first, other):
+    def unlocked(q):
+        return (q.entryBid < q.entryAsk) & (q.exitBid < q.exitAsk)
+    common = first.index[unlocked(first) & unlocked(other.reindex(first.index))]
+    return dict(other=_side_moves(other), pairedFirst=_side_moves(first.loc[common]),
+                pairedOther=_side_moves(other.loc[common]))
+
+
+def _first_side_moves(rows, chosen, later_entry):
+    fields = ["entryBid", "entryAsk", "exitBid", "exitAsk"]
+    first = rows.loc[chosen].set_index("ts")[fields]
+    result = _side_moves(first)
+    peers = rows.loc[rows.ts.isin(first.index) & ~rows.index.isin(chosen)]
+    second = peers.loc[peers.score == peers.groupby("ts").score.transform("max")].set_index("ts")
+    tied = second.index.duplicated(keep=False)
+    result["nextTier"] = dict(tied=len(second.index[tied].unique()), absent=len(first)-second.index.nunique(),
+                              **_side_comparison(first, second.loc[~tied, fields]))
+    if later_entry:
+        delay, marks = later_entry
+        later = marks.loc[chosen].set_index("ts")
+        delayed = first.assign(entryBid=later.entryBid, entryAsk=later.entryAsk)
+        result["later"] = dict(delaySeconds=delay, **_side_comparison(first, delayed))
+    return result
+
+
 def _audit_legs(entry_bid, entry_ask, exit_bid, exit_ask):
     mid = (entry_bid + entry_ask) / 2
     end = (exit_bid + exit_ask) / 2
@@ -185,11 +235,20 @@ def _later_entry_marks(labels, book, delay_seconds):
     marks = {"ts": ts}
     for target, field in ((_midpoint_field(labels), "quote_mid"), ("askToBidTarget", "quote_ask")):
         entry = book[field].to_numpy()
-        move = (1 + labels[target].to_numpy()) * entry / entry[following] - 1
+        if "exitBid" in labels:
+            terminal = labels.exitBid.to_numpy()
+            if field == "quote_mid":
+                terminal = terminal / 2 + labels.exitAsk.to_numpy() / 2
+        else:
+            terminal = (1 + labels[target].to_numpy()) * entry
+        move = terminal / entry[following] - 1
         move[~valid] = np.nan
         marks[target] = move
     # Keep entry changes observable even if no fresh terminal quote arrives.
     ask, mid = book.quote_ask.to_numpy(), book.quote_mid.to_numpy()
+    if "entryBid" in labels:
+        marks["entryBid"] = np.where(valid, book.quote_bid.to_numpy()[following], np.nan)
+        marks["entryAsk"] = np.where(valid, ask[following], np.nan)
     marks["askChange"] = np.where(available, (ask[following] - ask) / ask, np.nan)
     marks["midpointDrift"] = np.where(available, (mid[following] - mid) / ask, np.nan)
     marks["entryLocked"] = available & (ask[following] == mid[following])
@@ -305,6 +364,8 @@ def top_long_marks(labels, signals, direction, later_entry=None, audit_delay=Non
     if quote:
         result["midpointGains"] = _midpoint_gains(top)
         ticket["midpointGains"] = _midpoint_gains(observed)
+        if trace and "entryBid" in rows and "exitBid" in rows:
+            ticket["sideMoves"] = _first_side_moves(rows, chosen, later_entry)
         if "entryCost" in rows:
             # Share the Bar audit's clock alignment, including sparse first choices.
             audit = booked.assign(meanEntryCost=rows.loc[chosen].set_index("ts").entryCost)
@@ -575,7 +636,11 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
         delay = config.get("decisionIntervalSeconds", 60)
         compare_entry = "targetTs" in labels and 0 < delay * 1_000_000_000 < labels.attrs.get("horizonNs", 0)
         columns = ["quote_ask", "quote_mid"] + (["quote_ts"] if compare_entry else [])
+        if retest and "exitBid" in labels:
+            columns.append("quote_bid")
         book = pd.read_parquet(data / "decisions.parquet", columns=columns)
+        if "quote_bid" in book:
+            labels["entryBid"], labels["entryAsk"] = book.quote_bid, book.quote_ask
         labels["entryCost"] = (book.quote_ask - book.quote_mid) / book.quote_ask
         if compare_entry:
             later_entry = delay, _later_entry_marks(labels, book, delay)

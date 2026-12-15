@@ -281,6 +281,10 @@ class Metrics(unittest.TestCase):
         self.assertNotIn("target", panel)
         self.assertNotIn("askToBidTarget", panel)
         self.assertNotIn("targetLocked", panel)
+        self.assertNotIn("exitBid", panel)
+        self.assertNotIn("exitAsk", panel)
+        self.assertEqual(labels.loc[labels.ts.eq(t) & labels.instrument.eq("A"), ["exitBid", "exitAsk"]].values.tolist(),
+                         [[119, 121]])
         quoted = labels[labels.ts == t].set_index("instrument").askToBidTarget
         self.assertAlmostEqual(quoted["A"], 119 / 101 - 1)
         self.assertTrue(np.isnan(quoted["B"]))
