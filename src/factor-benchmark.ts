@@ -18,19 +18,20 @@ type Counted={decisions:number;measured:number};
 type LeaderDates={field:string;dates:number;complete:number;mean?:number;median?:number;positive?:number;flat?:number;
   minimum?:number;maximum?:number;meanWithoutBest?:number};
 type LongMarks<T>=Counted & T & {byDate?:LeaderDates;tiedDecisions?:number;firstSinglePositive?:Counted & T;
+  firstUnique?:Counted & T & {belowRankMinimum:number;byDate:LeaderDates};
   matchedUniverse?:{measured:number;top?:T;bottom?:T;equalWeight?:T;topExcess?:T}};
 type LaterQuote=PairedLeaders<QuoteMeans> & {delaySeconds:number};
 type FirstEntry=LaterQuote & {entries:number;lockedEntries:number;lockedExits?:number;withoutLaterEntry:Counted & QuoteMeans;
   unpricedByDate?:Record<string,'entry'|'exit'|'both'|'exit_not_newer'>;
   meanAskChange?:number;meanMidpointDrift?:number;meanHalfSpreadChange?:number;pairedAskChange?:number;meanLaterOnInitialAsk?:number};
 type TopLongQuote=LongMarks<QuoteMeans> & {
-  firstUnique?:Counted & QuoteMeans & {belowRankMinimum:number;byDate:LeaderDates;sameExitLaterEntry?:FirstEntry};
+  firstUnique?:{sameExitLaterEntry?:FirstEntry};
   sameExitLaterEntry?:LaterQuote;firstSinglePositive?:Counted & QuoteMeans & {sameExitLaterEntry?:FirstEntry};
   onEntryAsk?:{meanEntryCostAll:number;meanMidpointMove?:number;meanEntryCost?:number;meanExitCost?:number}};
 type TopLongBar=LongMarks<BarMeans> & {positiveLeaders?:Counted & BarMeans};
 type PairedLeaders<T>=Counted & {candidate:T;reference:T;difference:T;candidateOnly?:Counted & T;referenceOnly?:Counted & T};
 type Comparison={candidateId:string;pairedLeaders?:PairedLeaders<QuoteMeans>|PairedLeaders<BarMeans>;diagnostic?:boolean;referenceFormula?:string;stability?:Stability;referenceId:string;referenceKind:'baseline'|'control'|'component';status:'better'|'no_gain'|'recycled'|'unavailable';reason?:string;candidate?:{scores?:Scores;direction?:SignalDirection};reference?:{scores?:Scores;direction?:SignalDirection};delta?:Scores;coverage?:{factorIds?:string[];scoredRows?:number;pairedRows?:number;sufficientSupport?:boolean;similarity?:Record<string,{rankCorrelation:number;overlap:number;highSimilarity:boolean}>}};
-export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;diagnostic?:boolean;formula?:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string;detail?:string;topLongQuote?:TopLongQuote;topLongBar?:TopLongBar}[];comparisons:Comparison[];failure?:string};
+export type BenchmarkResult={scope:Record<string,JsonValue>;standalone:{id:string;kind:string;diagnostic?:boolean;formula?:string;version?:string;definitionDigest?:string;selectionScores?:Scores;rawSelectionScores?:Scores;code?:string;direction?:SignalDirection;scores?:Scores;rawScores?:Scores;coverage?:Record<string,JsonValue>;failure?:string;detail?:string;topLongQuote?:TopLongQuote;rawTopLongQuote?:TopLongQuote;rawTopLongBar?:TopLongBar;topLongBar?:TopLongBar}[];comparisons:Comparison[];failure?:string};
 export type ModeBenchmark={required?:Record<string,string[]>;evaluationMode:EvaluationMode;discovery:BenchmarkResult;confirmation?:BenchmarkResult;prepared?:Partial<Record<'discovery'|'confirmation',BenchmarkReceipt>>};
 type Windows={discovery?:Window;confirmation?:Window;confirmationFailure?:string};
 

@@ -18,7 +18,7 @@ type Request={id:string;scope:Scope}&(
 type FactorResult={rawScores:Scores;rawSelectionScores?:Scores;direction?:SignalDirection;scores?:Scores;
   selectionScores?:Scores;coverage?:Record<string,JsonValue>;comparison:BenchmarkResult;
   overlap:'earlier'|'later'|'overlap'|'unknown';scopeMatch:'same'|'changed'|'unknown';controlDirectionSource?:'original_universe'};
-type Measurement={result?:FactorResult|EventReport;error?:string;detail?:string;coverage?:FactorResult['coverage']};
+type Measurement={result?:FactorResult|EventReport;error?:string;detail?:string;coverage?:FactorResult['coverage'];diagnosticComparison?:BenchmarkResult};
 type Evaluation=Request&Measurement&{created:string;task:JobId<null>;status:'queued'|'running'|'completed'|'failed';
   snapshot?:Coverage;exposure?:Exposure;previousMeasurement?:{id:string;snapshotId:string;content:'same'|'changed'};completedAt?:string};
 type Summary=Pick<Evaluation,'id'|'created'|'kind'|'status'|'completedAt'|'error'>&{revisionId?:string};
@@ -140,7 +140,7 @@ async function resolveInput(tx:Tx,raw:Record<string,unknown>,catalog:string):Pro
   const {id}=request;
   if(existing){
     const prior=await tx.edit(EvaluationRecord,id,null);
-    const {task,status,created,error,detail,coverage,completedAt,snapshot,result,exposure,previousMeasurement,...original}=prior;
+    const {task,status,created,error,detail,coverage,completedAt,snapshot,result,diagnosticComparison,exposure,previousMeasurement,...original}=prior;
     if(!isDeepStrictEqual(request,original))
       throw Error('EVALUATION_ID_CONFLICT');
     return id;
@@ -256,7 +256,8 @@ async function measure(driver:Driver,input:Input,revision:FactorEntry|undefined,
     {...config,benchmarkComparisons:'all',directions},signal,evaluationMode);
   const factor=comparison.standalone.find(f=>f.id===id);
   if(!factor?.rawScores)return {error:factor?.failure??comparison.failure??'SCORE_UNAVAILABLE',
-    detail:factor?.detail,coverage:factor?.coverage};
+    detail:factor?.detail,coverage:factor?.coverage,
+    ...((factor?.rawTopLongQuote||factor?.rawTopLongBar)&&{diagnosticComparison:comparison})};
   const {rawScores,rawSelectionScores,coverage}=factor;
   const end=snapshot.queryWindow?.endExclusiveNs??snapshot.endExclusiveNs;
   return {result:{
@@ -276,7 +277,7 @@ async function finish(tx:Tx,id:string,now:number,measurement:Measurement){
   const snapshot=record.snapshot;
   const window=snapshot?.queryWindow??(snapshot?.startNs&&snapshot.endExclusiveNs?
     {startNs:snapshot.startNs,endExclusiveNs:snapshot.endExclusiveNs}:undefined);
-  if(result&&window)record.exposure=await registerWindow(tx,id,'evaluation',window,snapshot?.provenance?.queryDigest);
+  if((result||measurement.diagnosticComparison)&&window)record.exposure=await registerWindow(tx,id,'evaluation',window,snapshot?.provenance?.queryDigest);
   if(result&&snapshot?.snapshotId&&record.kind==='factor'){
     const key=createHash('sha256').update(JSON.stringify([record.revisionId,snapshot.queryWindow??[snapshot.startNs,snapshot.endExclusiveNs],
       measurementScope({...withUnits(record.scope,snapshot),targetField:snapshot.targetField??null,queryDigest:snapshot.provenance?.queryDigest??null})])).digest('hex');

@@ -212,6 +212,10 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(summary["byDate"], {"field": "meanOpenToClose", "dates": 1, "complete": 0})
         self.assertAlmostEqual(summary["meanGap"], .08)
         self.assertAlmostEqual(summary["meanCloseToClose"], .1016)
+        self.assertEqual(summary["firstUnique"]["decisions"], 0)
+        thin = top_long_marks(labels, signals.assign(inputEligible=labels.instrument.isin(["C", "D"])), 1)[0]
+        self.assertEqual(thin["firstUnique"]["belowRankMinimum"], 1)
+        self.assertAlmostEqual(thin["firstUnique"]["byDate"]["mean"], .02)
         self.assertEqual(summary["positiveLeaders"]["decisions"], 2)
         self.assertEqual(summary["positiveLeaders"]["measured"], 1)
         self.assertEqual(summary["matchedUniverse"]["measured"], 2)
@@ -225,6 +229,43 @@ class CommonSupport(unittest.TestCase):
         self.assertEqual(disjoint["candidateOnly"]["measured"], 0)
         self.assertIsNone(disjoint["candidateOnly"]["meanGap"])
         self.assertAlmostEqual(disjoint["referenceOnly"]["meanOpenToClose"], -.02)
+
+    def test_sparse_fixed_selector_reports_raw_ticket_without_a_direction(self):
+        labels = pd.DataFrame({"ts": [1] * 5, "instrument": list("ABCDE"),
+                               "target": [.04, .02, .01, .03, 0], "askToBidTarget": [-.01, 0, 0, 0, 0]})
+
+        def score(path, code, *args, **kwargs):
+            if code not in ("thin", "unsigned"):
+                return {"failure": "FACTOR_INPUT"}, None
+            result = ({"failure": "INSUFFICIENT_SIGNAL_COVERAGE"} if code == "thin"
+                      else {"scores": {"rank_ic": .1}})
+            return result, pd.DataFrame({"factor": [-1, -2, -3, -4, -5],
+                                         "abstain": [False, False] + [code == "thin"] * 3})
+
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            labels.to_parquet(path / "decision_labels.parquet", index=False)
+            labels.assign(quote_ask=1., quote_mid=1.).to_parquet(path / "decisions.parquet", index=False)
+            result = compare_snapshot(path, {"evaluationMode": "cross_sectional", "nanLimit": .3,
+                "benchmarkPhase": "evaluation", "benchmarkComparisons": "all", "factors": [
+                    {"kind": "candidate", "id": "c", "code": "thin"},
+                    {"kind": "baseline", "id": "r", "code": "unsigned"}]}, score)
+            labels.drop(columns="askToBidTarget").assign(gapTarget=.1, closeToCloseTarget=.2).to_parquet(
+                path / "decision_labels.parquet", index=False)
+            bars = compare_snapshot(path, {"evaluationMode": "cross_sectional", "nanLimit": .3,
+                "benchmarkPhase": "evaluation", "labelClockNs": ["1"], "factors": [
+                    {"kind": "candidate", "id": "c", "code": "thin"}]}, score)
+        mark = next(r["rawTopLongBar"] for r in bars["standalone"] if r["id"] == "c")
+        self.assertEqual(mark["firstUnique"]["meanOpenToClose"], .04)
+        rows = {r["id"]: r for r in result["standalone"]}
+        self.assertEqual(rows["c"]["failure"], "INSUFFICIENT_SIGNAL_COVERAGE")
+        for key in ("c", "r"):
+            self.assertNotIn("direction", rows[key])
+            self.assertNotIn("topLongQuote", rows[key])
+            ticket = rows[key]["rawTopLongQuote"]["firstUnique"]
+            self.assertEqual(ticket["belowRankMinimum"], int(key == "c"))
+            self.assertEqual(ticket["meanAskToBid"], -.01)
+        self.assertFalse(any("pairedLeaders" in p for p in result["comparisons"]))
 
     def test_disjoint_leader_pools_keep_both_directions_without_a_rank_comparison(self):
         labels = pd.DataFrame({"ts": np.repeat(np.arange(5), 10), "instrument": list("ABCDEFGHIJ") * 5,

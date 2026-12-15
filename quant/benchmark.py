@@ -231,18 +231,18 @@ def top_long_marks(labels, signals, direction, later_entry=None):
               "firstSinglePositive": {"decisions": len(first), "measured": len(first_priced), **_marks(first_priced)},
               "byDate": _leader_dates(selected, fields["askToBidTarget" if quote else "target"]),
               "matchedUniverse": matched}
+    # A single-name choice need not be positive or form a five-name rank panel.
+    clocks = rows.ts[highest]
+    unique = clocks[~clocks.duplicated(keep=False)]
+    chosen = unique.groupby(unique // DAY).idxmin()
+    booked = outcomes(chosen)
+    observed = booked.dropna()
+    ticket = result["firstUnique"] = {
+        "decisions": len(booked), "measured": len(observed), **_marks(observed),
+        "belowRankMinimum": int((~eligible.loc[chosen]).sum()),
+        "byDate": _leader_dates(booked, result["byDate"]["field"]),
+    }
     if quote:
-        # A single-name choice need not be positive or form a five-name rank panel.
-        clocks = rows.ts[highest]
-        unique = clocks[~clocks.duplicated(keep=False)]
-        chosen = unique.groupby(unique // DAY).idxmin()
-        booked = outcomes(chosen)
-        observed = booked.dropna()
-        ticket = result["firstUnique"] = {
-            "decisions": len(booked), "measured": len(observed), **_marks(observed),
-            "belowRankMinimum": int((~eligible.loc[chosen]).sum()),
-            "byDate": _leader_dates(booked, "meanAskToBid"),
-        }
         adjacent = outcomes(runners)
         pair = result["topVsNext"] = paired_leaders(selected, adjacent)
         pair["referenceMeasured"] = len(adjacent.dropna())
@@ -581,6 +581,12 @@ def compare_snapshot(data, config, score_frame, score_batch=None):
             row["definitionDigest"] = sha256(json.dumps(definition, sort_keys=True).encode()).hexdigest()
         if frame is not None and result.get("direction") and measure_legs:
             row[measure_legs], leaders[key] = top_long_marks(labels, frame, result["direction"], later_entry)
+        elif (retest and measure_legs and entry["kind"] != "control"
+              and frame is not None and result.get("failure") in
+              (None, "INSUFFICIENT_SIGNAL_COVERAGE", "INSUFFICIENT_CROSS_SECTIONS")):
+            # A sparse or unsigned selector can still pick a name. Never sign a paired test from this mark.
+            field = "rawTopLongQuote" if quote_panel else "rawTopLongBar"
+            row[field], _ = top_long_marks(labels, frame, 1, later_entry)
         standalone[key] = {**row, **result}
         results[key] = result
         if frame is not None and "rawSelectionScores" in result:

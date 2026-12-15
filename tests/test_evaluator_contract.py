@@ -279,7 +279,8 @@ class IsolatedEvaluationTests(unittest.TestCase):
         report = compare_snapshot(self.path, config, score_frame)
         top = next(row["topLongBar"] for row in report["standalone"] if row["id"] == "c")
         self.assertEqual(set(top), {"decisions", "measured", "meanCloseToClose", "positiveLeaders", "matchedUniverse",
-                                    "byDate", "tiedDecisions", "firstSinglePositive"})
+                                    "byDate", "tiedDecisions", "firstSinglePositive", "firstUnique"})
+        self.assertEqual(top["firstUnique"]["byDate"]["field"], "meanCloseToClose")
         self.assertEqual(top["byDate"]["field"], "meanCloseToClose")
         self.assertEqual((top["decisions"], top["measured"]), (7, 6))
         self.assertAlmostEqual(top["meanCloseToClose"], labels.loc[labels.instrument == "F", "target"].mean())

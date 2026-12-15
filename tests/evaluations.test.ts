@@ -349,6 +349,9 @@ test('a preparation memory failure records the requested and available bytes',as
 test('failed comparisons keep candidate diagnostics in individual and shared measurements',async t=>{
   const [sparse,valid]=publicFactorPins;
   const failure='INSUFFICIENT_SIGNAL_COVERAGE',detail='The factor abstained on 9 eligible rows.',coverage={abstained:9};
+  const rawTopLongQuote={decisions:0,measured:0,meanMidpoint:null,meanAskToBid:null,
+    firstUnique:{decisions:1,measured:1,meanMidpoint:.01,meanAskToBid:-.01,belowRankMinimum:1,
+      byDate:{field:'meanAskToBid',dates:1,complete:1}}};
   const calls:number[]=[];
   const task=createEvaluationTask({
     keys:[],contract:'',score:async()=>assert.fail('unexpected score'),
@@ -356,7 +359,7 @@ test('failed comparisons keep candidate diagnostics in individual and shared mea
     compare:async factors=>{
       calls.push(factors.length);
       return {scope:{},comparisons:[],standalone:factors.map(({id,kind})=>id===sparse.id?
-        {id,kind,failure,detail,coverage}:{id,kind,rawScores:{rank_ic:.1}})};
+        {id,kind,failure,detail,coverage,...(factors.length>1&&{rawTopLongQuote})}:{id,kind,rawScores:{rank_ic:.1}})};
     },
   });
   const store=new Store(':memory:',[task]);
@@ -376,14 +379,15 @@ test('failed comparisons keep candidate diagnostics in individual and shared mea
     assert.equal(row.detail,detail);
     assert.deepEqual(row.coverage,coverage);
     assert.equal(row.result,undefined);
-    assert.equal(row.exposure,undefined);
+    assert.deepEqual(row.diagnosticComparison?.standalone[0].rawTopLongQuote,ids[1]?rawTopLongQuote:undefined);
+    assert.equal(!!row.exposure,!!ids[1]);
     assert.equal(row.previousMeasurement,undefined);
     assert.deepEqual(await submit(),ids);
     if(ids[1]){
       const other=(await store.snapshot(EvaluationRecord,ids[1]))!;
       assert.equal(other.status,'completed');
       assert.equal(other.coverage,undefined);
-      assert.deepEqual(other.exposure?.overlaps,[]);
+      assert.equal(other.exposure?.overlaps.length,1);
     }
   }
   assert.deepEqual(calls,[1,2]);
