@@ -119,7 +119,7 @@ tbody tr:hover{background:#f8fafc}
   .wordmark img{width:27px;height:27px}
   button.locale{min-width:60px}
   .timezone{display:block;padding-right:12px}
-  .mast nav{position:fixed;inset:auto 0 0;height:var(--bottom);padding:0 3px env(safe-area-inset-bottom);margin:0;gap:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:white;border-top:1px solid var(--line)}
+  .mast nav{position:fixed;inset:auto 0 0;height:var(--bottom);padding:0 3px env(safe-area-inset-bottom);margin:0;gap:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));background:white;border-top:1px solid var(--line)}
   .mast nav a{flex-direction:column;gap:4px;justify-content:center;line-height:1.2;font-size:clamp(10px,2.8vw,12px);padding-inline:0;letter-spacing:-.15px}
   .mast nav a .icon{width:21px;height:21px}
   .mast nav [aria-current]::after{top:-1px;bottom:auto;left:22%;right:22%;border-radius:0 0 3px 3px}

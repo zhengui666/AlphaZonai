@@ -5,9 +5,19 @@ const decision=z.strictObject({
 }).nullable();
 
 // Codex requires every property, including unused ones, in the wire format.
-export const nativeFactor=z.strictObject({title:text,source:text});
+export const studyDiagnosis=z.strictObject({
+  diagnosis:text,topic:z.enum(['bid ask spread','transaction costs','market impact','liquidity','price reversal',
+    'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay']),
+});
+export const paperNotes=z.strictObject({formula:text,market:text,costs:text,section:text,mechanism:text});
+export const nativeFactor=z.strictObject({
+  title:text,source:text,hypothesis:text,
+  references:z.array(z.strictObject({paperId:text,section:text,application:text})),
+  notes:z.array(paperNotes.extend({paperId:text})),
+});
 const contracts={
   factor:nativeFactor,
+  'study-diagnosis':studyDiagnosis,
   'review-question':z.strictObject({answer:text,refs:strings,limitations:optionalText,actions:optionalText}),
   'review-diagnosis':z.strictObject({findings:z.array(z.strictObject({observation:text,refs:strings,uncertainty:optionalText}))}),
   'review-decision':z.strictObject({strategy:decision,portfolio:decision,parameters:decision}),

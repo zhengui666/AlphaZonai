@@ -5,13 +5,29 @@ import {createAgent} from '../src/agent.ts';
 import {listCalls,resolveCall} from '../src/model-log.ts';
 import {ctx,Store,withAbortSignal} from '../src/store.ts';
 import {createStudyTask,getStudy,listStudies,submitStudy} from '../src/studies.ts';
+import {listPapers} from '../src/papers.ts';
 import {until} from './workflow-fixture.ts';
 
 const config={offset_ns:0,horizon_ns:1,max_age_ns:1};
 const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,query:'market liquidity',researchEnd:'2016-12-01'});
 const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,target:'history',
   start:'2016-12-01',end:'2026-12-01',execute:false});
-function service(t,execute,receive,search=async()=>[{kind:'paper'},{kind:'report'}]){
+function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'excerpt'},{kind:'report',text:'analysis'}]){
+  const diagnoses=[];
+  async function execute(request){
+    const input=JSON.parse(request.prompt);
+    if(request.outputSchema.required.includes('topic')){
+      diagnoses.push(input);
+      const turnId=randomUUID();
+      await request.onTurn(turnId);
+      return {turnId,retryCount:0,text:JSON.stringify({diagnosis:'Check spread drag',topic:'bid ask spread'})};
+    }
+    const answer=await generateTurn(request);
+    const references=input.literature.map(p=>({paperId:p.id,section:'Methods',application:'Test direction'}));
+    const notes=input.literature.filter(p=>!p.notes).map(p=>({paperId:p.id,section:'Methods',market:'US stocks',
+      costs:'Not stated in excerpt',formula:'x',mechanism:'Test reversal'}));
+    return {...answer,text:JSON.stringify({references,notes,hypothesis:'Test a reversal',...JSON.parse(answer.text)})};
+  }
   const ask=createAgent(async()=>({
     createThread:async()=>randomUUID(),resumeThread:async()=>{},unsubscribe:async()=>{},reconcile:async()=>null,execute,
   }));
@@ -29,7 +45,7 @@ function service(t,execute,receive,search=async()=>[{kind:'paper'},{kind:'report
     await root.waitForJob((await read(raw.id)).task,withAbortSignal(AbortSignal.timeout(5000)));
     return read(raw.id);
   }
-  return {root,submit,read,finish,target};
+  return {root,submit,read,finish,target,diagnoses};
 }
 
 test('native replays reuse the same source and calendar without another model turn',async t=>{
@@ -51,7 +67,7 @@ test('native replays reuse the same source and calendar without another model tu
   const pair=replay(a.id,b.id);
   assert.equal((await app.finish(pair)).status,'completed');
   assert.equal((await app.finish({...replay(a.id),execute:true})).status,'completed');
-  assert.deepEqual(prompts.sort(),[['A',['title','source']],['B',['title','source']]]);
+  assert.deepEqual(prompts.sort(),[['A',['title','source','hypothesis','references','notes']],['B',['title','source','hypothesis','references','notes']]]);
   assert.deepEqual(requests[0],{target:'history',input:{
     id:pair.id,start:'2016-12-01T00:00:00.000Z',end:'2026-12-01T00:00:00.000Z',research_end:'2016-12-01T00:00:00.000Z',
     study:{config,execute:false,factors:[a,b].map(({id,brief})=>({id,title:brief,source:'source '+brief+'\n'}))}}});
@@ -139,7 +155,7 @@ test('automatic research searches before every generation and reuses only earlie
     return {metrics:{study:{rank:{askToBid:{rankIC:requests.length/10}}}}};
   },async(query,_signal,cutoff)=>{
     queries.push([query,cutoff]);
-    return [{kind:'paper',text:'abstract'},{kind:'report',text:'report'}];
+    return [{kind:'paper',url:query,text:'abstract'},{kind:'report',url:'fed',text:'report'}];
   });
   const request={action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
     target:'history',start:'2016-12-01',end:'2016-12-31',execute:true};
@@ -149,12 +165,25 @@ test('automatic research searches before every generation and reuses only earlie
   assert.equal(plan.status,'completed');
   assert.equal((await app.submit(request)).status,200);
   assert.equal(plan.rounds.length,3);
-  assert.deepEqual(queries,['01','11','21'].map(day=>['liquidity','2016-12-'+day]));
+  assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['stock bid ask spread','2016-12-11'],
+    ['liquidity','2016-12-21'],['stock bid ask spread','2016-12-21']]);
+  assert.deepEqual(app.diagnoses.map(d=>d.feedback[0].id),plan.rounds.slice(0,2).map(r=>r.replay));
+  const library=await app.root.commit(listPapers);
+  assert.equal(library.length,3);
+  assert.ok(library.every(p=>p.notes.mechanism==='Test reversal'));
+  assert.deepEqual(library.find(p=>p.kind==='report').factors,plan.rounds.map(r=>r.factor));
   for(const [i,round] of plan.rounds.entries()){
     const factor=await app.read(round.factor),run=await app.read(round.replay);
     assert.equal(factor.generation,i+1);
     assert.equal(factor.researchId,plan.id);
-    assert.deepEqual(prompts[i].literature,factor.literature);
+    assert.equal(factor.hypothesis,'Test a reversal');
+    assert.equal(factor.references.length,i?3:2);
+    assert.equal(prompts[i].literature.filter(p=>p.text).length,[2,1,0][i]);
+    if(i){
+      assert.equal(factor.diagnosis,'Check spread drag');
+      assert.equal(prompts[i].followupQuery,'stock bid ask spread');
+      assert.ok(prompts[i].literature.some(p=>p.notes&&!p.text));
+    }
     assert.equal(requests[i].study.factors[0].source,factor.source);
     assert.equal(requests[i].study.execute,true);
     assert.equal(run.status,'completed');
@@ -197,7 +226,7 @@ test('a blocked research turn resumes the same factor and reuses its saved liter
   app.root.resume();
   await until(async()=> (await app.read(id)).status==='completed');
   assert.equal((await app.read(id)).rounds[0].factor,plan.rounds[0].factor);
-  assert.equal(searches,2);
+  assert.equal(searches,3);
 });
 
 test("trusted imports are ready without a model and replay the exact source",async t=>{
@@ -220,4 +249,24 @@ test("trusted imports are ready without a model and replay the exact source",asy
   assert.equal((await app.finish(replay(factor.id))).status,"completed");
   assert.deepEqual(requests[0].study,{config,execute:false,factors:[{id:factor.id,title:"Manual signal",source:factor.source}]});
   assert.deepEqual(await app.root.commit(tx=>listCalls(tx)),[]);
+});
+
+test('missing supplemental sources keep the baseline and invalid citations cannot create factor links',async t=>{
+  const app=service(t,async({onTurn,prompt})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    const {brief}=JSON.parse(prompt);
+    return {turnId,retryCount:0,text:JSON.stringify({title:brief,source:'code',
+      ...(brief==='bad'?{references:[{paperId:'unknown',section:'1',application:'test'}]}:{})})};
+  },async()=>({metrics:{study:{}}}),async query=>{
+    if(query==='stock bid ask spread')throw Error('STUDY_LITERATURE_UNAVAILABLE');
+    return [{kind:'paper',text:'paper'},{kind:'report',text:'report'}];
+  });
+  const a=await app.finish(generate('a')),r=await app.finish(replay(a.id));
+  const b=await app.finish({...generate('b'),parents:[a.id],feedback:[r.id],researchEnd:r.end});
+  assert.equal(b.status,'ready');
+  assert.equal(b.followupError,'STUDY_LITERATURE_UNAVAILABLE');
+  const bad=await app.finish(generate('bad'));
+  assert.equal(bad.error,'STUDY_REFERENCE_INVALID');
+  for(const paper of await app.root.commit(listPapers))assert.deepEqual(paper.factors,[a.id,b.id]);
 });

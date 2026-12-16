@@ -1,4 +1,8 @@
-import {readyFactor,type StudySummary} from './studies.ts';
+import type {StudySummary} from './studies.ts';
+
+export function readyFactor(s:Pick<StudySummary,'action'|'status'>|undefined){
+  return s?.status==='ready'&&(s.action==='generate'||s.action==='import');
+}
 
 export function factorLibrary(studies:StudySummary[]){
   const entries=studies.filter(readyFactor).map(s=>({

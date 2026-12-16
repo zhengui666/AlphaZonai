@@ -334,3 +334,16 @@ test('arXiv-only lookup uses the literature API and preserves the date',async()=
   assert.equal(new URL(plan.url).pathname,'/api/literature');
   assert.deepEqual(plan.body,{source:'arxiv',query:'stock liquidity',before:'2016-12-01'});
 });
+
+test('papers list reads persisted notes and linked factors without starting a search',async()=>{
+  const papers=[{id:'doc',kind:'paper',title:'Liquidity',notes:{section:'Methods'},factors:[strategy]}];
+  await fixture((req,res)=>{
+    assert.equal(req.method,'GET');
+    assert.equal(req.url,'/api/papers');
+    json(res,200,{papers});
+  },async origin=>{
+    const result=await invoke(['papers','list','--url',origin]);
+    assert.equal(result.code,0,result.err);
+    assert.deepEqual(JSON.parse(result.out).data,{papers});
+  });
+});

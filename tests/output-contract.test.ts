@@ -13,11 +13,15 @@ test('structured replies declare every field and reject changes to the agreed fa
     if(schema.items)check(schema.items);
     schema.anyOf?.forEach(check);
   }
-  for(const purpose of ['factor','review-question','review-diagnosis','review-decision'] as const)
+  for(const purpose of ['factor','study-diagnosis','review-question','review-diagnosis','review-decision'] as const)
     check(outputContract(purpose).schema);
 
   const {decode}=outputContract('factor');
-  const reply={title:'Example',source:'source'};
+  const reply={title:'Example',source:'source',hypothesis:'test',
+    references:[{paperId:'a',section:'Methods',application:'test'}],
+    notes:[{paperId:'a',section:'Methods',formula:'x',costs:'none',market:'stocks',mechanism:'test'}]};
   assert.deepEqual(JSON.parse(decode(JSON.stringify(reply))),reply);
-  assert.throws(()=>decode(JSON.stringify({...reply,hypothesis:'replacement'})));
+  assert.throws(()=>decode(JSON.stringify({...reply,hypothesis:undefined})));
+  const diagnosis=outputContract('study-diagnosis');
+  assert.throws(()=>diagnosis.decode(JSON.stringify({diagnosis:'test',topic:'private brief'})));
 });

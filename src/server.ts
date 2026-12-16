@@ -1,3 +1,5 @@
+import {configureDocumentCache} from './pdf.ts';
+import {archivePapers,listPapers,paperId} from './papers.ts';
 import {arxivPapers} from './arxiv.ts';
 import {hash} from 'node:crypto';
 import {createServer,type IncomingMessage,type ServerResponse} from 'node:http';
@@ -33,6 +35,7 @@ const {jobs,Study,PerformanceReview}=createCogAlpha({nautilusSettings});
 
 const DailySchedule=createDailySchedule({modelSettings:()=>selectedModel("reviewer"),startReview});
 await mkdir(startup.stateDir,{recursive:true});
+const closeDocuments=configureDocumentCache(startup.stateDir);
 const protocol=join(startup.stateDir,'protocol.json');
 const exists=(path:string)=>access(path).then(()=>true,e=>{if(e.code!=='ENOENT')throw e;return false;});
 const marker={version:3,engine:'codex',database:'alpha.sqlite'};
@@ -131,12 +134,14 @@ const server=createServer(async (req,res)=>{
         const data=parsed.data;
         const literature='doi' in data?[await lookupPaper(data.doi,data.before)]:
           data.source==='arxiv'?await arxivPapers(data.query,data.before):await searchLiterature(data.query,undefined,data.before);
-        return send(res,200,{literature});
+        await root.commit(tx=>archivePapers(tx,literature),ctx);
+        return send(res,200,{literature:literature.map(doc=>({...doc,id:paperId(doc)}))});
       }
       const result=await submitStudy({root,ctx,raw,settings,model:()=>selectedModel("coder"),Study});
       if(result.status===202)root.resume();
       return send(res,result.status,result.body);
     }
+    if(path==='/api/papers'&&method==='GET')return send(res,200,{papers:await root.commit(listPapers,ctx)});
     if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx))});
     if(path==='/api/studies'&&method==='GET')return send(res,200,{studies:await root.commit(listStudies,ctx)});
     if(path.startsWith('/api/studies/')&&method==='GET'){
@@ -268,4 +273,4 @@ const server=createServer(async (req,res)=>{
   }
 });
 server.listen(startup.port,startup.host);
-for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async ()=>{server.close();server.closeAllConnections();await root.close(ctx);await closeCodex();process.exit(0);});
+for(const sig of ['SIGINT','SIGTERM'])process.once(sig,async ()=>{server.close();server.closeAllConnections();await root.close(ctx);closeDocuments();await closeCodex();process.exit(0);});

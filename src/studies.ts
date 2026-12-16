@@ -1,3 +1,4 @@
+import {readyFactor} from './factor-library.ts';
 import {randomUUID} from 'node:crypto';
 import {searchLiterature} from './literature.ts';
 import {researchWindow} from './windows.ts';
@@ -6,7 +7,8 @@ import {z,type JSONType} from 'zod';
 import {json,type Ask} from './agent.ts';
 
 import type {ModelChoice} from './model-settings.ts';
-import {nativeFactor} from './output-contract.ts';
+import {archivePapers,paperId,readingList,checkResearch,linkResearch} from './papers.ts';
+import {nativeFactor,studyDiagnosis} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
 import {callTarget,strategyId,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
 
@@ -32,13 +34,13 @@ export type StudyRecord={
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
   researchId?:string;query?:string;generations?:number;rounds?:{factor:string;replay?:string}[];
   literature?:Awaited<ReturnType<typeof searchLiterature>>;
+  newPaperIds?:string[];followupPaperIds?:string[];
+  hypothesis?:string;references?:z.infer<typeof nativeFactor>['references'];
+  diagnosis?:string;followupQuery?:string;followupError?:string;
   parents?:string[];feedback?:string[];generation?:number;
   brief?:string;title?:string;source?:string;factors?:string[];target?:string;start?:string;end?:string;execute?:boolean;
   retrospective?:boolean;receipt?:StudyReceipt;
 };
-export function readyFactor(s:Pick<StudyRecord,'action'|'status'>|undefined){
-  return s?.status==='ready'&&(s.action==='generate'||s.action==='import');
-}
 export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'|'literature'>;
 export const StudyRecord=tableRecord<StudyRecord,StudyRecord|null>({table:'studies',initial:item=>{
   if(!item)throw Error('STUDY_NOT_FOUND');
@@ -88,23 +90,16 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
     phases:{run:async({input},api,ctx)=>{
       const root=(await api.snapshot(StudyRecord,input.id,ctx))!;
       const id=activeId(root);
-      let update:Partial<StudyRecord>;
+      let update:Partial<StudyRecord>,research:z.infer<typeof nativeFactor>|undefined;
       try{
         const record=root.id===id?root:(await api.snapshot(StudyRecord,id,ctx))!;
         const {config,researchEnd}=record;
         if(record.action==='generate'){
-          let literature=record.literature;
-          if(!literature){
-            if(!record.query)throw Error('STUDY_QUERY_REQUIRED');
-            const results=await search(record.query,api.signal,researchEnd);
-            await api.transaction(async tx=>{(await tx.edit(StudyRecord,id,null)).literature=results;});
-            literature=results;
-          }
           const lineage=record.parents&&await api.transaction(tx=>({
             generation:record.generation,
             parents:record.parents!.map(key=>{
-              const {id,title,source,generation=1}=getStudy(tx,key)!;
-              return {id,title,source,generation};
+              const {id,title,source,hypothesis,generation=1}=getStudy(tx,key)!;
+              return {id,title,source,hypothesis,generation};
             }),
             feedback:record.feedback?.map(key=>{
               const {id,factors,start,end,target,retrospective,receipt}=getStudy(tx,key)!;
@@ -115,11 +110,49 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
                   invalidSessions:sessions.invalidSessions.length}};
             }),
           }));
-          const prompt=JSON.stringify({brief:record.brief,config,researchEnd,query:record.query,literature,...lineage});
-          const answer=await ask(api,ctx,'study:factor',prompt,{ownerId:id,model:input.model!});
-          const {title,source}=nativeFactor.parse(json(answer));
+          const owner={ownerId:id,model:input.model!};
+          const {query,brief}=record;
+          if(!query)throw Error('STUDY_QUERY_REQUIRED');
+          let {diagnosis,followupQuery,followupError,followupPaperIds,literature}=record;
+          if(!literature){
+            literature=await search(query,api.signal,researchEnd);
+            await api.transaction(async tx=>{
+              (await tx.edit(StudyRecord,id,null)).literature=literature;
+              await archivePapers(tx,literature!);
+            });
+          }
+          if(lineage?.feedback?.length&&!diagnosis){
+            const prior=JSON.stringify({query,researchEnd,feedback:lineage.feedback});
+            const result=studyDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis',prior,owner)));
+            diagnosis=result.diagnosis.trim();
+            if(!diagnosis)throw Error('STUDY_DIAGNOSIS_INVALID');
+            followupQuery=query.toLowerCase()==='stock '+result.topic?result.topic:'stock '+result.topic;
+            try{
+              const extra=await search(followupQuery,api.signal,researchEnd,undefined,true);
+              followupPaperIds=extra.map(paperId);
+              literature=[...literature,...extra];
+            }catch(e){
+              if(api.signal.aborted||!(e instanceof Error)||e.message!=='STUDY_LITERATURE_UNAVAILABLE')throw e;
+              followupError=e.message;
+            }
+          }
+          const papers=await api.transaction(async tx=>{
+            const rows=await archivePapers(tx,literature!);
+            const item=await tx.edit(StudyRecord,id,null);
+            // Resume with the same reading assignment even if a parallel study added notes.
+            item.newPaperIds??=rows.filter(p=>!p.notes).map(p=>p.id);
+            const docs=rows.map(({factors,...doc})=>item.newPaperIds!.includes(doc.id)?{...doc,notes:undefined}:doc);
+            Object.assign(item,{literature:docs,diagnosis,followupQuery,followupError,followupPaperIds});
+            return docs;
+          });
+          const prompt=JSON.stringify({brief,config,researchEnd,query,diagnosis,followupQuery,followupError,followupPaperIds,
+            literature:readingList(papers),...lineage});
+          const answer=nativeFactor.parse(json(await ask(api,ctx,'study:factor',prompt,owner)));
+          const {title,source,hypothesis,references}=answer;
           if(!validTitle(title)||!validSource(source))throw Error('STUDY_FACTOR_INVALID');
-          update={status:'ready',title:title.trim(),source};
+          checkResearch(papers,answer);
+          research=answer;
+          update={status:'ready',title:title.trim(),source,hypothesis,references};
         }else{
           const factors=await api.transaction(tx=>record.factors!.map(id=>{
             const factor=getStudy(tx,id)!;
@@ -139,6 +172,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
         update={status:'failed',error};
       }
       return api.commit(async tx=>{
+        if(research)await linkResearch(tx,id,research);
         Object.assign(await tx.edit(StudyRecord,id,null),update);
         if(root.rounds){
           const plan=await tx.edit(StudyRecord,input.id,null),rounds=plan.rounds!;

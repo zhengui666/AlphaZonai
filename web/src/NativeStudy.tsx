@@ -59,10 +59,23 @@ export default function NativeStudy({id,studies}: {id: string;studies:StudySumma
         </div>
       })}
     </section>}
+    {s.hypothesis && <section><h2>{t('研究假设','Research hypothesis')}</h2>{s.hypothesis}</section>}
+    {s.diagnosis && <section><h2>{t('回放诊断','Replay diagnosis')}</h2>{s.diagnosis}</section>}
+    {s.followupQuery && <p>{t('补充检索词','Follow-up search')} · {s.followupQuery}</p>}
+    {!!s.followupPaperIds?.length && <div className="row">
+      {s.followupPaperIds.map((key,i)=><a key={key} href={link('papers',key)}>{t('补充文献','Follow-up source')} {i+1}</a>)}
+    </div>}
+    {s.followupError && <Notice>{t('补充检索未取得完整结果，本代使用基础文献。','Follow-up search incomplete. This generation used the initial sources.')}</Notice>}
+    {!!s.references?.length && <section><h2>{t('文献应用','Use of sources')}</h2>
+      {s.references.map(({paperId,section,application},i)=><div className="bt-line" key={i}>
+        <a href={link('papers',paperId)}>{t('查看文献','View paper')} · {section}</a>
+        <p>{application}</p>
+      </div>)}
+    </section>}
     {s.query && <p className="small muted">{t('检索词','Search terms')} · {s.query}</p>}
     {!!s.literature?.length && <section>
       <h2>{t('论文和研报','Papers and reports')}</h2>
-      {s.literature.map(({kind,title,url,text,published,pdf,source,format,fullTextUrl,arxivId,updated})=><div key={url} className="bt-line">
+      {s.literature.filter((doc,i,docs)=>docs.findIndex(d=>d.url===doc.url)===i).map(({kind,title,url,text,published,pdf,source,format,fullTextUrl,arxivId,updated})=><div key={url} className="bt-line">
         <span className="small muted">{kind==='paper' ? t('论文','Paper') : t('研报','Report')} · {published && published+" · "}{source && source+' · '}{arxivId && arxivId+' · '+t('版本日期','Version date')+' '+updated+' · '}</span>
         <a href={url} target="_blank" rel="noreferrer">{title}</a>
         {pdf && <a href={pdf.url} target="_blank" rel="noreferrer"> · PDF ({pdf.pages} {t('页','pages')})</a>}

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {active, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
+import {active, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
 
 test('native replay search includes source factors and polling stops at terminal states', () => {
   const replay = {action:'replay', status:'completed', task:'task', createdAt:1, researchEnd:'2019-01-01', config:{}} as const
@@ -32,4 +32,10 @@ test('automatic research submits the requested rounds and public search terms',(
   for(const [key,value] of Object.entries({brief:'A',config:'{}',target:'local',start:'2020-01-01',end:'2023-01-01',generations:'3',query:' liquidity ',execute:'on'})) form.set(key,value)
   assert.deepEqual(studyRequest('research','run',form,[]),{action:'research',id:'run',brief:'A',config:{},target:'local',
     start:'2020-01-01',end:'2023-01-01',generations:3,query:'liquidity',execute:true})
+})
+
+test('papers can be found by factor, DOI, excerpt or note',()=>{
+  const paper={title:'Trading',doi:'10.1/Example',factors:['factor-id'],text:'spread',notes:{market:'Nasdaq'}}
+  for(const q of ['  trading  ','example','FACTOR-ID','spread','nasdaq'])assert.deepEqual(filterPapers([paper],q),[paper])
+  assert.deepEqual(filterPapers([paper],'missing'),[])
 })

@@ -63,6 +63,7 @@ const commands={
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
       execute:cashExecution,
       retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
+  'papers list':{description:'List saved papers and reports with research notes and linked factors.',method:'GET',path:'/api/papers',options:{}},
   'factors list':{description:'List ready Nautilus factors with generations, relatives and replay IDs.',method:'GET',path:'/api/factor-library',options:{}},
   'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
   'studies get':{description:'Read the native definition or historical replay report.',method:'GET',path:'/api/studies/:id',options:{id:study,output}},

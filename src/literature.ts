@@ -27,7 +27,7 @@ export async function lookupPaper(doi:string,before?:string){
   return result;
 }
 
-export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf):Promise<Literature[]>{
+export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf,supplement=false):Promise<Literature[]>{
   const until=before?new Date(Date.parse(before)-86400000).toISOString().slice(0,10):undefined;
   async function read(endpoint:string,params:Record<string,string>){
     const timeout=AbortSignal.timeout(18000);
@@ -121,7 +121,7 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
     const [p,articles,files]=await Promise.all([papers(),reports().catch(()=>[]),institutionalPdfs()]);
     signal?.throwIfAborted();
     const reportsFound=[...articles.slice(0,1),...files,...articles.slice(1)].slice(0,2);
-    if(p.length&&reportsFound.length)return [...p,...reportsFound];
+    if(supplement?p.length||reportsFound.length:p.length&&reportsFound.length)return [...p,...reportsFound];
   }catch{signal?.throwIfAborted();}
   throw Error('STUDY_LITERATURE_UNAVAILABLE');
 }

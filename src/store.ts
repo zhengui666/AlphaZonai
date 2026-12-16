@@ -39,7 +39,7 @@ export const workflowJob=<I,S extends {phase:string},O>(definition:Workflow<I,S,
 type Definition=Workflow<any,any,any>;
 
 const tables=[
-  'studies','performance_index','performance_reports','performance_reviews',
+  'studies','papers','performance_index','performance_reports','performance_reviews',
   'review_inputs','daily_slots',
 ] as const;
 type Table=typeof tables[number];

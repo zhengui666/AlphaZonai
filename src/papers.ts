@@ -1,0 +1,60 @@
+import {hash} from 'node:crypto';
+import type {z} from 'zod';
+import type {Literature} from './literature.ts';
+import type {nativeFactor,paperNotes} from './output-contract.ts';
+import {tableRecord,type Tx} from './store.ts';
+
+type Factor=z.infer<typeof nativeFactor>;
+export type PaperEntry=Literature&{id:string;notes?:z.infer<typeof paperNotes>;factors:string[]};
+const Paper=tableRecord<PaperEntry,PaperEntry|null>({table:'papers',initial:entry=>{
+  if(!entry)throw Error('STUDY_PAPER_NOT_FOUND');
+  return entry;
+}});
+
+export function listPapers(tx:Tx):PaperEntry[]{
+  return tx.db.prepare('SELECT data FROM papers ORDER BY rowid DESC').all().map(row=>JSON.parse(String(row.data)));
+}
+
+export function paperId(doc:Literature){
+  const key=[doc.kind,doc.arxivId||doc.doi?.toLowerCase()||doc.url,doc.published,doc.format];
+  return hash('sha1',JSON.stringify(key),'base64url').slice(0,16);
+}
+
+export async function archivePapers(tx:Tx,documents:Literature[]){
+  const papers=new Map<string,PaperEntry>();
+  for(const doc of documents){
+    // A preprint revision or a full article must never inherit notes from an abstract.
+    const id=paperId(doc);
+    const entry=await tx.edit(Paper,id,{...doc,id,factors:[]});
+    papers.set(id,entry);
+  }
+  return [...papers.values()];
+}
+
+type Reading=Omit<PaperEntry,'factors'>;
+export function readingList(papers:Reading[]){
+  return papers.map(({text,notes,...meta})=>notes?{...meta,notes}:{...meta,text});
+}
+
+export function checkResearch(papers:Reading[],factor:Factor){
+  const fresh=new Set(papers.filter(p=>!p.notes).map(p=>p.id));
+  const kinds=new Set<string>();
+  for(const ref of factor.references){
+    const paper=papers.find(p=>p.id===ref.paperId);
+    if(!paper||!ref.section.trim()||!ref.application.trim())throw Error('STUDY_REFERENCE_INVALID');
+    kinds.add(paper.kind);
+  }
+  for(const note of factor.notes){
+    if(!fresh.delete(note.paperId)||Object.values(note).some(s=>!s.trim()))throw Error('STUDY_NOTES_INVALID');
+  }
+  if(fresh.size)throw Error('STUDY_NOTES_INVALID');
+  if(!factor.hypothesis.trim()||!kinds.has('paper')||!kinds.has('report'))throw Error('STUDY_REFERENCE_INVALID');
+}
+
+export async function linkResearch(tx:Tx,id:string,{notes,references}:Factor){
+  for(const {paperId,...values} of notes)(await tx.edit(Paper,paperId,null)).notes??=values;
+  for(const key of new Set(references.map(r=>r.paperId))){
+    const paper=await tx.edit(Paper,key,null);
+    if(!paper.factors.includes(id))paper.factors.push(id);
+  }
+}

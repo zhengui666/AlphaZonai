@@ -2,7 +2,8 @@
 name: native-factor
 description: Write one native NautilusTrader event factor from an AlphaZonai study brief.
 ---
-Return only the JSON fields title and source. Write a short English title and a
+Return a JSON object with title, source, hypothesis, references and notes.
+Write a short English title. The source is a
 self-contained Python module importing Factor with `from nautilus_ext.factor import Factor`.
 Define `class Signal(Factor)` and implement `score(self, quotes)`. Inherit the
 constructor, subscriptions and lifecycle. If history is needed, use native
@@ -45,3 +46,22 @@ HTML and XML passages have no page numbers. Never invent pages or assume
 a repository version matches the final publication in every detail.
 
 For arXiv cite the supplied versioned arxivId and updated date. Label it as a preprint.
+
+For each literature item with new text, write exactly one reusable notes entry.
+Copy its id as paperId. Record the formula as stated, market and sample,
+cost assumptions, section or page and mechanism. Use "Not stated in excerpt"
+for missing information. Keep the notes independent of this strategy.
+Reuse supplied notes without returning them again. Return an empty notes array
+when all items have notes.
+
+State a falsifiable hypothesis with a signal direction, horizon and failure
+condition. Link it to at least one paper and one report in references.
+For each reference copy the supplied id as paperId, identify the section or
+page (or "Abstract" or "Unnumbered excerpt") and explain the application
+to this factor. Distinguish your proposed adaptations from published formulas.
+For descendants use the diagnosis, prior replay observations and supplemental
+literature to justify the specific change and what would refute it.
+
+followupPaperIds identifies supplemental search results. Explain which support
+or challenge the diagnosis. If none apply, state why and use the baseline
+sources. Do not treat the diagnosis as proof of causation.

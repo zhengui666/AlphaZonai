@@ -1,3 +1,7 @@
+import {DatabaseSync} from 'node:sqlite';
+import {join} from 'node:path';
+import {promisify} from 'node:util';
+import {deflate,inflate} from 'node:zlib';
 import https from 'node:https';
 import dns from 'node:dns/promises';
 import {BlockList,isIP} from 'node:net';
@@ -93,6 +97,41 @@ async function extract(link:URL):Promise<Document|undefined>{
 
 const pending=new Map<string,Promise<Document|undefined>>();
 const cache=new Map<string,{pdf:Document|undefined;expires:number}>();
+const compress=promisify(deflate),decompress=promisify(inflate);
+let disk:DatabaseSync|undefined;
+export function configureDocumentCache(stateDir:string){
+  disk?.close();
+  cache.clear();
+  disk=new DatabaseSync(join(stateDir,'document-cache.sqlite'));
+  disk.exec('CREATE TABLE IF NOT EXISTS documents (url TEXT PRIMARY KEY, expires INTEGER, body BLOB)');
+  return ()=>{disk?.close();disk=undefined;cache.clear();};
+}
+
+async function persistent(url:URL){
+  const db=disk;
+  if(!db)return {pdf:await extract(url),expires:Infinity};
+  // Bump the key when extraction changes. Keep query strings and arXiv version suffixes.
+  const key='1:'+url.href;
+  try{
+    const row=db.prepare('SELECT body,expires FROM documents WHERE url=? AND expires>?').get(key,Date.now());
+    if(row){
+      const data=await decompress(row.body as Uint8Array,{maxOutputLength:8*1024*1024});
+      return {pdf:JSON.parse(data.toString()) as Document,expires:Number(row.expires)};
+    }
+  }catch{/* Unreadable cache entries are replaced from the original source. */}
+  const pdf=await extract(url);
+  if(!pdf)return;
+  const expires=Date.now()+7*86400000;
+  try{
+    const body=await compress(JSON.stringify(pdf),{level:1});
+    if(body.length<=256*1024){
+      db.prepare('INSERT OR REPLACE INTO documents VALUES (?,?,?)').run(key,expires,body);
+      db.prepare('DELETE FROM documents WHERE expires<=? OR rowid IN (SELECT rowid FROM documents ORDER BY rowid DESC LIMIT -1 OFFSET 512)').run(Date.now());
+    }
+  }catch{/* A full disk must not discard an already extracted article. */}
+  return {pdf,expires};
+}
+
 async function load(url:URL,signal:AbortSignal):Promise<Document|undefined>{
   signal.throwIfAborted();
   const key=url.href;
@@ -103,10 +142,11 @@ async function load(url:URL,signal:AbortSignal):Promise<Document|undefined>{
     await Promise.race(pending.values());
     return load(url,signal);
   }
-  const job=extract(url).catch(()=>undefined).then(pdf=>{
+  const job=persistent(url).catch(()=>undefined).then(result=>{
+    const pdf=result?.pdf;
     pending.delete(key);
     if(cache.size>=24)cache.delete(cache.keys().next().value!);
-    cache.set(key,{pdf,expires:Date.now()+(pdf?3600000:60000)});
+    cache.set(key,{pdf,expires:Math.min(result?.expires??Infinity,Date.now()+(pdf?3600000:60000))});
     return pdf;
   });
   pending.set(key,job);

@@ -24,6 +24,12 @@ Use `alphazonai literature doi --doi 10.5539/ijef.v4n5p156 --token-file TOKEN` t
 
 Read `source`, `doi`, `format`, `fullTextUrl` and `text` when available. PDF results include `pdf.pages` and original page numbers. HTML and JATS XML passages have no inferred page numbers. The model receives excerpts. A result marked `abstract` provides no evidence of a full-text read. Access restrictions or timeouts may leave only the abstract. Install poppler-utils and util-linux for non-container deployments. On a trusted transparent proxy that uses synthetic DNS addresses in 198.18.0.0/15, set ALPHA_PDF_FAKE_IP=1 for the service.
 
+## Paper library and research feedback
+
+Searches automatically save papers and reports. Run `alphazonai papers list` to inspect `data.papers` without another search or model call. Each entry has an `id`, source metadata, retrieved text and linked factor IDs in `factors`. When generating a factor, Codex extracts reusable `notes` for new sources covering `formula`, `market`, `costs`, `section` and `mechanism`. Subsequent generations use available notes in place of repeated model reads of the same excerpts.
+
+Use `alphazonai studies get --id UUID` to inspect a generated factor's `hypothesis` and `references`. Match each `paperId` to the library entry and read `section` and `application` to see how the factor uses the source. When replay feedback is supplied, an additional Codex turn diagnoses the prior Nautilus results. The service supplements the baseline search with a targeted public topic from a controlled list. Private briefs and account results stay out of search terms. Inspect `diagnosis` and `followupQuery` to trace the change.
+
 ## Native factors and historical accounts
 
 For a single manual generation, Codex writes an importable `Signal(Factor)`. AlphaZonai stores its source, configuration and exclusive input cutoff. A replay uses the original saved definitions inside the isolated Nautilus receiver. No tabular factor score or strategy rewrite is involved.

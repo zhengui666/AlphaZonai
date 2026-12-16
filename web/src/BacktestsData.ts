@@ -1,3 +1,4 @@
+import type {PaperEntry} from '../../src/papers.ts'
 import {factorLibrary} from '../../src/factor-library.ts'
 import type {StudySummary} from '../../src/studies.ts'
 
@@ -25,4 +26,10 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
   if (action==='research') return {...definition,...replay,generations:Number(data.get('generations'))}
   const feedback = data.getAll('feedback')
   return {...definition,researchEnd:data.get('researchEnd'),...(parents.length && {parents}),...(feedback.length && {feedback})}
+}
+
+export function filterPapers(papers:PaperEntry[],search:string) {
+  const q=search.trim().toLowerCase()
+  return q ? papers.filter(p=>[p.title,p.source,p.doi,p.arxivId,p.published,p.text,...p.factors,...Object.values(p.notes??{})]
+    .some(field=>field?.toLowerCase().includes(q))) : papers
 }

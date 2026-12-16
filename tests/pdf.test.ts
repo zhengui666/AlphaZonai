@@ -3,7 +3,10 @@ import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import https from 'node:https';
 import {Readable} from 'node:stream';
-import {readDocument,readPdf} from '../src/pdf.ts';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {configureDocumentCache,readDocument,readPdf} from '../src/pdf.ts';
 
 test('PDF retrieval rejects non-public URLs including redirected destinations',async t=>{
   let requests=0;
@@ -41,13 +44,20 @@ trailer << /Root 1 0 R /Size 6 >>
     resolve(res);
     return res;
   });
+  const dir=mkdtempSync(join(tmpdir(),'alpha-docs-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  configureDocumentCache(dir);
   const link='https://example.org/doc.pdf';
   const [a,b]=await Promise.all([readPdf(link),readPdf(link+'#page=1')]);
   assert.equal(a?.pages,1);
   assert.match(a.text,/Market liquidity/);
   assert.equal(a,b);
   assert.equal(await readPdf(link),a);
+  t.after(configureDocumentCache(dir));
+  assert.deepEqual(await readPdf(link),a);
   assert.equal(get.mock.callCount(),1);
+  await readPdf(link+'?version=2');
+  assert.equal(get.mock.callCount(),2);
 });
 
 test('HTML and JATS body extraction excludes abstracts and incomplete landing pages',async t=>{

@@ -3,6 +3,7 @@ import {createRoot} from 'react-dom/client';
 import './app.css';
 import {Icon, LanguageContext, language, link, route, translate, type Language} from './shared.tsx';
 import Research from './Research.tsx';
+import Papers from './Papers.tsx';
 import Performance from './Performance.tsx';
 import Settings from './Settings.tsx';
 import logo from './logo.svg';
@@ -10,6 +11,7 @@ import logo from './logo.svg';
 const pages = {
   research: [Research, '研究', 'Research'],
   library: [Research, '因子库', 'Factor library'],
+  papers: [Papers, '文献库', 'Papers'],
   performance: [Performance, '绩效', 'Performance'],
   settings: [Settings, '设置', 'Settings'],
 } as const;
