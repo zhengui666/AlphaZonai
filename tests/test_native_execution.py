@@ -145,6 +145,33 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual([int(o.filled_qty) for o in orders], [0, 10, 0, 10])
         self.assertEqual(report["openPositions"], 0)
 
+    def test_close_slots_use_only_actual_residual_or_stop_on_unflat_close(self):
+        for has_second_slot in (True, False):
+            with self.subTest(has_second_slot=has_second_slot):
+                quotes = [tick(S), tick(3*S, bid_size=4), tick(3*S+5_000_000, bid_size=1),
+                          tick(3*S+S//2), tick(4*S+S//2)]
+                if has_second_slot:
+                    quotes.append(tick(5*S, bid_size=3))
+                # At-close and next-session quotes cannot repair an invalid prior close.
+                quotes.extend([tick(6*S), tick(DAY+S)])
+                signals = [(S, 2*S, (A.id,))]
+                if not has_second_slot:
+                    signals.append((DAY+S, DAY+2*S, (A.id,)))
+                orders, report = self.replay(
+                    quotes, signals, days=2, ticket_cap_usd="41",
+                    close_slots_ns=[[3*S, 2*S], [S, S//2]],
+                )
+                expected = [(S, 4, 4), (3*S, 4, 1)]
+                if has_second_slot:
+                    expected.append((5*S, 3, 3))
+                self.assertEqual([(o.ts_init-T, int(o.quantity), int(o.filled_qty))
+                                  for o in orders], expected)
+                self.assertTrue(all(o.is_reduce_only and o.time_in_force == TimeInForce.IOC
+                                    for o in orders[1:]))
+                self.assertEqual(report["closeSlotAttempts"], [1, int(has_second_slot)])
+                self.assertEqual(report["openPositions"], int(not has_second_slot))
+                self.assertEqual(report["terminalInvalidSession"], None if has_second_slot else "2024-01-02")
+
     def test_expired_at_arrival_and_no_execution_after_close(self):
         ticks = [tick(S, age=S), tick(2*S), tick(3*S, age=S), tick(4*S)]
         orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (2*S, 3*S, (A.id,))],
