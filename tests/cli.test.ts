@@ -47,7 +47,8 @@ test('native replays reference saved factors and opt into historical orders expl
     assert.deepEqual(JSON.parse(result.out).data.body,{action:'replay',id:run,factors:[strategy,run],
       target:'native',start:'2026-10-01',end:'2026-10-08',execute});
   }
-  const retrospective=await invoke([...args,'--retrospective']);
+  const retrospective=await invoke([...args,'--retrospective','--from-replay',strategy]);
+  assert.equal(JSON.parse(retrospective.out).data.body.fromReplay,strategy);
   assert.equal(JSON.parse(retrospective.out).data.body.retrospective,true);
   assert.match((await invoke(['studies','generate','--retrospective'])).err,/Unknown option --retrospective/);
   await fixture((req,res)=>json(res,200,{id:run,status:'ready'}),async origin=>{
@@ -314,6 +315,7 @@ test('automatic research defaults to three generations and literature search sta
   assert.deepEqual(JSON.parse(result.out).data.body,{action:'research',id:run,brief:'Test',config:{top:1},query,
     target:'history',start:'2026-10-01',end:'2026-10-08',generations:3,execute:false});
   assert.equal(JSON.parse((await invoke([...args,'--generations','5'],'Test')).out).data.body.generations,5);
+  assert.equal(JSON.parse((await invoke([...args,'--fixed-generations'],'Test')).out).data.body.fixedGenerations,true);
   const search=await invoke(['literature','search','--query',query,'--before','2026-01-01','--dry-run']);
   assert.equal(search.code,0,search.err);
   const plan=JSON.parse(search.out).data;
@@ -345,5 +347,38 @@ test('papers list reads persisted notes and linked factors without starting a se
     const result=await invoke(['papers','list','--url',origin]);
     assert.equal(result.code,0,result.err);
     assert.deepEqual(JSON.parse(result.out).data,{papers});
+  });
+});
+
+test('rerun copies saved replay conditions and compares the new ID with its source',async()=>{
+  const original={action:'replay',id:strategy,target:'previous',factors:[strategy],execute:true,retrospective:true,
+    start:'2026-10-01',end:'2026-10-08'};
+  const requests:string[]=[];
+  await fixture(async(req,res)=>{
+    requests.push(req.method+' '+req.url);
+    if(req.method==='POST'){
+      let body='';for await(const chunk of req)body+=chunk;
+      assert.deepEqual(JSON.parse(body),{...original,id:run,fromReplay:strategy});
+      return json(res,202,{id:run,status:'backtesting'});
+    }
+    json(res,200,{...original,receipt:{}});
+  },async origin=>{
+    for(const args of [['rerun','--from-replay'],['compare','--baseline']]){
+      const result=await invoke(['studies',...args,strategy,'--id',run,'--url',origin]);
+      assert.equal(result.code,0,result.err);
+    }
+  });
+  assert.deepEqual(requests,['GET /api/studies/'+strategy,'POST /api/studies','GET /api/compare/'+strategy+'/'+run]);
+});
+
+test('target discovery keeps calendars compact until a target is selected',async()=>{
+  const summary={dates:['2026-10-01','2026-10-05'],latencyNs:123};
+  const targets=[{id:'history',summary},{id:'other',summary}];
+  await fixture((req,res)=>json(res,200,{targets}),async origin=>{
+    const args=['strategies','targets','--url',origin];
+    const list=await invoke(args);
+    assert.deepEqual(JSON.parse(list.out).data.targets[0].summary,{sessions:2,first:'2026-10-01',last:'2026-10-05',latencyNs:123});
+    const detail=await invoke([...args,'--target','history']);
+    assert.deepEqual(JSON.parse(detail.out).data.targets,[targets[0]]);
   });
 });

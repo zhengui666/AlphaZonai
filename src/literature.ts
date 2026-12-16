@@ -27,7 +27,30 @@ export async function lookupPaper(doi:string,before?:string){
   return result;
 }
 
+const searches=new Map<string,{expires:number;result:Promise<Literature[]>}>();
+
 export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf,supplement=false):Promise<Literature[]>{
+  signal?.throwIfAborted();
+  if(parse!==readPdf)return collectLiterature(query,signal,before,parse,supplement);
+  const key=JSON.stringify([query,before,supplement]);
+  let hit=searches.get(key);
+  if(!hit||hit.expires<=Date.now()){
+    // Cancel only the requesting wait, as another study can share this search.
+    const result=collectLiterature(query,undefined,before,parse,supplement);
+    hit={expires:Date.now()+60000,result};
+    if(searches.size>=32)searches.delete(searches.keys().next().value!);
+    searches.set(key,hit);
+    result.catch(()=>{if(searches.get(key)===hit)searches.delete(key);});
+  }
+  if(!signal)return hit.result;
+  const stop=Promise.withResolvers<never>();
+  const abort=()=>stop.reject(signal.reason);
+  signal.addEventListener('abort',abort,{once:true});
+  try{return await Promise.race([hit.result,stop.promise]);}
+  finally{signal.removeEventListener('abort',abort);}
+}
+
+async function collectLiterature(query:string,signal:AbortSignal|undefined,before:string|undefined,parse:typeof readPdf,supplement:boolean):Promise<Literature[]>{
   const until=before?new Date(Date.parse(before)-86400000).toISOString().slice(0,10):undefined;
   async function read(endpoint:string,params:Record<string,string>){
     const timeout=AbortSignal.timeout(18000);
@@ -122,7 +145,7 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
     signal?.throwIfAborted();
     const reportsFound=[...articles.slice(0,1),...files,...articles.slice(1)].slice(0,2);
     const found=[...p,...reportsFound];
-    if(!supplement&&p.length&&reportsFound.length)return found;
+    if(!supplement&&p.length)return found;
     if(supplement){
       // A generic market word alone cannot explain the diagnosed issue.
       const topic=terms.filter(t=>!['stock','stocks','equity','market'].includes(t));

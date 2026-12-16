@@ -87,7 +87,7 @@ function App() {
         </div>
       </div>
     </header>
-    <main><Screen {...page} key={page.parts.join('/')}/></main>
+    <main><Screen {...page} key={section==='signals' ? section : page.parts.join('/')}/></main>
   </LanguageContext.Provider>
 }
 

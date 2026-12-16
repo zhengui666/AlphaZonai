@@ -49,6 +49,8 @@ export function Lineage({items, id}: {items: Factors; id?: string}) {
     </div>
     <div className="row small">
       <a href={link('research',focus.id)+'?from=signals'}>{focus.title || focus.id} <ArrowUpRight size={14}/></a>
+      {!focus.skill && focus.action==='generate' && <span className="badge">{t('推断算子','Inferred operator')}</span>}
+      {focus.repairOf && <a href={link('signals',focus.repairOf)}>{t('修订自','Repaired from')} · {focus.repairOf.slice(0,8)} ↗</a>}
       {focus.skill && <code>Skill · {focus.skill}</code>}
       {focus.researchId && <a href={link('research',focus.researchId)}>{t('来源研究','Source study')} ↗</a>}
       {focus.feedback.map((key,i) => <a key={key} href={link('backtests',key)}>{t('回测反馈','Feedback')} {i+1} ↗</a>)}

@@ -1,4 +1,6 @@
-import {spawn} from 'node:child_process';
+import {stat} from 'node:fs/promises';
+import {promisify} from 'node:util';
+import {execFile,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {timingSafeEqual} from 'node:crypto';
 import {z,type JSONType as JsonValue} from 'zod';
@@ -26,10 +28,47 @@ export function authorizedStrategyWrite(header:string|undefined,token:string){
   return a.length===b.length&&timingSafeEqual(a,b);
 }
 
-type Request={id:string;study:JsonValue;start:string;end:string;research_end:string};
+export type TargetSummary={dates:string[];inputs:string[];fee:string;latencyNs:number;nameCount:number;
+  revision:string;nautilus?:string;error?:string};
+const summaries=new Map<string,TargetSummary>();
+const inspect=promisify(execFile);
+
+export async function targetViews({python,targets}:ReceiverSettings){
+  const profiles=new Map<string,TargetSummary>(),pending:string[]=[];
+  const key=(profile:string)=>python+'\0'+profile;
+  await Promise.all([...new Set(targets.map(t=>t.profile))].map(async profile=>{
+    const file=await stat(profile,{bigint:true}).catch(()=>undefined);
+    const revision=file?.isFile()?[file.ino,file.mtimeNs,file.ctimeNs].join('-'):'';
+    const cached=summaries.get(key(profile));
+    if(cached&&cached.revision===revision)return profiles.set(profile,cached);
+    profiles.set(profile,{dates:[],inputs:[],fee:'',latencyNs:0,nameCount:0,revision,error:'STRATEGY_TARGET_CONFIG'});
+    if(revision)pending.push(profile);
+  }));
+  if(pending.length){
+    const rows=await inspect(python,[receiver,'--describe',...pending],{
+      maxBuffer:16*1024*1024,timeout:30000,env:{PATH:process.env.PATH,LANG:'C.UTF-8'},
+    }).then(({stdout})=>JSON.parse(stdout) as TargetSummary[]).catch(()=>[]);
+    for(const [i,profile] of pending.entries()){
+      const summary=profiles.get(profile)!;
+      if(rows[i]?.revision!==summary.revision)continue;
+      Object.assign(summary,{error:undefined},rows[i]);
+      if(!summary.error||summary.error==='STRATEGY_PLAN_INVALID')summaries.set(key(profile),summary);
+    }
+  }
+  return targets.map(({id,label,roles,profile})=>({id,label,roles,summary:profiles.get(profile)!}));
+}
+
+export async function targetSummary(settings:ReceiverSettings,id:string):Promise<TargetSummary>{
+  const target=settings.targets.find(t=>t.id===id);
+  if(!target)throw Error('STRATEGY_TARGET_MISSING');
+  return (await targetViews({python:settings.python,targets:[target]}))[0].summary;
+}
+
+export type FactorError={type:string;line:number;index:number;field?:string};
+type Request={id:string;profileRevision?:string;study:JsonValue;start:string;end:string;research_end:string};
 const reasons=new Set(['STRATEGY_RECEIVER_TIMEOUT','STRATEGY_CONFIG_MISMATCH','STRATEGY_BACKTEST_DATES',
   'STRATEGY_TITLE_TOO_LONG','STRATEGY_SOURCE_TOO_LARGE','STRATEGY_CONFIG_TOO_LARGE',
-  'STRATEGY_PLAN_INVALID','STRATEGY_RECEIPT_INVALID','STRATEGY_TARGET_MISSING','STRATEGY_BACKTEST_FAILED']);
+  'STRATEGY_PLAN_INVALID','STRATEGY_FACTOR_ERROR','STRATEGY_RECEIPT_INVALID','STRATEGY_TARGET_MISSING','STRATEGY_TARGET_CHANGED','STRATEGY_BACKTEST_FAILED']);
 
 export function receiverProblem(stderr:string){
   try{
@@ -57,7 +96,14 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,reque
     p.on('error',()=>fail(timeout.aborted?'STRATEGY_RECEIVER_TIMEOUT':'STRATEGY_BACKTEST_FAILED'));
     p.stdin.on('error',()=>{});
     p.on('close',code=>{
-      if(code!==0)return fail(receiverProblem(stderr));
+      if(code!==0){
+        const problem=receiverProblem(stderr);
+        if(problem==='STRATEGY_FACTOR_ERROR'){
+          const {detail}=JSON.parse(stderr.trim().split('\n').at(-1)!);
+          return reject(Object.assign(Error(problem),{detail}));
+        }
+        return fail(problem);
+      }
       try{
         const report=studyReceipt.parse(JSON.parse(Buffer.concat(out).toString('utf8')));
         if(report.id!==request.id)return fail('STRATEGY_RECEIPT_INVALID');

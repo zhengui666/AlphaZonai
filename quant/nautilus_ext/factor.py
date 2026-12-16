@@ -120,6 +120,9 @@ class Factor(Actor):
         decision = Decision(at_ns, at_ns + self.horizon_ns, selected,
                             MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)))
         report = self._report
+        # Keep the common daily single-name path compact even for a decade of sessions.
+        if self.interval_ns == 0 and self.top == 1:
+            report.setdefault("picks", {})[str(at_ns)] = str(selected[0]) if selected else None
         report["decisions"] += 1
         report["selected"] += bool(selected)
         report["insufficient"] += insufficient

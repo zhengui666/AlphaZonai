@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {receiverProblem,authorizedStrategyWrite,callTarget,validateTargets} from '../src/strategy.ts';
+import {receiverProblem,authorizedStrategyWrite,callTarget,targetViews,validateTargets} from '../src/strategy.ts';
 
 test('bearer authorizes writes; absence and mismatches do not',()=>{
   assert.equal(authorizedStrategyWrite('Bearer configured','configured'),true);
@@ -34,4 +34,14 @@ test('receiver issues are limited to structured codes for the expected operation
   assert.equal(receiverProblem(JSON.stringify({stage:'backtest',code})),code);
   assert.equal(receiverProblem(JSON.stringify({stage:'stage',code})),'STRATEGY_BACKTEST_FAILED');
   assert.equal(receiverProblem('{"stage":"backtest","code":"secret"}'),'STRATEGY_BACKTEST_FAILED');
+});
+
+test('targets sharing a profile keep their own labels and report missing calendars',async()=>{
+  const profile=new URL('../package.json',import.meta.url).pathname;
+  const targets=validateTargets(['one','two'].map(id=>({id,label:id,kind:'local',roles:['backtest'],profile})));
+  const views=await targetViews({python:'python3',targets});
+  assert.deepEqual(views.map(v=>v.label),['one','two']);
+  assert.equal(views[0].summary.error,'STRATEGY_PLAN_INVALID');
+  assert.deepEqual(views[0].summary,views[1].summary);
+  assert.equal((await targetViews({python:'/missing/python',targets}))[0].summary.error,'STRATEGY_TARGET_CONFIG');
 });

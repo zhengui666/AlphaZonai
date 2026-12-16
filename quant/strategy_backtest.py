@@ -1,6 +1,8 @@
 """Run a native Nautilus backtest. Called only inside the isolated receiver."""
 import json
 import contextlib
+import re
+import traceback
 import sys
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
@@ -386,11 +388,24 @@ def main():
         node.dispose()
 
 
+def factor_error(exc):
+    if isinstance(exc, SyntaxError):
+        frames = [(exc.filename, exc.lineno)]
+    else:
+        frames = [(frame.f_code.co_filename, line) for frame, line in traceback.walk_tb(exc.__traceback__)]
+    for file, line in reversed(frames):
+        match = re.fullmatch(r"/work/signal_(\d+)\.py", file or "")
+        if match:
+            field = exc.args[0] if isinstance(exc, KeyError) and exc.args else getattr(exc, "name", None)
+            return dict(type=type(exc).__name__, index=int(match[1]), line=line,
+                        field=field if isinstance(field, str) else None)
+
+
 if __name__ == "__main__":
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = main()
         print(json.dumps(result, allow_nan=False, separators=(",", ":")))
     except Exception as exc:
-        print(json.dumps({"error": getattr(exc, "code", "STRATEGY_BACKTEST_FAILED")}))
+        print(json.dumps({"detail": factor_error(exc)}))
         raise SystemExit(1)

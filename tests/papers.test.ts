@@ -4,7 +4,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Store} from '../src/store.ts';
-import {archivePapers,linkResearch,listPapers,readingList} from '../src/papers.ts';
+import {archivePapers,linkResearch,listPapers,readingList,checkResearch} from '../src/papers.ts';
 
 test('reopening the library reuses notes only for the same version and reading format',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'az-papers-')),file=join(dir,'alpha.sqlite');
@@ -24,5 +24,15 @@ test('reopening the library reuses notes only for the same version and reading f
   assert.equal(input[0].notes?.market,'US');
   assert.equal(input[0].text,undefined);
   assert.ok(input.slice(1).every(x=>x.text&&!x.notes));
-  assert.deepEqual((await reopened.commit(listPapers)).find(p=>p.id===entry.id)?.factors,['a']);
+  const [edited]=await reopened.commit(tx=>archivePapers(tx,[{...paper,text:'Different passages'}]));
+  assert.equal(edited.id,entry.id);
+  assert.equal(readingList([edited])[0].text,'Different passages');
+  assert.equal(edited.notes,undefined);
+  const factor={title:'A',source:'code',hypothesis:'Test',notes:[note],
+    references:[{paperId:entry.id,section:note.section,application:'Check trading costs'}]};
+  checkResearch([entry],factor);
+  await reopened.commit(tx=>linkResearch(tx,'b',{...factor,papers:[entry]}));
+  const latest=(await reopened.commit(listPapers)).find(p=>p.id===entry.id)!;
+  assert.equal(latest.notes,undefined);
+  assert.deepEqual(latest.factors,['a','b']);
 });

@@ -125,3 +125,4 @@
   .study-bar { display: block; }
   .study-bar svg { display: none; }
 }
+.round-review {grid-column: 2 / -1; padding-bottom: 10px}

@@ -120,6 +120,7 @@ class FactorTest(unittest.TestCase):
         row, = self.replay(left, [tick(A, 10), tick(B, 10, ask=10.03)], others=(right,))
         self.assertEqual(row.selected, (A.id,))
         self.assertEqual(left.report(), right.report())
+        self.assertEqual(left.report()["picks"], {str(row.at_ns): str(A.id)})
 
     def test_reject_invalid_counts_and_scores(self):
         params = dict(offset_ns=10, horizon_ns=5, max_age_ns=0)

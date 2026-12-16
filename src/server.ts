@@ -10,14 +10,16 @@ import {Store,ctx,type Tx} from './store.ts';
 import {createCogAlpha} from './extension.ts';
 import {configureCodex,closeCodex} from './codex/client.ts';
 import {modelRoutes} from './model-routes.ts';
-import {listCalls,showCall,resolveCall,modelUsage} from './model-log.ts';
+import {listCalls,showCall,resolveCall,modelUsage,studyUsage} from './model-log.ts';
 import {z} from 'zod';
 import {lookupPaper,searchLiterature} from './literature.ts';
 import {factorLibrary} from './factor-library.ts';
 import {getStudy,listStudies,submitStudy} from './studies.ts';
 import {bindAccount,choice,type ModelChoice,type ResearchProfile} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
-import {authorizedStrategyWrite,strategyId} from './strategy.ts';
+import {isDeepStrictEqual} from 'node:util';
+import {compareReceipts} from './comparison.ts';
+import {authorizedStrategyWrite,strategyId,targetViews} from './strategy.ts';
 import {importPerformance,performanceReport,PerformanceIndex,PerformanceReport} from './performance.ts';
 import {reconcileReviews,Reviews,ReviewInputs,reviewRequest,sameReviewRequest} from './review.ts';
 import {createDailySchedule,DailyScheduleState,ensureDailySchedule} from './daily-review.ts';
@@ -157,10 +159,31 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/papers'&&method==='GET')return send(res,200,{papers:await root.commit(listPapers,ctx)});
     if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx))});
-    if(path==='/api/studies'&&method==='GET')return send(res,200,{studies:await root.commit(listStudies,ctx)});
+    if(path==='/api/studies'&&method==='GET'){
+      const studies=await root.commit(listStudies,ctx);
+      if(url.searchParams.get('compact')!=='1')return send(res,200,{studies});
+      return send(res,200,{studies:studies.map(({config,references,diagnosis,hypothesis,newPaperIds,followupPaperIds,environment,rounds,...s})=>({
+        ...s,rounds:rounds?.map(({factor,replay,baselineReplay,decision,selectedFactor})=>({factor,replay,baselineReplay,decision,selectedFactor})),
+      }))});
+    }
+    if(path.startsWith('/api/compare/')&&method==='GET'){
+      const ids=path.slice('/api/compare/'.length).split('/');
+      if(ids.length!==2||ids[0]===ids[1]||!ids.every(id=>strategyId.test(id)))throw Error('BAD_REQUEST');
+      const [a,b]=await root.commit(tx=>ids.map(id=>getStudy(tx,id)),ctx);
+      if(!a||!b)return send(res,404,{code:'STUDY_NOT_FOUND'});
+      if(a.status!=='completed'||b.status!=='completed'||!a.receipt||!b.receipt||
+        a.target!==b.target||a.start!==b.start||a.end!==b.end||a.execute!==b.execute||
+        (a.environment&&b.environment&&!isDeepStrictEqual(a.environment,b.environment)))
+        throw Error('STUDY_COMPARISON_MISMATCH');
+      const comparison=await compareReceipts((await nautilusSettings()).python,a.receipt,b.receipt);
+      return send(res,200,{comparison,environmentKnown:!!(a.environment&&b.environment),sameConfig:isDeepStrictEqual(a.config,b.config)});
+    }
     if(path.startsWith('/api/studies/')&&method==='GET'){
       const id=path.slice('/api/studies/'.length);
-      const record=strategyId.test(id)&&await root.commit(tx=>getStudy(tx,id),ctx);
+      const record=strategyId.test(id)&&await root.commit(tx=>{
+        const study=getStudy(tx,id);
+        return study?.task?{...study,usage:studyUsage(tx,study.task)}:study;
+      },ctx);
       return record?send(res,200,record):send(res,404,{code:'NOT_FOUND'});
     }
     if(path==='/api/performance'&&method==='POST'){
@@ -225,8 +248,8 @@ const server=createServer(async (req,res)=>{
       return report?send(res,200,report):send(res,404,{code:'NOT_FOUND'});
     }
     if(path==='/api/strategy-targets'&&method==='GET'){
-      const {targets,strategyToken}=await nautilusSettings();
-      return send(res,200,{targets:targets.map(({id,label,roles})=>({id,label,roles})),enabled:Boolean(strategyToken),canImport});
+      const settings=await nautilusSettings();
+      return send(res,200,{targets:await targetViews(settings),enabled:Boolean(settings.strategyToken),canImport});
     }
     if(path==='/api/runtime'&&method==='GET'){
       const queue=await root.commit(({db})=>Object.fromEntries(db.prepare(
@@ -281,7 +304,7 @@ const server=createServer(async (req,res)=>{
       'SERVICE_TIER_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
       'INVALID_PERFORMANCE_REPORT'];
     const status=message==='STUDY_PAPER_NOT_FOUND'?404:['SANDBOX_UNAVAILABLE','STUDY_LITERATURE_UNAVAILABLE'].includes(message)?503:invalid.includes(message)?400:
-      ['MODEL_CALL_INACTIVE','TARGETS_CHANGED'].includes(message)?409:
+      ['MODEL_CALL_INACTIVE','TARGETS_CHANGED','STUDY_COMPARISON_MISMATCH'].includes(message)?409:
       message==='PERFORMANCE_REPORT_TOO_LARGE'?413:500;
     if(status===500)console.error(error);
     if(res.headersSent)res.end();

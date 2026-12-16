@@ -2,13 +2,15 @@ import {useEffect, useRef, useState, type FormEvent} from 'react'
 import {ArrowUpRight, ChevronDown, FileInput, FlaskConical, Play, Plus, SlidersHorizontal, Sparkles} from 'lucide-react'
 import type {StudySummary} from '../../src/studies'
 import {readyFactor} from '../../src/factor-library'
-import {dayAfter, studyRequest} from './BacktestsData'
+import type {TargetSummary} from '../../src/strategy'
+import {researchWindow} from '../../src/windows'
+import {dayAfter, lastDay, differentSettings, dates, studyRequest} from './BacktestsData'
 import {link, newId, request, type PageProps} from './client'
 import {Feedback, PageTitle, TokenField, useLang, useResource} from './shared'
 import {signalSettings, templates} from './ideas'
 
 type Action = StudySummary['action']
-type Environments = {enabled:boolean; canImport:boolean; targets:{id:string; label:string}[]}
+type Environments = {enabled:boolean; canImport:boolean; targets:{id:string; label:string; summary:TargetSummary}[]}
 type Idea = ReturnType<typeof templates>[number]
 
 function ids(raw: string | null) {
@@ -37,6 +39,8 @@ export function Composer({parts,query}:PageProps) {
   const signals = list.data?.studies.filter(readyFactor) ?? []
   const parents = refine ? signals.filter(s => selected.includes(s.id)) : []
   const back = action === 'import' || action === 'generate' ? link('signals') : link(action === 'replay' ? 'backtests' : 'research')
+  const replaySourceMissing = action==='replay' && query.has('fromReplay') &&
+    !list.data?.studies.some(s=>s.action==='replay' && s.id===query.get('fromReplay'))
   const waiting = env.loading || list.loading
   return <div className="composer stack">
     <PageTitle title={title} back={back}>
@@ -54,6 +58,8 @@ export function Composer({parts,query}:PageProps) {
         </div>
       </div> : refine && parents.length !== selected.length ?
       <Feedback error={Error('STUDY_FACTOR_NOT_READY')} retry={list.reload}/> :
+      replaySourceMissing ?
+      <Feedback error={Error('NOT_FOUND')} retry={list.reload}/> :
       <StudyForm action={action} idea={idea} env={env.data} signals={signals} parents={parents}
         studies={list.data?.studies ?? []} query={query} key={query.toString()}/>)}
   </div>
@@ -73,12 +79,18 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   const preset = query.get('query')?.slice(0,300)
   const keywords = preset || idea?.query || parents[0]?.query || 'intraday stock returns'
   const [brief, setBrief] = useState<string>()
-  const [selected,setSelected] = useState(ids(query.get('factors')).filter(id => signals.some(s=>s.id===id)))
-  const [retrospective,setRetrospective] = useState(false)
-  const [start,setStart] = useState<string>()
+  const source = replay ? studies.find(s=>s.action==='replay' && s.id===query.get('fromReplay')) : undefined
+  const [selected,setSelected] = useState(source?.factors ?? ids(query.get('factors')).filter(id => signals.some(s=>s.id===id)))
+  const [targetId,setTarget] = useState(source?.target)
+  const [end,setEnd] = useState(source?.end ? lastDay(source.end) : undefined)
+  const [rounds,setRounds] = useState(auto ? 3 : 1)
+  const [separate,setSeparate] = useState(false)
+  const [execute,setExecute] = useState(source?.execute ?? false)
+  const [retrospective,setRetrospective] = useState(source?.retrospective ?? false)
+  const [start,setStart] = useState(source?.start)
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState<unknown>()
-  const submission = useRef<{key:string; id:string} | null>(null)
+  const submission = useRef<{key:string; ids:string[]} | null>(null)
   const chosen = signals.filter(s=>selected.includes(s.id))
   const cutoff = chosen.map(s=>s.researchEnd).sort().at(-1)
   const baseline = previous + '-01-01'
@@ -87,6 +99,28 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   const feedback = studies.filter(s => s.action==='replay' && s.status==='completed' && s.factors?.some(id=>parentsIds.includes(id)))
   const minDate = parents.map(s=>s.researchEnd).sort().at(-1)
   const last = today.slice(0,4) + '-01-01'
+  const until = end ?? (first >= last ? today : previous+'-12-31')
+  const changed = source && [
+    source.target!==targetId && t('环境','Target'),
+    (source.start!==first || source.end && lastDay(source.end)!==until) && t('日期','Dates'),
+    Boolean(source.execute)!==execute && t('模式','Mode'),
+    Boolean(source.retrospective)!==retrospective && t('回顾性','Retrospective'),
+    source.factors?.join()!==selected.join() && t('信号','Signals'),
+  ].filter(Boolean)
+  const options = backtest ? env.targets.map(target=>{
+    const days=target.summary.dates.filter(d=>d>=first && d<=until)
+    return {...target,days}
+  }) : []
+  const selectedTarget = targetId ? options.find(x=>x.id===targetId) :
+    options.reduce<typeof options[number]|undefined>((best,x)=>!x.summary.error && (!best || x.days.length>best.days.length) ? x : best,undefined)
+  const summary = selectedTarget?.summary
+  const days = selectedTarget?.days ?? []
+  const enough = !!first && !!until && !summary?.error && days.length>=rounds && rounds>0
+  const windows = auto && enough && Number.isInteger(rounds) && until<'9999-12-31' ?
+    Array.from({length:rounds},(_,i)=>researchWindow(first,dayAfter(until),rounds,i,days)) : []
+  const differences = differentSettings(replay ? chosen : parents)
+  const split = replay && selected.length>1 && (!!differences.length || separate)
+  const incompatible = differences.length>0 && !split
   const needsTarget = backtest && !env.targets.length
   const setup = needsTarget || !env.enabled
   const SubmitIcon = {research:FlaskConical, replay:Play, import:FileInput, generate:Sparkles}[action]
@@ -96,33 +130,54 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   }[action]
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (busy || setup) return
+    if (busy || setup || incompatible || (backtest && !enough)) return
     const data = new FormData(event.currentTarget)
     setBusy(true)
     setError(undefined)
     try {
       if (backtest) data.set('end',dayAfter(String(data.get('end'))))
+      if (replay) {
+        data.delete('factors')
+        for (const id of selected) data.append('factors',id)
+      }
       const body = studyRequest(action,'',data,parentsIds)
       // Reuse a submission ID after a network error, without retaining the token.
-      const key = JSON.stringify(body)
-      if (submission.current?.key !== key) submission.current = {key,id:newId()}
-      const id = submission.current.id
+      const requests = split ? selected.map(f=>({...body,factors:[f]})) : [body]
+      const key = JSON.stringify(requests)
+      if (submission.current?.key !== key) submission.current = {key,ids:requests.map(()=>newId())}
+      const ids = submission.current.ids
       const path = importing ? '/api/studies/import' : '/api/studies'
-      await request(path, {...body,id}, undefined, String(data.get('token')).trim())
-      location.hash = link(replay ? 'backtests' : 'research',id)
+      for (const [i,payload] of requests.entries()) {
+        await request(path, {...payload,id:ids[i]}, undefined, String(data.get('token')).trim())
+      }
+      location.hash = split ? link('backtests',ids[1])+'?compare='+ids[0] : link(replay ? 'backtests' : 'research',ids[0])
     } catch (problem) { setError(problem) }
     finally { setBusy(false) }
   }
 
   return <form className="stack panel" onSubmit={submit}>
+    {source && <div className="small stack">
+      {!!changed?.length && <span className="muted">{t('已更改','Changed')} · {changed.join(' / ')}</span>}
+      <input type="hidden" name="fromReplay" value={source.id}/>
+      <a href={link('backtests',source.id)}>{t('原回测','Original backtest')} · {source.target} · {dates(source)} · {source.execute?t('账户','Account'):t('信号','Signals')} {source.retrospective && t('回顾性','Retrospective')} ↗</a>
+      {!source.environment ? t('原环境版本未知','Original environment revision unknown') :
+        source.environment.revision!==summary?.revision && t('环境版本已变化','Environment revision changed')}
+    </div>}
+    {!!differences.length && <div className="badge warn" role="alert">{t('参数不同，无法合成','Incompatible settings')} · {differences.join(', ')}</div>}
     {replay ? <fieldset className="signal-picker">
       <legend>{t('选择信号','Choose signals')} · {selected.length}</legend>
+
       <div className="pick-list">{signals.map(signal=>
         <label className="row" key={signal.id}>
           <input type="checkbox" name="factors" value={signal.id} checked={selected.includes(signal.id)}
             onChange={e => setSelected(e.target.checked ? [...selected,signal.id] : selected.filter(id=>id!==signal.id))}/>
           <span>{signal.title}</span><span className="muted small">{signal.researchEnd}</span>
         </label>)}</div>
+      {selected.length>1 && <div className="row">
+        <label><input type="radio" checked={split} onChange={()=>setSeparate(true)}/>{t('分开比较','Run separately')}</label>
+        <label><input type="radio" checked={!split} onChange={()=>setSeparate(false)} disabled={!!differences.length}/>{t('合成组合','Combine ranks')}</label>
+        {split && <span className="small muted">{t('基线','Baseline')} · {signals.find(s=>s.id===selected[0])?.title}</span>}
+      </div>}
     </fieldset> : importing ? <>
       <label className="field">{t('信号名称','Signal name')}<input name="title" maxLength={96} required/></label>
       <label className="field">{t('本地源代码','Local source code')} · Python
@@ -146,13 +201,22 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
         </label>
         <label className="field">{t('结束日期','End date')}
           <input type="date" name="end" required min={first} max="9999-12-30"
-            defaultValue={first >= last ? today : previous+'-12-31'}/>
+            value={until} onChange={e=>setEnd(e.target.value)}/>
         </label>
       </div>
       {!needsTarget && <label className="field">{t('回测环境','Backtest environment')}
-        <select name="target" required>{env.targets.map(target=>
-          <option value={target.id} key={target.id}>{target.label}</option>)}</select>
+        <select name="target" required value={selectedTarget?.id ?? ''} onChange={e=>setTarget(e.target.value)}>
+          {!selectedTarget && <option value="">{t('请选择可用环境','Select available environment')}</option>}
+          {options.map(target=><option value={target.id} key={target.id} disabled={!!target.summary.error}>
+            {target.label} · {target.days.length} {t('天','days')}
+          </option>)}
+        </select>
       </label>}
+      {summary && !summary.error && <div className="small muted">
+        {summary.inputs.join(' / ')} · {summary.nameCount} {t('个标的','symbols')} · {summary.fee} · {summary.latencyNs/1e6} ms
+        {windows.length>0 && <div>{t('每轮计划交易日','Scheduled days per round')} · {windows.map(w=>days.filter(d=>d>=w.start && d<w.end).length).join(' / ')}</div>}
+      </div>}
+      {!needsTarget && !enough && <div role="alert">{t('所选期间交易日不足，请调整环境、日期或轮数','Insufficient scheduled sessions. Adjust target, dates or rounds.')}</div>}
     </> : <label className="field">{t('资料早于','Sources before')}
       <input type="date" name="researchEnd" required defaultValue={minDate && minDate>today ? minDate : today} min={minDate}/>
     </label>}
@@ -162,20 +226,21 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
       <div className="pick-list">{feedback.map(run=>
         <label className="row" key={run.id}>
           <input type="checkbox" name="feedback" value={run.id} defaultChecked={ids(query.get('feedback')).includes(run.id)}/>
-          <span>{run.target}</span><span className="muted small">{stampRange(run)}</span>
+          <span>{run.target}</span><span className="muted small">{dates(run)}</span>
         </label>)}</div>
     </fieldset>}
-    <details className="advanced" open={importing || (error instanceof Error && ['STUDY_CONFIG_INVALID','STUDY_RESEARCH_DATES'].includes(error.message)) || undefined}>
+    <details className="advanced" open={!!source || importing || (error instanceof Error && ['STUDY_CONFIG_INVALID','STUDY_RESEARCH_DATES'].includes(error.message)) || undefined}>
       <summary><SlidersHorizontal size={16}/>{t('高级设置','Advanced settings')}<ChevronDown size={16}/></summary>
       <div className="stack">
         {!replay && !importing && <label className="field">{t('资料关键词（英文）','Search keywords')}
           <input name="query" defaultValue={keywords} maxLength={300} required/>
         </label>}
         {auto && <label className="field">{t('研究轮数','Rounds')}
-          <input name="generations" type="number" min="1" defaultValue="3" required/>
+          <input name="generations" type="number" min="1" value={rounds || ''} onChange={e=>setRounds(Number(e.target.value))} required/>
         </label>}
+        {auto && <label className="row"><input type="checkbox" name="fixedGenerations"/>{t('严格执行指定轮数','Run all requested rounds')}</label>}
         {backtest && <label className="row">
-          <input type="checkbox" name="execute"/>{t('计算历史账户收益','Include historical account returns')}
+          <input type="checkbox" name="execute" checked={execute} onChange={e=>setExecute(e.target.checked)}/>{t('计算历史账户收益','Include historical account returns')}
         </label>}
         {replay && <label className="row">
           <input type="checkbox" name="retrospective" checked={retrospective} onChange={e=>setRetrospective(e.target.checked)}/>
@@ -192,7 +257,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
       </a> : <span/>}
       {setup ? <a className="btn primary" href={link('settings','nautilus')} target="_blank" rel="noopener">
         {needsTarget ? t('设置回测环境','Set up backtests') : t('设置策略密钥','Set strategy token')}<ArrowUpRight/>
-      </a> : <button type="submit" disabled={busy || (replay && !selected.length)} className="btn primary">
+      </a> : <button type="submit" disabled={busy || incompatible || (backtest && !enough) || (replay && !selected.length)} className="btn primary">
         <SubmitIcon/>{busy ? t('提交中…','Submitting…') : submitText}
       </button>}
     </div>
@@ -224,8 +289,4 @@ function SignalOptions({parent,idea,importing}: {parent?:StudySummary; idea?:Ide
       <textarea name="config" required className="code-input" spellCheck={false} rows={5} defaultValue={settings}/>
     </label> : <input type="hidden" name="config" value={settings}/>}
   </>
-}
-
-function stampRange(run:StudySummary) {
-  return run.start && run.end ? run.start+' – '+new Date(Date.parse(run.end)-86400000).toISOString().slice(0,10) : ''
 }

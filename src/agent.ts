@@ -32,8 +32,9 @@ const studySkills:Partial<Record<string,StudySkill>>={
 
 export function createAgent(connect:Connect):Ask{
   return async(api,ctx,id,prompt,{ownerId,model,skill})=>{
-    const stage=studySkills[id];
-    const purpose=id==='study:factor'?'factor':stage??(
+    const [scope,step,revision]=id.split(':');
+    const stage=studySkills[scope+':'+step];
+    const purpose=scope==='study'&&step==='factor'?'factor':stage??(
       id==='review:question'?'review-question':
       id==='review:diagnosis'?'review-diagnosis':'review-decision');
     const study=purpose==='factor'||!!stage;
@@ -41,7 +42,7 @@ export function createAgent(connect:Connect):Ask{
       await skillInstructions('native-factor')+(skill?'\n\n'+await skillInstructions(skill):''):
       stage?await skillInstructions(stage):reviewInstructions;
     const request:Request={taskId:api.taskId,ownerType:study?'study':'review',ownerId,
-      requestKey:id,sessionKey:(study?ownerId:api.taskId)+':'+purpose,purpose,model,instructions,prompt,tools:[]};
+      requestKey:id,sessionKey:(study?ownerId:api.taskId)+':'+purpose+(revision?':'+revision:''),purpose,model,instructions,prompt,tools:[]};
     const call=await api.transaction(tx=>reserveCall(tx,request,true),ctx);
     if(['failed','blocked','cancelled'].includes(call.status))throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
     const contract=outputContract(purpose);

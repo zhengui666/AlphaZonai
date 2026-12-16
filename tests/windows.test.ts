@@ -10,3 +10,13 @@ test('generation boundaries preserve leap days and the entire exclusive range',(
   ]);
   assert.throws(()=>researchWindow('2024-02-28','2024-03-01',3),/STUDY_RESEARCH_DATES/);
 });
+
+test('calendar windows keep the requested span and split scheduled sessions only',()=>{
+  const dates=['2026-12-10','2026-12-11','2026-12-14','2026-12-15','2026-12-16'];
+  assert.deepEqual([0,1,2].map(i=>researchWindow('2026-12-11','2026-12-16',3,i,dates)),[
+    {start:'2026-12-11',end:'2026-12-14'},
+    {start:'2026-12-14',end:'2026-12-15'},
+    {start:'2026-12-15',end:'2026-12-16'},
+  ]);
+  assert.throws(()=>researchWindow('2026-12-11','2026-12-14',3,0,dates),/STUDY_RESEARCH_DATES/);
+});

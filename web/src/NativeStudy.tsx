@@ -1,9 +1,10 @@
 import {useEffect, useState, type ReactNode} from 'react'
 import {ArrowUpRight, ChartNoAxesCombined, ChevronDown, Download, GitBranch, Sparkles} from 'lucide-react'
 import type {StudyRecord, StudySummary} from '../../src/studies'
+import type {Comparison} from '../../src/comparison'
 import type {StudyReceipt} from '../../src/strategy'
 import {ProfitChart} from './Performance'
-import {accountCurve, active, dates, validAccount} from './BacktestsData'
+import {accountCurve, active, hasRunning, dates, validAccount} from './BacktestsData'
 import {errorText, fmt, link, pct, short, stamp, type PageProps} from './client'
 import {BlockedCall, Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
 import './backtests.css'
@@ -104,6 +105,9 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
   const gain = Number(sessions?.latestBalance) - opening
   const average = rank.askToBid.selectedMean
   const quotes: Stat[] = [
+    [t('买卖价 Rank IC','Bid/ask Rank IC'), fmt(rank.askToBid.rankIC)],
+    [t('中间价 Rank IC','Midpoint Rank IC'), fmt(rank.midpoint.rankIC)],
+    [t('评分样本','Scored observations'), fmt(rank.scored)],
     [t('平均报价涨跌', 'Avg. quote change'), signed(average, 'percent'), tone(average)],
     [t('发出信号', 'Signals'), fmt(factor.selected)],
     [t('报价完整的信号', 'Priced signals'), fmt(rank.selectedMeasured)],
@@ -123,6 +127,17 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
           [t('期末余额', 'Final balance') + ' · USD', fmt(sessions.latestBalance, 2)],
         ]}/>
       </section>
+      {costs?.pnl && <section className="panel stack">
+        <h2>{t('损益归因','P&L attribution')} · USD</h2>
+        <Stats items={[
+          [t('中间价损益','Midpoint P&L'),fmt(costs.pnl.midpoint)],
+          [t('点差成本','Spread cost'),fmt(costs.pnl.spreadCost)],
+          [t('成交与报价差成本','Fill vs. quote cost'),fmt(costs.pnl.fillVsQuoteCost)],
+          [t('舍入成本','Rounding cost'),fmt(costs.pnl.roundingCost)],
+          [t('佣金前损益','Before commission'),fmt(costs.pnl.beforeFees)],
+          [t('佣金','Commission'),fmt(costs.pnl.commission)],
+        ]}/>
+      </section>}
       <AccountChart sessions={sessions}/>
       {!!sessions.monthly?.length && <Monthly items={sessions.monthly}/>}
       <Fold title={t('账户明细', 'Account details')}>
@@ -144,6 +159,79 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
   </>
 }
 
+function Difference({value:c}:{value:Comparison}) {
+  const {t}=useLang()
+  const stats:Stat[]=[
+    [t('买卖价 IC 差','Bid/ask IC Δ'),fmt(c.rankICDelta)],
+    [t('中间价 IC 差','Midpoint IC Δ'),fmt(c.midpointICDelta)],
+    [t('评分样本变化','Scored observations Δ'),fmt(c.scoredDelta)],
+  ]
+  if(c.commonDecisions) stats.push([t('同刻同选 / 至少一方选股','Same picks / active paired decisions'),c.samePicks+' / '+c.commonDecisions])
+  if(c.mode==='account') stats.unshift(
+    [t('净收益差','Net gain Δ')+' · USD',fmt(c.netDelta,2),tone(Number(c.netDelta))],
+    [t('日均差','Mean daily Δ')+' · bp',fmt(c.meanDeltaBp,3),tone(c.meanDeltaBp)],
+    [t('配对天数','Paired days'),fmt(c.daily.length)],
+    [t('中间价损益差','Midpoint P&L Δ')+' · USD',fmt(c.midpointDelta)],
+    [t('点差成本变化','Spread cost Δ')+' · USD',fmt(c.spreadCostDelta)],
+    [t('佣金变化','Commission Δ')+' · USD',fmt(c.commissionDelta)],
+  )
+  return <div className="stack">
+    <span className="small muted">{t('本次减基线，成本差为正表示成本增加','Current minus baseline. A positive cost difference means higher costs.')}</span>
+    <Stats items={stats}/>
+    {c.mode==='account' && <div className="row small muted">
+      <span>{t('未配对天数','Excluded days')} · {c.excludedDays}</span>
+      <span>{t('最长间隔（天）','Longest gap (days)')} · {fmt(c.maxGapDays)}</span>
+      {c.extremeDay && <span>{t('最大绝对日差','Largest absolute daily difference')} · {c.extremeDay.date} · {fmt(c.extremeDay.deltaBp,3)} bp</span>}
+    </div>}
+    {!!c.daily.length && <ProfitChart curve={c.daily.map(d=>({time:d.date,pnl:String(d.deltaBp)}))}
+      title={t('逐日收益差','Daily return difference')} unit="bp"/>}
+  </div>
+}
+
+function Compare({study,index,initial}:{study:StudyRecord;index:Index;initial?:string|null}) {
+  const {t}=useLang()
+  const [choice,select]=useState(initial ?? '')
+  const options=[...index.values()].filter(s=>s.action==='replay' && s.id!==study.id && s.target===study.target &&
+    s.execute===study.execute && s.start===study.start && s.end===study.end)
+  const base=options.find(s=>s.id===choice)
+  const result=useResource<{comparison:Comparison;environmentKnown:boolean;sameConfig:boolean}>(
+    base?.status==='completed' ? '/api/compare/'+base.id+'/'+study.id : null)
+  if(!options.length) return null
+  return <section className="panel stack">
+    <label className="field">{t('同窗对照','Same-window comparison')} · {options.length+1} {t('次尝试','attempts')}
+      <select value={choice} onChange={e=>select(e.target.value)}>
+        <option value="">{t('选择基线回测','Select a baseline')}</option>
+        {options.map(s=><option key={s.id} value={s.id}>
+          {s.factors?.map(k=>index.get(k)?.title ?? short(k)).join(' + ')} · {short(s.id)}
+          {s.retrospective && t(' · 回顾性',' · Retrospective')}
+        </option>)}
+      </select>
+    </label>
+    {base && <div className="row"><a href={link('backtests',base.id)}>{t('基线','Baseline')} · {short(base.id)} ↗</a><StudyStatus status={base.status}/></div>}
+    <Feedback {...result} retry={result.reload}/>
+    {result.data && <>
+      {!result.data.environmentKnown && <span className="small muted">{t('缺少历史环境版本，无法确认底层数据一致','Environment revision unknown. Underlying data may differ.')}</span>}
+      {!result.data.sameConfig && <span className="small muted">{t('信号参数不同，差异可能来自多个变量','Signal settings differ. Multiple variables may have changed.')}</span>}
+      <Difference key={choice} value={result.data.comparison}/>
+    </>}
+  </section>
+}
+
+type Usage={purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;cachedInputTokens:number;missing:number;pending:number}
+function UsageRows({rows}:{rows:Usage[]}) {
+  const {t}=useLang()
+  return <Fold title={t('整个任务的模型用量','Whole-task model usage')}>
+    {rows.map(r=><div key={r.purpose+'/'+r.model} className="split">
+      <div>{r.purpose} · {r.model}<div className="small muted">
+        {t('尝试','Attempts')} {r.attempts} · {fmt(r.durationMs/1000,1)} s
+        {r.missing>0 && ' · '+t('缺失','Missing')+' '+r.missing}
+        {r.pending>0 && ' · '+t('运行中','Pending')+' '+r.pending}
+      </div></div>
+      <div>{fmt(r.totalTokens)} tokens<div className="small muted">{t('其中缓存读取','Cached input')} · {fmt(r.cachedInputTokens)}</div></div>
+    </div>)}
+  </Fold>
+}
+
 function Rounds({study, index}: {study: StudyRecord; index: Index}) {
   const {t} = useLang()
   const rows = study.rounds ?? []
@@ -153,7 +241,7 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
       <span className="muted">{t('轮次', 'Round')} {rows.length} / {study.generations}</span>
     </div>
     <ol className="study-rounds">
-      {rows.map(({factor, replay}, i) => {
+      {rows.map(({factor,replay,baselineReplay,comparison,decision,diagnosis,selectedFactor}, i) => {
         const signal = index.get(factor)
         const run = replay && index.get(replay)
         const status = (run || signal)?.status
@@ -167,8 +255,17 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
           </div>
           <div className="row">
             {status && <StudyStatus status={status}/>}
+            {baselineReplay && <a className="btn compact" href={link('backtests',baselineReplay)}>{t('基线','Baseline')}</a>}
             {replay && <a className="btn compact" href={link('backtests', replay)}>{t('查看回测', 'View backtest')}</a>}
           </div>
+          {(comparison || diagnosis || decision) && <div className="stack round-review">
+            <div className="row">
+              {decision && <span className="badge">{({stop:t('结束','Stop'),keep:t('保留','Keep'),improve:t('改进','Improve')})[decision]}</span>}
+              {selectedFactor && <a href={link('research',selectedFactor)}>{t('保留版本','Retained version')} · {short(selectedFactor)} ↗</a>}
+            </div>
+            {diagnosis && <div className="study-text">{diagnosis}</div>}
+            {comparison && <Difference value={comparison}/>}
+          </div>}
         </li>
       })}
     </ol>
@@ -235,7 +332,7 @@ function Actions({study}: {study: StudyRecord}) {
   if (!ids?.length) return null
   const refine = new URLSearchParams({parents: ids.join(',')})
   if (study.action === 'replay' && study.status === 'completed') refine.set('feedback', study.id)
-  const replay = new URLSearchParams({factors: ids.join(',')})
+  const replay = new URLSearchParams(study.action === 'replay' ? {fromReplay:study.id} : {factors:ids.join(',')})
   return <>
     {study.status === 'ready' && <a className="btn" href={link('signals', study.id)}>{t('血缘图谱','Lineage')}</a>}
     <a className="btn" href={link('new', 'generate') + '?' + refine}><GitBranch size={16}/>{t('改进信号', 'Refine signal')}</a>
@@ -249,8 +346,8 @@ export function NativeStudy({parts, query}: PageProps) {
   const {t, lang} = useLang()
   const [poll, setPoll] = useState(false)
   const endpoint = '/api/studies/' + encodeURIComponent(parts[1])
-  const {data: study, error, loading, reload} = useResource<StudyRecord>(endpoint, poll ? 4000 : undefined)
-  const list = useResource<{studies: StudySummary[]}>('/api/studies', poll ? 4000 : undefined)
+  const {data: study, error, loading, reload} = useResource<StudyRecord & {usage?:Usage[]}>(endpoint, poll ? 4000 : undefined)
+  const list = useResource<{studies: StudySummary[]}>('/api/studies?compact=1', 4000, hasRunning)
   useEffect(() => {
     if (study) setPoll(active(study.status))
   }, [study])
@@ -273,6 +370,10 @@ export function NativeStudy({parts, query}: PageProps) {
         <span>{t('创建于', 'Created')} {stamp(study.createdAt)}</span>
       </div>
       {study.error && <div className="study-negative" role="alert">{errorText(Error(study.error), lang)}</div>}
+      {study.failedReplay && <a href={link('backtests',study.failedReplay)}>{t('触发修订的回测','Replay prompting the repair')} ↗</a>}
+      {study.detail && <div className={study.repairOf?'muted':'study-negative'}>{study.detail.type} · {t('信号','Signal')} {study.detail.index+1} · {t('行','Line')} {study.detail.line} {study.detail.field}</div>}
+      {study.fromReplay && <a href={link('backtests',study.fromReplay)}>{t('来源回测','Original backtest')} · {short(study.fromReplay)} ↗</a>}
+      {study.repairOf && <a href={link('research',study.repairOf)}>{t('修订自','Repaired from')} · {short(study.repairOf)} ↗</a>}
       {study.blockedCallId && <BlockedCall id={study.blockedCallId} onResolved={reload}/>}
       {study.brief && !study.hypothesis && <section className="panel stack">
         <h3 className="row"><Sparkles aria-hidden size={16}/>{t('研究想法', 'Research idea')}</h3>
@@ -284,12 +385,15 @@ export function NativeStudy({parts, query}: PageProps) {
       {study.action === 'research' ? <Rounds study={study} index={index}/>
         : study.action === 'replay' ? <>
           {study.receipt && <Results receipt={study.receipt} execute={study.execute}/>}
+          {study.status==='completed' && <Compare study={study} index={index} initial={query.get('compare')}/>}
           <div className="panel"><Related title={t('所用信号', 'Signals used')} ids={study.factors} index={index}/></div>
         </> : <Signal study={study} index={index}/>}
+      {!!study.usage?.length && <UsageRows rows={study.usage}/>}
       <Fold title={study.action === 'replay' ? t('回测设置', 'Backtest settings') : t('研究设置', 'Study settings')}>
         {study.brief && study.hypothesis && <div className="study-text">{study.brief}</div>}
         <dl className="study-info">
           {study.target && <><dt>{t('回测环境', 'Backtest target')}</dt><dd>{study.target}</dd></>}
+          {study.environment && <><dt>{t('行情与成本','Market & fees')}</dt><dd>{study.environment.inputs.join(' / ')} · {study.environment.fee} · {study.environment.latencyNs/1e6} ms · <code>{study.environment.revision}</code></dd></>}
           {study.execute != null && <><dt>{t('模式', 'Mode')}</dt><dd>{study.execute ? t('账户回测', 'Account backtest') : t('仅信号', 'Signals only')}</dd></>}
           <dt>{t('资料早于', 'Sources before')}</dt><dd>{study.researchEnd}</dd>
           {study.query && <><dt>{t('关键词', 'Keywords')}</dt><dd>{study.query}</dd></>}

@@ -11,7 +11,7 @@ export function useLang() {
 
 type Resource<T> = {path: string | null; data?: T; error?: unknown}
 
-export function useResource<T>(path: string | null, pollMs?: number) {
+export function useResource<T>(path: string | null, pollMs?: number, shouldPoll?: (data:T)=>boolean) {
   const [view, setView] = useState<Resource<T>>({path: null})
   const [revision, refresh] = useState(0)
   const reload = useCallback(() => refresh(n => n + 1), [])
@@ -27,19 +27,22 @@ export function useResource<T>(path: string | null, pollMs?: number) {
       try {
         const data = await request<T>(endpoint, undefined, controller.signal)
         if (!controller.signal.aborted) setView({path, data})
+        if (shouldPoll && !shouldPoll(data)) return
       } catch (error) {
         if (!controller.signal.aborted) {
           setView(old => ({path, error, data: old.path === path ? old.data : undefined}))
         }
       }
-      if (pollMs && !controller.signal.aborted) timer = setTimeout(() => load(endpoint), pollMs)
+      if (pollMs && !controller.signal.aborted) timer = setTimeout(() => { if (!document.hidden) void load(endpoint) }, pollMs)
     }
     void load(path)
+    if (pollMs) window.addEventListener('focus', reload)
     return () => {
+      window.removeEventListener('focus', reload)
       controller.abort()
       clearTimeout(timer)
     }
-  }, [path, pollMs, revision])
+  }, [path, pollMs, revision, shouldPoll, reload])
 
   const {data, error} = path === view.path ? view : {data: undefined, error: undefined}
   return {data, error, loading: !!path && data === undefined && !error, reload}

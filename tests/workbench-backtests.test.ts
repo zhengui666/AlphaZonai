@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {accountCurve, active, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
+import {accountCurve, active, hasRunning, differentSettings, lastDay, dayAfter, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
 
 test('native replay search includes source factors and polling stops at terminal states', () => {
   const replay = {action:'replay', status:'completed', task:'task', createdAt:1, researchEnd:'2019-01-01', config:{}} as const
@@ -47,4 +47,15 @@ test('account chart uses opening cash for returns and the running peak for drawd
   assert.deepEqual(values('return'),[-50,100,50])
   assert.deepEqual(values('drawdown'),[-50,0,-25])
   assert.deepEqual(accountCurve([{date:'2025-01-01',balance:null}],100,'balance'),[])
+})
+
+test('repeat preserves provenance, account, inclusive dates and factor order',()=>{
+  const form=new FormData()
+  const end='2024-03-01'
+  for (const [key,value] of Object.entries({target:'target',start:'2024-02-27',end:dayAfter(lastDay(end)),execute:'on',retrospective:'on',fromReplay:'old'})) form.set(key,value)
+  for(const id of ['b','a']) form.append('factors',id)
+  assert.deepEqual(studyRequest('replay','new',form,[]),{action:'replay',id:'new',factors:['b','a'],fromReplay:'old',
+    start:'2024-02-27',end,target:'target',execute:true,retrospective:true})
+  assert.deepEqual(differentSettings([{config:{a:{x:2,y:1},b:1}},{config:{a:{y:1,x:2},b:2}}]),['b'])
+  assert.equal(hasRunning({studies:[]}),false)
 })

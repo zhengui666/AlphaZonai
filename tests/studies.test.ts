@@ -13,7 +13,7 @@ const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,
 const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,target:'history',
   start:'2016-12-01',end:'2026-12-01',execute:false});
 function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'excerpt'},{kind:'report',text:'analysis'}]){
-  const diagnoses=[],readings=[];
+  const diagnoses=[],readings=[],actions=[],plans=[];
   async function execute(request){
     const input=JSON.parse(request.prompt);
     const fields=request.outputSchema.required;
@@ -21,10 +21,10 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
       const turnId=randomUUID();
       await request.onTurn(turnId);
       const reply=value=>({turnId,retryCount:0,text:JSON.stringify(value)});
-      if(fields.includes('plan'))return reply({plan:'Compare spreads'});
+      if(fields.includes('plan')){plans.push(input);return reply({plan:'Compare spreads'});}
       if(fields.includes('topic')){
         diagnoses.push(input);
-        return reply({diagnosis:'Check spread drag',topic:'bid ask spread'});
+        return reply({action:actions.shift()??'improve',diagnosis:'Check spread drag',topic:'bid ask spread'});
       }
       readings.push(input);
       const notes=input.literature.filter(p=>!p.notes).map(p=>({paperId:p.id,section:'Methods',market:'US stocks',
@@ -46,7 +46,7 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
   const choice=model=>({connection:'chatgpt',model,effort:'low',serviceTier:null});
   const models=async diagnose=>({lead:choice('planner'),research:choice('reader'),coder:choice('writer'),
     diagnostician:diagnose?choice('diagnostic'):undefined});
-  const submit=raw=>submitStudy({root,ctx,raw,settings,models,Study});
+  const submit=(raw,describe=async()=>undefined)=>submitStudy({root,ctx,raw,settings,models,Study,describe});
   const read=id=>root.commit(tx=>getStudy(tx,id));
   async function finish(raw){
     assert.equal((await submit(raw)).status,202);
@@ -54,7 +54,7 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
     await root.waitForJob((await read(raw.id)).task,withAbortSignal(AbortSignal.timeout(5000)));
     return read(raw.id);
   }
-  return {root,submit,read,finish,target,diagnoses,readings};
+  return {root,submit,read,finish,target,diagnoses,readings,actions,plans};
 }
 
 test('native replays reuse the same source and calendar without another model turn',async t=>{
@@ -172,16 +172,23 @@ test('automatic research searches before every generation and reuses only earlie
     target:'history',start:'2016-12-01',end:'2016-12-31',execute:true};
   assert.equal((await app.submit({...request,query:''})).status,400);
   assert.equal((await app.submit({...request,end:'2016-12-02'})).status,400);
+  assert.equal((await app.submit(request,async()=>({error:'STRATEGY_PLAN_INVALID'}))).body.code,'STRATEGY_PLAN_INVALID');
+  assert.equal((await app.submit(request,async()=>({dates:['2016-12-02']}))).body.code,'STUDY_RESEARCH_DATES');
+  assert.equal(queries.length,0);
   const plan=await app.finish(request);
   assert.equal(plan.status,'completed');
   assert.equal(plan.plan,'Compare spreads');
   const calls=await app.root.commit(tx=>listCalls(tx));
-  assert.deepEqual(calls.map(c=>c.model).sort(),['diagnostic','diagnostic','planner','reader','reader','reader','writer','writer','writer']);
+  assert.deepEqual(calls.map(c=>c.model).sort(),['diagnostic','diagnostic','diagnostic','planner','reader','reader','reader','writer','writer','writer']);
   assert.equal((await app.submit(request)).status,200);
   assert.equal(plan.rounds.length,3);
   assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['stock bid ask spread','2016-12-11'],
     ['liquidity','2016-12-21'],['stock bid ask spread','2016-12-21']]);
-  assert.deepEqual(app.diagnoses.map(d=>d.feedback[0].id),plan.rounds.slice(0,2).map(r=>r.replay));
+  assert.deepEqual(app.diagnoses.map(d=>d.feedback[0].id),plan.rounds.map(r=>r.replay));
+  assert.equal(app.plans[0].synthesis,'Depth may explain spreads');
+  assert.equal(app.diagnoses[2].feedback[0].hypothesis,'Test a reversal');
+  assert.equal(plan.diagnosis,'Check spread drag');
+  assert.equal(requests.length,5);
   const library=await app.root.commit(listPapers);
   assert.equal(library.length,3);
   assert.ok(library.every(p=>p.notes.mechanism==='Test reversal'));
@@ -195,6 +202,7 @@ test('automatic research searches before every generation and reuses only earlie
     assert.equal(factor.hypothesis,'Test a reversal');
     assert.equal(factor.references.length,i?3:2);
     assert.equal(prompts[i].plan,plan.plan);
+    assert.deepEqual(prompts[i].evaluation,{start:run.start,end:run.end});
     assert.equal(prompts[i].synthesis,'Depth may explain spreads');
     assert.ok(prompts[i].literature.every(p=>p.notes&&!p.text));
     assert.equal(app.readings[i].literature.filter(p=>p.text).length,[2,1,0][i]);
@@ -203,12 +211,20 @@ test('automatic research searches before every generation and reuses only earlie
       assert.equal(prompts[i].followupQuery,'stock bid ask spread');
       assert.ok(prompts[i].literature.some(p=>p.notes&&!p.text));
     }
-    assert.equal(requests[i].study.factors[0].source,factor.source);
+    const candidate=requests.find(r=>r.id===run.id);
+    assert.equal(candidate.study.factors[0].source,factor.source);
+    if(i){
+      const baseline=requests.find(r=>r.id===round.baselineReplay);
+      assert.equal(baseline.study.factors[0].source,'code '+i);
+      assert.equal(candidate.start,baseline.start);
+      assert.equal(candidate.end,baseline.end);
+      assert.ok(round.comparison);
+    }
     assert.equal(requests[i].study.execute,true);
     assert.equal(run.status,'completed');
     if(i){
       assert.equal(prompts[i].parents[0].source,'code '+i);
-      assert.equal(prompts[i].feedback[0].rank.askToBid.rankIC,i/10);
+      assert.equal(prompts[i].feedback[0].rank.askToBid.rankIC,(i===1?1:2)/10);
       assert.equal(prompts[i].feedback[0].end,run.start);
     }
   }
@@ -219,6 +235,7 @@ test('missing literature stops the workflow before calling the model or receiver
   const item=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
     target:'history',start:'2016-12-01',end:'2016-12-31',execute:false});
   assert.equal(item.error,'STUDY_LITERATURE_UNAVAILABLE');
+  assert.equal((await app.root.getJob(item.task)).state.outcome.status,'failed');
   assert.equal(item.rounds.length,1);
   assert.equal((await app.read(item.rounds[0].factor)).error,item.error);
 });
@@ -230,7 +247,7 @@ test('a blocked research turn resumes the same factor and reuses its saved liter
     await onTurn(turnId);
     if(++attempts<=2)throw Error('disconnected');
     return {turnId,retryCount:0,text:JSON.stringify({title:'signal',source:'code'})};
-  },async()=>({metrics:{study:{}}}),async()=>{
+  },async()=>({metrics:{study:{rank:{}}}}),async()=>{
     searches++;
     return [{kind:'paper'},{kind:'report'}];
   });
@@ -277,7 +294,7 @@ test('missing supplemental sources keep the baseline and invalid citations canno
     const {brief}=JSON.parse(prompt);
     return {turnId,retryCount:0,text:JSON.stringify({title:brief,source:'code',
       ...(brief==='bad'?{references:[{paperId:'unknown',section:'1',application:'test'}]}:{})})};
-  },async()=>({metrics:{study:{}}}),async query=>{
+  },async()=>({metrics:{study:{rank:{}}}}),async query=>{
     if(query==='stock bid ask spread')throw Error('STUDY_LITERATURE_UNAVAILABLE');
     return [{kind:'paper',text:'paper'},{kind:'report',text:'report'}];
   });
@@ -288,4 +305,45 @@ test('missing supplemental sources keep the baseline and invalid citations canno
   const bad=await app.finish(generate('bad'));
   assert.equal(bad.error,'STUDY_REFERENCE_INVALID');
   for(const paper of await app.root.commit(listPapers))assert.deepEqual(paper.factors,[a.id,b.id]);
+});
+
+
+test('factor repair reuses reading and plan, then an early stop keeps completed receipts',async t=>{
+  const inputs=[];
+  const app=service(t,async({onTurn,prompt})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    inputs.push(JSON.parse(prompt));
+    return {turnId,retryCount:0,text:JSON.stringify({title:'factor',source:'code '+inputs.length})};
+  },async(_settings,_target,input)=>{
+    if(input.study.factors[0].source==='code 1')throw Object.assign(Error('STRATEGY_FACTOR_ERROR'),
+      {detail:{index:0,line:6,type:'AttributeError',field:'date'}});
+    return {metrics:{study:{rank:{}}}};
+  });
+  app.actions.push('stop');
+  const result=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-31',execute:false});
+  assert.equal(result.status,'completed');
+  assert.equal(result.rounds.length,1);
+  const corrected=await app.read(result.rounds[0].factor);
+  assert.equal((await app.read(corrected.repairOf)).source,'code 1');
+  assert.equal((await app.read(corrected.failedReplay)).status,'failed');
+  assert.equal(inputs[1].repair.error.field,'date');
+  assert.equal(app.readings.length,1);
+  assert.equal(app.plans.length,1);
+});
+
+test('fixed rounds honor retained baseline',async t=>{
+  let n=0;
+  const app=service(t,async({onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    return {turnId,retryCount:0,text:JSON.stringify({title:'factor',source:'code '+(++n)})};
+  },async()=>({metrics:{study:{rank:{}}}}));
+  app.actions.push('stop','keep','stop');
+  const result=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-31',fixedGenerations:true,execute:false});
+  assert.equal(result.rounds.length,3);
+  assert.deepEqual((await app.read(result.rounds[2].baselineReplay)).factors,[result.rounds[0].factor]);
+  assert.deepEqual((await app.read(result.rounds[2].factor)).parents,[result.rounds[0].factor]);
 });

@@ -13,6 +13,10 @@ import tempfile
 from datetime import datetime, timezone
 
 
+FACTOR_ERRORS = {"AttributeError", "KeyError", "NameError", "TypeError", "IndexError", "ValueError",
+                 "SyntaxError", "IndentationError", "ZeroDivisionError", "ImportError", "ModuleNotFoundError",
+                 "UnboundLocalError", "OverflowError", "AssertionError", "RuntimeError"}
+
 SCHEMA = 3
 NAUTILUS = "1.231.0"
 WORKER = Path(__file__).with_name("strategy_backtest.py")
@@ -20,9 +24,10 @@ UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 
 
 class ReceiverError(ValueError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, detail=None):
         super().__init__(message)
         self.code = code
+        self.detail = detail
 
 
 def normalize_time(text):
@@ -64,6 +69,17 @@ def isolated_result(command, payload, seconds):
                             if len(output) > 2 * 1024 * 1024:
                                 raise ValueError("Native backtest exceeded response budget")
             if p.wait(timeout=max(0, deadline - time.monotonic())):
+                # The worker can run arbitrary code. Never forward exception text.
+                if output:
+                    detail = json.loads(output).get("detail")
+                    if isinstance(detail, dict) and detail.get("type") in FACTOR_ERRORS:
+                        line, index = detail.get("line"), detail.get("index")
+                        if type(line) is int and line > 0 and type(index) is int and index >= 0:
+                            clean = dict(type=detail["type"], line=line, index=index)
+                            field = detail.get("field")
+                            if isinstance(field, str) and re.fullmatch(r"[A-Za-z_]\w{0,63}", field):
+                                clean["field"] = field
+                            raise ReceiverError("STRATEGY_FACTOR_ERROR", "Factor code failed", clean)
                 raise ReceiverError("STRATEGY_BACKTEST_FAILED", "Native isolated backtest failed")
             return json.loads(output)
         finally:
@@ -144,18 +160,72 @@ def run_backtest(profile, request):
     return {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS, "metrics": metrics}
 
 
+def revision(file):
+    meta = os.fstat(file.fileno())
+    return f"{meta.st_ino}-{meta.st_mtime_ns}-{meta.st_ctime_ns}"
+
+
+def load_profile(path, expected=None):
+    with path.open() as file:
+        before = revision(file)
+        profile = json.load(file)
+        if (expected and before != expected) or before != revision(file):
+            raise ReceiverError("STRATEGY_TARGET_CHANGED", "Profile changed")
+        return profile, before
+
+
+def describe(path):
+    try:
+        profile, rev = load_profile(path)
+        schedule = profile.get("session_schedule")
+        if not schedule:
+            return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
+        if "backtest" not in profile["allow"] or not Path(profile["catalog"]).is_dir():
+            return {"revision": rev, "error": "STRATEGY_TARGET_MISSING"}
+        # The native calendar filters on UTC release time, not the venue's local date.
+        dates = sorted({datetime.fromtimestamp(int(s["at_ns"]) // 10**9, timezone.utc).date().isoformat()
+                        for s in schedule})
+        venue, = profile["run"]["venues"]
+        data = profile["run"]["data"]
+        names = set()
+        for d in data:
+            if d["data_cls"].endswith("QuoteTick"):
+                names.update(d.get("instrument_ids") or [d.get("instrument_id")])
+        names.discard(None)
+        if not names:
+            return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
+        config = (venue.get("fee_model") or {}).get("config", {})
+        fee = config.get("commission", "")
+        if "rate" in config:
+            fee = f'{config["rate"]} USD/share, min {config["minimum"]}, cap {config["cap_fraction"]}'
+        delay = (venue.get("latency_model") or {}).get("config", {})
+        return dict(revision=rev, dates=dates, inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),
+                    fee=fee, latencyNs=delay.get("base_latency_nanos", 0) + delay.get("insert_latency_nanos", 0),
+                    nameCount=len(names), nautilus=NAUTILUS)
+    except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError):
+        return {"error": "STRATEGY_TARGET_CONFIG"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--profile", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--profile", type=Path)
+    mode.add_argument("--describe", nargs="+", type=Path)
     args = parser.parse_args()
+    if args.describe:
+        print(json.dumps([describe(p) for p in args.describe], separators=(",", ":")))
+        return
     try:
         request = json.load(sys.stdin)
-        profile = json.loads(args.profile.read_text())
+        profile, _ = load_profile(args.profile, request.get("profileRevision"))
         result = receive(profile, request)
         print(json.dumps(result, ensure_ascii=False, allow_nan=False, separators=(",", ":")))
     except Exception as exc:
         code = exc.code if isinstance(exc, ReceiverError) else "STRATEGY_BACKTEST_FAILED"
-        print(json.dumps({"stage": "backtest", "code": code}), file=sys.stderr)
+        problem = {"stage": "backtest", "code": code}
+        if isinstance(exc, ReceiverError) and exc.detail:
+            problem["detail"] = exc.detail
+        print(json.dumps(problem), file=sys.stderr)
         raise SystemExit(1) from None
 
 

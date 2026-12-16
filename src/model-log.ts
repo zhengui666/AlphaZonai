@@ -180,3 +180,16 @@ export function modelUsage(tx:Tx){
   }
   return {models};
 }
+
+// A research task owns its generations and replays. Count actual attempts, including retries.
+export function studyUsage(tx:Tx,task:string){
+  return tx.db.prepare(`
+    SELECT purpose,model,count(*) attempts,
+      sum(coalesce(json_extract(usage_json,'$.totalTokens'),0)) totalTokens,
+      sum(coalesce(json_extract(usage_json,'$.cachedInputTokens'),0)) cachedInputTokens,
+      sum(coalesce(json_extract(timing_json,'$.durationMs'),0)) durationMs,
+      sum(a.status='running') pending,sum(a.status!='running' AND usage_json IS NULL) missing
+    FROM model_calls c JOIN model_attempts a ON a.call_id=c.id
+    WHERE task_id=? AND owner_type='study' GROUP BY purpose,model ORDER BY min(c.rowid)
+  `).all(task);
+}

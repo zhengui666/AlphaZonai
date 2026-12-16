@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import type {StudySummary} from '../../src/studies'
 import {readyFactor, type factorLibrary} from '../../src/factor-library'
-import {active, dates, filterStudies, inWorkspace} from './BacktestsData'
+import {active, hasRunning, dates, filterStudies, inWorkspace} from './BacktestsData'
 import {link, stamp, type PageProps} from './client'
 import {Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
 import {templates} from './ideas'
@@ -21,7 +21,7 @@ export function Research(props: PageProps) {
 
 function Workspace({backtests}: {backtests:boolean}) {
   const {t} = useLang()
-  const list = useResource<{studies:StudySummary[]}>('/api/studies', 12000)
+  const list = useResource<{studies:StudySummary[]}>('/api/studies?compact=1', 12000, hasRunning)
   const studies = list.data?.studies ?? []
   const roots = studies.filter(s => inWorkspace(s,backtests))
   const total = (n:number) => list.data ? n : '—'
@@ -120,7 +120,7 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
         return <a className="record" key={item.id} href={link(backtests ? 'backtests' : 'research',item.id)}>
           <span className="record-symbol"><Icon size={18}/></span>
           <span className="record-name">{item.title}
-            {backtests && <small className="muted">{dates(item)} · {item.execute ? t('账户','Account') : t('信号','Signals')}</small>}
+            {backtests && <small className="muted">{item.retrospective && <span className="badge warn">{t('回顾性','Retrospective')}</span>} {dates(item)} · {item.execute ? t('账户','Account') : t('信号','Signals')}</small>}
           </span>
           <span className="record-type small muted">{backtests ? item.target : types[item.action]}</span>
           <span className="record-time small muted">{stamp(item.createdAt)}</span>

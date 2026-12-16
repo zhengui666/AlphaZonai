@@ -26,5 +26,8 @@ test('structured replies declare every field and reject changes to the agreed fa
   assert.deepEqual(JSON.parse(decode(JSON.stringify(reply))),reply);
   assert.throws(()=>decode(JSON.stringify({...reply,hypothesis:undefined})));
   const diagnosis=outputContract('study-diagnosis');
+  const analyzed={diagnosis:'Same account path',action:'stop',topic:'transaction costs'};
+  assert.deepEqual(JSON.parse(diagnosis.decode(JSON.stringify(analyzed))),analyzed);
+  assert.throws(()=>diagnosis.decode(JSON.stringify({...analyzed,action:'unknown'})));
   assert.throws(()=>diagnosis.decode(JSON.stringify({diagnosis:'test',topic:'private brief'})));
 });

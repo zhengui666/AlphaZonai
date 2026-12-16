@@ -11,6 +11,7 @@ const pick=(description,values,required=false)=>arg('string',description,require
 const integer=(description,min=1,max=Number.MAX_SAFE_INTEGER,required=false)=>arg('integer',description,required,{min,max});
 const callId=arg('string','Logical Codex call ID.',true);
 const study=arg('uuid','Native study UUID. Use a new ID for each generation or replay.',true);
+const fromReplay=arg('uuid','Original replay UUID.');
 const reportId=arg('uuid','Performance report UUID.',true);
 const review=arg('uuid','Review UUID.',true);
 const target=arg('string','Target ID from strategies targets.',true);
@@ -51,7 +52,8 @@ const commands={
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{...inputs,target,start,end,execute:cashExecution,generations:integer('Number of generations (default 3).')}},
+    options:{...inputs,target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
+      'fixed-generations':arg('boolean','Run the requested number of generations even if the diagnosis recommends stopping.')}},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),
       feedback:arg('string','Comma-separated completed parent replay UUIDs to inform the child.'),
@@ -61,14 +63,19 @@ const commands={
       'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
-      execute:cashExecution,
+      execute:cashExecution,'from-replay':fromReplay,
       retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
+  'studies rerun':{description:'Read an existing replay and resubmit its factors, target, dates and modes under a new ID.',method:'POST',path:'/api/studies',auth:'strategy',
+    options:{id:study,'from-replay':{...fromReplay,required:true}}},
+  'studies compare':{description:'Compare two completed historical replays without starting another job.',method:'GET',path:'/api/compare/:baseline/:id',
+    options:{baseline:arg('uuid','Baseline replay UUID.',true),id:arg('uuid','Candidate replay UUID.',true),output}},
   'papers list':{description:'List saved papers and reports with research notes and linked factors.',method:'GET',path:'/api/papers',options:{}},
   'factors list':{description:'List ready Nautilus factors with generations, relatives and replay IDs.',method:'GET',path:'/api/factor-library',options:{}},
   'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
   'studies get':{description:'Read the native definition or historical replay report.',method:'GET',path:'/api/studies/:id',options:{id:study,output}},
   'studies wait':{description:'Wait for a native factor or historical replay to finish.',method:'GET',path:'/api/studies/:id',options:{id:study,output,...waiting}},
-  'strategies targets':{description:'List configured local backtest targets and whether strategy writes are enabled.',method:'GET',path:'/api/strategy-targets',options:{}},
+  'strategies targets':{description:'Inspect local targets, schedules, input streams, fees, latency and strategy-write availability.',method:'GET',path:'/api/strategy-targets',
+    options:{target:arg('string','Include the full session calendar for this target only.')}},
   'performance import':{description:'Import a Nautilus paper or live performance report.',method:'POST',path:'/api/performance',auth:'strategy',options:{'report-file':{...file,required:true}}},
   'performance list':{description:'List imported performance reports.',method:'GET',path:'/api/performance',options:{}},
   'performance show':{description:'Read a performance report and its trades.',method:'GET',path:'/api/performance/:id',options:{id:reportId}},
@@ -174,7 +181,7 @@ async function readText(raw,k){
 }
 async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
-  const path=spec.path.replace(/:(id|review|section)/g,(_,key)=>encodeURIComponent(raw[key]));
+  const path=spec.path.replace(/:(id|review|section|baseline)/g,(_,key)=>encodeURIComponent(raw[key]));
   function ids(key){
     const values=raw[key].split(',').map(id=>id.trim());
     if(values.some(id=>!uuid.test(id)))throw usage('--'+key+' must contain comma-separated UUIDs.');
@@ -195,6 +202,7 @@ async function requestPlan(name,spec,raw){
     body=name==='studies research'?
       {...common,action:'research',target:raw.target,start:raw.start,end:raw.end,generations:raw.generations??3,execute:!!raw.execute}:
       {...common,action:'generate',researchEnd:raw['research-end']};
+    if(raw['fixed-generations'])body.fixedGenerations=true;
     if(raw.parents!==undefined)body.parents=ids('parents');
     if(raw.feedback!==undefined)body.feedback=ids('feedback');
   }else if(name==='studies import'){
@@ -208,6 +216,14 @@ async function requestPlan(name,spec,raw){
     const factors=ids('factors');
     body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};
     if(raw.retrospective)body.retrospective=true;
+    if(raw['from-replay'])body.fromReplay=raw['from-replay'];
+  }else if(name==='studies rerun'){
+    if(raw['dry-run'])throw usage('A rerun reads the saved replay. Use studies replay with explicit conditions for an offline preview.');
+    const fromReplay=raw['from-replay'];
+    const {data}=await request({url:url+'/api/studies/'+fromReplay,method:'GET',timeout:raw['timeout-ms']??defaults.timeout},name,raw);
+    if(data?.action!=='replay'||data.id!==fromReplay)throw usage('Choose an existing replay.','from-replay');
+    const {factors,target,start,end,execute,retrospective}=data;
+    body={action:'replay',id:raw.id,fromReplay,factors,target,start,end,execute,retrospective};
   }else if(name==='performance import'||name==='settings set'){
     const flag=name==='performance import'?'report-file':'file';
     const contents=await readText(raw,flag);
@@ -257,6 +273,9 @@ function apiFailure(data,status){
     MODEL_KEY_INVALID:'The service rejected the API key.',
     MODEL_CONNECTION_FAILED:'Could not reach Codex.',
     SANDBOX_UNAVAILABLE:'Could not start the sandbox. Check Bubblewrap and user namespace permissions.',
+    STUDY_COMPARISON_MISMATCH:'Choose completed replays with the same window, environment and execution mode.',
+    STUDY_RESEARCH_DATES:'Choose a window with at least one scheduled session per generation.',
+    STRATEGY_PLAN_INVALID:'Check the target schedule and input streams with strategies targets.',
     TARGETS_CHANGED:'The target list changed. Read settings again and merge your edits before saving.',
     DUPLICATE_REPORT:'Choose each report only once.',
     INVALID_INTEGER:'Use an integer within the allowed range.',
@@ -342,6 +361,13 @@ async function waitForRecord(req,name,raw){
   }
   throw new CliError('WAIT_TIMEOUT','Still waiting. Check the saved ID to continue.',5,{lastStatus,reconcile:recovery(name,raw,null,lastStatus)});
 }
+function targetList(targets){
+  return targets.map(t=>{
+    if(!t.summary)return t;
+    const {dates,...info}=t.summary;
+    return {...t,summary:{...info,sessions:dates.length,first:dates[0],last:dates.at(-1)}};
+  });
+}
 async function execute({name,raw,spec,selected}){
   if(name==='schema')return {data:discovery(selected),meta:{}};
   if(name==='version')return {data:{contract},meta:{}};
@@ -350,7 +376,7 @@ async function execute({name,raw,spec,selected}){
     const origin=baseUrl(raw);
     const [models,targets]=await Promise.all(['/api/models','/api/strategy-targets'].map(path=>
       request({url:origin+path,method:'GET',timeout:raw['timeout-ms']??defaults.timeout},name,raw)));
-    return {data:{origin,models:models.data.models,targets:targets.data.targets,strategyWritesEnabled:targets.data.enabled},meta:{}};
+    return {data:{origin,models:models.data.models,targets:targetList(targets.data.targets),strategyWritesEnabled:targets.data.enabled},meta:{}};
   }
   const req=await requestPlan(name,spec,raw);
   if(raw['dry-run']){
@@ -359,6 +385,7 @@ async function execute({name,raw,spec,selected}){
   }
   const {data,status}=name.endsWith(' wait')||name==='performance review-wait'?await waitForRecord(req,name,raw):await request(req,name,raw);
   let result=data;
+  if(name==='strategies targets')result={...data,targets:raw.target?data.targets.filter(t=>t.id===raw.target):targetList(data.targets)};
   if(name==='settings get'&&raw.profile&&data.writable){
     const override=data.model.profiles?.[raw.profile];
     result={profile:raw.profile,inherited:!override,choice:override??data.model.defaults};

@@ -31,7 +31,7 @@ export function dayAfter(iso:string) {
 
 export function studyRequest(action:string,id:string,data:FormData,parents:string[]) {
   const replay = {target:data.get('target'),start:data.get('start'),end:data.get('end'),execute:data.has('execute')}
-  if (action==='replay') return {action,id,...replay,factors:data.getAll('factors'),retrospective:data.has('retrospective')}
+  if (action==='replay') return {action,id,...replay,...(data.has('fromReplay') && {fromReplay:data.get('fromReplay')}),factors:data.getAll('factors'),retrospective:data.has('retrospective')}
   let config: unknown
   try { config = JSON.parse(String(data.get('config'))) }
   catch { throw Error('STUDY_CONFIG_INVALID') }
@@ -40,7 +40,7 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
   const query = String(data.get('query')).trim()
   if (!query) throw Error('STUDY_QUERY_REQUIRED')
   const definition = {action,id,brief:data.get('brief'),config,query}
-  if (action==='research') return {...definition,...replay,generations:Number(data.get('generations'))}
+  if (action==='research') return {...definition,...replay,generations:Number(data.get('generations')),...(data.has('fixedGenerations')&&{fixedGenerations:true})}
   const feedback = data.getAll('feedback')
   return {...definition,researchEnd:data.get('researchEnd'),...(parents.length && {parents}),...(feedback.length && {feedback})}
 }
@@ -64,8 +64,22 @@ export function accountCurve(daily: {date:string;balance:string|null}[], opening
   return curve
 }
 
+export function lastDay(end:string) {
+  return new Date(Date.parse(end) - 86400000).toISOString().slice(0, 10)
+}
+
+export function differentSettings(signals: Pick<StudySummary,'config'>[]) {
+  const keys = new Set(signals.flatMap(s=>Object.keys(s.config)))
+  return [...keys].filter(k=>new Set(signals.map(s=>JSON.stringify(s.config[k],(_,v)=>
+    v && typeof v==='object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))) : v))).size>1)
+}
+
 export function dates(study: StudySummary) {
   if (!study.start || !study.end) return ''
-  const last = new Date(Date.parse(study.end) - 86400000).toISOString().slice(0, 10)
+  const last = lastDay(study.end)
   return last === study.start ? last : study.start + ' – ' + last
+}
+
+export function hasRunning({studies}:{studies:StudySummary[]}) {
+  return studies.some(s=>active(s.status) && s.status!=='blocked')
 }

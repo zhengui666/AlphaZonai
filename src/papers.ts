@@ -4,7 +4,7 @@ import type {Literature} from './literature.ts';
 import type {nativeFactor,paperNotes,studyLiterature} from './output-contract.ts';
 import {tableRecord,type Tx} from './store.ts';
 
-export type Factor=z.infer<typeof nativeFactor>&Pick<z.infer<typeof studyLiterature>,'notes'>;
+export type Factor=z.infer<typeof nativeFactor>&Pick<z.infer<typeof studyLiterature>,'notes'>&{papers?:Reading[]};
 export type PaperEntry=Literature&{id:string;notes?:z.infer<typeof paperNotes>;factors:string[]};
 const Paper=tableRecord<PaperEntry,PaperEntry|null>({table:'papers',initial:entry=>{
   if(!entry)throw Error('STUDY_PAPER_NOT_FOUND');
@@ -26,6 +26,8 @@ export async function archivePapers(tx:Tx,documents:Literature[]){
     // A preprint revision or a full article must never inherit notes from an abstract.
     const id=paperId(doc);
     const entry=await tx.edit(Paper,id,{...doc,id,factors:[]});
+    // A different query can select different pages of the same paper.
+    if(entry.text!==doc.text)Object.assign(entry,{notes:undefined},doc,{factors:entry.factors});
     papers.set(id,entry);
   }
   return [...papers.values()];
@@ -52,11 +54,15 @@ export function checkResearch(papers:Reading[],factor:Factor){
     if(!paper||!ref.section.trim()||!ref.application.trim())throw Error('STUDY_REFERENCE_INVALID');
     kinds.add(paper.kind);
   }
-  if(!factor.hypothesis.trim()||!kinds.has('paper')||!kinds.has('report'))throw Error('STUDY_REFERENCE_INVALID');
+  if(!factor.hypothesis.trim()||!kinds.has('paper'))throw Error('STUDY_REFERENCE_INVALID');
 }
 
-export async function linkResearch(tx:Tx,id:string,{notes,references}:Factor){
-  for(const {paperId,...values} of notes)(await tx.edit(Paper,paperId,null)).notes??=values;
+export async function linkResearch(tx:Tx,id:string,{notes,references,papers}:Factor){
+  for(const {paperId,...values} of notes){
+    const entry=await tx.edit(Paper,paperId,null);
+    // Another study may have refreshed this entry while the model was reading.
+    if(!papers||papers.find(p=>p.id===paperId)?.text===entry.text)entry.notes??=values;
+  }
   for(const key of new Set(references.map(r=>r.paperId))){
     const paper=await tx.edit(Paper,key,null);
     if(!paper.factors.includes(id))paper.factors.push(id);

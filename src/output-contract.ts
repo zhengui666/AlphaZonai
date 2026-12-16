@@ -6,6 +6,7 @@ const decision=z.strictObject({
 
 // Codex requires every property, including unused ones, in the wire format.
 export const studyDiagnosis=z.strictObject({
+  action:z.enum(['improve','keep','stop']),
   diagnosis:text,topic:z.enum(['bid ask spread','transaction costs','market impact','liquidity','price reversal',
     'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay']),
 });
@@ -35,7 +36,10 @@ export function outputContract(purpose:AgentPurpose){
   const contract=contracts[purpose];
   const {$schema,...schema}=z.toJSONSchema(contract);
   return {schema,decode(answer:string){
-    const value=contract.parse(JSON.parse(answer));
+    const reply=JSON.parse(answer);
+    // Saved diagnoses predate the action field and always continued the candidate.
+    if(purpose==='study-diagnosis'&&reply&&typeof reply==='object'&&!('action' in reply))reply.action='improve';
+    const value=contract.parse(reply);
     return JSON.stringify(value,(_,item)=>item===null?undefined:item);
   }};
 }

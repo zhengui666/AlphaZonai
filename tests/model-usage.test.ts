@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {json} from 'node:stream/consumers';
 import {fileURLToPath} from 'node:url';
 import {Store} from '../src/store.ts';
-import {reserveCall,beginDispatch,accept} from '../src/model-log.ts';
+import {reserveCall,beginDispatch,accept,studyUsage} from '../src/model-log.ts';
 import {settingsStore} from '../src/settings.ts';
 
 async function withServer(cwd:string,check:(port:number)=>Promise<void>){
@@ -85,6 +85,9 @@ test('model settings report persisted per-connection usage across turns to autho
           model,instructions:'private',prompt:'private',tools:[]});
         const attempt=beginDispatch(tx,call.id,key,0,Date.now());
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
+        const [row]=studyUsage(tx,key);
+        assert.equal(row.totalTokens,usage(units).totalTokens);
+        assert.equal(row.attempts,1);
       }
     });
   }finally{await db.close();}
