@@ -94,6 +94,15 @@ class CashExecutionTest(unittest.TestCase):
             report.update(sessionReport=sessions.report(), costReport=costs.report())
         return orders, json.loads(json.dumps(report))
 
+    def test_daily_assessments_require_exact_decimal_strings(self):
+        rate = dict(sale_notional_rate="0", share_rate="0.02")
+        valid = DailyEquityAssessment({"2024-01-02": rate})
+        valid.begin("2024-01-02")
+        self.assertEqual(valid.purchase_bound(50), Decimal("1.00"))
+        for bad in (None, [], {}, {**rate, "share_rate": 0.02}, {**rate, "share_rate": "not decimal"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                DailyEquityAssessment({"2024-01-02": bad})
+
     def test_daily_assessments_partial_sales_reconcile_and_reset(self):
         rates = {f"2024-01-0{d}": dict(sale_notional_rate="0.00001", share_rate="0.000001")
                  for d in (2, 3)}

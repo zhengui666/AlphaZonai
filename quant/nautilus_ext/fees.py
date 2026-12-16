@@ -1,6 +1,6 @@
 """Explicit USD-equity per-share base commissions for historical replay."""
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from nautilus_trader.backtest.config import FeeModelConfig
 from nautilus_trader.backtest.models.fee import FeeModel
@@ -82,9 +82,15 @@ class DailyEquityAssessment:
             raise ValueError("Expected dated regulatory fee schedules")
         self.rates = {}
         for day, row in rates.items():
-            if date.fromisoformat(day).isoformat() != day or set(row) != {"sale_notional_rate", "share_rate"}:
-                raise ValueError("Expected an ISO date and both regulatory fee rates")
-            values = tuple(Decimal(row[k]) for k in ("sale_notional_rate", "share_rate"))
+            keys = ("sale_notional_rate", "share_rate")
+            if (not isinstance(day, str) or date.fromisoformat(day).isoformat() != day
+                    or not isinstance(row, dict) or set(row) != set(keys)
+                    or any(not isinstance(row[k], str) for k in keys)):
+                raise ValueError("Expected an ISO date and both regulatory fee rates as decimal strings")
+            try:
+                values = tuple(Decimal(row[k]) for k in keys)
+            except InvalidOperation as exc:
+                raise ValueError("Invalid regulatory fee rate") from exc
             if any(not x.is_finite() or not 0 <= x < 1 for x in values):
                 raise ValueError("Regulatory fee rates must be in [0, 1)")
             self.rates[day] = values
