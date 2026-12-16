@@ -84,6 +84,7 @@ def run_backtest(profile, request):
     native = {"modules": list(sources), "config": study["config"], "execute": study["execute"],
               "execution": profile.get("execution", {}), "retrospective": retrospective,
               "benchmark": profile.get("benchmark"),
+              "ordered_history": profile.get("ordered_history") is True,
               "opening_snapshot": profile.get("opening_snapshot") is True}
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):

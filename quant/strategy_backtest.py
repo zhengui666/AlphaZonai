@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from functools import cache
 from itertools import pairwise
 from operator import attrgetter
+from pathlib import Path
 from types import SimpleNamespace
 
 from msgspec.structs import replace
@@ -16,7 +17,7 @@ from nautilus_trader.backtest.node import BacktestNode, get_latency_model, is_ba
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
 from nautilus_trader.data.messages import SubscribeData
-from nautilus_trader.model.data import Bar, BarSpecification, QuoteTick, TradeTick
+from nautilus_trader.model.data import Bar, BarSpecification, OrderBookDelta, QuoteTick, TradeTick
 from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
 from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
 from nautilus_trader.persistence.funcs import urisafe_identifier
@@ -117,11 +118,14 @@ class AlignedCatalogNode(BacktestNode):
     """Keep equal receipt times together when Nautilus splits data by row count."""
 
     opening_books = None
+    ordered_history = None
 
     def _run_streaming(self, run_config_id, engine, data_configs, chunk_size, start=None, end=None):
         pending = []
 
         def replay(rows):
+            if self.ordered_history is not None:
+                rows = self.ordered_history.apply(rows)
             if self.opening_books is not None:
                 rows = self.opening_books.apply(rows)
             engine.add_data(data=rows, validate=False, sort=True)
@@ -133,6 +137,10 @@ class AlignedCatalogNode(BacktestNode):
             pending.extend(data)
             if pending:
                 boundary = bisect_left(pending, pending[-1].ts_init, key=attrgetter("ts_init"))
+                if self.ordered_history is not None:
+                    from nautilus_ext.ordered_history import check_group_size
+
+                    check_group_size(len(pending) - boundary)
                 if boundary:
                     replay(pending[:boundary])
                     del pending[:boundary]
@@ -143,6 +151,8 @@ class AlignedCatalogNode(BacktestNode):
         if pending and not is_backtest_force_stop():
             replay(pending)
         if not is_backtest_force_stop():
+            if self.ordered_history is not None:
+                self.ordered_history.finish()
             engine.end()
 
 
@@ -306,6 +316,19 @@ def main():
     node_type = DailyCatalogNode if request.get("stream_by_day") else AlignedCatalogNode
     node = node_type([config])
     try:
+        if study.get("ordered_history"):
+            from nautilus_ext.ordered_history import MAX_TIED_ROWS, OrderedHistory
+
+            if (request.get("stream_by_day") or not config.chunk_size
+                    or config.engine.catalogs or config.chunk_size > MAX_TIED_ROWS
+                    or study["execute"] or study["opening_snapshot"]
+                    or config.engine.data_engine.emit_quotes_from_book
+                    or config.engine.data_engine.emit_quotes_from_book_depths
+                    or {d.data_type for d in config.data} != {OrderBookDelta, TradeTick}
+                    or any(v.book_type != "L2_MBP" or v.trade_execution or v.bar_execution
+                           for v in config.venues)):
+                raise ValueError("Ordered history requires streamed native L2 and trades without execution")
+            node.ordered_history = OrderedHistory(Path("/input/catalog/history-order.jsonl"), ns(start), end_ns)
         models = {v.name: get_latency_model(v) for v in config.venues
                   if v.latency_model and v.latency_model.latency_model_path in (
                       "nautilus_trader.backtest.models:LatencyModel",
@@ -354,6 +377,8 @@ def main():
         from nautilus_ext.study import results
 
         metrics["study"] = results(observers, study, config, calendar.sessions)
+        if node.ordered_history is not None:
+            metrics["study"]["market"]["orderedReceiptGroups"] = node.ordered_history.ordered_groups
         if node.opening_books is not None:
             metrics["study"]["market"]["openingSnapshots"] = node.opening_books.count
         return metrics
