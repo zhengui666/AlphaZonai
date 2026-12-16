@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {active, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
+import {accountCurve, active, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
 
 test('native replay search includes source factors and polling stops at terminal states', () => {
   const replay = {action:'replay', status:'completed', task:'task', createdAt:1, researchEnd:'2019-01-01', config:{}} as const
@@ -24,7 +24,7 @@ test('library lists ready factors and searches generation and parent', () => {
   const base = {action:'generate',status:'ready',task:'task',createdAt:1,researchEnd:'2019-01-01',config:{}} as const
   const child = {...base,id:'child',parents:['ancestor'],generation:2}
   const rows = [child,{...base,id:'new',status:'generating' as const}]
-  for (const query of ['', 'ancestor', 'g2']) assert.deepEqual(filterStudies(rows,query,true),[{...child,feedback:[],children:[],replays:[]}])
+  for (const query of ['', 'ancestor', 'g2']) assert.deepEqual(filterStudies(rows,query,true),[{...child,operator:'mutate',feedback:[],children:[],replays:[]}])
 })
 
 test('automatic research submits the requested rounds and public search terms',()=>{
@@ -38,4 +38,13 @@ test('papers can be found by factor, DOI, excerpt or note',()=>{
   const paper={title:'Trading',doi:'10.1/Example',factors:['factor-id'],text:'spread',notes:{market:'Nasdaq'}}
   for(const q of ['  trading  ','example','FACTOR-ID','spread','nasdaq'])assert.deepEqual(filterPapers([paper],q),[paper])
   assert.deepEqual(filterPapers([paper],'missing'),[])
+})
+
+test('account chart uses opening cash for returns and the running peak for drawdown', () => {
+  const days = ['50','200','150'].map((balance,i)=>({date:'2025-01-0'+(i+1),balance}))
+  const values = (metric:string) => accountCurve(days,100,metric).map(p=>Number(p.pnl))
+  assert.deepEqual(values('balance'),[50,200,150])
+  assert.deepEqual(values('return'),[-50,100,50])
+  assert.deepEqual(values('drawdown'),[-50,0,-25])
+  assert.deepEqual(accountCurve([{date:'2025-01-01',balance:null}],100,'balance'),[])
 })

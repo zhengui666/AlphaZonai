@@ -168,11 +168,13 @@ export async function updateOwner(tx:Tx,request:Request,reason?:string){
   if(factor.researchId)Object.assign(await tx.edit(StudyRecord,factor.researchId,null),progress);
 }
 export function modelUsage(tx:Tx){
-  const models:Record<string,Partial<Usage>&{incomplete:boolean}>={};
-  for(const {connection,model,usage_json} of tx.db.prepare('SELECT connection,model,usage_json FROM model_attempts JOIN model_calls ON model_calls.id=call_id').iterate()){
+  const models:Record<string,Partial<Usage>&{incomplete:boolean;recorded:number;missing:number;pending:number}>={};
+  for(const {connection,model,usage_json,status} of tx.db.prepare('SELECT connection,model,usage_json,model_attempts.status FROM model_attempts JOIN model_calls ON model_calls.id=call_id').iterate()){
     const key=connection+'/'+model;
-    const tally=models[key]??={incomplete:false};
-    if(!usage_json){tally.incomplete=true;continue;}
+    const tally=models[key]??={incomplete:false,recorded:0,missing:0,pending:0};
+    if(status==='running'){tally.pending++;continue;}
+    if(!usage_json){tally.incomplete=true;tally.missing++;continue;}
+    tally.recorded++;
     const usage:Usage=JSON.parse(String(usage_json));
     for(const field of Object.keys(usage) as (keyof Usage)[])tally[field]=(tally[field]??0)+usage[field];
   }

@@ -2,6 +2,10 @@ import type {PaperEntry} from '../../src/papers.ts'
 import {factorLibrary} from '../../src/factor-library.ts'
 import type {StudySummary} from '../../src/studies.ts'
 
+export function inWorkspace(study: Pick<StudySummary,'action'|'researchId'>, backtests: boolean) {
+  return backtests ? study.action === 'replay' : study.action !== 'replay' && !study.researchId
+}
+
 export function filterStudies(studies: StudySummary[], search: string, library = false) {
   if (library) studies = factorLibrary(studies)
   const q = search.trim().toLowerCase()
@@ -45,4 +49,23 @@ export function filterPapers(papers:PaperEntry[],search:string) {
   const q=search.trim().toLowerCase()
   return q ? papers.filter(p=>[p.title,p.source,p.doi,p.arxivId,p.published,p.text,...p.factors,...Object.values(p.notes??{})]
     .some(field=>field?.toLowerCase().includes(q))) : papers
+}
+
+export function accountCurve(daily: {date:string;balance:string|null}[], opening:number, metric:string) {
+  let peak = opening
+  const curve = []
+  for (const {date,balance} of daily) {
+    const close = Number(balance)
+    if (!Number.isFinite(close) || close <= 0 || !(opening > 0)) return []
+    peak = Math.max(peak,close)
+    const value = metric === 'balance' ? close : (close / (metric === 'return' ? opening : peak) - 1) * 100
+    curve.push({time:date,pnl:String(value)})
+  }
+  return curve
+}
+
+export function dates(study: StudySummary) {
+  if (!study.start || !study.end) return ''
+  const last = new Date(Date.parse(study.end) - 86400000).toISOString().slice(0, 10)
+  return last === study.start ? last : study.start + ' – ' + last
 }

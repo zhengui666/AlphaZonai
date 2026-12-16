@@ -1,6 +1,6 @@
 import {useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {BookOpen, ChartNoAxesCombined, Globe2, History, Layers3, LayoutGrid, Settings as Gear} from 'lucide-react'
+import {BookOpen, ChartNoAxesCombined, Globe2, History, LineChart, Layers3, LayoutGrid, Settings as Gear} from 'lucide-react'
 import {language, link, route, translate, type Language, type PageProps} from './client'
 import {LanguageContext} from './shared'
 import logo from './logo.svg'
@@ -21,6 +21,7 @@ function initialLanguage() {
 
 function Screen(props: PageProps) {
   switch (props.parts[0]) {
+    case 'backtests':
     case 'research': if (props.parts[1]) return <NativeStudy {...props}/>; break
     case 'papers': return <Papers {...props}/>
     case 'performance': return <Performance {...props}/>
@@ -37,6 +38,7 @@ function App() {
   const t = translate(lang)
   const items = [
     ['research', t('研究台','Workspace'), LayoutGrid],
+    ['backtests', t('回测','Backtests'), LineChart],
     ['signals', t('信号库','Signals'), Layers3],
     ['papers', t('资料库','Library'), BookOpen],
     ['performance', t('表现','Performance'), ChartNoAxesCombined],
@@ -45,7 +47,7 @@ function App() {
   const [section, subpage] = page.parts
   const signalPage = (section === 'research' && page.query.get('from') === 'signals') ||
     (section === 'new' && ['generate','import'].includes(subpage))
-  const active = signalPage || section === 'factors' ? 'signals' : section === 'new' ? 'research' : section
+  const active = signalPage || section === 'factors' ? 'signals' : section === 'new' ? (subpage === 'replay' ? 'backtests' : 'research') : section
   const settings = t('设置','Settings')
   const title = active === 'settings' ? settings : items.find(([key]) => key === active)?.[1]
   useEffect(() => {

@@ -8,6 +8,7 @@ test('the library links ready generations and shared replays without changing sa
     {...root,id:'both',action:'replay',status:'completed',factors:['a','b']},
     {...root,id:'b',generation:2,parents:['a']},root,{...root,id:'bad',status:'failed',parents:['a']},
   ]);
-  assert.deepEqual(parent,{...root,generation:1,parents:[],feedback:[],children:['b'],replays:['both']});
+  assert.deepEqual(parent,{...root,operator:'seed',generation:1,parents:[],feedback:[],children:['b'],replays:['both']});
+  assert.equal(child.operator,'mutate');
   assert.deepEqual(child.replays,['both']);
 });

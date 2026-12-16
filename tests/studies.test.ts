@@ -135,7 +135,9 @@ test('descendants use selected parents and completed native feedback only throug
   assert.equal((await app.submit({...child,researchEnd:a.researchEnd})).body.code,'STUDY_LINEAGE_DATES');
   assert.equal((await app.submit({...child,parents:[b.id]})).body.code,'STUDY_FEEDBACK_INVALID');
   assert.equal((await app.submit({...child,config:{}})).body.code,'STUDY_CONFIG_MISMATCH');
-  assert.equal((await app.finish(child)).generation,2);
+  const descendant=await app.finish(child);
+  assert.equal(descendant.generation,2);
+  assert.equal(descendant.skill,'factor-crossover');
   assert.equal(prompts[2].parents[0].source,a.source);
   assert.equal(prompts[2].feedback[0].rank.askToBid.rankIC,0.1);
   assert.equal((await app.submit(child)).status,200);
@@ -174,6 +176,8 @@ test('automatic research searches before every generation and reuses only earlie
   assert.deepEqual(library.find(p=>p.kind==='report').factors,plan.rounds.map(r=>r.factor));
   for(const [i,round] of plan.rounds.entries()){
     const factor=await app.read(round.factor),run=await app.read(round.replay);
+    assert.equal(factor.operator,i?'improve':'seed');
+    assert.equal(factor.skill,'factor-'+factor.operator);
     assert.equal(factor.generation,i+1);
     assert.equal(factor.researchId,plan.id);
     assert.equal(factor.hypothesis,'Test a reversal');

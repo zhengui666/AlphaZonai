@@ -1,4 +1,4 @@
-import {readyFactor} from './factor-library.ts';
+import {factorOperator,readyFactor} from './factor-library.ts';
 import {randomUUID} from 'node:crypto';
 import {searchLiterature} from './literature.ts';
 import {researchWindow} from './windows.ts';
@@ -29,6 +29,11 @@ const request=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('replay'),id,factors:ids,
     target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
 ]);
+export type FactorSkill=`factor-${ReturnType<typeof factorOperator>}`;
+function generationSkill({parents,feedback}:{parents?:string[];feedback?:string[]}){
+  const operator=factorOperator(parents,feedback);
+  return {operator,skill:`factor-${operator}`} as const;
+}
 export type StudyRecord={
   id:string;action:'generate'|'import'|'replay'|'research';task?:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
@@ -37,6 +42,7 @@ export type StudyRecord={
   newPaperIds?:string[];followupPaperIds?:string[];
   hypothesis?:string;references?:z.infer<typeof nativeFactor>['references'];
   diagnosis?:string;followupQuery?:string;followupError?:string;
+  operator?:ReturnType<typeof factorOperator>|'import';skill?:FactorSkill;
   parents?:string[];feedback?:string[];generation?:number;
   brief?:string;title?:string;source?:string;factors?:string[];target?:string;start?:string;end?:string;execute?:boolean;
   retrospective?:boolean;receipt?:StudyReceipt;
@@ -63,12 +69,13 @@ type Input={id:string;model?:ModelChoice;destination?:NonNullable<ReturnType<typ
 async function nextFactor(tx:Tx,root:StudyRecord){
   const rounds=root.rounds!,previous=rounds.at(-1);
   const id=randomUUID();
+  const lineage=previous?{parents:[previous.factor],feedback:[previous.replay!]}:{};
   rounds.push({factor:id});
   root.status='generating';
   await tx.edit(StudyRecord,id,{action:'generate',id,task:root.task,researchId:root.id,createdAt:Date.now(),
     config:root.config,brief:root.brief,query:root.query,generation:rounds.length,
     researchEnd:previous?(await tx.edit(StudyRecord,previous.replay!,null)).end!:root.start!,status:'generating',
-    ...(previous?{parents:[previous.factor],feedback:[previous.replay!]}:{})});
+    ...lineage,...generationSkill(lineage)});
 }
 function activeId(root:StudyRecord){
   const current=root.rounds?.at(-1);
@@ -147,7 +154,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           });
           const prompt=JSON.stringify({brief,config,researchEnd,query,diagnosis,followupQuery,followupError,followupPaperIds,
             literature:readingList(papers),...lineage});
-          const answer=nativeFactor.parse(json(await ask(api,ctx,'study:factor',prompt,owner)));
+          const answer=nativeFactor.parse(json(await ask(api,ctx,'study:factor',prompt,{...owner,skill:record.skill})));
           const {title,source,hypothesis,references}=answer;
           if(!validTitle(title)||!validSource(source))throw Error('STUDY_FACTOR_INVALID');
           checkResearch(papers,answer);
@@ -220,7 +227,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
     const createdAt=Date.now();
     let item:StudyRecord;
     if(data.action==='import'){
-      await tx.edit(StudyRecord,id,{...data,createdAt,generation:1,status:'ready'});
+      await tx.edit(StudyRecord,id,{...data,operator:'import',createdAt,generation:1,status:'ready'});
       return {status:201,body:{id,status:'ready'}};
     }
     if(data.action==='research'){
@@ -246,7 +253,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
         if(replay.end!>data.researchEnd||replay.researchEnd>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
       }
       const task=await tx.enqueue(Study,{id,model:choice!});
-      item={...data,generation,task,createdAt,status:'generating'};
+      item={...data,...generationSkill(data),generation,task,createdAt,status:'generating'};
     }else{
       const local=destination(settings,data.target);
       if(!local)return failure(404,'STRATEGY_TARGET_MISSING');

@@ -36,7 +36,7 @@ export function Composer({parts,query}:PageProps) {
   }[action]
   const signals = list.data?.studies.filter(readyFactor) ?? []
   const parents = refine ? signals.filter(s => selected.includes(s.id)) : []
-  const back = action === 'import' || action === 'generate' ? link('signals') : link('research')
+  const back = action === 'import' || action === 'generate' ? link('signals') : link(action === 'replay' ? 'backtests' : 'research')
   const waiting = env.loading || list.loading
   return <div className="composer stack">
     <PageTitle title={title} back={back}>
@@ -109,7 +109,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
       const id = submission.current.id
       const path = importing ? '/api/studies/import' : '/api/studies'
       await request(path, {...body,id}, undefined, String(data.get('token')).trim())
-      location.hash = link('research',id)
+      location.hash = link(replay ? 'backtests' : 'research',id)
     } catch (problem) { setError(problem) }
     finally { setBusy(false) }
   }

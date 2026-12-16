@@ -241,12 +241,14 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/models'&&method==='GET')return send(res,200,{models:await availableModels()});
     const section=path.match(/^\/api\/settings\/(model|nautilus|review|data)$/)?.[1];
+    const quotaRequest=path==='/api/settings/model/quota'&&method==='GET';
     const usageRequest=path==='/api/settings/model/usage'&&method==='GET';
-    if((path==='/api/settings'&&method==='GET')||usageRequest||(section&&method==='POST')){
+    if((path==='/api/settings'&&method==='GET')||quotaRequest||usageRequest||(section&&method==='POST')){
       const saved=await store.read();
       const writable=local||await cloudflareSettingsAccess(req.headers['cf-access-jwt-assertion'],saved.data);
       if(path==='/api/settings')return send(res,200,writable?await settingsView(saved):{writable:false});
       if(!writable)return send(res,403,{code:'SETTINGS_ACCESS'});
+      if(quotaRequest)return send(res,200,await models.quota().catch(()=>null));
       if(usageRequest)return send(res,200,await root.commit(modelUsage,ctx));
       if((!origin&&req.headers['sec-fetch-site'])||(!local&&origin&&origin!=='https://'+req.headers.host))
         return send(res,403,{code:'SETTINGS_ACCESS'});

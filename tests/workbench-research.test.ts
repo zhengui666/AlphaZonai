@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {signalSettings, templates} from '../web/src/ideas.ts'
-import {dayAfter, studyRequest} from '../web/src/BacktestsData.ts'
+import {dayAfter, inWorkspace, studyRequest} from '../web/src/BacktestsData.ts'
 import {errorText, newId} from '../web/src/client.ts'
 import {strategyId} from '../src/strategy.ts'
 
@@ -59,4 +59,11 @@ test('localized interface errors never expose raw backend messages', () => {
   assert.equal(errorText(Error('STRATEGY_RECEIVER_TIMEOUT'),'en'),'Backtest timed out')
   assert.equal(errorText(Error('STRATEGY_RECEIVER_TIMEOUT'),'zh-CN'),'回测超时')
   assert.equal(errorText(Error('DETAILS_FROM_BACKEND'),'zh-CN'),'操作失败')
+})
+
+test('research and backtest histories separate standalone and automatic replays', () => {
+  const rows = [{action:'research'}, {action:'generate',researchId:'r'},
+    {action:'replay',researchId:'r'}, {action:'replay'}] as const
+  assert.deepEqual(rows.filter(row=>inWorkspace(row,false)), [rows[0]])
+  assert.deepEqual(rows.filter(row=>inWorkspace(row,true)), [rows[2],rows[3]])
 })

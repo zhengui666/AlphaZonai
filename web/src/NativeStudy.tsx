@@ -2,7 +2,8 @@ import {useEffect, useState, type ReactNode} from 'react'
 import {ArrowUpRight, ChartNoAxesCombined, ChevronDown, Download, GitBranch, Sparkles} from 'lucide-react'
 import type {StudyRecord, StudySummary} from '../../src/studies'
 import type {StudyReceipt} from '../../src/strategy'
-import {active, validAccount} from './BacktestsData'
+import {ProfitChart} from './Performance'
+import {accountCurve, active, dates, validAccount} from './BacktestsData'
 import {errorText, fmt, link, pct, short, stamp, type PageProps} from './client'
 import {BlockedCall, Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
 import './backtests.css'
@@ -21,11 +22,6 @@ function tone(value: number | null) {
 }
 
 // Study windows exclude the end date. Show the last included day.
-function dates(study: StudySummary) {
-  if (!study.start || !study.end) return ''
-  const last = new Date(Date.parse(study.end) - 86400000).toISOString().slice(0, 10)
-  return last === study.start ? last : study.start + ' – ' + last
-}
 
 function Fold({title, children}: {title: string; children: ReactNode}) {
   return <details className="panel study-fold">
@@ -41,6 +37,30 @@ function Stats({items}: {items: Stat[]}) {
       <dd className={accent}>{value}</dd>
     </div>)}
   </dl>
+}
+
+function AccountChart({sessions}: {sessions: Sessions}) {
+  const {t} = useLang()
+  const labels = {
+    balance:t('收盘余额','Closing balance'),
+    return:t('累计收益率','Cumulative return'),
+    drawdown:t('回撤','Drawdown'),
+  }
+  const [metric,setMetric] = useState<keyof typeof labels>('balance')
+  const daily = sessions.daily
+  if (!daily || daily.length !== sessions.sessions) return null
+  const curve = accountCurve(daily,Number(sessions.openingBalance),metric)
+  if (!curve.length) return null
+  const unit = metric === 'balance' ? 'USD' : '%'
+  return <section className="panel stack">
+    <div className="split">
+      <h2>{t('账户走势','Account history')} · {unit}</h2>
+      <div className="row">{(['balance','return','drawdown'] as const).map(key =>
+        <button key={key} className={'btn compact'+(metric===key?' primary':'')} aria-pressed={metric===key}
+          onClick={() => setMetric(key)}>{labels[key]}</button>)}</div>
+    </div>
+    <ProfitChart key={metric} curve={curve} title={labels[metric]} unit={unit}/>
+  </section>
 }
 
 function Monthly({items}: {items: NonNullable<Sessions['monthly']>}) {
@@ -103,6 +123,7 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
           [t('期末余额', 'Final balance') + ' · USD', fmt(sessions.latestBalance, 2)],
         ]}/>
       </section>
+      <AccountChart sessions={sessions}/>
       {!!sessions.monthly?.length && <Monthly items={sessions.monthly}/>}
       <Fold title={t('账户明细', 'Account details')}>
         <Stats items={[
@@ -146,7 +167,7 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
           </div>
           <div className="row">
             {status && <StudyStatus status={status}/>}
-            {replay && <a className="btn compact" href={link('research', replay)}>{t('查看回测', 'View backtest')}</a>}
+            {replay && <a className="btn compact" href={link('backtests', replay)}>{t('查看回测', 'View backtest')}</a>}
           </div>
         </li>
       })}
@@ -162,7 +183,7 @@ function Related({title, ids, index}: {title: string; ids?: string[]; index: Ind
     {ids.map(id => {
       const record = index.get(id)
       const name = record?.title || (record?.action === 'replay' ? dates(record) : record?.query) || short(id)
-      return <a className="study-link split" key={id} href={link('research', id)}>
+      return <a className="study-link split" key={id} href={link(record?.action === 'replay' ? 'backtests' : 'research', id)}>
         <span>{name} <ArrowUpRight aria-hidden size={15}/></span>
         <span className="row">
           {record?.retrospective && <span className="badge warn">{t('回顾性', 'Retrospective')}</span>}
@@ -207,7 +228,7 @@ function Signal({study, index}: {study: StudyRecord; index: Index}) {
 function Actions({study}: {study: StudyRecord}) {
   const {t} = useLang()
   const latest = study.rounds?.at(-1)
-  if (latest?.replay) return <a className="btn primary" href={link('research', latest.replay)}>
+  if (latest?.replay) return <a className="btn primary" href={link('backtests', latest.replay)}>
     <ChartNoAxesCombined size={17}/>{t('最新回测', 'Latest backtest')}
   </a>
   const ids = study.action === 'replay' ? study.factors : study.status === 'ready' ? [study.id] : undefined
@@ -216,6 +237,7 @@ function Actions({study}: {study: StudyRecord}) {
   if (study.action === 'replay' && study.status === 'completed') refine.set('feedback', study.id)
   const replay = new URLSearchParams({factors: ids.join(',')})
   return <>
+    {study.status === 'ready' && <a className="btn" href={link('signals', study.id)}>{t('血缘图谱','Lineage')}</a>}
     <a className="btn" href={link('new', 'generate') + '?' + refine}><GitBranch size={16}/>{t('改进信号', 'Refine signal')}</a>
     <a className="btn primary" href={link('new', 'replay') + '?' + replay}>
       <ChartNoAxesCombined size={17}/>{study.action === 'replay' ? t('重新回测', 'Backtest again') : t('回测', 'Backtest')}
@@ -236,6 +258,7 @@ export function NativeStudy({parts, query}: PageProps) {
   const title = study?.title || (!study || study.action === 'research' ? t('研究详情', 'Research details')
     : study?.action === 'replay' ? t('回测详情', 'Backtest details') : t('信号详情', 'Signal details'))
   const back = query.get('from') === 'signals' ? link('signals')
+    : study?.action === 'replay' ? link('backtests')
     : study?.researchId ? link('research', study.researchId) : link('research')
   return <div className="stack study-view">
     <PageTitle title={title} back={back}>{study && <Actions study={study}/>}</PageTitle>
@@ -261,7 +284,7 @@ export function NativeStudy({parts, query}: PageProps) {
           {study.receipt && <Results receipt={study.receipt} execute={study.execute}/>}
           <div className="panel"><Related title={t('所用信号', 'Signals used')} ids={study.factors} index={index}/></div>
         </> : <Signal study={study} index={index}/>}
-      <Fold title={t('研究设置', 'Study settings')}>
+      <Fold title={study.action === 'replay' ? t('回测设置', 'Backtest settings') : t('研究设置', 'Study settings')}>
         {study.brief && study.hypothesis && <div className="study-text">{study.brief}</div>}
         <dl className="study-info">
           {study.target && <><dt>{t('回测环境', 'Backtest target')}</dt><dd>{study.target}</dd></>}

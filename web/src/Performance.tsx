@@ -129,7 +129,7 @@ function Results({report}: {report:Report}) {
   </section>
 }
 
-function ProfitChart({curve}: {curve:Report['currencies'][number]['curve']}) {
+export function ProfitChart({curve,title,unit}: {title?:string; unit?:string; curve:Report['currencies'][number]['curve']}) {
   const {lang,t} = useLang()
   const shade = useId()
   const graph = useMemo(() => curveGeometry(curve),[curve])
@@ -137,9 +137,12 @@ function ProfitChart({curve}: {curve:Report['currencies'][number]['curve']}) {
   if (!graph) return null
   const {min,max,points,path,x,y,nearest} = graph
   const last = points.length-1
-  const at = hover ?? last
+  const at = Math.min(hover ?? last,last)
   const axis = new Intl.NumberFormat(lang,{maximumSignificantDigits:4, notation:'compact'})
-  const label = (index:number) => stamp(points[index].time)+' · '+fmt(points[index].pnl,8)
+  const label = (index:number) => {
+    const {time,pnl} = points[index]
+    return unit ? time+' · '+fmt(pnl,3)+' '+unit : stamp(time)+' · '+fmt(pnl,8)
+  }
   return <div className="pf-graph">
     <div className="pf-axis muted small">
       <span>{axis.format(max)}</span>
@@ -147,7 +150,7 @@ function ProfitChart({curve}: {curve:Report['currencies'][number]['curve']}) {
     </div>
     <div>
       <svg viewBox="0 0 1000 200" preserveAspectRatio="none" tabIndex={0} role="slider"
-        aria-label={t('盈亏走势','Profit over time')} aria-valuetext={label(at)}
+        aria-label={title ?? t('盈亏走势','Profit over time')} aria-valuetext={label(at)}
         aria-valuemin={0} aria-valuemax={last} aria-valuenow={at}
         onPointerMove={event => {
           const bounds = event.currentTarget.getBoundingClientRect()

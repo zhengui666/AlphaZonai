@@ -9,7 +9,7 @@ try{
   execFileSync('./node_modules/.bin/codex',['app-server','generate-ts','--experimental','--out',out]);
   const generated=file=>readFileSync(join(out,file+'.ts'),'utf8');
   const methods={
-    ClientRequest:['initialize','account/read','account/login/start','account/login/cancel','account/logout',
+    ClientRequest:['initialize','account/read','account/rateLimits/read','account/login/start','account/login/cancel','account/logout',
       'model/list','thread/start','thread/resume','thread/fork','thread/unsubscribe','thread/turns/list',
       'thread/items/list','turn/start','turn/interrupt'],
     ClientNotification:['initialized'],

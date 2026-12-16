@@ -1,0 +1,15 @@
+.lineage { display: grid; gap: 16px; grid-template-columns: minmax(0,1fr) }
+.lineage-view {
+  overflow: auto; max-height: 340px; padding: 16px; border-radius: 10px;
+  background: radial-gradient(var(--line) .8px, transparent 1px) 0 0/16px 16px var(--bg);
+}
+.lineage-view > div { position: relative; margin: auto }
+.lineage-view svg { position: absolute; overflow: visible; fill: none; stroke-width: 1.6 }
+.lineage-view a {
+  position: absolute; width: 200px; height: 84px; padding: 10px 13px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: var(--text);
+}
+.lineage-view small { display: block; color: var(--muted); margin-bottom: 4px }
+.lineage-view strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.35 }
+.lineage-view a:is(:hover,[aria-current]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) }
+.lineage-view a[aria-current] small { color: var(--accent) }

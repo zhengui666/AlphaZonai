@@ -92,7 +92,7 @@ test('model settings report persisted per-connection usage across turns to autho
   await withServer(cwd,async port=>{
     assert.deepEqual(await readUsage(port,'remote.example'),{status:403,body:{code:'SETTINGS_ACCESS'}});
     assert.deepEqual(await readUsage(port),{status:200,body:{models:{
-      'api-key/shared-model':{...usage(3),incomplete:false},'chatgpt/shared-model':{...usage(4),incomplete:false},
+      'api-key/shared-model':{...usage(3),incomplete:false,recorded:2,pending:0,missing:0},'chatgpt/shared-model':{...usage(4),incomplete:false,recorded:1,pending:0,missing:0},
     }}});
   });
 });

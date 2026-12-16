@@ -4,6 +4,7 @@ import {
   Unplug, Waypoints,
 } from 'lucide-react'
 import type { ModelChoice, ResearchProfile } from '../../src/model-settings'
+import type { modelRoutes } from '../../src/model-routes'
 import type { modelUsage } from '../../src/model-log'
 import type { Target } from '../../src/strategy'
 import { fmt, link, request, type PageProps } from './client'
@@ -83,7 +84,7 @@ function Editor({ initial, tab }: { initial: Preferences; tab: Tab }) {
     }
   }
 
-  if (tab === 'usage') return <Usage />
+  if (tab === 'usage') return <Usage connected={prefs.model.chatGPTConnected} />
   const error = problem || login.error || (login.data?.writable === false && Error('SETTINGS_ACCESS'))
   return <fieldset className="stack" disabled={busy} aria-busy={busy} onClick={() => setSaved(false)}
     onChange={() => { setSaved(false); setProblem(undefined) }}>
@@ -338,27 +339,53 @@ function Options({ section, prefs, save }: { section: Section; prefs: Preference
   </form>
 }
 
-function Usage() {
-  const { t } = useLang()
-  const { data, error, loading, reload } = useResource<ReturnType<typeof modelUsage>>('/api/settings/model/usage')
+type Quota = Awaited<ReturnType<ReturnType<typeof modelRoutes>['quota']>>
+
+function Usage({ connected }: { connected: boolean }) {
+  const { lang, t } = useLang()
+  const { data, error, loading, reload } = useResource<ReturnType<typeof modelUsage>>('/api/settings/model/usage', 60000)
+  const quota = useResource<Quota | null>(connected ? '/api/settings/model/quota' : null, 300000)
   if (!data) return <Feedback error={error} loading={loading} retry={reload} />
-  const models = Object.entries(data.models)
-  if (!models.length) return <Empty icon={Bot} title={t('暂无用量', 'No usage yet')} />
+  const models = Object.entries(data.models).sort(([,a],[,b]) => (b.totalTokens ?? 0) - (a.totalTokens ?? 0))
+  const total = models.reduce((sum,[,v]) => sum + (v.totalTokens ?? 0), 0)
   return <section className="stack panel">
-    <h2>{t('模型用量', 'Model usage')}</h2>
+    <div className="row">
+      <h2>{t('模型用量', 'Model usage')}</h2>
+      <button onClick={() => { reload(); quota.reload() }}>{t('刷新', 'Refresh')}</button>
+    </div>
+    {connected && <div className="stack">
+      <strong>{t('ChatGPT 账户额度', 'ChatGPT account limits')}</strong>
+      {quota.loading ? <Feedback loading /> : quota.error || !quota.data?.length ?
+        <span className="small muted">{t('暂时无法获取额度', 'Limits unavailable')}</span> :
+        quota.data.map(({ id, name, used, minutes, resetsAt }) => {
+          const period = minutes === 10080 ? t('每周', 'Weekly') : !minutes ? '' :
+            minutes % 60 ? minutes + t(' 分钟', ' min') : minutes / 60 + t(' 小时', ' h')
+          return <div key={id}>
+            <label>{name} · {period} {t('已用', 'Used')} {used}%
+              <progress className="prefs-quota" value={used} max={100} />
+            </label>
+            {resetsAt != null && <span className="small muted">{t('重置时间', 'Resets')} {new Date(resetsAt * 1000).toLocaleString(lang)}</span>}
+          </div>
+        })}
+    </div>}
+    {!!error && <Feedback error={error} retry={reload} />}
+    {!models.length ? <Empty icon={Bot} title={t('暂无用量', 'No usage yet')} /> :
+      <strong>{t('本实例累计记录', 'Recorded on this instance')} · {models.some(([,v]) => v.totalTokens != null) ? fmt(total) : '—'} tokens</strong>}
     {models.map(([name, usage]) => {
       const stats = [
         [t('输入', 'Input'), usage.inputTokens],
-        [t('输出', 'Output'), usage.outputTokens],
-        [t('推理', 'Reasoning'), usage.reasoningOutputTokens],
-        [t('缓存读取', 'Cached input'), usage.cachedInputTokens],
+        [t('其中缓存读取', 'Of input · cached'), usage.cachedInputTokens],
         [t('缓存写入', 'Cache writes'), usage.cacheWriteInputTokens],
+        [t('输出', 'Output'), usage.outputTokens],
+        [t('其中推理', 'Of output · reasoning'), usage.reasoningOutputTokens],
       ] as const
       const [connection, ...model] = name.split('/')
       return <details key={name} className="prefs-separator">
         <summary>{model.join('/')} · {accounts[connection as keyof typeof accounts]}
           <span className="prefs-total">{usage.totalTokens == null ? '—' : fmt(usage.totalTokens) + ' tokens'}</span>
-          {usage.incomplete && <span className="badge warn">{t('部分记录', 'Partial')}</span>}
+          <span className="small muted">{t('已记录', 'Recorded')} {fmt(usage.recorded)}</span>
+          {usage.incomplete && <span className="badge warn">{t('缺失', 'Missing')} {fmt(usage.missing)}</span>}
+          {usage.pending > 0 && <span className="badge">{t('运行中', 'Running')} {fmt(usage.pending)}</span>}
         </summary>
         <dl className="prefs-usage">{stats.map(([label, count]) =>
           <div key={label}><dt className="small muted">{label}</dt><dd>{fmt(count)}</dd></div>)}</dl>

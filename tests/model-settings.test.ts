@@ -37,6 +37,7 @@ test('catalog pages and device login are independent of API-key credentials',asy
     pages:Client.prototype.pages,
     async request(method:string,params:any){
       switch(method){
+        case 'account/rateLimits/read':return {accountId:'private',rateLimits:{primary:{usedPercent:27,windowDurationMins:300,resetsAt:123},secondary:null}};
         case 'account/read':return {account:accounts.get(connection)};
         case 'account/login/start':
           if(connection==='api-key'){
@@ -78,6 +79,7 @@ test('catalog pages and device login are independent of API-key credentials',asy
   events.emit('account/login/completed',{loginId,success:true});
   await setImmediate();
   const view=await routes.settings({});
+  assert.deepEqual(await routes.quota(),[{id:'codex/0',name:'codex',used:27,minutes:300,resetsAt:123}]);
   assert.equal(view.chatGPT.status,'connected');
   assert.doesNotMatch(JSON.stringify(view),/private@|device-code|offline-secret/);
   assert.deepEqual(view.models.map(m=>[m.connection,m.id]),[['chatgpt','shared'],['chatgpt','second'],['api-key','shared'],['api-key','second']]);

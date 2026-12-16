@@ -66,6 +66,20 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
       return false;
     }
   }
+  async function quota(){
+    if(!references.chatgpt)return [];
+    type Window={usedPercent:number;windowDurationMins:number|null;resetsAt:number|null};
+    type Bucket={limitName?:string|null;primary:Window|null;secondary:Window|null};
+    const rpc=await connect('chatgpt');
+    const {rateLimits,rateLimitsByLimitId}=await rpc.request<{
+      rateLimits:Bucket;rateLimitsByLimitId:Record<string,Bucket>|null;
+    }>('account/rateLimits/read');
+    const buckets=rateLimitsByLimitId&&Object.keys(rateLimitsByLimitId).length?rateLimitsByLimitId:{codex:rateLimits};
+    return Object.entries(buckets).flatMap(([id,bucket])=>
+      [bucket.primary,bucket.secondary].flatMap((w,index)=>w?[{
+        id:id+'/'+index,name:bucket.limitName||id,used:w.usedPercent,minutes:w.windowDurationMins,resetsAt:w.resetsAt
+      }]:[]));
+  }
   async function status(){
     let error:string|undefined;
     const unavailable=()=>{error='SANDBOX_UNAVAILABLE';return false;};
@@ -159,5 +173,5 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
     updates=next.catch(()=>{});
     return next;
   }
-  return {availableModels,checkAuth,status,settings,apply};
+  return {availableModels,checkAuth,status,settings,apply,quota};
 }
