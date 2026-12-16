@@ -16,7 +16,8 @@ class CashExecution(Strategy):
     """Whole-share IOC orders with the venue's USD commission."""
 
     def __init__(self, *, fee_usd="1", allocation_divisor=3, max_age_ns=60_000_000_000,
-                 retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None):
+                 retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
+                 ticket_cap_usd=None, close_slots_ns=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -30,6 +31,28 @@ class CashExecution(Strategy):
         self._retry = retry_ns
         self._latency = order_latency_ns
         self._release = release
+        self._ticket_cap = None if ticket_cap_usd is None else Decimal(str(ticket_cap_usd))
+        if self._ticket_cap is not None and (not self._ticket_cap.is_finite() or self._ticket_cap <= 0):
+            raise ValueError("Fixed ticket cap must be positive and finite")
+        self._slots = ()
+        if close_slots_ns is not None:
+            if (not isinstance(close_slots_ns, list) or not 1 <= len(close_slots_ns) <= 2
+                    or self._ticket_cap is None):
+                raise ValueError("Close slots require a fixed ticket cap and one or two windows")
+            prior = None
+            for pair in close_slots_ns:
+                if not isinstance(pair, list) or len(pair) != 2 or any(type(x) is not int for x in pair):
+                    raise ValueError("Expected two whole nanosecond offsets per close slot")
+                start, end = pair
+                if not start > end >= max(1, self._latency) or (prior is not None and start > prior):
+                    raise ValueError("Close slots must be sorted, disjoint and allow arrival before close")
+                prior = end
+            self._slots = tuple(tuple(pair) for pair in close_slots_ns)
+        self._watched = None
+        self._entry_seen = False
+        self._used_slots = set()
+        self._slot_attempts = [0] * len(self._slots)
+        self._terminal_invalid = None
         self._members = set()
         self._open = self._close = 0
         self._unsettled = defaultdict(Decimal)
@@ -53,12 +76,29 @@ class CashExecution(Strategy):
     def on_stop(self):
         self.msgbus.unsubscribe("alphazonai.session", self._session)
         self.msgbus.unsubscribe("factor.decision", self._decision)
+        self._unwatch()
 
     def _session(self, row):
         self._day, self._due = row["date"], row["settlement_date"]
         self._open, self._close = int(row["open_ns"]), int(row["close_ns"])
         self._members = set(row["instrument_ids"])
+        if self._slots:
+            self._unwatch()
+            self._entry_seen = False
+            self._used_slots.clear()
+            self.clock.set_time_alert_ns("cash-close-" + self._day, self._close, self._check_close, allow_past=False)
         self.clock.set_time_alert_ns("settle", self._open, self._settle, allow_past=False)
+
+    def _unwatch(self):
+        if self._watched is not None:
+            self.unsubscribe_quote_ticks(self._watched)
+            self._watched = None
+
+    def _check_close(self, event):
+        if self._pending or self.cache.positions_open(strategy_id=self.id):
+            # TradingSessions retains the actual unresolved account and records invalidity.
+            self._terminal_invalid = self._terminal_invalid or self._day
+        self._unwatch()
 
     def _settle(self, event):
         for due in tuple(self._unsettled):
@@ -76,8 +116,16 @@ class CashExecution(Strategy):
         if not ids:
             return
         now = self.clock.timestamp_ns()
-        if (now != decision.at_ns or now < self._open or now + self._latency >= decision.exit_ns
-                or decision.exit_ns + self._latency >= self._close):
+        outside = now != decision.at_ns or now < self._open
+        if self._slots:
+            if self._terminal_invalid is not None or self._entry_seen or len(ids) != 1:
+                self._counts["ineligible"] += len(ids)
+                return
+            outside |= self._close - self._slots[0][0] <= now + self._latency
+        else:
+            outside |= (now + self._latency >= decision.exit_ns
+                        or decision.exit_ns + self._latency >= self._close)
+        if outside:
             self._counts["outsideWindow"] += len(ids)
             return
         if self._pending or self.cache.positions_open(strategy_id=self.id):
@@ -88,7 +136,9 @@ class CashExecution(Strategy):
         balance = self._account.balance(USD)
         total = balance.total.as_decimal()
         settled = min(balance.free.as_decimal(), total - sum(self._unsettled.values()))
-        target = total / self._divisor
+        target = total / self._divisor if self._ticket_cap is None else self._ticket_cap
+        if self._slots:
+            self._entry_seen = True
         if settled < target:
             self._counts["fundingLimited"] += 1
         # Reserve equal slices up front. No other decision enters until all orders and positions clear.
@@ -114,7 +164,10 @@ class CashExecution(Strategy):
                 self._counts["unfunded"] += 1
                 continue
             self._ioc(instrument, affordable, quote)
-        if self._pending or self.cache.positions_open(strategy_id=self.id):
+            if self._slots and (self._pending or self.cache.positions_open(strategy_id=self.id)):
+                self._watched = iid
+                self.subscribe_quote_ticks(iid)
+        if not self._slots and (self._pending or self.cache.positions_open(strategy_id=self.id)):
             self._exit_timer = f"liquidate-{now}"
             self.clock.set_time_alert_ns(self._exit_timer, decision.exit_ns, self._liquidate, allow_past=False)
 
@@ -145,6 +198,29 @@ class CashExecution(Strategy):
         self._pending[order.client_order_id] = (order, reserved)
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if buy else position.id)
+
+    def on_quote_tick(self, quote):
+        if self._watched != quote.instrument_id or self._terminal_invalid is not None:
+            return
+        now = self.clock.timestamp_ns()
+        if (quote.ts_init != now or quote.ts_init <= self._decision_ns
+                or now + self._latency >= self._close or not self._fresh(quote, now, selling=True)):
+            return
+        slot = next((i for i, (start, end) in enumerate(self._slots)
+                     if self._close - start <= now < self._close - end), None)
+        if slot is None or slot in self._used_slots or self._pending:
+            return
+        positions = self.cache.positions_open(strategy_id=self.id)
+        if len(positions) != 1 or not positions[0].is_long or positions[0].instrument_id != self._watched:
+            return
+        position = positions[0]
+        quantity = int(position.quantity)
+        if (int(quote.bid_size) < quantity or
+                quote.ts_init <= self._used_through.get((self._watched, OrderSide.SELL), -1)):
+            return
+        self._used_slots.add(slot)
+        self._slot_attempts[slot] += 1
+        self._ioc(self.cache.instrument(self._watched), quantity, quote, position)
 
     def _liquidate(self, event):
         now = self.clock.timestamp_ns()
@@ -193,6 +269,10 @@ class CashExecution(Strategy):
         return {**self._counts, "release": self._release,
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 "allocationDivisor": self._divisor, "retryNs": str(self._retry),
+                **({"ticketCapUsd": str(self._ticket_cap)} if self._ticket_cap is not None else {}),
+                **({"closeSlotsNs": [[str(n) for n in slot] for slot in self._slots],
+                    "closeSlotAttempts": self._slot_attempts, "terminalInvalidSession": self._terminal_invalid}
+                   if self._slots else {}),
                 "orderLatencyNs": str(self._latency), "maxAgeNs": str(self._age),
                 "unsettledUsd": str(sum(self._unsettled.values())),
                 "pendingOrders": len(self._pending),
