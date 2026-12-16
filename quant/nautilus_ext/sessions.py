@@ -25,6 +25,21 @@ def _statistics(returns):
                 annualizedSharpe=value(SharpeRatio(period=252)) if deviation else None)
 
 
+def _monthly(daily, opening):
+    months = {}
+    previous = opening
+    for row in daily:
+        month = row["date"][:7]
+        closing = Decimal(row["balance"])
+        group = months.setdefault(month, dict(month=month, sessions=0, zeroTradeDays=0, opening=previous, closing=closing))
+        group["sessions"] += 1
+        group["zeroTradeDays"] += row["fills"] == 0
+        group["closing"] = previous = closing
+    return [dict(month=m["month"], sessions=m["sessions"], zeroTradeDays=m["zeroTradeDays"],
+                 netPnl=str(m["closing"] - m["opening"]), returnPct=float(m["closing"] / m["opening"] - 1))
+            for m in months.values()]
+
+
 class TradingSessions(Actor):
     """Observe session messages, native fills and cash without changing order flow."""
 
@@ -130,6 +145,8 @@ class TradingSessions(Actor):
             daily.append(row)
         errors = [dict(date=day, reasons=sorted(reasons)) for day, reasons in self._errors.items()]
         summary = _statistics({} if errors else samples)
+        if daily and not errors:
+            summary["monthly"] = _monthly(daily, self._opening)
         if groups and not errors:
             summary["regimes"] = {k: dict(sessions=len(v), **_statistics(v)) for k, v in groups.items()}
         return dict(currency="USD", sessions=len(daily), openingBalance=str(self._opening),

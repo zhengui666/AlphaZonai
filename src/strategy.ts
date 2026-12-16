@@ -82,7 +82,9 @@ const studyReceipt=z.object({
       costs:z.looseObject({status:text,pnl:z.record(z.string(),text).nullable()}).optional(),
       sessions:z.looseObject({sessions:count,openingBalance:text,latestBalance:money,zeroTradeDays:count,
         mean:z.number().nullable(),stdDev:z.number().nullable(),annualizedSharpe:z.number().nullable(),
-        invalidSessions:z.array(z.object({date:money,reasons:z.array(text)}))}).optional(),
+        invalidSessions:z.array(z.object({date:money,reasons:z.array(text)})),
+        monthly:z.array(z.object({month:z.string().regex(/^\d{4}-\d{2}$/),sessions:count,zeroTradeDays:count,
+          netPnl:text,returnPct:z.number()})).optional()}).optional(),
     }),
   }),
 });

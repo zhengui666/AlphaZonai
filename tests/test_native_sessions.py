@@ -100,6 +100,16 @@ class NativeSessionsTest(unittest.TestCase):
         self.assertAlmostEqual(out["stdDev"], 0.01)
         self.assertAlmostEqual(out["annualizedSharpe"], 0)
 
+    def test_monthly_cash_carries_across_idle_sessions_and_missing_month(self):
+        out = self.replay([session(0), session(2), session(39), session(40)], [
+            (0, 1, OrderSide.BUY, 10), (0, 2, OrderSide.SELL, 11.2),
+            (40, 1, OrderSide.BUY, 10), (40, 2, OrderSide.SELL, 9.19),
+        ])
+        self.assertEqual(out["monthly"], [
+            dict(month="2026-11", sessions=2, zeroTradeDays=1, netPnl="10", returnPct=0.01),
+            dict(month="2027-01", sessions=2, zeroTradeDays=1, netPnl="-10.1", returnPct=-0.01),
+        ])
+
     def test_no_fills_do_not_invent_sharpe(self):
         out = self.replay([session(i) for i in range(2512)])
         self.assertEqual((out["sessions"], out["zeroTradeDays"]), (2512, 2512))
@@ -141,3 +151,4 @@ class NativeSessionsTest(unittest.TestCase):
         short = self.replay([session(0)], end=START + MINUTE)
         self.assertIn("missing_close", short["invalidSessions"][0]["reasons"])
         self.assertIsNone(short["latestBalance"])
+        self.assertNotIn("monthly", short)

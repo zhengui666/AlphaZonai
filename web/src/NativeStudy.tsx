@@ -100,6 +100,15 @@ function StudyResults({metrics: m}: {metrics: StudyReceipt['metrics']}) {
         [t('日收益标准差','Daily std. dev.'), pct(cash.stdDev,4)],
         [t('年化夏普','Annualized Sharpe'), fmt(cash.annualizedSharpe)]
       ]}/> : <Status value="unavailable"/>}
+      {cash && validAccount(cash) && !!cash.monthly?.length && <Details title={t('按月表现','Monthly performance')}>
+        <div className="scroll bt-account"><table>
+          <thead><tr><th>{t('月份','Month')}</th><th>{t('交易日','Sessions')}</th><th>{t('无成交日','Zero-trade days')}</th><th>{t('净损益（美元）','Net P&L (USD)')}</th><th>{t('收益率','Return')}</th></tr></thead>
+          <tbody>{cash.monthly.map(row => <tr key={row.month}>
+            <td>{row.month}</td><td>{fmt(row.sessions)}</td><td>{fmt(row.zeroTradeDays)}</td>
+            <td>{fmt(row.netPnl)}</td><td>{pct(row.returnPct,4)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </Details>}
       {!!cash?.invalidSessions.length && <Details title={t('无效交易日','Invalid sessions') + ' · ' + cash.invalidSessions.length}>
         {cash.invalidSessions.map(({date,reasons}) => <div className="row bt-line" key={date}>{date || '—'}<span>{reasons.join(', ')}</span></div>)}
       </Details>}
