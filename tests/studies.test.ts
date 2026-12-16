@@ -13,20 +13,27 @@ const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,
 const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,target:'history',
   start:'2016-12-01',end:'2026-12-01',execute:false});
 function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'excerpt'},{kind:'report',text:'analysis'}]){
-  const diagnoses=[];
+  const diagnoses=[],readings=[];
   async function execute(request){
     const input=JSON.parse(request.prompt);
-    if(request.outputSchema.required.includes('topic')){
-      diagnoses.push(input);
+    const fields=request.outputSchema.required;
+    if(!fields.includes('source')){
       const turnId=randomUUID();
       await request.onTurn(turnId);
-      return {turnId,retryCount:0,text:JSON.stringify({diagnosis:'Check spread drag',topic:'bid ask spread'})};
+      const reply=value=>({turnId,retryCount:0,text:JSON.stringify(value)});
+      if(fields.includes('plan'))return reply({plan:'Compare spreads'});
+      if(fields.includes('topic')){
+        diagnoses.push(input);
+        return reply({diagnosis:'Check spread drag',topic:'bid ask spread'});
+      }
+      readings.push(input);
+      const notes=input.literature.filter(p=>!p.notes).map(p=>({paperId:p.id,section:'Methods',market:'US stocks',
+        costs:'Not stated in excerpt',formula:'x',mechanism:'Test reversal'}));
+      return reply({synthesis:'Depth may explain spreads',notes});
     }
     const answer=await generateTurn(request);
     const references=input.literature.map(p=>({paperId:p.id,section:'Methods',application:'Test direction'}));
-    const notes=input.literature.filter(p=>!p.notes).map(p=>({paperId:p.id,section:'Methods',market:'US stocks',
-      costs:'Not stated in excerpt',formula:'x',mechanism:'Test reversal'}));
-    return {...answer,text:JSON.stringify({references,notes,hypothesis:'Test a reversal',...JSON.parse(answer.text)})};
+    return {...answer,text:JSON.stringify({references,hypothesis:'Test a reversal',...JSON.parse(answer.text)})};
   }
   const ask=createAgent(async()=>({
     createThread:async()=>randomUUID(),resumeThread:async()=>{},unsubscribe:async()=>{},reconcile:async()=>null,execute,
@@ -36,8 +43,10 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
   const workers={nautilusSettings:async()=>settings};
   const Study=createStudyTask(workers,ask,receive,search),root=new Store(':memory:',[Study]);
   t.after(()=>root.close());
-  const model=async()=>({connection:'chatgpt',model:'test',effort:'low',serviceTier:null});
-  const submit=raw=>submitStudy({root,ctx,raw,settings,model,Study});
+  const choice=model=>({connection:'chatgpt',model,effort:'low',serviceTier:null});
+  const models=async diagnose=>({lead:choice('planner'),research:choice('reader'),coder:choice('writer'),
+    diagnostician:diagnose?choice('diagnostic'):undefined});
+  const submit=raw=>submitStudy({root,ctx,raw,settings,models,Study});
   const read=id=>root.commit(tx=>getStudy(tx,id));
   async function finish(raw){
     assert.equal((await submit(raw)).status,202);
@@ -45,7 +54,7 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
     await root.waitForJob((await read(raw.id)).task,withAbortSignal(AbortSignal.timeout(5000)));
     return read(raw.id);
   }
-  return {root,submit,read,finish,target,diagnoses};
+  return {root,submit,read,finish,target,diagnoses,readings};
 }
 
 test('native replays reuse the same source and calendar without another model turn',async t=>{
@@ -67,7 +76,7 @@ test('native replays reuse the same source and calendar without another model tu
   const pair=replay(a.id,b.id);
   assert.equal((await app.finish(pair)).status,'completed');
   assert.equal((await app.finish({...replay(a.id),execute:true})).status,'completed');
-  assert.deepEqual(prompts.sort(),[['A',['title','source','hypothesis','references','notes']],['B',['title','source','hypothesis','references','notes']]]);
+  assert.deepEqual(prompts.sort(),[['A',['title','source','hypothesis','references']],['B',['title','source','hypothesis','references']]]);
   assert.deepEqual(requests[0],{target:'history',input:{
     id:pair.id,start:'2016-12-01T00:00:00.000Z',end:'2026-12-01T00:00:00.000Z',research_end:'2016-12-01T00:00:00.000Z',
     study:{config,execute:false,factors:[a,b].map(({id,brief})=>({id,title:brief,source:'source '+brief+'\n'}))}}});
@@ -108,7 +117,7 @@ test('native study turns preserve the independent owner when blocked and on manu
   root.resume();
   const blocked=()=>until(async()=> (await read(factor.id)).status==='blocked');
   await blocked();
-  const [call]=await root.commit(tx=>listCalls(tx));
+  const call=(await root.commit(tx=>listCalls(tx))).find(c=>c.purpose==='factor');
   assert.deepEqual([call.ownerType,call.purpose,call.ownerId,call.id,attempts],
     ['study','factor',factor.id,(await read(factor.id)).blockedCallId,2]);
   await root.commit(tx=>resolveCall(tx,call.id,'retry'));
@@ -165,6 +174,9 @@ test('automatic research searches before every generation and reuses only earlie
   assert.equal((await app.submit({...request,end:'2016-12-02'})).status,400);
   const plan=await app.finish(request);
   assert.equal(plan.status,'completed');
+  assert.equal(plan.plan,'Compare spreads');
+  const calls=await app.root.commit(tx=>listCalls(tx));
+  assert.deepEqual(calls.map(c=>c.model).sort(),['diagnostic','diagnostic','planner','reader','reader','reader','writer','writer','writer']);
   assert.equal((await app.submit(request)).status,200);
   assert.equal(plan.rounds.length,3);
   assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['stock bid ask spread','2016-12-11'],
@@ -182,7 +194,10 @@ test('automatic research searches before every generation and reuses only earlie
     assert.equal(factor.researchId,plan.id);
     assert.equal(factor.hypothesis,'Test a reversal');
     assert.equal(factor.references.length,i?3:2);
-    assert.equal(prompts[i].literature.filter(p=>p.text).length,[2,1,0][i]);
+    assert.equal(prompts[i].plan,plan.plan);
+    assert.equal(prompts[i].synthesis,'Depth may explain spreads');
+    assert.ok(prompts[i].literature.every(p=>p.notes&&!p.text));
+    assert.equal(app.readings[i].literature.filter(p=>p.text).length,[2,1,0][i]);
     if(i){
       assert.equal(factor.diagnosis,'Check spread drag');
       assert.equal(prompts[i].followupQuery,'stock bid ask spread');

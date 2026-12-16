@@ -6,7 +6,7 @@ compatibility: Node.js 24+ and access to an AlphaZonai instance. Use the CLI fro
 
 # AlphaZonai
 
-Use CLI contract 4. The coder profile generates factors and the reviewer profile reviews reports. Both inherit the default model unless overridden. Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists commands. `alphazonai schema studies research` shows one command’s options.
+Use CLI contract 4. Each generation request or automatic research campaign calls `lead` once for planning. In each generation, `research` writes literature notes and `coder` writes the factor in separate model calls. When historical replay feedback is supplied, `diagnostician` analyzes it. The `reviewer` reviews trading reports. Each role inherits the default model unless overridden. Check a role with `alphazonai settings get --profile lead`. Run `alphazonai` or `node cli/alphazonai.mjs`. `alphazonai schema` lists commands. `alphazonai schema studies research` shows one command’s options.
 
 ## Automatic research
 

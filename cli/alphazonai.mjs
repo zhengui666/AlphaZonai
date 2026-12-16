@@ -23,7 +23,7 @@ const cashExecution=arg('boolean','Include the native historical cash strategy o
 const output=arg('file','New file for the raw JSON export.');
 const waiting={'wait-ms':integer('Maximum wait in milliseconds (default 30000).',1,2147483647),
   'interval-ms':integer('Polling interval in milliseconds (default 1000).',1,2147483647)};
-const researchProfiles=['coder','reviewer'];
+const researchProfiles=['lead','research','coder','diagnostician','reviewer'];
 const settingsFields={
   model:['action','key','profile','connection','model','effort','serviceTier'],
   nautilus:['python','targets','targetsRevision','strategyToken'],

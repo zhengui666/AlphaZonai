@@ -4,7 +4,7 @@ import {isIP,type Socket} from 'node:net';
 import {join,resolve} from 'node:path';
 import {z} from 'zod';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
-import type {ModelState} from './model-settings.ts';
+import {researchProfileNames,type ModelState} from './model-settings.ts';
 import {validateTargets,type ReceiverSettings} from './strategy.ts';
 
 export type ReviewSettings={enabled:boolean;time:string;language:'zh-CN'|'en';objective:string};
@@ -88,10 +88,8 @@ export function settingsStore(dir:string,defaultHost='127.0.0.1'){
       const saved=JSON.parse(await readFile(file,'utf8'));
       const {agentToken,factorSources,...data}=saved.data;
       saved.data=data;
-      if(saved.model.profiles){
-        const {coder,reviewer}=saved.model.profiles;
-        saved.model.profiles={...(coder&&{coder}),...(reviewer&&{reviewer})};
-      }
+      const profiles=saved.model.profiles;
+      if(profiles)saved.model.profiles=Object.fromEntries(researchProfileNames.filter(key=>profiles[key]).map(key=>[key,profiles[key]]));
       saved.nautilus.targets=validateTargets(saved.nautilus.targets
         .filter((t:ReceiverSettings['targets'][number])=>t.kind==='local'&&t.roles.includes('backtest'))
         .map((t:ReceiverSettings['targets'][number])=>({...t,roles:['backtest']})));

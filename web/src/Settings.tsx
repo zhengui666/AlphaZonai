@@ -3,7 +3,7 @@ import {
   Bot, Check, Clock3, Database, ExternalLink, KeyRound, LockKeyhole, Plus, Trash2,
   Unplug, Waypoints,
 } from 'lucide-react'
-import type { ModelChoice, ResearchProfile } from '../../src/model-settings'
+import { researchProfileNames, type ModelChoice, type ResearchProfile } from '../../src/model-settings'
 import type { modelRoutes } from '../../src/model-routes'
 import type { modelUsage } from '../../src/model-log'
 import type { Target } from '../../src/strategy'
@@ -150,8 +150,8 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
         <details className="prefs-separator">
           <summary>{t('按任务设置', 'Choose by task')}</summary>
           <div className="stack">
-            <Profile model={model} role="coder" save={save} />
-            <Profile model={model} role="reviewer" save={save} />
+            <p className="small muted">{t('未单独设置的任务使用默认模型。每项研究调用一次规划模型，每代调用文献和因子模型，有回测反馈时再调用诊断模型。', 'Tasks inherit the default model. Each study calls the planner once. Each generation calls the literature and coding models, plus diagnosis when replay feedback is available.')}</p>
+            {researchProfileNames.map(role => <Profile key={role} model={model} role={role} save={save} />)}
           </div>
         </details>
       </section>}
@@ -177,7 +177,13 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
     minimal: t('极低', 'Minimal'), low: t('低', 'Low'), medium: t('中', 'Medium'),
     high: t('高', 'High'), xhigh: t('极高', 'Extra high'), none: t('关闭', 'Off'),
   }
-  const label = role === 'coder' ? t('研究', 'Research') : role === 'reviewer' ? t('复盘', 'Review') : t('模型', 'Model')
+  const label = role ? {
+    lead: t('研究规划', 'Research planning'),
+    research: t('文献研究', 'Literature review'),
+    coder: t('因子编写', 'Factor coding'),
+    diagnostician: t('回测诊断', 'Backtest diagnosis'),
+    reviewer: t('交易复盘', 'Trade review'),
+  }[role] : t('模型', 'Model')
   const inherit = !choice && !!role
   const changed = choice?.connection !== stored?.connection || choice?.model !== stored?.model ||
     choice?.effort !== stored?.effort || choice?.serviceTier !== stored?.serviceTier

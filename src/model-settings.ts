@@ -3,7 +3,7 @@ import type {settingsStore} from './settings.ts';
 
 export type {Connection};
 export type ModelChoice={connection:Connection;model:string;effort:string;serviceTier:string|null;authRef?:string};
-export const researchProfileNames=['coder','reviewer'] as const;
+export const researchProfileNames=['lead','research','coder','diagnostician','reviewer'] as const;
 export type ResearchProfile=typeof researchProfileNames[number];
 export type ResearchProfiles=Record<ResearchProfile,ModelChoice>;
 export type ModelState={references?:Partial<Record<Connection,string>>;defaults?:ModelChoice;profiles?:Partial<ResearchProfiles>};

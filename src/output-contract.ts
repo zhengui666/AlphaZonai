@@ -10,13 +10,19 @@ export const studyDiagnosis=z.strictObject({
     'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay']),
 });
 export const paperNotes=z.strictObject({formula:text,market:text,costs:text,section:text,mechanism:text});
+export const studyPlan=z.strictObject({plan:text});
+export const studyLiterature=z.strictObject({
+  synthesis:text,
+  notes:z.array(paperNotes.extend({paperId:text})),
+});
 export const nativeFactor=z.strictObject({
   title:text,source:text,hypothesis:text,
   references:z.array(z.strictObject({paperId:text,section:text,application:text})),
-  notes:z.array(paperNotes.extend({paperId:text})),
 });
 const contracts={
   factor:nativeFactor,
+  'study-plan':studyPlan,
+  'study-literature':studyLiterature,
   'study-diagnosis':studyDiagnosis,
   'review-question':z.strictObject({answer:text,refs:strings,limitations:optionalText,actions:optionalText}),
   'review-diagnosis':z.strictObject({findings:z.array(z.strictObject({observation:text,refs:strings,uncertainty:optionalText}))}),

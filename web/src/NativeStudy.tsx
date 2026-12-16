@@ -278,6 +278,8 @@ export function NativeStudy({parts, query}: PageProps) {
         <h3 className="row"><Sparkles aria-hidden size={16}/>{t('研究想法', 'Research idea')}</h3>
         <div className="study-text">{study.brief}</div>
       </section>}
+      {study.plan && <Fold title={t('研究规划','Research plan')}><div className="study-text">{study.plan}</div></Fold>}
+      {study.synthesis && <Fold title={t('文献综述','Literature synthesis')}><div className="study-text">{study.synthesis}</div></Fold>}
       {list.error ? <Feedback loading={false} error={list.error} retry={list.reload}/> : null}
       {study.action === 'research' ? <Rounds study={study} index={index}/>
         : study.action === 'replay' ? <>

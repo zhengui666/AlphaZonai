@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {Client} from '../src/codex/client.ts';
 import {settingsStore} from '../src/settings.ts';
-import {bindAccount,checkOpenAIKey,choice,modelView} from '../src/model-settings.ts';
+import {bindAccount,checkOpenAIKey,choice,modelView,researchProfileNames} from '../src/model-settings.ts';
 import {allowReauth,authReady,modelRoutes} from '../src/model-routes.ts';
 import {Store} from '../src/store.ts';
 
@@ -84,11 +84,11 @@ test('catalog pages and device login are independent of API-key credentials',asy
   assert.doesNotMatch(JSON.stringify(view),/private@|device-code|offline-secret/);
   assert.deepEqual(view.models.map(m=>[m.connection,m.id]),[['chatgpt','shared'],['chatgpt','second'],['api-key','shared'],['api-key','second']]);
   await routes.apply({action:'set-default',...api});
-  await routes.apply({action:'set-profile',profile:'coder',...chat});
+  for(const profile of researchProfileNames)await routes.apply({action:'set-profile',profile,...chat});
   await assert.rejects(routes.apply({action:'set-profile',profile:'other',...chat}),/BAD_REQUEST/);
   await assert.rejects(routes.apply({action:'set-profile',profile:'reviewer',...api,serviceTier:'unknown'}),/SERVICE_TIER_UNSUPPORTED/);
   const saved=(await settingsStore(dir).read()).model;
-  assert.deepEqual(saved.profiles,{coder:chat});
+  assert.deepEqual(saved.profiles,Object.fromEntries(researchProfileNames.map(role=>[role,chat])));
   assert.deepEqual(saved.defaults,api);
   const file=join(dir,'settings.json');
   assert.equal((await stat(file)).mode&0o777,0o600);
@@ -96,7 +96,7 @@ test('catalog pages and device login are independent of API-key credentials',asy
   await routes.apply({action:'disconnect-api-key'});
   assert.equal(await db.commit(tx=>authReady(tx,request)),false);
   assert.deepEqual((await routes.status()).connections,{chatgpt:true,'api-key':false});
-  await routes.apply({action:'clear-profile',profile:'coder'});
+  for(const profile of researchProfileNames)await routes.apply({action:'clear-profile',profile});
   assert.deepEqual((await store.read()).model.profiles,{});
   await routes.apply({action:'disconnect-chatgpt'});
   assert.deepEqual(await routes.availableModels(),[]);

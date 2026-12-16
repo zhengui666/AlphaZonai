@@ -7,8 +7,8 @@ import {z,type JSONType} from 'zod';
 import {json,type Ask} from './agent.ts';
 
 import type {ModelChoice} from './model-settings.ts';
-import {archivePapers,paperId,readingList,checkResearch,linkResearch} from './papers.ts';
-import {nativeFactor,studyDiagnosis} from './output-contract.ts';
+import {type Factor,archivePapers,annotatedReading,paperId,readingList,checkResearch,linkResearch} from './papers.ts';
+import {nativeFactor,studyDiagnosis,studyPlan,studyLiterature} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
 import {callTarget,strategyId,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
 
@@ -41,13 +41,13 @@ export type StudyRecord={
   literature?:Awaited<ReturnType<typeof searchLiterature>>;
   newPaperIds?:string[];followupPaperIds?:string[];
   hypothesis?:string;references?:z.infer<typeof nativeFactor>['references'];
-  diagnosis?:string;followupQuery?:string;followupError?:string;
+  plan?:string;synthesis?:string;diagnosis?:string;followupQuery?:string;followupError?:string;
   operator?:ReturnType<typeof factorOperator>|'import';skill?:FactorSkill;
   parents?:string[];feedback?:string[];generation?:number;
   brief?:string;title?:string;source?:string;factors?:string[];target?:string;start?:string;end?:string;execute?:boolean;
   retrospective?:boolean;receipt?:StudyReceipt;
 };
-export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'|'literature'>;
+export type StudySummary=Omit<StudyRecord,'brief'|'source'|'receipt'|'literature'|'plan'|'synthesis'>;
 export const StudyRecord=tableRecord<StudyRecord,StudyRecord|null>({table:'studies',initial:item=>{
   if(!item)throw Error('STUDY_NOT_FOUND');
   return item;
@@ -57,14 +57,15 @@ export function getStudy(tx:Tx,id:string):StudyRecord|undefined{
   return row&&JSON.parse(String(row.data));
 }
 export function listStudies(tx:Tx):StudySummary[]{
-  return tx.db.prepare("SELECT json_remove(data,'$.brief','$.source','$.receipt','$.literature') AS item FROM studies ORDER BY rowid DESC")
+  return tx.db.prepare("SELECT json_remove(data,'$.brief','$.source','$.receipt','$.literature','$.plan','$.synthesis') AS item FROM studies ORDER BY rowid DESC")
     .all().map(row=>JSON.parse(String(row.item)));
 }
 function destination(settings:ReceiverSettings,id:string){
   const target=settings.targets.find(t=>t.id===id&&t.kind==='local'&&t.roles.includes('backtest'));
   return target&&{python:settings.python,target};
 }
-type Input={id:string;model?:ModelChoice;destination?:NonNullable<ReturnType<typeof destination>>};
+type StudyModels={lead:ModelChoice;research:ModelChoice;coder:ModelChoice;diagnostician?:ModelChoice};
+type Input={id:string;models?:StudyModels;destination?:NonNullable<ReturnType<typeof destination>>};
 
 async function nextFactor(tx:Tx,root:StudyRecord){
   const rounds=root.rounds!,previous=rounds.at(-1);
@@ -97,7 +98,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
     phases:{run:async({input},api,ctx)=>{
       const root=(await api.snapshot(StudyRecord,input.id,ctx))!;
       const id=activeId(root);
-      let update:Partial<StudyRecord>,research:z.infer<typeof nativeFactor>|undefined;
+      let update:Partial<StudyRecord>,research:Factor|undefined;
       try{
         const record=root.id===id?root:(await api.snapshot(StudyRecord,id,ctx))!;
         const {config,researchEnd}=record;
@@ -117,7 +118,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
                   invalidSessions:sessions.invalidSessions.length}};
             }),
           }));
-          const owner={ownerId:id,model:input.model!};
+          const models=input.models!;
+          const owner=(model:ModelChoice)=>({ownerId:id,model});
           const {query,brief}=record;
           if(!query)throw Error('STUDY_QUERY_REQUIRED');
           let {diagnosis,followupQuery,followupError,followupPaperIds,literature}=record;
@@ -128,9 +130,15 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               await archivePapers(tx,literature!);
             });
           }
+          let plan=root.plan;
+          if(!plan){
+            const scope=JSON.stringify({brief,query,config,researchEnd,generations:root.generations});
+            plan=studyPlan.parse(json(await ask(api,ctx,'study:plan',scope,owner(models.lead)))).plan;
+            await api.transaction(async tx=>{(await tx.edit(StudyRecord,root.id,null)).plan=plan;});
+          }
           if(lineage?.feedback?.length&&!diagnosis){
             const prior=JSON.stringify({query,researchEnd,feedback:lineage.feedback});
-            const result=studyDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis',prior,owner)));
+            const result=studyDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis',prior,owner(models.diagnostician!))));
             diagnosis=result.diagnosis.trim();
             if(!diagnosis)throw Error('STUDY_DIAGNOSIS_INVALID');
             followupQuery=query.toLowerCase()==='stock '+result.topic?result.topic:'stock '+result.topic;
@@ -152,14 +160,18 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             Object.assign(item,{literature:docs,diagnosis,followupQuery,followupError,followupPaperIds});
             return docs;
           });
-          const prompt=JSON.stringify({brief,config,researchEnd,query,diagnosis,followupQuery,followupError,followupPaperIds,
-            literature:readingList(papers),...lineage});
-          const answer=nativeFactor.parse(json(await ask(api,ctx,'study:factor',prompt,{...owner,skill:record.skill})));
+          const context={plan,query,researchEnd,diagnosis,followupQuery,followupError,followupPaperIds};
+          const reading=JSON.stringify({...context,literature:readingList(papers)});
+          const {notes,synthesis}=studyLiterature.parse(json(await ask(api,ctx,'study:literature',reading,owner(models.research))));
+          const annotated=annotatedReading(papers,notes);
+          const prompt=JSON.stringify({...context,brief,config,synthesis,literature:annotated,...lineage});
+          const reply=await ask(api,ctx,'study:factor',prompt,{...owner(models.coder),skill:record.skill});
+          const answer={...nativeFactor.parse(json(reply)),notes};
           const {title,source,hypothesis,references}=answer;
           if(!validTitle(title)||!validSource(source))throw Error('STUDY_FACTOR_INVALID');
           checkResearch(papers,answer);
           research=answer;
-          update={status:'ready',title:title.trim(),source,hypothesis,references};
+          update={status:'ready',synthesis,title:title.trim(),source,hypothesis,references};
         }else{
           const factors=await api.transaction(tx=>record.factors!.map(id=>{
             const factor=getStudy(tx,id)!;
@@ -204,9 +216,9 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
 }
 
 type Admission={root:Pick<Store,'commit'>;ctx:Context;raw:unknown;settings:ReceiverSettings;
-  model:()=>Promise<ModelChoice>;Study:ReturnType<typeof createStudyTask>};
+  models:(diagnose:boolean)=>Promise<StudyModels>;Study:ReturnType<typeof createStudyTask>};
 const failure=(status:number,code:string)=>({status,body:{code}});
-export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission){
+export async function submitStudy({root,ctx,raw,settings,models,Study}:Admission){
   const parsed=request.safeParse(raw);
   if(!parsed.success)return failure(400,'BAD_REQUEST');
   const data=parsed.data,{id}=data;
@@ -220,7 +232,8 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
   }
   const existing=await root.commit(prior,ctx);
   if(existing)return existing;
-  const choice=data.action==='generate'||data.action==='research'?await model():undefined;
+  const selected=data.action==='generate'||data.action==='research'
+    ?await models(data.action==='research'?data.generations>1:!!data.feedback?.length):undefined;
   return root.commit(async tx=>{
     const duplicate=prior(tx);
     if(duplicate)return duplicate;
@@ -234,7 +247,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
       const local=destination(settings,data.target);
       if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
       try{researchWindow(data.start,data.end,data.generations);}catch{return failure(400,'STUDY_RESEARCH_DATES');}
-      const task=await tx.enqueue(Study,{id,model:choice!,destination:local});
+      const task=await tx.enqueue(Study,{id,models:selected,destination:local});
       item={...data,task,createdAt,status:'generating',researchEnd:data.start,rounds:[]};
       await nextFactor(tx,item);
     }else if(data.action==='generate'){
@@ -252,7 +265,7 @@ export async function submitStudy({root,ctx,raw,settings,model,Study}:Admission)
           !replay.factors!.some(f=>data.parents?.includes(f)))return failure(409,'STUDY_FEEDBACK_INVALID');
         if(replay.end!>data.researchEnd||replay.researchEnd>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
       }
-      const task=await tx.enqueue(Study,{id,model:choice!});
+      const task=await tx.enqueue(Study,{id,models:selected});
       item={...data,...generationSkill(data),generation,task,createdAt,status:'generating'};
     }else{
       const local=destination(settings,data.target);

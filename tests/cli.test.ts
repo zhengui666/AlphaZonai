@@ -67,7 +67,7 @@ test('CLI reads settings and submits each section without printing secret input 
   const schema=await invoke(['schema','settings','set']);
   const {fields,researchProfiles}=JSON.parse(schema.out).data;
   assert.deepEqual(Object.keys(fields),Object.keys(updates));
-  assert.deepEqual(researchProfiles,['coder','reviewer']);
+  assert.deepEqual(researchProfiles,['lead','research','coder','diagnostician','reviewer']);
   const defaults={connection:'api-key',model:'gpt-6.2-sol',effort:'low',serviceTier:'default'};
   const coder={...defaults,effort:'high',serviceTier:'priority'};
   const view={writable:true,model:{defaults,profiles:{coder}},nautilus:{strategyTokenConfigured:true},review:updates.review,data:{}};
@@ -81,9 +81,9 @@ test('CLI reads settings and submits each section without printing secret input 
   },async origin=>{
     const read=await invoke(['settings','get','--url',origin]);
     assert.deepEqual(JSON.parse(read.out).data,view);
-    for(const profile of ['reviewer','coder']){
+    for(const profile of researchProfiles){
       const readProfile=await invoke(['settings','get','--url',origin,'--profile',profile]);
-      assert.deepEqual(JSON.parse(readProfile.out).data,{profile,inherited:profile==='reviewer',choice:profile==='reviewer'?defaults:coder});
+      assert.deepEqual(JSON.parse(readProfile.out).data,{profile,inherited:profile!=='coder',choice:profile==='coder'?coder:defaults});
     }
     for(const [section,patch] of Object.entries(updates)){
       const args=['settings','set','--url',origin,'--section',section,'--file','-'];

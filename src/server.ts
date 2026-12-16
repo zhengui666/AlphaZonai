@@ -33,7 +33,7 @@ const models=modelRoutes(store,savedModel);
 const {availableModels}=models;
 const {jobs,Study,PerformanceReview}=createCogAlpha({nautilusSettings});
 
-const DailySchedule=createDailySchedule({modelSettings:()=>selectedModel("reviewer"),startReview});
+const DailySchedule=createDailySchedule({modelSettings:reviewModel,startReview});
 await mkdir(startup.stateDir,{recursive:true});
 const closeDocuments=configureDocumentCache(startup.stateDir);
 const protocol=join(startup.stateDir,'protocol.json');
@@ -74,12 +74,24 @@ async function body(req:IncomingMessage,kind?:'report'|'settings'|'factor-import
     return raw as Record<string,unknown>;
   }catch{throw Error('BAD_REQUEST');}
 }
-async function selectedModel(role:ResearchProfile){
+async function modelSelector(){
   const {model}=await store.read();
-  const defaults=model.profiles?.[role]??model.defaults;
-  if(!defaults)throw Error('MODEL_REQUIRED');
-  if(!await models.checkAuth(defaults.connection))throw Error('MODEL_CREDENTIAL');
-  return bindAccount(choice(defaults,await availableModels()),model);
+  const status=await models.status();
+  const catalog=await availableModels(status);
+  return (role:ResearchProfile)=>{
+    const selected=model.profiles?.[role]??model.defaults;
+    if(!selected)throw Error('MODEL_REQUIRED');
+    if(!status.connections[selected.connection])throw Error(status.error??'MODEL_CREDENTIAL');
+    return bindAccount(choice(selected,catalog),model);
+  };
+}
+async function reviewModel(){
+  return (await modelSelector())('reviewer');
+}
+async function studyModels(diagnose:boolean){
+  const select=await modelSelector();
+  return {lead:select('lead'),research:select('research'),coder:select('coder'),
+    diagnostician:diagnose?select('diagnostician'):undefined};
 }
 
 type ReviewInput=ReturnType<typeof reviewRequest> & {trigger?:'daily';period?:{date:string;start:string;end:string}};
@@ -139,7 +151,7 @@ const server=createServer(async (req,res)=>{
         await root.commit(tx=>archivePapers(tx,literature),ctx);
         return send(res,200,{literature:literature.map(doc=>({...doc,id:paperId(doc)}))});
       }
-      const result=await submitStudy({root,ctx,raw,settings,model:()=>selectedModel("coder"),Study});
+      const result=await submitStudy({root,ctx,raw,settings,models:studyModels,Study});
       if(result.status===202)root.resume();
       return send(res,result.status,result.body);
     }
@@ -178,7 +190,7 @@ const server=createServer(async (req,res)=>{
       const selected=reportIds.map((key:string)=>reports[key]);
       if(selected.some(r=>!r))return send(res,404,{code:'NOT_FOUND'});
       const mode=selected[0].mode;
-      const modelSettings=input.kind==='fees'?undefined:await selectedModel("reviewer");
+      const modelSettings=input.kind==='fees'?undefined:await reviewModel();
       const admitted=await root.commit(tx=>startReview(tx,input,mode,modelSettings),ctx);
       root.resume();
       return reply(admitted);

@@ -1,6 +1,18 @@
 # AlphaZonai
-Use Codex App Server for factor generation and review. Persist jobs, model
-turns and receipts in SQLite. Keep the API and UI focused on orchestration
-and display. Run each saved signal and combination in the isolated Nautilus
-receiver. Use Nautilus Actors and Strategies for quantitative extensions.
-Do not start paper, simulated or live trading for a research request.
+
+## AlphaZonai 只做胶水
+
+**Codex 做研究判断，NautilusTrader 做量化计算，AlphaZonai 连接两者。** 换一个研究假设、因子公式或交易策略，通常只需替换 Skill、因子代码或 Nautilus 扩展，平台应当保持不变。
+
+- **Codex App Server 与 Skills** 负责研究规划、文献解读、因子编写、回测诊断和交易复盘。把研究方法、算子指令和判断标准写进对应 Skill。角色决定任务，模型配置决定由谁执行。多个角色可以使用同一模型。
+- **NautilusTrader** 负责行情、时钟、信号、组合、订单、撮合、费用、账户和绩效统计。生成的因子和组合在隔离的 Nautilus 接收器中运行。优先复用原生 Actor、Strategy 和统计接口。遇到能力缺口，明确说明缺什么、影响什么，再考虑最小的原生扩展。不要在平台内另写回测或交易引擎。
+- **AlphaZonai** 负责配置、资料检索、输入输出校验、任务调度与恢复、血缘记录和展示。用 SQLite 保存任务、模型调用和回执。用已有 ID 关联文献、父因子、算子 Skill、代码和回测反馈。恢复时复用已完成的调用与回执。
+- **API、CLI 和网页** 共用同一工作流。界面负责交互、格式化和绘图。研究和回测分页面展示，通过记录链接互相跳转。不要在入口、调度器和页面里重复实现策略逻辑或另定绩效口径。
+
+## 改动前先判断归属
+
+例如，回测表现变差时，Nautilus 提供成交和账户结果，诊断 Skill 解释原因，因子 Skill 提出修改，AlphaZonai 传递结果并记录新旧因子的关系。不要把“亏损就翻转信号”一类研究决策写死在调度器里。
+
+只有接入新的输入、输出或执行步骤时才扩展胶水。优先复用现有接口，保持改动精简。
+
+研究请求仅允许历史回放。不得因此启动纸面基准、模拟交易或实盘交易。

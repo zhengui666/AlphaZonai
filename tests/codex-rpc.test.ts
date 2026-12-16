@@ -24,7 +24,7 @@ function simulator(t:any,fail=false){
       if(method==='exit')process.exit(1);
       if(method==='turn/interrupt')emit('interrupted',p);
       const finals=threadId=>{
-        const value={title:'Example',source:'no field',hypothesis:'test',references:[],notes:[]};
+        const value={title:'Example',source:'no field',hypothesis:'test',references:[]};
         const other={...value,source:'ambiguous'};
         const texts=['draft',JSON.stringify(value)];
         if(threadId==='duplicate')texts.push(JSON.stringify(value,Object.keys(value).reverse()));
