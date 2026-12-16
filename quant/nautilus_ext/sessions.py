@@ -43,6 +43,10 @@ def _monthly(daily, opening):
 class TradingSessions(Actor):
     """Observe session messages, native fills and cash without changing order flow."""
 
+    def __init__(self, assessments=None):
+        super().__init__()
+        self._assessments = assessments
+
     def on_start(self):
         self._rows = []
         self._errors = defaultdict(set)
@@ -75,6 +79,8 @@ class TradingSessions(Actor):
         if (not self.clock.timestamp_ns() <= start < end or
                 self._rows and (day <= self._rows[-1]["date"] or self._rows[-1]["balance"] is None)):
             raise ValueError("Expected one ordered pre-open message per session")
+        if self._assessments:
+            self._assessments.begin(day)
         self._open_ns, self._close_ns = start, end
         row = {"date": day, "balance": None, "return": None, "fills": 0}
         self._rows.append(row)
@@ -96,6 +102,8 @@ class TradingSessions(Actor):
             raise ValueError("Expected equity fills and fees in the observed USD account")
         amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
         self._ledger += (amount if event.order_side == OrderSide.SELL else -amount) - event.commission.as_decimal()
+        if self._assessments:
+            self._ledger -= self._assessments.fill(event, instrument)
         if self._ledger < 0:
             self._invalid("negative_cash")
         positions = self.cache.positions_open()
@@ -110,7 +118,11 @@ class TradingSessions(Actor):
         balance = self._account.balance(USD)
         cash = balance.total.as_decimal()
         locked = balance.locked.as_decimal()
-        if cash != self._ledger or cash != balance.free.as_decimal() + locked:
+        if cash != balance.free.as_decimal() + locked:
+            self._invalid("cash_mismatch")
+        if self._assessments:
+            cash -= self._assessments.total
+        if cash != self._ledger:
             self._invalid("cash_mismatch")
         if locked:
             self._invalid("locked_cash_at_close")

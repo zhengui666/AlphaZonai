@@ -17,10 +17,11 @@ class CashExecution(Strategy):
 
     def __init__(self, *, fee_usd="1", allocation_divisor=3, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
-                 ticket_cap_usd=None, close_slots_ns=None):
+                 ticket_cap_usd=None, close_slots_ns=None, assessments=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
+        self._assessments = assessments
         if (any(type(n) is not int for n in (allocation_divisor, max_age_ns, retry_ns, order_latency_ns))
                 or not self._fee.is_finite() or self._fee < 0 or allocation_divisor < 1
                 or max_age_ns < 0 or retry_ns <= 0 or order_latency_ns < 0
@@ -80,6 +81,8 @@ class CashExecution(Strategy):
 
     def _session(self, row):
         self._day, self._due = row["date"], row["settlement_date"]
+        if self._assessments:
+            self._assessments.begin(self._day)
         self._open, self._close = int(row["open_ns"]), int(row["close_ns"])
         self._members = set(row["instrument_ids"])
         if self._slots:
@@ -134,8 +137,9 @@ class CashExecution(Strategy):
         if now == self._open:
             self._settle(None)  # An open decision may fire before the open alert.
         balance = self._account.balance(USD)
-        total = balance.total.as_decimal()
-        settled = min(balance.free.as_decimal(), total - sum(self._unsettled.values()))
+        assessment_total = self._assessments.total if self._assessments else 0
+        total = balance.total.as_decimal() - assessment_total
+        settled = min(balance.free.as_decimal() - assessment_total, total - sum(self._unsettled.values()))
         target = total / self._divisor if self._ticket_cap is None else self._ticket_cap
         if self._slots:
             self._entry_seen = True
@@ -154,7 +158,17 @@ class CashExecution(Strategy):
                 self._counts["invalidEntryQuote"] += 1
                 continue
             price = quote.ask_price.as_decimal()
-            if self._fee_rule:
+            if self._assessments:
+                low, high = 0, max(0, int(ticket // price))
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    notional = instrument.notional_value(instrument.make_qty(mid), quote.ask_price).as_decimal()
+                    if self._buy_cost(mid, notional) <= ticket:
+                        low = mid
+                    else:
+                        high = mid - 1
+                affordable = low
+            elif self._fee_rule:
                 def notional_for(qty):
                     return instrument.notional_value(instrument.make_qty(qty), quote.ask_price).as_decimal()
                 affordable = self._fee_rule.affordable(ticket, price, notional_for)
@@ -170,6 +184,11 @@ class CashExecution(Strategy):
         if not self._slots and (self._pending or self.cache.positions_open(strategy_id=self.id)):
             self._exit_timer = f"liquidate-{now}"
             self.clock.set_time_alert_ns(self._exit_timer, decision.exit_ns, self._liquidate, allow_past=False)
+
+    def _buy_cost(self, shares, notional):
+        base = self._fee_rule.charge(shares, notional) if self._fee_rule else self._fee
+        assessment = self._assessments.purchase_bound(shares) if self._assessments else 0
+        return notional + base + assessment
 
     def _ioc(self, instrument, requested, quote, position=None):
         buy = position is None
@@ -194,7 +213,7 @@ class CashExecution(Strategy):
         reserved = 0
         if buy:
             notional = instrument.notional_value(order.quantity, price).as_decimal()
-            reserved = notional + (self._fee_rule.charge(qty, notional) if self._fee_rule else self._fee)
+            reserved = self._buy_cost(qty, notional)
         self._pending[order.client_order_id] = (order, reserved)
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if buy else position.id)
@@ -245,10 +264,11 @@ class CashExecution(Strategy):
     def on_order_filled(self, event):
         # A fill may consume a newer quote received while the order was in flight.
         self._used_through[event.instrument_id, event.order_side] = event.ts_event
+        instrument = self.cache.instrument(event.instrument_id)
+        assessment = self._assessments.fill(event, instrument) if self._assessments else 0
         if event.order_side == OrderSide.SELL:
-            instrument = self.cache.instrument(event.instrument_id)
             credit = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
-            net = credit - event.commission.as_decimal()
+            net = credit - event.commission.as_decimal() - assessment
             if net > 0:
                 self._unsettled[self._due] += net
 
@@ -268,6 +288,7 @@ class CashExecution(Strategy):
     def report(self):
         return {**self._counts, "release": self._release,
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
+                **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
                 "allocationDivisor": self._divisor, "retryNs": str(self._retry),
                 **({"ticketCapUsd": str(self._ticket_cap)} if self._ticket_cap is not None else {}),
                 **({"closeSlotsNs": [[str(n) for n in slot] for slot in self._slots],

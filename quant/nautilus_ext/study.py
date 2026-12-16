@@ -122,9 +122,18 @@ def register(engine, study, venues, latency, calendar):
             settings = {"fee_usd": amount.as_decimal()}
         else:
             raise ValueError("Expected fixed-order or supported per-share USD fees")
+        execution = dict(study.get("execution", {}))
+        rates = execution.pop("daily_equity_assessments", None)
+        assessments = None
+        if rates is not None:
+            from .fees import DailyEquityAssessment
+
+            assessments = DailyEquityAssessment(rates)
+            if {row["date"] for row in calendar.values()} - assessments.rates.keys():
+                raise ValueError("Missing regulatory fee schedule for a replay session")
         strategy = CashExecution(max_age_ns=age, order_latency_ns=delay, **settings,
-                                 **study.get("execution", {}))
-        sessions, costs = TradingSessions(), ExecutionCosts(age)
+                                 assessments=assessments, **execution)
+        sessions, costs = TradingSessions(assessments), ExecutionCosts(age, assessments)
         observer.selected_marks = costs.selected_marks
         engine.add_actor(sessions)
         engine.add_actor(costs)

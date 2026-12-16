@@ -70,3 +70,59 @@ class PerShareBaseFeeModel(FeeModel):
         else:
             self._partial.pop(key, None)
         return Money(total-charged, USD)
+
+
+class DailyEquityAssessment:
+    """Dated wallet/day ceiling by component; distinct from venue base commissions."""
+
+    def __init__(self, rates):
+        from datetime import date
+
+        if not isinstance(rates, dict) or not rates:
+            raise ValueError("Expected dated regulatory fee schedules")
+        self.rates = {}
+        for day, row in rates.items():
+            if date.fromisoformat(day).isoformat() != day or set(row) != {"sale_notional_rate", "share_rate"}:
+                raise ValueError("Expected an ISO date and both regulatory fee rates")
+            values = tuple(Decimal(row[k]) for k in ("sale_notional_rate", "share_rate"))
+            if any(not x.is_finite() or not 0 <= x < 1 for x in values):
+                raise ValueError("Regulatory fee rates must be in [0, 1)")
+            self.rates[day] = values
+        self.day = None
+        self.total = Decimal(0)
+        self._fill_deltas = {}
+
+    @staticmethod
+    def cents(value):
+        from decimal import ROUND_CEILING
+
+        return value.quantize(Decimal("0.01"), ROUND_CEILING)
+
+    def begin(self, day):
+        if self.day == day:
+            return
+        if self.day is not None and day < self.day:
+            raise ValueError("Regulatory fee dates must advance")
+        self.active = self.rates[day]
+        self.day = day
+        self.sale = self.shares = Decimal(0)
+        self._fill_deltas.clear()
+
+    def purchase_bound(self, shares):
+        # Independently reserve each IOC's worst-case incremental amount.
+        return self.cents(self.active[1] * shares)
+
+    def fill(self, event, instrument):
+        from nautilus_trader.model.enums import OrderSide
+
+        # The strategy and both account observers consume the same fill event.
+        if event.id in self._fill_deltas:
+            return self._fill_deltas[event.id]
+        sale, shares = self.sale, self.shares
+        if event.order_side == OrderSide.SELL:
+            self.sale += instrument.notional_value(event.last_qty, event.last_px).as_decimal() * self.active[0]
+        self.shares += event.last_qty.as_decimal() * self.active[1]
+        delta = self.cents(self.sale) - self.cents(sale) + self.cents(self.shares) - self.cents(shares)
+        self.total += delta
+        self._fill_deltas[event.id] = delta
+        return delta

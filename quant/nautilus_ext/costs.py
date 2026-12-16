@@ -20,11 +20,12 @@ def _book(q):
 class ExecutionCosts(Actor):
     """Positive costs reduce P&L. Only fully attributed flat accounts report a decomposition."""
 
-    def __init__(self, max_age_ns):
+    def __init__(self, max_age_ns, assessments=None):
         super().__init__()
         if type(max_age_ns) is not int or max_age_ns < 0:
             raise ValueError("Expected nonnegative integer max_age_ns")
         self.max_age_ns = max_age_ns
+        self._assessments = assessments
 
     def on_start(self):
         accounts = self.cache.accounts()
@@ -141,6 +142,8 @@ class ExecutionCosts(Actor):
         qty = event.last_qty.as_decimal()
         price = event.last_px.as_decimal()
         fee = event.commission.as_decimal()
+        if self._assessments:
+            fee += self._assessments.fill(event, instrument)
         amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
         self._effect += (amount if sell else -amount) - fee
         self._totals["commission"] += fee
@@ -177,6 +180,8 @@ class ExecutionCosts(Actor):
 
     def report(self):
         closing = self._account.balance(USD).total.as_decimal()
+        if self._assessments:
+            closing -= self._assessments.total
         reconciled = closing - self._opening == self._effect
         positions = len(self.cache.positions_open())
         pnl = None
@@ -201,4 +206,7 @@ class ExecutionCosts(Actor):
                     missingMarkExamples=self._missing_examples,
                     openingBalance=str(self._opening), closingBalance=str(closing),
                     cashEffect=str(self._effect), commission=str(self._totals["commission"]),
+                    **({"dailyEquityAssessmentsUsd": str(self._assessments.total),
+                        "baseCommissionUsd": str(self._totals["commission"] - self._assessments.total)}
+                       if self._assessments else {}),
                     cashReconciled=reconciled, pnl=pnl, examples=self._examples)

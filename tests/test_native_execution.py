@@ -21,7 +21,9 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.execution import CashExecution
 from nautilus_ext.factor import Decision
-from nautilus_ext.fees import PerShareBaseFeeConfig, PerShareBaseFeeModel
+from nautilus_ext.costs import ExecutionCosts
+from nautilus_ext.sessions import TradingSessions
+from nautilus_ext.fees import DailyEquityAssessment, PerShareBaseFeeConfig, PerShareBaseFeeModel
 from nautilus_ext.opening_book import OpeningBooks
 from strategy_backtest import SessionSchedule, VenueClock
 
@@ -53,7 +55,7 @@ class Publisher(Actor):
 
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
-               opening_snapshot=False, fee_model=None, **execution):
+               opening_snapshot=False, fee_model=None, observe=False, **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
@@ -79,10 +81,42 @@ class CashExecutionTest(unittest.TestCase):
         engine.add_actor(VenueClock({A.id.venue.value: delay}, end))
         engine.add_actor(Publisher(selections))
         strategy = CashExecution(allocation_divisor=1, retry_ns=S, **execution)
+        if observe:
+            assessments = execution.get("assessments")
+            sessions, costs = TradingSessions(assessments), ExecutionCosts(60*S, assessments)
+            engine.add_actor(sessions)
+            engine.add_actor(costs)
         engine.add_strategy(strategy)
         engine.run(start=start, end=end)
         orders = sorted(engine.cache.orders(), key=lambda o: (o.ts_init, str(o.instrument_id)))
-        return orders, json.loads(json.dumps(strategy.report()))
+        report = strategy.report()
+        if observe:
+            report.update(sessionReport=sessions.report(), costReport=costs.report())
+        return orders, json.loads(json.dumps(report))
+
+    def test_daily_assessments_partial_sales_reconcile_and_reset(self):
+        rates = {f"2024-01-0{d}": dict(sale_notional_rate="0.00001", share_rate="0.000001")
+                 for d in (2, 3)}
+        assessments = DailyEquityAssessment(rates)
+        ticks = []
+        for d in (0, DAY):
+            ticks.extend([tick(d+S), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
+                          tick(d+5*S, bid_size=4)])
+        signals = [(d+S, d+2*S, (A.id,)) for d in (0, DAY)]
+        orders, report = self.replay(ticks, signals, days=2, release="open", ticket_cap_usd="40",
+                                     close_slots_ns=[[3*S, 2*S], [S, S//2]], observe=True,
+                                     fee_model=PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0", minimum="0", cap_fraction="1")),
+                                     fee_usd="0", assessments=assessments)
+        self.assertEqual([int(o.filled_qty) for o in orders], [3, 1, 2]*2)
+        self.assertEqual(report["dailyEquityAssessmentsUsd"], "0.04")
+        self.assertEqual(report["reservedUsd"], "0")
+        self.assertEqual(report["unsettledUsd"], "29.96")
+        self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+        self.assertEqual([row["balance"] for row in report["sessionReport"]["daily"]], ["100.95", "100.90"])
+        self.assertTrue(report["costReport"]["cashReconciled"])
+        self.assertEqual(report["costReport"]["closingBalance"], "100.90")
+        self.assertEqual(report["costReport"]["dailyEquityAssessmentsUsd"], "0.04")
+        self.assertEqual(Decimal(report["costReport"]["baseCommissionUsd"]), 0)
 
     def test_per_share_base_fee_changes_affordable_quantity_and_native_commission(self):
         model = PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0.25", minimum="1", cap_fraction="0.5"))

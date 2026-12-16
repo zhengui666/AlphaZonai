@@ -101,6 +101,15 @@ class NativeStudyTest(unittest.TestCase):
             self.assertEqual(account["sessions"]["fills"], 2)
             self.assertEqual(account["sessions"]["invalidSessions"], [])
             self.assertEqual(account["costs"]["closingBalance"], account["sessions"]["latestBalance"])
+            self.assertNotIn("dailyEquityAssessmentsUsd", account["execution"])
+            profile["execution"] = dict(daily_equity_assessments={
+                session["date"]: dict(sale_notional_rate="0.000001", share_rate="0.000001"),
+            })
+            assessed = replay()
+            self.assertEqual(assessed["sessions"]["invalidSessions"], [])
+            self.assertEqual(assessed["execution"]["dailyEquityAssessmentsUsd"], "0.02")
+            self.assertEqual(assessed["costs"]["closingBalance"], assessed["sessions"]["latestBalance"])
+            del profile["execution"]
             priced = account["costs"]["bySelection"]["fullyPriced"]
             self.assertEqual(priced["decisions"], 1)
             self.assertEqual(priced["paidMarkUsd"], priced["beforeFees"])
