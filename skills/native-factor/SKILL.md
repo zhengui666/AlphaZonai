@@ -65,3 +65,6 @@ literature to justify the specific change and what would refute it.
 followupPaperIds identifies supplemental search results. Explain which support
 or challenge the diagnosis. If none apply, state why and use the baseline
 sources. Do not treat the diagnosis as proof of causation.
+
+Only link references that materially informed the hypothesis or challenged it.
+Keep notes on other sources in the library without citing them as support.

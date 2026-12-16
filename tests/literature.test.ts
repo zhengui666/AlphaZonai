@@ -100,3 +100,18 @@ test('unavailable publisher links fall through to an open copy or explicitly to 
   assert.equal(fallback.text,p.abstract.trim());
   assert.equal(fallback.fullTextUrl,undefined);
 });
+
+test('a targeted follow-up skips generic stock matches and can use a paper alone after baseline',async t=>{
+  const paper={title:['Transaction costs in stock trading'],abstract:'Market liquidity and transaction cost. '.repeat(10),
+    DOI:'10.1234/costs',published:{'date-parts':[[2015]]}};
+  const post={title:{rendered:'Stock market and consumption'},content:{rendered:'Stock prices and household decisions. '.repeat(10)},
+    link:'https://libertystreeteconomics.newyorkfed.org/example/',date:'2015-01-01'};
+  t.mock.method(globalThis,'fetch',async(url:string)=>{
+    if(url.includes('crossref.org'))return Response.json({message:{items:[paper]}});
+    if(url.includes('arxiv.org'))return new Response('<feed/>',{headers:{'content-type':'application/atom+xml'}});
+    if(url.includes('openalex.org'))return Response.json({results:[]});
+    return Response.json([post]);
+  });
+  const docs=await searchLiterature('stock transaction costs',undefined,'2016-01-01',undefined,true);
+  assert.deepEqual(docs.map(d=>d.kind),['paper']);
+});

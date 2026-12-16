@@ -121,7 +121,17 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
     const [p,articles,files]=await Promise.all([papers(),reports().catch(()=>[]),institutionalPdfs()]);
     signal?.throwIfAborted();
     const reportsFound=[...articles.slice(0,1),...files,...articles.slice(1)].slice(0,2);
-    if(supplement?p.length||reportsFound.length:p.length&&reportsFound.length)return [...p,...reportsFound];
+    const found=[...p,...reportsFound];
+    if(!supplement&&p.length&&reportsFound.length)return found;
+    if(supplement){
+      // A generic market word alone cannot explain the diagnosed issue.
+      const topic=terms.filter(t=>!['stock','stocks','equity','market'].includes(t));
+      const related=found.filter(doc=>{
+        const words=new Set((doc.title+' '+doc.text).toLowerCase().match(/[a-z0-9]+/g));
+        return topic.some(term=>words.has(term)||words.has(term.replace(/s$/,''))||words.has(term+'s'));
+      });
+      if(related.length)return related;
+    }
   }catch{signal?.throwIfAborted();}
   throw Error('STUDY_LITERATURE_UNAVAILABLE');
 }
