@@ -4,3 +4,4 @@ state
 .env*
 **/__pycache__
 web/dist
+generated_images

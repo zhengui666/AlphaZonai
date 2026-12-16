@@ -33,31 +33,83 @@ export async function request<T>(path: string, body?: unknown, signal?: AbortSig
 }
 
 const errors: Record<string, [string,string]> = {
-  STUDY_RESEARCH_DATES:['研究区间至少需覆盖每代一个日历日','Allow at least one calendar day per generation'],
-  STUDY_LITERATURE_UNAVAILABLE:['未能同时获取截止日前的论文和研报，请检查网络和检索词','Could not retrieve both papers and reports before the cutoff. Check connectivity and search terms.'],
-  BAD_REQUEST:['请检查输入内容','Check the supplied values'],
-  NOT_FOUND:['未找到该记录','Record not found'],
-  SERVER_ERROR:['服务器暂时无法处理请求','Server error'],
-  WEB_READ_ONLY:['当前访问仅可查看','Read-only access'],
-  SETTINGS_ACCESS:['当前无权访问设置','Settings access denied'],
-  TARGETS_CHANGED:['目标已被修改，请刷新后重新编辑','Targets changed. Reload before editing again'],
-  STRATEGY_TARGET_CONFIG:['请检查执行目标配置','Check the target configuration'],
+  BAD_REQUEST:['输入有误','Invalid input'],
+  INVALID_DATES:['日期有误','Invalid dates'],
+  NOT_FOUND:['未找到记录','Record not found'],
+  SERVER_ERROR:['服务暂不可用','Service unavailable'],
+  WEB_READ_ONLY:['仅可查看','Read-only access'],
+  SETTINGS_ACCESS:['无权访问设置','Settings access denied'],
+  TARGETS_CHANGED:['回测环境已更新，请刷新','Environments changed. Refresh to edit'],
+  STRATEGY_TARGET_CONFIG:['回测环境配置有误','Invalid backtest environment'],
+  STRATEGY_AUTH_REQUIRED:['策略密钥无效或未设置','Invalid or missing strategy token'],
+  STRATEGY_TARGET_MISSING:['未找到回测环境','Backtest environment unavailable'],
+  STRATEGY_TARGET_CHANGED:['回测环境已更改','Backtest environment changed'],
+  STRATEGY_BACKTEST_FAILED:['回测失败','Backtest failed'],
+  STRATEGY_RECEIVER_TIMEOUT:['回测超时','Backtest timed out'],
+  STRATEGY_BACKTEST_DATES:['回测日期有误','Invalid backtest dates'],
+  STRATEGY_RECEIPT_INVALID:['回测结果无效','Invalid backtest result'],
+  STRATEGY_CONFIG_MISMATCH:['回测配置不一致','Backtest settings do not match'],
+  STRATEGY_PLAN_INVALID:['回测计划无效','Invalid backtest plan'],
+  STRATEGY_TITLE_TOO_LONG:['名称过长','Title too long'],
+  STRATEGY_SOURCE_TOO_LARGE:['代码过长','Code too long'],
+  STRATEGY_CONFIG_TOO_LARGE:['配置过长','Settings too long'],
+  STUDY_ABORTED:['研究已停止','Research stopped'],
+  STUDY_RESEARCH_DATES:['每轮至少需要一天','Allow at least one day per round'],
+  STUDY_REPLAY_DATES:['回测日期与信号不匹配','Dates outside the signal window'],
+  STUDY_LINEAGE_DATES:['截止日期早于已有数据','Cutoff predates selected inputs'],
+  STUDY_LITERATURE_UNAVAILABLE:['资料不足，试试其他关键词','No matching sources. Try other keywords'],
+  STUDY_FACTOR_NOT_READY:['信号尚未就绪','Signal not ready'],
+  STUDY_FACTOR_INVALID:['信号生成失败','Signal creation failed'],
+  STUDY_FEEDBACK_INVALID:['回测记录不匹配','Backtest does not match this signal'],
+  STUDY_ID_CONFLICT:['研究编号已存在','Research ID already in use'],
+  STUDY_CONFIG_MISMATCH:['信号设置不一致','Signal settings do not match'],
+  STUDY_CONFIG_INVALID:['信号参数格式有误','Invalid signal settings'],
+  STUDY_DIAGNOSIS_INVALID:['分析失败','Analysis failed'],
+  STUDY_NOTES_INVALID:['笔记生成失败','Could not generate notes'],
+  STUDY_REFERENCE_INVALID:['资料引用有误','Invalid sources'],
+  STUDY_PAPER_NOT_FOUND:['未找到资料','Source not found'],
+  STUDY_QUERY_REQUIRED:['请输入关键词','Enter keywords'],
+  STUDY_IMPORT_DISABLED:['本地导入未开启','Local import disabled'],
   MODEL_REQUIRED:['请先选择默认模型','Choose a default model first'],
   MODEL_KEY_INVALID:['API 密钥无效','Invalid API key'],
   MODEL_CONNECTION_REQUIRED:['请先连接模型账户','Connect a model account first'],
   MODEL_CONNECTION_FAILED:['模型连接失败','Could not connect to the model'],
-  SANDBOX_UNAVAILABLE:['隔离环境无法启动，请检查 Bubblewrap 和用户命名空间权限','Sandbox unavailable. Check Bubblewrap and user namespace permissions'],
-  MODEL_CREDENTIAL:['请在设置中重新连接模型','Reconnect the model in Settings'],
-  MODEL_LIST_FORBIDDEN:['当前账户无法获取模型列表','This account cannot list models'],
-  MODEL_UNKNOWN:['当前连接不支持该模型','Model unavailable for this connection'],
-  EFFORT_UNSUPPORTED:['模型不支持所选推理强度','Unsupported reasoning effort'],
-  SERVICE_TIER_UNSUPPORTED:['模型不支持所选服务层级','Unsupported service tier'],
-  REVIEW_ID_CONFLICT:['复盘编号已被使用','Review ID already in use'],
-  NETWORK:['连接中断，请检查网络后重试','Connection interrupted. Check your network and try again'],
+  SANDBOX_UNAVAILABLE:['隔离环境不可用','Sandbox unavailable'],
+  MODEL_CREDENTIAL:['请重新连接模型','Reconnect the model'],
+  MODEL_LIST_FORBIDDEN:['无法获取模型列表','Model list unavailable'],
+  MODEL_UNKNOWN:['模型不可用','Model unavailable'],
+  MODEL_AUTH_REQUIRED:['请重新登录模型账户','Sign in to the model again'],
+  MODEL_RATE_LIMIT:['模型请求过于频繁','Model rate limit reached'],
+  MODEL_CALL_INACTIVE:['任务已结束','Task has ended'],
+  MODEL_TRANSPORT:['模型连接中断','Model disconnected'],
+  MODEL_OUTCOME_UNKNOWN:['模型结果未确认','Unconfirmed model result'],
+  MODEL_UNANSWERED:['模型未回复','No response from model'],
+  MODEL_EMPTY:['模型回复为空','Empty model response'],
+  MODEL_FORMAT:['模型回复格式有误','Invalid model response'],
+  MODEL_QUOTA:['模型额度不足','Model quota reached'],
+  EFFORT_UNSUPPORTED:['不支持该思考深度','Unsupported reasoning effort'],
+  SERVICE_TIER_UNSUPPORTED:['不支持该服务等级','Unsupported service tier'],
+  REVIEW_ID_CONFLICT:['复盘编号已存在','Review ID already in use'],
+  REVIEW_INTERRUPTED:['复盘中断','Review interrupted'],
+  INVALID_PERFORMANCE_REPORT:['报告格式有误','Invalid report'],
+  PERFORMANCE_REPORT_TOO_LARGE:['报告超过 32 MB','Report exceeds 32 MB'],
+  PERFORMANCE_REPORT_MISSING:['找不到报告','Report not found'],
+  PERFORMANCE_ID_CONFLICT:['报告编号已存在','Report ID already in use'],
+  PERFORMANCE_REVIEW_FAILED:['复盘失败','Review failed'],
+  NETWORK:['连接中断','Connection interrupted'],
 };
 export function errorText(error: unknown, lang: Language) {
   const code = error instanceof TypeError ? 'NETWORK' : error instanceof Error ? error.message : String(error);
-  return errors[code] ? translate(lang)(...errors[code]) + ' · ' + code : code;
+  const t = translate(lang);
+  return Object.hasOwn(errors, code) ? t(...errors[code]) : t('操作失败','Request failed');
+}
+
+export function newId() {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (b,i) => ([4,6,8,10].includes(i) ? '-' : '') + b.toString(16).padStart(2,'0')).join('');
 }
 
 export function fmt(value: unknown, digits = 4) {

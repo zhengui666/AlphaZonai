@@ -1,375 +1,368 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import type { modelUsage } from '../../src/model-log.ts'
-import type { ModelChoice, Connection } from '../../src/model-settings.ts'
-import type { Target } from '../../src/strategy.ts'
-import { useApi, useLang, errorText, link, request, stamp, fmt, Notice, External, Icon, Status, type PageProps } from './shared.tsx'
-import { changes, type Preferences, type Section } from './settings.ts'
+import { useEffect, useState } from 'react'
+import {
+  Bot, Check, Clock3, Database, ExternalLink, KeyRound, LockKeyhole, Plus, Trash2,
+  Unplug, Waypoints,
+} from 'lucide-react'
+import type { ModelChoice, ResearchProfile } from '../../src/model-settings'
+import type { modelUsage } from '../../src/model-log'
+import type { Target } from '../../src/strategy'
+import { fmt, link, request, type PageProps } from './client'
+import { changes, type Preferences, type Section } from './settings'
+import { Dialog, Empty, Feedback, PageTitle, useLang, useResource } from './shared'
 import './settings.css'
 
-export default function Settings({parts}: PageProps) {
-  const {t} = useLang()
-  const settings = useApi<Preferences | {writable:false}>('/api/settings')
-  const tabs = [
-    ['model','layers',t('模型与账号','Models & accounts')],
-    ['data','factors',t('数据与访问','Data & access')],
-    ['nautilus','backtests','NautilusTrader'],
-    ['review','review',t('自动复盘','Daily review')],
-    ['runtime','chart',t('运行与用量','Runtime & usage')]
-  ] as const
-  const active = tabs.find(([id]) => id === parts[1]) ?? tabs[0]
-  const config = settings.data?.writable ? settings.data : null
-  return <div className="settings split">
-    <aside className="rail">
-      <h1>{t('设置','Settings')}</h1>
-      <nav aria-label={t('设置分区','Settings sections')}>
-        {tabs.map(([id,icon,label]) => <a className={'item'+(active[0]===id?' active':'')} key={id}
-          href={link('settings',id)} aria-current={active[0]===id?'page':undefined}><Icon name={icon}/>{label}</a>)}
-      </nav>
-      <select aria-label={t('设置分区','Settings section')} value={active[0]}
-        onChange={e=>location.hash=link('settings',e.target.value)}>
-        {tabs.map(([id,,label]) => <option key={id} value={id}>{label}</option>)}
-      </select>
-    </aside>
-    <div className="page">
-      <h2 className="page-head">{active[2]}</h2>
-      {active[0]==='runtime' ? <Runtime usage={!!config}/> :
-        settings.error ? <Notice error={settings.error} retry={settings.reload}/> :
-        !settings.data ? <Notice loading/> : !config && <div className="stack">
-          <p>{t('请在服务所在电脑访问，或通过 Cloudflare Access 登录后管理设置。','Open this page on the host computer or sign in through Cloudflare Access to manage settings.')}</p>
-          <a href={link('settings','runtime')}>{t('查看运行状态','View runtime status')} →</a>
-        </div>}
-      {config && <>
-        <div hidden={active[0]!=='model'}><Models initial={config.model}/></div>
-        {(['data','nautilus','review'] as const).map(section =>
-          <div key={section} hidden={active[0]!==section}><PreferencesForm initial={config} section={section}/></div>)}
-      </>}
-    </div>
+type Tab = Section | 'model' | 'usage'
+type Snapshot = Preferences | { writable: false }
+type Save = (patch: object) => void
+type Model = Preferences['model']
+const accounts = { chatgpt: 'ChatGPT', 'api-key': 'OpenAI API' }
+
+export function Settings({ parts }: PageProps) {
+  const { t } = useLang()
+  const tabs: Record<Tab, string> = {
+    model: t('模型', 'Models'),
+    nautilus: t('回测', 'Backtests'),
+    review: t('每日复盘', 'Daily review'),
+    data: t('数据', 'Data'),
+    usage: t('用量', 'Usage'),
+  }
+  const tab = Object.hasOwn(tabs, parts[1]) ? parts[1] as Tab : 'model'
+  const { data, error, loading, reload } = useResource<Snapshot>('/api/settings')
+  return <div className="stack preferences">
+    <PageTitle title={t('设置', 'Settings')} />
+    {!data ? <Feedback error={error} loading={loading} retry={reload} /> :
+      !data.writable ? <Empty icon={LockKeyhole} title={t('无权访问设置', 'Settings access denied')} /> :
+        <>
+          <nav className="tabs" aria-label={t('设置', 'Settings')}>
+            {Object.entries(tabs).map(([id, name]) => <a key={id}
+              href={link('settings', id)} aria-current={tab === id ? 'page' : undefined}>{name}</a>)}
+          </nav>
+          <Editor initial={data} tab={tab} />
+        </>}
   </div>
 }
 
-function Connected({value}:{value:boolean}) {
-  const {t}=useLang()
-  return <span className={'settings-connection '+(value?'success':'muted')}>
-    {value?t('已连接','Connected'):t('未连接','Disconnected')}
-  </span>
-}
+function Editor({ initial, tab }: { initial: Preferences; tab: Tab }) {
+  const { t } = useLang()
+  const [prefs, setPrefs] = useState(initial)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<unknown>()
+  const [saved, setSaved] = useState(false)
+  const [revision, setRevision] = useState(0)
+  const waiting = tab === 'model' && prefs.model.chatGPT.status === 'waiting'
+  const login = useResource<Snapshot>(waiting && !busy ? '/api/settings' : null, 2500)
 
-type ModelPrefs = Preferences['model']
+  useEffect(() => {
+    setSaved(false)
+    setProblem(undefined)
+  }, [tab])
 
-type SaveModel = (payload:object) => Promise<boolean>
+  // Refresh account data only. Target edits belong to their original revision.
+  useEffect(() => {
+    const data = login.data
+    if (data?.writable) setPrefs(prev => ({ ...prev, model: data.model }))
+  }, [login.data])
 
-function Models({initial}:{initial:ModelPrefs}) {
-  const {t,lang}=useLang()
-  const [model, setModel]=useState(initial)
-  const [busy,setBusy]=useState(false)
-  const [error,setError]=useState<unknown>(null)
-  const [key,setKey]=useState('')
-  const device=model.chatGPT
-  const waiting=device.status==='waiting'
-  useEffect(()=>{
-    if (!waiting || busy) return
-    let active=true
-    let timer:number
-    async function refresh() {
-      try {
-        const current=await request<Preferences|{writable:false}>('/api/settings')
-        if (!active) return
-        if (!current.writable) {setError(new Error('SETTINGS_ACCESS')); return}
-        setModel(current.model)
-        setError(null)
-        if (current.model.chatGPT.status!=='waiting') return
-      } catch (err) {if (active) setError(err)}
-      if (active) timer=window.setTimeout(refresh,3000)
-    }
-    timer=window.setTimeout(refresh,3000)
-    return ()=>{active=false;clearTimeout(timer)}
-  },[waiting,busy])
-
-  const save: SaveModel=async payload=>{
+  async function save(body: object) {
+    if (busy) return
     setBusy(true)
-    setError(null)
+    setSaved(false)
+    setProblem(undefined)
     try {
-      setModel((await request<Preferences>('/api/settings/model',payload)).model)
-      return true
-    } catch(err) {setError(err);return false}
-    finally {setBusy(false)}
+      if (Object.keys(body).length) {
+        const next = await request<Preferences>('/api/settings/' + tab, body)
+        setPrefs(next)
+        // Reset password fields even when replacing one existing token with another.
+        setRevision(n => n + 1)
+      }
+      setSaved(tab !== 'model' || 'action' in body && /^(set-|clear-)/.test(String(body.action)))
+    } catch (error) {
+      setProblem(error)
+    } finally {
+      setBusy(false)
+    }
   }
-  return <fieldset className="settings-group stack" disabled={busy}>
-    {model.error && <Notice error={errorText(model.error,lang)}/>}
-    <div className="settings-providers">
-      <div className="settings-provider">
-        <div className="settings-line"><strong>ChatGPT</strong><Connected value={model.chatGPTConnected}/></div>
-        {waiting ? <>
-          <div>{t('在登录页面输入设备码','Enter this device code on the sign-in page')}</div>
-          <strong className="num settings-code">{device.code}</strong>
-          <div className="muted small">{t('到期时间','Expires')} {stamp(device.expiresAt)} UTC+8</div>
-          <div className="settings-line"><External href={device.url}>{t('打开登录页面','Open sign-in page')}</External>
-            <button onClick={()=>save({action:'cancel-chatgpt-login'})}>{t('取消','Cancel')}</button></div>
-        </> : <>
-          <p className="muted">{model.chatGPTConnected?t('已通过 ChatGPT 账号授权。','Authorized with your ChatGPT account.'):t('使用设备码登录 ChatGPT。','Sign in to ChatGPT with a device code.')}</p>
-          {device.status==='failed' && <p role="alert" className="error">{t('登录未完成，请重试。','Sign-in failed. Please try again.')}</p>}
-          <button onClick={()=>save({action:model.chatGPTConnected?'disconnect-chatgpt':'start-chatgpt-login'})}>
-            {model.chatGPTConnected?t('断开连接','Disconnect'):t('登录 ChatGPT','Sign in with ChatGPT')}
-          </button>
-        </>}
-      </div>
-      <form className="settings-provider" onSubmit={async e=>{
-        e.preventDefault()
-        if (await save({action:'connect-api-key',key})) setKey('')
-      }}>
-        <div className="settings-line"><strong>OpenAI API</strong><Connected value={model.connected}/></div>
-        <input type="password" aria-label="OpenAI API Key" placeholder={model.connected?t('输入新 API Key','Enter replacement API key'):'API Key'} required
-          minLength={16} maxLength={512} autoComplete="new-password" value={key} onChange={e=>setKey(e.target.value)}/>
-        <div className="row">
-          <button disabled={!key}>{model.connected?t('更换密钥','Replace key'):t('连接','Connect')}</button>
-          {model.connected && <button type="button" className="ghost" onClick={()=>save({action:'disconnect-api-key'})}>{t('断开连接','Disconnect')}</button>}
-        </div>
-      </form>
-    </div>
-    {error!=null && <p role="alert" className="error">{errorText(error,lang)}</p>}
-    <div className="settings-slab">
-      {!model.models.length && <p className="muted">{
-        model.connected||model.chatGPTConnected?t('暂未获取到可用模型，请稍后刷新。','The model catalog is empty. Refresh to try again.'):
-        t('连接账号后可选择模型、推理强度和服务等级。','Connect an account to set models, reasoning effort and service tier.')}</p>}
-      <DefaultModel model={model} save={save}/>
-    </div>
+
+  if (tab === 'usage') return <Usage />
+  const error = problem || login.error || (login.data?.writable === false && Error('SETTINGS_ACCESS'))
+  return <fieldset className="stack" disabled={busy} aria-busy={busy} onClick={() => setSaved(false)}
+    onChange={() => { setSaved(false); setProblem(undefined) }}>
+    {tab === 'model'
+      ? <ModelSettings model={prefs.model} save={save} />
+      : <Options key={tab + revision} section={tab} prefs={prefs} save={save} />}
+    {error ? <Feedback error={error} /> :
+      saved && <span role="status" className="row prefs-saved"><Check size={16} />{t('已保存', 'Saved')}</span>}
   </fieldset>
 }
 
-const provider=(connection:Connection)=>connection==='chatgpt'?'ChatGPT':'API Key'
-function DefaultModel({model,save}:{model:ModelPrefs;save:SaveModel}) {
-  const {t}=useLang()
-  const label=t('默认模型','Default model')
-  const current=model.defaults
-  const [draft,setDraft]=useState<ModelChoice>()
-  const effortLabel=(id:string)=>t(({none:'无',minimal:'最低',low:'低',medium:'中',high:'高',xhigh:'极高',max:'最大'} as Record<string,string>)[id]??id,id)
-  const selected=model.models.findIndex(m=>m.connection===draft?.connection&&m.id===draft.model)
-  const option=model.models[selected]
-  function choose(index:number) {
-    const m=model.models[index]
-    setDraft({model:m.id,connection:m.connection,effort:m.defaultEffort,serviceTier:m.defaultServiceTier})
-  }
-  const editable=!!model.models.length
-  return <div className="settings-role">
-    <div className="settings-line">
-      <div><strong>{label}</strong>
-        <div className="muted small">{current?[provider(current.connection),current.model,effortLabel(current.effort),current.serviceTier].filter(Boolean).join(' · '):
-          t('未设置','Not set')}</div></div>
-      {!draft && editable && <button aria-label={t('设置'+label,'Edit '+label)} onClick={()=>{
-        const start=current
-        if(start && model.models.some(m=>m.id===start.model && m.connection===start.connection))setDraft(start)
-        else choose(0)
-      }}>{t('设置','Edit')}</button>}
-    </div>
-    {draft && <div className="settings-slab">
-      <div className="settings-role-fields">
-        <label>{t('连接与模型','Connection & model')}
-          <select value={selected} onChange={e=>choose(Number(e.target.value))}>
-            {!option && <option value={-1} disabled>{t('模型不可用','Model unavailable')}</option>}
-            {model.models.map((m,i)=><option value={i} key={i}>{provider(m.connection)} · {m.name || m.id}</option>)}
-          </select>
-        </label>
-        <label>{t('推理强度','Reasoning effort')}
-          <select value={draft.effort} onChange={e=>setDraft({...draft,effort:e.target.value})}>
-            {option?.efforts.map(x=><option key={x} value={x}>{effortLabel(x)}</option>)}
-          </select>
-        </label>
-        <label>{t('服务等级','Service tier')}
-          <select value={draft.serviceTier??''} onChange={e=>setDraft({...draft,serviceTier:e.target.value || null})}>
-            <option value="">{t('标准','Standard')}</option>
-            {option?.serviceTiers.map(x=><option key={x}>{x}</option>)}
-          </select>
-        </label>
+function ModelSettings({ model, save }: { model: Model; save: Save }) {
+  const { t } = useLang()
+  const [disconnect, setDisconnect] = useState<keyof typeof accounts>()
+  const [enterKey, setEnterKey] = useState(false)
+  const device = model.chatGPT
+  const waiting = device.status === 'waiting'
+  const connected = <span className="badge good">{t('已连接', 'Connected')}</span>
+  const controls = (account: keyof typeof accounts) =>
+    <button type="button" className="btn compact" onClick={() => setDisconnect(account)}>
+      <Unplug size={15} />{t('断开连接', 'Disconnect')}
+    </button>
+  return <>
+    <section className="panel stack">
+      <h2>{t('账户', 'Accounts')}</h2>
+      <div className="split">
+        <div className="row"><Bot size={20} /><strong>ChatGPT</strong>{model.chatGPTConnected && connected}</div>
+        {waiting ? <div className="row" role="status">
+          <code className="prefs-code">{device.code}</code>
+          <a className="btn primary compact" href={device.url} target="_blank" rel="noreferrer">
+            {t('验证', 'Verify')}<ExternalLink size={15} />
+          </a>
+          <button type="button" className="btn compact" onClick={() => save({ action: 'cancel-chatgpt-login' })}>
+            {t('取消', 'Cancel')}
+          </button>
+        </div> : model.chatGPTConnected ? controls('chatgpt') :
+          <button type="button" className="btn primary compact" onClick={() => save({ action: 'start-chatgpt-login' })}>
+            {device.status === 'failed' ? t('重新登录', 'Try again') : t('登录', 'Sign in')}
+          </button>}
       </div>
-      <div className="row">
-        <button className="primary" disabled={!option} onClick={async()=>{
-          const {connection,model,effort,serviceTier}=draft
-          if(await save({action:'set-default',connection,model,effort,serviceTier})) setDraft(undefined)
-        }}>{t('保存','Save')}</button>
-        <button onClick={()=>setDraft(undefined)}>{t('取消','Cancel')}</button>
+      <div className="split prefs-separator">
+        <div className="row"><KeyRound size={20} /><strong>OpenAI API</strong>{model.connected && connected}</div>
+        {model.connected ? controls('api-key') :
+          <button type="button" className="btn compact" aria-expanded={enterKey} onClick={() => setEnterKey(!enterKey)}>
+            {enterKey ? t('取消', 'Cancel') : t('添加密钥', 'Add key')}
+          </button>}
       </div>
-    </div>}
-  </div>
+      {!model.connected && enterKey && <form className="row prefs-key" onSubmit={event => {
+        event.preventDefault()
+        save({ action: 'connect-api-key', key: new FormData(event.currentTarget).get('apiKey') })
+      }}>
+        <input type="password" name="apiKey" autoComplete="off" placeholder="sk-…" required minLength={16}
+          maxLength={512} aria-label={t('API 密钥', 'API key')} />
+        <button className="btn primary">{t('连接', 'Connect')}</button>
+      </form>}
+      {model.error && <Feedback error={model.error} />}
+    </section>
+    {!!(model.models.length || model.defaults || model.connected || model.chatGPTConnected) &&
+      <section className="panel stack">
+        <h2>{t('默认模型', 'Default model')}</h2>
+        {!model.models.length && <span className="muted">{t('暂无可用模型', 'No models available')}</span>}
+        <Profile model={model} save={save} />
+        <details className="prefs-separator">
+          <summary>{t('按任务设置', 'Choose by task')}</summary>
+          <div className="stack">
+            <Profile model={model} role="coder" save={save} />
+            <Profile model={model} role="reviewer" save={save} />
+          </div>
+        </details>
+      </section>}
+    {disconnect && <Dialog title={t('断开连接', 'Disconnect') + ' · ' + accounts[disconnect]} onClose={() => setDisconnect(undefined)}>
+      <div className="row prefs-actions">
+        <button type="button" className="btn" onClick={() => setDisconnect(undefined)}>{t('取消', 'Cancel')}</button>
+        <button type="button" className="btn danger" onClick={() => {
+          save({ action: 'disconnect-' + disconnect })
+          setDisconnect(undefined)
+          setEnterKey(false)
+        }}>{t('断开连接', 'Disconnect')}</button>
+      </div>
+    </Dialog>}
+  </>
 }
 
-function PreferencesForm({section,initial}:{section:Section;initial:Preferences}) {
-  const {lang,t}=useLang()
-  const [saved,setSaved]=useState(initial)
-  const [targets,setTargets]=useState(initial.nautilus.targets)
-  const [version,setVersion]=useState(0)
-  const [busy,setBusy]=useState(false)
-  const [error,setError]=useState<unknown>()
-  const [done,setDone]=useState(false)
-  const review=saved.review
-  const data=saved.data
-
-  function reset(next:Preferences) {
-    setSaved(next)
-    setTargets(next.nautilus.targets)
-    setVersion(v=>v+1)
-    setError(undefined)
-    setDone(false)
+function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; save: Save }) {
+  const { t } = useLang()
+  const stored = role ? model.profiles[role] : model.defaults
+  const [choice, setChoice] = useState<ModelChoice | null | undefined>(stored)
+  const selected = model.models.find(m => m.connection === choice?.connection && m.id === choice.model)
+  const levels: Record<string, string> = {
+    minimal: t('极低', 'Minimal'), low: t('低', 'Low'), medium: t('中', 'Medium'),
+    high: t('高', 'High'), xhigh: t('极高', 'Extra high'), none: t('关闭', 'Off'),
   }
-  async function submit(event:FormEvent<HTMLFormElement>) {
+  const label = role === 'coder' ? t('研究', 'Research') : role === 'reviewer' ? t('复盘', 'Review') : t('模型', 'Model')
+  const inherit = !choice && !!role
+  const changed = choice?.connection !== stored?.connection || choice?.model !== stored?.model ||
+    choice?.effort !== stored?.effort || choice?.serviceTier !== stored?.serviceTier
+  const canSave = changed && (!choice ? inherit : selected?.efforts.includes(choice.effort) &&
+    (choice.serviceTier === null || selected.serviceTiers.includes(choice.serviceTier)))
+  return <form className="prefs-profile" onSubmit={event => {
     event.preventDefault()
-    const patch=changes(section,saved,new FormData(event.currentTarget),targets)
-    setError(undefined)
-    setBusy(true)
-    try {
-      if (Object.keys(patch).length) reset(await request<Preferences>('/api/settings/'+section,patch))
-      setDone(true)
-    } catch(e) {setError(e)}
-    finally {setBusy(false)}
-  }
-  const conflict=error instanceof Error && error.message==='TARGETS_CHANGED'
-  return <form key={version} onSubmit={submit} onChange={()=>{setDone(false);setError(undefined)}}>
-    <fieldset className="settings-group stack" disabled={busy}>
-      {section==='review' && <>
-        <div className="settings-slab">
-          <label className="settings-check">
-            <input name="enabled" type="checkbox" defaultChecked={review.enabled}/>{t('每天自动复盘','Run a daily review')}
-          </label>
-          <p className="muted">{t('复盘前一天的交易活动，模拟和实盘分开处理。','Review the previous day’s activity separately for paper and live accounts.')}</p>
-        </div>
-        <div className="settings-cols">
-          <label>{t('执行时间','Time')} (UTC+8)<input type="time" name="time" defaultValue={review.time} required/></label>
-          <label>{t('报告语言','Report language')}<select name="language" defaultValue={review.language}>
-            <option value="zh-CN">简体中文</option><option value="en">English</option>
-          </select></label>
-        </div>
-        <label>{t('复盘目标','Review objective')}<textarea rows={5} maxLength={2000} name="objective" defaultValue={review.objective}/></label>
-      </>}
-      {section==='data' && <>
-        <label>{t('NautilusTrader 数据目录','NautilusTrader catalog')}<input required name="catalog" defaultValue={data.catalog}/></label>
-        <div className="settings-slab">
-          <h3>{t('服务进程','Server')}</h3>
-          <p className="muted">{t('以下三项重启服务后生效。切换状态目录不会迁移已有数据。','The next three settings apply on restart. Changing state directories leaves existing data in place.')}</p>
-          <label>{t('状态目录','State directory')}<input required name="stateDir" defaultValue={data.stateDir}/></label>
-          <div className="settings-cols">
-            <label>{t('监听地址','Bind address')}<input required name="host" defaultValue={data.host}/></label>
-            <label>{t('端口','Port')}<input type="number" min={1} max={65535} required name="port" defaultValue={data.port}/></label>
-          </div>
-        </div>
-        <div className="settings-slab">
-          <h3>{t('访问配置','Access')}</h3>
-          <div className="settings-cols">
-            <label>{t('Cloudflare 团队名','Cloudflare team name')}<input name="accessTeam" defaultValue={data.accessTeam}/></label>
-            <label>Cloudflare Access AUD<input name="accessAud" defaultValue={data.accessAud} pattern="[0-9a-f]{64}"/></label>
-          </div>
-        </div>
-      </>}
-      {section==='nautilus' && <>
-        <label>{t('Python 可执行文件','Python executable')}<input required name="python" defaultValue={saved.nautilus.python}/></label>
-        <Secret name="strategyToken" configured={saved.nautilus.strategyTokenConfigured} label={t('策略令牌','Strategy token')}/>
-        <Targets targets={targets} update={next=>{setTargets(next);setDone(false);setError(undefined)}}/>
-      </>}
-      {error!=null && <p className="error" role="alert">{errorText(error,lang)}</p>}
-      {conflict && <div className="row">
-        <button type="button" onClick={async()=>{
-          setBusy(true)
-          try {
-            const latest=await request<Preferences|{writable:false}>('/api/settings')
-            if (!latest.writable) throw Error('SETTINGS_ACCESS')
-            const {targets,targetsRevision}=latest.nautilus
-            setSaved({...saved,nautilus:{...saved.nautilus,targets,targetsRevision}})
-            setTargets(targets)
-            setError(undefined)
-          } catch(err){setError(err)}
-          finally {setBusy(false)}
-        }}>{t('丢弃目标编辑并加载最新列表','Discard target edits and reload targets')}</button>
-      </div>}
-      <div className="row settings-actions">
-        <button className="primary" type="submit">{busy?t('保存中…','Saving…'):t('保存设置','Save settings')}</button>
-        <button type="button" className="ghost" onClick={()=>reset(saved)}>{t('撤销修改','Discard changes')}</button>
-        {done && <span className="success row" role="status"><Icon name="check" size={16}/>{t('已保存','Saved')}</span>}
-      </div>
-    </fieldset>
+    if (!canSave) return
+    if (!role) save({ action: 'set-default', ...choice })
+    else if (inherit) save({ action: 'clear-profile', profile: role })
+    else save({ action: 'set-profile', profile: role, ...choice })
+  }}>
+    <label className="field">{label}
+      <select value={choice ? selected ? model.models.indexOf(selected) : 'missing' : ''} onChange={event => {
+        const m = model.models[Number(event.target.value)]
+        setChoice(event.target.value ? {
+          connection: m.connection, model: m.id, effort: m.defaultEffort, serviceTier: m.defaultServiceTier,
+        } : null)
+      }}>
+        <option value="" disabled={!role}>{role ? t('使用默认模型', 'Use default') : t('选择模型', 'Choose model')}</option>
+        {choice && !selected && <option disabled value="missing">{choice.model} · {t('不可用', 'Unavailable')}</option>}
+        {model.models.map((m, index) =>
+          <option key={index} value={index}>{m.name || m.id} · {accounts[m.connection]}</option>)}
+      </select>
+    </label>
+    {selected && choice && <>
+      <label className="field">{t('思考强度', 'Reasoning')}
+        <select value={choice.effort} onChange={e => setChoice({ ...choice, effort: e.target.value })}>
+          {!selected.efforts.includes(choice.effort) && <option disabled value={choice.effort}>—</option>}
+          {selected.efforts.map(level => <option key={level} value={level}>{levels[level] ?? level}</option>)}
+        </select>
+      </label>
+      {!!(selected.serviceTiers.length || choice.serviceTier) && <label className="field">{t('服务', 'Service')}
+        <select value={choice.serviceTier ?? ''} onChange={e => setChoice({ ...choice, serviceTier: e.target.value || null })}>
+          <option value="">{t('标准', 'Standard')}</option>
+          {choice.serviceTier && !selected.serviceTiers.includes(choice.serviceTier) &&
+            <option disabled value={choice.serviceTier}>—</option>}
+          {selected.serviceTiers.map(tier => <option key={tier} value={tier}>{tier === 'priority' ? t('优先', 'Priority') : tier}</option>)}
+        </select>
+      </label>}
+    </>}
+    <button className={role ? 'btn' : 'btn primary'} disabled={!canSave}>{t('保存', 'Save')}</button>
   </form>
 }
 
-function Secret({name,configured,label}:{name:string;configured:boolean;label:string}) {
-  const {t}=useLang()
-  const [clear,setClear]=useState(false)
-  return <div className="settings-secret">
-    <label>{label}<input type="password" name={name} autoComplete="new-password" disabled={clear}
-      placeholder={configured?t('已配置，留空保留原值','Configured · leave blank to keep'):t('未配置','Not configured')}/></label>
-    {configured && <label className="settings-check">
-      <input type="checkbox" name="clearToken" checked={clear} onChange={e=>setClear(e.target.checked)}/>{t('清除令牌','Clear token')}
-    </label>}
-  </div>
-}
+function Options({ section, prefs, save }: { section: Section; prefs: Preferences; save: Save }) {
+  const { t } = useLang()
+  const { review, nautilus, data } = prefs
+  const [drafts, setDrafts] = useState(() => nautilus.targets.map((target, key) => ({ target, key, added: false })))
+  const [clearToken, setClearToken] = useState(false)
 
-function Targets({targets,update}:{targets:Target[];update:(targets:Target[])=>void}) {
-  const {t}=useLang()
-  const identifier='[A-Za-z0-9][A-Za-z0-9_.\\-]{0,79}'
-  return <div className="settings-slab">
-    <div className="settings-line">
-      <h3>{t('接收目标','Receiver targets')} · {targets.length}</h3>
-      <button type="button" onClick={()=>update([...targets,{id:'',kind:'local',profile:'',label:'',roles:['backtest']}])}>
-        <Icon name="plus" size={16}/>{t('添加目标','Add target')}
-      </button>
-    </div>
-    {targets.map((target,index)=>{
-      function change(patch:Partial<Target>) {
-        update(targets.map((item,i)=>index===i?{...item,...patch}:item))
-      }
-      return <div className="settings-target settings-slab" key={index}>
-        <div className="settings-line">
-          <strong>{t('本地回测','Local backtest')}</strong>
-          <button type="button" className="ghost" aria-label={t('移除目标','Remove target')}
-            onClick={()=>update(targets.filter((_,i)=>index!==i))}><Icon name="trash"/></button>
-        </div>
-        <div className="settings-cols">
-          <label>{t('目标标识','Target ID')}<input required value={target.id} pattern={identifier} onChange={e=>change({id:e.target.value})}/></label>
-          <label>{t('名称','Name')}<input required value={target.label} onChange={e=>change({label:e.target.value})}/></label>
-            <label>{t('配置文件绝对路径','Absolute profile path')}<input required pattern="/.*" value={target.profile??''} onChange={e=>change({profile:e.target.value})}/></label>
-        </div>
-      </div>
-    })}
-  </div>
-}
+  function addTarget() {
+    let id = 'local'
+    for (let i = 2; drafts.some(d => d.target.id === id); i++) id = 'local-' + i
+    const target: Target = { id, label: '', profile: '', kind: 'local', roles: ['backtest'] }
+    setDrafts([...drafts, { target, key: (drafts.at(-1)?.key ?? -1) + 1, added: true }])
+  }
 
-type RuntimeState={engine:string;version:string;connections:Record<Connection,boolean>;queue:Record<string,number>;error?:string}
-function Runtime({usage}:{usage:boolean}) {
-  const {t,lang}=useLang()
-  const runtime=useApi<RuntimeState>('/api/runtime')
-  const calls=useApi<ReturnType<typeof modelUsage>>(usage?'/api/settings/model/usage':null)
-  const state=runtime.data
-  const models=Object.entries(calls.data?.models??{})
-  return <div className="stack">
-    {runtime.error?<Notice error={runtime.error} retry={runtime.reload}/>:!state?<Notice loading/>:<>
-      {state.error && <Notice error={errorText(state.error,lang)}/>}
-      <div className="settings-line">
-        <strong>{t('引擎','Engine')} · {state.engine} {state.version}</strong>
-        <button onClick={()=>{runtime.reload();calls.reload()}}><Icon name="refresh" size={16}/>{t('刷新','Refresh')}</button>
+  return <form className="panel stack" onSubmit={event => {
+    event.preventDefault()
+    save(changes(section, prefs, new FormData(event.currentTarget), drafts.map(d => d.target)))
+  }}>
+    {section === 'nautilus' && <>
+      <h2 className="row"><KeyRound size={20} />{t('本地回测', 'Local backtest')}</h2>
+      <div className="prefs-fields">
+        <label className="field">{t('策略密钥', 'Strategy token')}
+          <input name="strategyToken" type="password" autoComplete="new-password" disabled={clearToken}
+            pattern="[!-~]*" placeholder={nautilus.strategyTokenConfigured && !clearToken ? t('已设置', 'Token set') : ''} />
+        </label>
+        <label className="field">Python<input name="python" defaultValue={nautilus.python} required /></label>
       </div>
-      <div className="settings-cols">
-        {(['chatgpt','api-key'] as const).map(conn=><div className="settings-line" key={conn}>
-          {provider(conn)}<Connected value={state.connections[conn]}/>
-        </div>)}
+      {nautilus.strategyTokenConfigured && <label className="row prefs-checkbox">
+        <input type="checkbox" name="clearToken" checked={clearToken} onChange={e => setClearToken(e.target.checked)} />
+        {t('清除密钥', 'Remove token')}
+      </label>}
+      <div className="split prefs-separator">
+        <h2 className="row"><Waypoints size={20} />{t('回测环境', 'Backtest environments')}</h2>
+        <button className="btn compact" type="button" onClick={addTarget}><Plus size={16} />{t('添加环境', 'Add environment')}</button>
       </div>
-      <div className="settings-slab">
-        <h3>{t('任务队列','Job queue')}</h3>
-        {Object.entries(state.queue).map(([status,count])=><div key={status} className="settings-line">
-          <Status value={status}/><span className="num">{fmt(count)}</span>
-        </div>)}
-        {!Object.keys(state.queue).length && <p className="muted">{t('没有待处理任务','No pending jobs')}</p>}
-      </div>
-    </>}
-    {usage && <div className="settings-slab">
-      <h3>{t('模型用量','Model usage')}</h3>
-      {calls.loading?<Notice loading/>:calls.error?<Notice error={calls.error} retry={calls.reload}/>:!models.length?
-        <p className="muted">{t('暂无用量记录','No usage recorded')}</p>:
-        models.map(([name,m])=><div className="settings-usage" key={name}>
-          <div className="settings-line"><strong>{name}</strong>
-            {m.incomplete && <span className="muted">{t('记录不完整','Partial usage')}</span>}
+      {drafts.map(({ target, key, added }) => {
+        function edit(patch: Partial<Target>) {
+          setDrafts(drafts.map(d => d.key === key ? { ...d, target: { ...target, ...patch } } : d))
+        }
+        return <details className="prefs-target" key={key} open={added}>
+          <summary>{target.label || t('新环境', 'New environment')} <span className="muted small"> · {target.id}</span></summary>
+          <div className="stack">
+            <div className="prefs-fields">
+              <label className="field">{t('名称', 'Name')}
+                <input value={target.label} onChange={e => edit({ label: e.target.value })} required />
+              </label>
+              <label className="field">{t('环境编号', 'Environment ID')}
+                <input value={target.id} onChange={e => edit({ id: e.target.value })}
+                  pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,79}" required maxLength={80} />
+              </label>
+            </div>
+            <label className="field">{t('配置文件', 'Profile path')}
+              <input value={target.profile} onChange={e => edit({ profile: e.target.value })} required
+                pattern="/.*" placeholder="/config/profile.json" />
+            </label>
+            <label className="field">{t('市场信息（选填）', 'Market details (optional)')}
+              <textarea rows={2} value={target.marketContext ?? ''} maxLength={3000} onChange={e => edit({ marketContext: e.target.value })} />
+            </label>
+            <div className="row prefs-actions">
+              <button type="button" className="btn danger compact" onClick={() => setDrafts(drafts.filter(d => d.key !== key))}>
+                <Trash2 size={15} />{t('移除环境', 'Remove environment')}
+              </button>
+            </div>
           </div>
-          <dl>{([
-            [t('总计','Total'),m.totalTokens],[t('输入','Input'),m.inputTokens],
-            [t('缓存读取','Cache read'),m.cachedInputTokens],[t('缓存写入','Cache write'),m.cacheWriteInputTokens],
-            [t('输出','Output'),m.outputTokens],[t('推理','Reasoning'),m.reasoningOutputTokens]
-          ] as const).map(([label,count])=><div key={label}><dt>{label}</dt><dd className="num">{fmt(count)}</dd></div>)}</dl>
-        </div>)}
-    </div>}
-  </div>
+        </details>
+      })}
+    </>}
+    {section === 'review' && <>
+      <div className="split">
+        <h2 className="row"><Clock3 size={20} />{t('每日复盘', 'Daily review')}</h2>
+        <label className="row prefs-checkbox">
+          <input name="enabled" type="checkbox" role="switch" defaultChecked={review.enabled} />
+          {t('自动复盘', 'Run daily')}
+        </label>
+      </div>
+      <div className="prefs-fields">
+        <label className="field">{t('时间', 'Time')} (UTC+8)
+          <input name="time" type="time" defaultValue={review.time} required />
+        </label>
+        <label className="field">{t('报告语言', 'Report language')}
+          <select name="language" defaultValue={review.language}>
+            <option value="zh-CN">中文</option><option value="en">English</option>
+          </select>
+        </label>
+      </div>
+      <label className="field">{t('关注点（选填）', 'Focus (optional)')}
+        <textarea name="objective" defaultValue={review.objective} maxLength={2000} rows={4} />
+      </label>
+    </>}
+    {section === 'data' && <>
+      <h2 className="row"><Database size={20} />{t('数据与服务', 'Data and server')}</h2>
+      <label className="field">{t('行情目录', 'Market data folder')}
+        <input name="catalog" required defaultValue={data.catalog} />
+      </label>
+      <label className="field">{t('存储目录', 'Storage folder')}
+        <input name="stateDir" required defaultValue={data.stateDir} />
+      </label>
+      <div className="prefs-fields">
+        <label className="field">{t('主机', 'Host')}<input name="host" defaultValue={data.host} required maxLength={253} /></label>
+        <label className="field">{t('端口', 'Port')}<input name="port" type="number" min={1} max={65535} defaultValue={data.port} required /></label>
+      </div>
+      <details className="prefs-separator">
+        <summary>Cloudflare Access</summary>
+        <div className="stack">
+          <label className="field">{t('团队名', 'Team name')}
+            <input name="accessTeam" defaultValue={data.accessTeam ?? ''} maxLength={63} />
+          </label>
+          <label className="field">{t('应用标识', 'Application ID')} (AUD)
+            <input name="accessAud" defaultValue={data.accessAud ?? ''} pattern="[0-9a-f]{64}" maxLength={64} />
+          </label>
+        </div>
+      </details>
+    </>}
+    <div className="row prefs-actions"><button className="btn primary">{t('保存', 'Save')}</button></div>
+  </form>
+}
+
+function Usage() {
+  const { t } = useLang()
+  const { data, error, loading, reload } = useResource<ReturnType<typeof modelUsage>>('/api/settings/model/usage')
+  if (!data) return <Feedback error={error} loading={loading} retry={reload} />
+  const models = Object.entries(data.models)
+  if (!models.length) return <Empty icon={Bot} title={t('暂无用量', 'No usage yet')} />
+  return <section className="stack panel">
+    <h2>{t('模型用量', 'Model usage')}</h2>
+    {models.map(([name, usage]) => {
+      const stats = [
+        [t('输入', 'Input'), usage.inputTokens],
+        [t('输出', 'Output'), usage.outputTokens],
+        [t('推理', 'Reasoning'), usage.reasoningOutputTokens],
+        [t('缓存读取', 'Cached input'), usage.cachedInputTokens],
+        [t('缓存写入', 'Cache writes'), usage.cacheWriteInputTokens],
+      ] as const
+      const [connection, ...model] = name.split('/')
+      return <details key={name} className="prefs-separator">
+        <summary>{model.join('/')} · {accounts[connection as keyof typeof accounts]}
+          <span className="prefs-total">{usage.totalTokens == null ? '—' : fmt(usage.totalTokens) + ' tokens'}</span>
+          {usage.incomplete && <span className="badge warn">{t('部分记录', 'Partial')}</span>}
+        </summary>
+        <dl className="prefs-usage">{stats.map(([label, count]) =>
+          <div key={label}><dt className="small muted">{label}</dt><dd>{fmt(count)}</dd></div>)}</dl>
+      </details>
+    })}
+  </section>
 }

@@ -1,200 +1,254 @@
-import {useId, useMemo, useState, type PointerEvent} from 'react'
+import {useId, useMemo, useState, type FormEvent, type ReactNode} from 'react'
+import {ChartNoAxesCombined, ChevronLeft, ChevronRight, FileUp, Search} from 'lucide-react'
 import type {Report} from '../../src/performance.ts'
-import {Back, Details, Empty, Fields, Icon, Metrics, Notice, fmt, link, pct, stamp, useApi, useLang, useMobile, type PageProps} from './shared.tsx'
-import {curveGeometry} from './PerformanceCurve.ts'
-import {ReviewPage, Mode, SnapshotLabel, matchReport, type ReviewIndex, type Summary} from './review-pages.tsx'
+import {fmt, link, pct, request, stamp, type PageProps} from './client'
+import {Dialog, Empty, Feedback, PageTitle, TokenField, useLang, useResource} from './shared'
+import {curveGeometry} from './PerformanceCurve'
+import {ModeBadge, ReportFilters, ReviewLinks, useReviews, type ReportIndex} from './review-pages'
 import './performance.css'
 
-type Currency = Report['currencies'][number]
-const tone = (v:string) => Number(v) > 0 ? 'success' : Number(v) < 0 ? 'error' : ''
+const endpoint = '/api/performance'
 
-function Curve({curve,currency}:Currency) {
-  const {t} = useLang()
-  const graph = useMemo(() => curveGeometry(curve), [curve])
-  const [focus,setFocus] = useState<number>()
-  const gradient = useId()
-  if (!graph) return <Notice>{t('暂无已实现盈亏曲线','No realized P&L history')}</Notice>
-  const {points,min,max,x,y,path,nearest} = graph
-  const last = points.length-1, i = focus ?? last
-  const selected = points[i]
-  const axis = (v:number) => Math.abs(v) > 999999 || (v && Math.abs(v) < .0001) ? v.toExponential(2) : fmt(v,5)
-  const scrub = (e:PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect()
-    setFocus(nearest((e.clientX-rect.left)/rect.width))
-  }
-  const skip = Math.ceil(last/10)
-  const keys:Record<string,number> = {Home:0,End:last,PageUp:i+skip,PageDown:i-skip,ArrowLeft:i-1,ArrowDown:i-1,ArrowRight:i+1,ArrowUp:i+1}
-  const cx = x(i)*100+'%', cy = y(i)*100+'%'
-  return <div className="pf-curve">
-    <div className="row small">
-      <span className="muted">{t('已实现盈亏','Realized P&L')}</span>
-      <strong className="num">{selected.pnl} {currency}</strong>
-      <span className="muted">{stamp(selected.time,true)} UTC+8</span>
-    </div>
-    <div className="pf-plot">
-      <div className="pf-axis num" aria-hidden>{min===max ? <span>{axis(min)}</span> :
-        [max,(min+max)/2,min].map((value,k) => <span key={k}>{axis(value)}</span>)}</div>
-      <div className="pf-track" role="slider" tabIndex={0} aria-valuemin={0} aria-valuemax={last} aria-valuenow={i}
-        aria-valuetext={stamp(selected.time,true)+' · '+selected.pnl+' '+currency}
-        aria-label={t('已实现盈亏，方向键查看各时间点','Realized P&L, use arrow keys to inspect each point')}
-        onPointerDown={e=>{e.currentTarget.setPointerCapture(e.pointerId);scrub(e)}}
-        onPointerMove={scrub} onPointerLeave={e=>{if(e.pointerType==='mouse'&&!e.currentTarget.matches(':focus'))setFocus(undefined)}}
-        onKeyDown={e=>{if (e.key in keys) {e.preventDefault();setFocus(Math.min(last,Math.max(0,keys[e.key])))}}}>
-        <svg width="100%" height="100%" overflow="visible" aria-hidden>
-          <defs><linearGradient id={gradient} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0" stopColor="currentColor" stopOpacity=".16"/><stop offset="1" stopColor="currentColor" stopOpacity=".01"/>
-          </linearGradient></defs>
-          {[0,25,50,75,100].map(at=><line key={at} x2="100%" y1={at+'%'} y2={at+'%'} className="pf-grid"/>)}
-          <svg width="100%" height="100%" viewBox="0 0 1000 200" preserveAspectRatio="none" overflow="visible">
-            {last>0 && <path d={path+'L1000 200L0 200Z'} fill={'url(#'+gradient+')'}/>}
-            <path d={path} fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/>
-          </svg>
-          <line x1={cx} x2={cx} y2="100%" stroke="currentColor" opacity=".65" strokeDasharray="3 3"/>
-          <circle cx={cx} cy={cy} r="5" fill="currentColor" stroke="white" strokeWidth="2"/>
-        </svg>
-      </div>
-      <div className="pf-between small muted"><span>{stamp(points[0].time)}</span>{last>0 && <span>{stamp(points[last].time)}</span>}</div>
-    </div>
-  </div>
+export function Performance({parts}: PageProps) {
+  return <div className="stack">{parts[1] ? <ReportPage id={parts[1]} key={parts[1]}/> : <Reports/>}</div>
 }
 
-function Pnl({currencies}:{currencies:Currency[]}) {
+function Reports() {
+  const {t} = useLang()
+  const list = useResource<ReportIndex>(endpoint)
+  const [importing, setImporting] = useState(false)
+  const upload = <button className="btn primary" onClick={() => setImporting(true)}>
+    <FileUp size={17}/>{t('导入报告', 'Import report')}
+  </button>
+  return <>
+    <PageTitle title={t('表现', 'Performance')}>{!!list.data?.reports.length && upload}</PageTitle>
+    <Feedback {...list} retry={list.reload}/>
+    {list.data && (list.data.reports.length ?
+      <ReportFilters reports={list.data.reports}>{reports =>
+        <div className="panel pf-list">
+          {reports.map(report => <a className="pf-item" key={report.id} href={link('performance',report.id)}>
+            <span className="pf-description">
+              <strong>{report.strategyId}</strong>
+              <span className="muted small">{report.accountId}</span>
+            </span>
+            <ModeBadge mode={report.mode}/>
+            <time className="muted small">{stamp(report.asOf)}</time>
+            <ChevronRight size={17} className="muted"/>
+          </a>)}
+        </div>}
+      </ReportFilters> :
+      <Empty icon={ChartNoAxesCombined} title={t('暂无表现报告', 'No reports yet')}>{upload}</Empty>)}
+    {importing && <ImportReport close={() => setImporting(false)}/>}
+  </>
+}
+
+function ImportReport({close}: {close: () => void}) {
+  const {t} = useLang()
+  const [busy,setBusy] = useState(false)
+  const [error,setError] = useState<unknown>()
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (busy) return
+    const form = new FormData(event.currentTarget)
+    const file = form.get('report')
+    if (!(file instanceof File)) return
+    setBusy(true)
+    setError(undefined)
+    try {
+      if (file.size > 32 * 1024 * 1024) throw Error('PERFORMANCE_REPORT_TOO_LARGE')
+      const report = JSON.parse(await file.text())
+      const {id} = await request<{id: string}>(endpoint,report,undefined,String(form.get('token')).trim())
+      location.hash = link('performance',id)
+    } catch (error) {
+      setError(error instanceof SyntaxError ? Error('INVALID_PERFORMANCE_REPORT') : error)
+    } finally { setBusy(false) }
+  }
+  return <Dialog title={t('导入报告','Import report')} onClose={close}>
+    <form className="stack" onSubmit={submit}>
+      <label className="field">{t('JSON 文件','JSON file')}
+        <input type="file" name="report" accept=".json,application/json" required/>
+      </label>
+      <TokenField/>
+      <Feedback error={error}/>
+      {error instanceof Error && error.message==='STRATEGY_AUTH_REQUIRED' &&
+        <a href={link('settings','nautilus')}>{t('策略密钥设置','Strategy token settings')}</a>}
+      <button className="btn primary" disabled={busy}>{busy ? t('导入中…','Importing…') : t('导入','Import')}</button>
+    </form>
+  </Dialog>
+}
+
+function ReportPage({id}: {id:string}) {
+  const {t} = useLang()
+  const report = useResource<Report>(endpoint+'/'+encodeURIComponent(id))
+  const reviews = useReviews(id)
+  const data = report.data
+  return <>
+    <PageTitle title={data?.strategyId ?? t('表现报告','Report')} back={link('performance')}>
+      {data && reviews.data?.writable && <a className="btn primary" href={link('reviews','new')+'?reportId='+encodeURIComponent(id)}>
+        {t('新建复盘','New review')}
+      </a>}
+    </PageTitle>
+    <Feedback {...report} retry={report.reload}/>
+    {data && <div className="stack">
+      <div className="row muted small">
+        <ModeBadge mode={data.mode}/>
+        <span>{data.accountId}</span>
+        <span>{data.coverageStart && stamp(data.coverageStart)+' – '}{stamp(data.asOf)} UTC+8</span>
+      </div>
+      {!!data.currencies.length && <Results report={data}/>}
+      <Ledger report={data}/>
+      <Feedback {...reviews} retry={reviews.reload}/>
+      {!!reviews.data?.reviews.length && <section className="stack">
+        <h2>{t('相关复盘','Reviews')}</h2>
+        <ReviewLinks reviews={reviews.data.reviews}/>
+      </section>}
+    </div>}
+  </>
+}
+
+function Results({report}: {report:Report}) {
   const {t} = useLang()
   const [index,setIndex] = useState(0)
-  const c = currencies[index]
-  if (!c) return <Notice>{t('这份快照没有分币种盈亏数据。','No P&L by currency in this snapshot.')}</Notice>
+  const result = report.currencies[index]
   return <section className="panel stack">
-    <div className="pf-between">
-      <div>
-        <p className="muted small">{t('已实现盈亏','Realized P&L')} · {c.currency}</p>
-        <strong className={'num pf-total '+tone(c.realizedPnl)}>{c.realizedPnl}</strong>
-      </div>
-      {currencies.length>1 && <select aria-label={t('币种','Currency')} value={index} onChange={e=>setIndex(Number(e.target.value))}>
-        {currencies.map((v,i)=><option key={i} value={i}>{v.currency}</option>)}
-      </select>}
+    <div className="split">
+      <h2>{t('已实现盈亏','Realized profit')}</h2>
+      {report.currencies.length > 1 ?
+        <select aria-label={t('币种','Currency')} className="pf-currency" value={index} onChange={e => setIndex(Number(e.target.value))}>
+          {report.currencies.map((c,i) => <option key={i} value={i}>{c.currency}</option>)}
+        </select> : <span className="badge">{result.currency}</span>}
     </div>
-    <Metrics items={[[t('最大回撤','Max drawdown'),c.maxDrawdown],[t('手续费','Fees'),c.fees],
-      [t('平仓笔数','Closed positions'),c.closedCount],[t('胜率','Win rate'),pct(c.winRate)],[t('盈利因子','Profit factor'),fmt(c.profitFactor)]]}/>
-    <Curve key={index} {...c}/>
+    <div className="pf-stats">
+      <strong className={Number(result.realizedPnl)<0 ? 'pf-loss' : 'pf-gain'}>{fmt(result.realizedPnl,8)}</strong>
+      <span>{t('胜率','Win rate')}<b>{pct(result.winRate)}</b></span>
+      <span>{t('最大回撤','Largest drop')}<b>{fmt(result.maxDrawdown,8)}</b></span>
+      <span>{t('手续费','Fees')}<b>{fmt(result.fees,8)}</b></span>
+      <span>{t('已平仓','Closed positions')}<b>{fmt(result.closedCount)}</b></span>
+    </div>
+    <ProfitChart key={index} curve={result.curve}/>
   </section>
 }
 
-function Ledger({report:r}:{report:Report}) {
-  const {t} = useLang()
-  const labels:Record<string,string> = {LONG:t('多头','Long'),SHORT:t('空头','Short'),BUY:t('买入','Buy'),SELL:t('卖出','Sell'),FLAT:t('已平仓','Flat')}
-  function extra(i:number) {
-    if (tab===0) {
-      const p=r.positions[i]
-      return {[t('持仓 ID','Position ID')]:p.id,[t('最大持仓量','Peak quantity')]:p.peakQuantity,[t('开仓成交 ID','Opening trade ID')]:p.openingTradeId,[t('成交 ID','Trade IDs')]:p.tradeIds}
-    }
-    const f=r.fills[i]
-    return {[t('流动性','Liquidity')]:f.liquidity,[t('订单 ID','Order ID')]:f.orderId,[t('成交 ID','Trade ID')]:f.tradeId,[t('持仓 ID','Position ID')]:f.positionId}
-  }
-  const tables = [
-    {title:t('持仓','Positions'),items:r.positions,
-      columns:[t('合约','Instrument'),t('方向','Side'),t('数量','Quantity'),t('已实现盈亏','Realized P&L'),t('开仓','Opened'),t('平仓','Closed')],
-      row:(i:number)=>{const p=r.positions[i];return [p.instrument,labels[p.side]??p.side,p.quantity,p.realizedPnl,stamp(p.opened,true),p.closed?stamp(p.closed,true):t('未平仓','Open')]}},
-    {title:t('成交','Fills'),items:r.fills,
-      columns:[t('合约','Instrument'),t('方向','Side'),t('数量','Quantity'),t('成交价','Fill price'),t('手续费','Commission'),t('时间','Time')],
-      row:(i:number)=>{const f=r.fills[i];return [f.instrument,labels[f.side]??f.side,f.quantity,f.price+' '+f.currency,f.commission,stamp(f.time,true)]}},
-    {title:t('余额','Balances'),items:r.balances,
-      columns:[t('币种','Currency'),t('总计','Total'),t('可用','Free'),t('冻结','Locked')],
-      row:(i:number)=>{const b=r.balances[i];return [b.currency,b.total,b.free,b.locked]}},
-  ]
-  const [tab,setTab] = useState(Math.max(0,tables.findIndex(a=>a.items.length)))
-  const [page,setPage] = useState(0)
-  const {columns,items,row} = tables[tab]
-  const count = 25, start = page*count, pages = Math.ceil(items.length/count)
-  return <section className="stack">
-    <div className="tabs">{tables.map(({title,items},i)=>
-      <button key={i} className={tab===i?'active':''} aria-pressed={tab===i} onClick={()=>{setTab(i);setPage(0)}}>{title} {items.length}</button>)}</div>
-    {!items.length ? <Notice>{t('暂无记录','No entries')}</Notice> :
-      <div className="scroll"><table className="pf-ledger" aria-label={tables[tab].title}>
-        <thead><tr>{columns.map(c=><th key={c}>{c}</th>)}{tab!==2 && <th>{t('明细','Details')}</th>}</tr></thead>
-        <tbody>{items.slice(start,start+count).map((_,k)=><tr key={tab+'-'+(k+start)}>
-          {row(k+start).map((value,j)=><td key={j} data-label={columns[j]}>{value??'—'}</td>)}
-          {tab!==2 && <td className="pf-more"><Details title={t('明细','Details')}><Fields value={extra(k+start)}/></Details></td>}
-        </tr>)}</tbody>
-      </table></div>}
-    {pages>1 && <div className="row pf-paging">
-      <button disabled={!page} onClick={()=>setPage(page-1)} aria-label={t('上一页','Previous page')}><Icon name="left"/></button>
-      <span className="num">{page+1} / {pages}</span>
-      <button disabled={page+1===pages} onClick={()=>setPage(page+1)} aria-label={t('下一页','Next page')}><Icon name="chevron"/></button>
-    </div>}
-  </section>
-}
-
-function Snapshot({id,history}:{id:string;history?:ReviewIndex}) {
-  const {t} = useLang()
-  const {data:r,error,reload} = useApi<Report>('/api/performance/'+encodeURIComponent(id))
-  if (r && !r.id) return <Notice>{t('未找到该快照','Snapshot not found')}</Notice>
-  if (!r) return error ? <Notice error={error} retry={reload}/> : <Notice loading/>
-  const related = history?.reviews.filter(item=>item.reportIds.includes(id)).length
-  return <div className="stack">
-    <div className="pf-between">
-      <div className="pf-title">
-        <div className="row small muted"><Mode value={r.mode}/>{r.accountId}</div>
-        <h2>{r.strategyId}</h2>
-        <div className="muted small">{r.coverageStart?stamp(r.coverageStart,true)+' – ':t('截至 ','As of ')}{stamp(r.asOf,true)} UTC+8</div>
-      </div>
-      <div className="row">
-        {!!related && <a className="button" href={link('reviews')+'?report='+id}>{t('相关复盘','Reviews')} {related}</a>}
-        {history?.writable && <a className="button primary" href={link('reviews','new')+'?report='+id}><Icon name="review"/>{t('复盘此快照','Review snapshot')}</a>}
+function ProfitChart({curve}: {curve:Report['currencies'][number]['curve']}) {
+  const {lang,t} = useLang()
+  const shade = useId()
+  const graph = useMemo(() => curveGeometry(curve),[curve])
+  const [hover,setHover] = useState<number>()
+  if (!graph) return null
+  const {min,max,points,path,x,y,nearest} = graph
+  const last = points.length-1
+  const at = hover ?? last
+  const axis = new Intl.NumberFormat(lang,{maximumSignificantDigits:4, notation:'compact'})
+  const label = (index:number) => stamp(points[index].time)+' · '+fmt(points[index].pnl,8)
+  return <div className="pf-graph">
+    <div className="pf-axis muted small">
+      <span>{axis.format(max)}</span>
+      {min !== max && <span>{axis.format(min)}</span>}
+    </div>
+    <div>
+      <svg viewBox="0 0 1000 200" preserveAspectRatio="none" tabIndex={0} role="slider"
+        aria-label={t('盈亏走势','Profit over time')} aria-valuetext={label(at)}
+        aria-valuemin={0} aria-valuemax={last} aria-valuenow={at}
+        onPointerMove={event => {
+          const bounds = event.currentTarget.getBoundingClientRect()
+          setHover(nearest((event.clientX-bounds.left)/bounds.width))
+        }}
+        onPointerLeave={() => setHover(undefined)}
+        onKeyDown={event => {
+          if (event.key==='ArrowLeft' || event.key==='ArrowDown') setHover(Math.max(at-1,0))
+          else if (event.key==='ArrowRight' || event.key==='ArrowUp') setHover(Math.min(at+1,last))
+          else if (event.key==='Home') setHover(0)
+          else if (event.key==='End') setHover(last)
+          else return
+          event.preventDefault()
+        }}>
+        <defs>
+          <linearGradient id={shade} x1="0" y1="0" x2="0" y2="1">
+            <stop stopColor="currentColor" stopOpacity=".28"/>
+            <stop offset="1" stopColor="currentColor" stopOpacity=".02"/>
+          </linearGradient>
+        </defs>
+        <path d="M0 0H1000M0 100H1000M0 200H1000" stroke="var(--line)" strokeDasharray="4 6"/>
+        {last > 0 && <path d={path+' L1000 200 L0 200 Z'} fill={'url(#'+shade+')'}/>}
+        <path d={path} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
+        <path d={'M'+1000*x(at)+' 0V200'} stroke="currentColor" strokeDasharray="4 4"/>
+        <circle cx={1000*x(at)} cy={200*y(at)} r="4" fill="var(--text)" stroke="currentColor" strokeWidth="2"/>
+      </svg>
+      <div className="split small muted">
+        <span>{stamp(points[0].time).slice(0,10)}</span>
+        <output>{label(at)}</output>
+        <span>{stamp(points[last].time).slice(0,10)}</span>
       </div>
     </div>
-    <Pnl currencies={r.currencies}/>
-    <Ledger report={r}/>
-    <Details title={t('会话与策略参数','Session and strategy parameters')}>
-      <Metrics items={[[t('快照 ID','Snapshot ID'),id],[t('会话 ID','Session ID'),r.sessionId]]}/>
-      {r.parameters && <Fields value={r.parameters}/>}
-    </Details>
   </div>
 }
 
-export default function Performance({parts,query}:PageProps) {
+function Ledger({report}: {report:Report}) {
   const {t} = useLang()
-  const mobile = useMobile()
-  const [section,id] = parts
+  const {fills,positions,balances,parameters} = report
+  const [tab,setTab] = useState(fills.length ? 'fills' : positions.length ? 'positions' : balances.length ? 'balances' : 'details')
+  const sections = [
+    ['fills',t('成交','Trades'),fills.length],
+    ['positions',t('持仓','Positions'),positions.length],
+    ['balances',t('余额','Balances'),balances.length],
+    ['details',t('详情','Details'),null]
+  ] as const
+  const direction = (side:string) => ({
+    BUY:t('买入','Buy'), SELL:t('卖出','Sell'), SHORT:t('空头','Short'), LONG:t('多头','Long'), FLAT:t('已平仓','Closed')
+  } as Record<string,string>)[side] ?? side
+  return <section className="panel stack">
+    <div className="tabs">
+      {sections.map(([key,label,count]) =>
+        <button key={key} className={tab===key?'active':''} aria-pressed={tab===key} onClick={() => setTab(key)}>
+          {label} {count===null?'':fmt(count)}
+        </button>)}
+    </div>
+    {tab==='fills' && <Records rows={fills} headers={[t('品种','Instrument'),t('方向','Side'),t('数量','Quantity'),t('价格','Price'),t('手续费','Fees'),t('时间','Time')]}
+      cells={f => [f.instrument,direction(f.side),fmt(f.quantity,8),fmt(f.price,8)+' '+f.currency,f.commission ?? '—',stamp(f.time,true)]}/>}
+    {tab==='positions' && <Records rows={positions} headers={[t('品种','Instrument'),t('方向','Side'),t('数量','Quantity'),t('开仓','Opened'),t('平仓','Closed'),t('已实现盈亏','Realized profit')]}
+      cells={p => [p.instrument,direction(p.side),fmt(p.quantity,8),stamp(p.opened),stamp(p.closed),p.realizedPnl ?? '—']}/>}
+    {tab==='balances' && <Records rows={balances} headers={[t('币种','Currency'),t('总额','Total'),t('可用','Available'),t('冻结','Locked')]}
+      cells={b => [b.currency,fmt(b.total,8),fmt(b.free,8),fmt(b.locked,8)]}/>}
+    {tab==='details' && <dl className="pf-details">
+      <dt>{t('报告编号','Report ID')}</dt><dd>{report.id}</dd>
+      <dt>{t('会话编号','Session ID')}</dt><dd>{report.sessionId}</dd>
+      {report.currencies.map((c,i) => <div key={i}>
+        <dt>{t('盈亏比','Profit factor')} · {c.currency}</dt><dd>{fmt(c.profitFactor)}</dd>
+      </div>)}
+      {Object.entries(parameters??{}).map(([key,value]) => <div key={key}><dt>{key}</dt><dd>{String(value)}</dd></div>)}
+    </dl>}
+  </section>
+}
+
+function Records<T extends {instrument:string}|{currency:string}>({rows,headers,cells}: {
+  rows:T[], headers:string[], cells:(row:T) => ReactNode[]
+}) {
+  const {t} = useLang()
   const [search,setSearch] = useState('')
-  const mode = query.get('mode')
-  const reports = useApi<{reports:Summary[]}>('/api/performance')
-  const history = useApi<ReviewIndex>('/api/performance/reviews',data=>
-    data.reviews.some(r=>!['completed','failed','blocked'].includes(r.status)) ? 4000 :
-      data.reviews.some(r=>r.status==='blocked') ? 15000 : 0)
-  if (section==='reviews') return <ReviewPage parts={parts} query={query} reports={reports} history={history}/>
-  const list = reports.data?.reports.filter(r=>(!mode||mode===r.mode) && matchReport(r,search)) ?? []
-  const active = id || (!mobile ? list[0]?.id : undefined)
-  const index = link('performance')
-  const title = t('交易绩效','Performance')
-  const heading = <div className="page-head">
-    <h1>{title}</h1>
-    <a href={link('reviews')} className="button"><Icon name="review"/>{t('复盘','Reviews')}</a>
-  </div>
-  if (!id && !reports.data?.reports.length) return <div className="page">
-    {heading}
-    {reports.error ? <Notice error={reports.error} retry={reports.reload}/> : !reports.data ? <Notice loading/> :
-      <Empty icon="performance" title={t('暂无绩效快照','No performance snapshots yet')}>
-        {t('NautilusTrader 上报快照后，可在这里分币种查看模拟和实盘的盈亏、手续费与成交。','Once NautilusTrader reports a snapshot, review paper and live P&L, fees and fills here by currency.')}
-      </Empty>}
-  </div>
-  return <div className="split">
-    {(!mobile||!id) && <aside className="rail">
-      {heading}
-      <div className="pf-filters">
-        <input type="search" placeholder={t('策略、账户或日期','Strategy, account or date')} aria-label={t('搜索快照','Search snapshots')} value={search} onChange={e=>setSearch(e.target.value)}/>
-        <div className="tabs">{['','paper','live'].map((v,i)=>
-          <a key={v} aria-current={(mode||'')===v?'page':undefined} className={(mode||'')===v?'active':''} href={index+(v?'?mode='+v:'')}>{[t('全部','All'),t('模拟','Paper'),t('实盘','Live')][i]}</a>)}</div>
-      </div>
-      {reports.error ? <Notice error={reports.error} retry={reports.reload}/> : !reports.data ? <Notice loading/> :
-        !list.length ? <Notice>{t('没有匹配的快照','No matching snapshots')}</Notice> :
-          list.map(r=><a key={r.id} href={link('performance',r.id)+(mode?'?mode='+encodeURIComponent(mode):'')} className={'item'+(active===r.id?' active':'')} aria-current={active===r.id?'page':undefined}>
-            <SnapshotLabel report={r}/>
-          </a>)}
-    </aside>}
-    {active && <section className="page stack">
-      {mobile && <><Back href={index+(mode?'?mode='+encodeURIComponent(mode):'')}>{title}</Back><h1>{t('绩效快照','Snapshot')}</h1></>}
-      {history.error && <Notice error={history.error} retry={history.reload}/>}
-      <Snapshot key={active} id={active} history={history.data}/>
-    </section>}
-  </div>
+  const [offset,setOffset] = useState(0)
+  const size = 10
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return q ? rows.filter(row => ('instrument' in row ? row.instrument : row.currency).toLowerCase().includes(q)) : rows
+  },[rows,search])
+  if (!rows.length) return <span className="muted">{t('暂无记录','No records')}</span>
+  return <>
+    <label className="pf-search">
+      <Search size={16}/>
+      <input type="search" placeholder={t('搜索品种','Search symbol')} aria-label={t('搜索品种','Search symbol')}
+        value={search} onChange={e => {setSearch(e.target.value); setOffset(0)}}/>
+    </label>
+    {filtered.length ? <div className="table-wrap">
+      <table><thead><tr>{headers.map(label => <th key={label}>{label}</th>)}</tr></thead>
+        <tbody>{filtered.slice(offset,offset+size).map((row,i) =>
+          <tr key={i}>{cells(row).map((value,j) => <td key={j}>{value}</td>)}</tr>)}
+        </tbody>
+      </table>
+    </div> : <span className="muted">{t('无匹配结果','No matches')}</span>}
+    {filtered.length > size && <div className="row">
+      <button className="icon-btn" disabled={!offset} onClick={() => setOffset(offset-size)} aria-label={t('上一页','Previous page')}><ChevronLeft size={16}/></button>
+      <span className="muted small">{offset+1}–{Math.min(offset+size,filtered.length)} / {filtered.length}</span>
+      <button className="icon-btn" disabled={offset+size>=filtered.length} onClick={() => setOffset(offset+size)} aria-label={t('下一页','Next page')}><ChevronRight size={16}/></button>
+    </div>}
+  </>
 }

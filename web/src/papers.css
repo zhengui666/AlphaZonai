@@ -1,0 +1,61 @@
+.paper-search {
+  position: relative;
+  width: min(280px, 100%);
+}
+.paper-search svg {
+  position: absolute;
+  top: 50%;
+  left: 14px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.paper-search input[type="search"] { width: 100%; padding-left: 40px; }
+.panel.paper-list { padding: 0; }
+.paper-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 16px;
+  align-items: center;
+  padding: 20px 24px;
+  color: var(--text);
+}
+.paper-row + .paper-row { border-top: 1px solid var(--line); }
+.paper-row:hover { background: var(--raised); }
+.paper-row:first-child { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+.paper-row:last-child { border-bottom-left-radius: inherit; border-bottom-right-radius: inherit; }
+.paper-symbol {
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+}
+.paper-symbol.report { color: var(--green); }
+.paper-row-body { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.paper-row-body strong { font-weight: 600; }
+.paper-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; }
+.paper-noted, .paper-detail article a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--accent);
+}
+.paper-detail { overflow-wrap: anywhere; }
+.paper-detail article section, .paper-detail details {
+  border-top: 1px solid var(--line);
+  padding-top: 20px;
+}
+.paper-detail summary { cursor: pointer; font-weight: 600; }
+.paper-detail details[open] > * + * { margin-top: 12px; }
+.paper-detail dl, .paper-detail dd { margin: 0; }
+.paper-detail dl { display: grid; gap: 12px; }
+.paper-detail dl div { display: grid; grid-template-columns: min(28%, 115px) 1fr; gap: 12px; }
+.paper-text { white-space: pre-wrap; line-height: 1.8; max-width: 90ch; }
+@media (max-width: 620px) {
+  .paper-search { width: 100%; }
+  .paper-row { gap: 10px; padding: 15px; }
+  .paper-symbol { width: 32px; height: 32px; border-radius: 9px; }
+  .paper-detail dl div { grid-template-columns: 1fr; gap: 3px; }
+}

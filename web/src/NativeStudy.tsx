@@ -1,196 +1,281 @@
-import {factorLibrary} from '../../src/factor-library.ts'
-import {useState, type FormEvent} from 'react'
-import type {StudyRecord, StudySummary} from '../../src/studies.ts'
-import type {StudyReceipt} from '../../src/strategy.ts'
-import {active, validAccount} from './BacktestsData.ts'
-import {Details, Fields, Icon, Metrics, Notice, Source, Status, fmt, link, pct, stamp,
-  request, errorText, useApi, useLang, useMobile} from './shared.tsx'
+import {useEffect, useState, type ReactNode} from 'react'
+import {ArrowUpRight, ChartNoAxesCombined, ChevronDown, Download, GitBranch, Sparkles} from 'lucide-react'
+import type {StudyRecord, StudySummary} from '../../src/studies'
+import type {StudyReceipt} from '../../src/strategy'
+import {active, validAccount} from './BacktestsData'
+import {errorText, fmt, link, pct, short, stamp, type PageProps} from './client'
+import {BlockedCall, Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
+import './backtests.css'
 
-export default function NativeStudy({id,studies}: {id: string;studies:StudySummary[]}) {
-  const {t,lang} = useLang()
-  const Heading = useMobile() ? 'h1' : 'h2'
-  const {data: s, error, reload} = useApi<StudyRecord>('/api/studies/' + encodeURIComponent(id),
-    study => active(study.status) ? 4000 : 0)
-  if (!s) return error ? <Notice error={error} retry={reload}/> : <Notice loading/>
-  const entry = (s.action==='generate'||s.action==='import') ? factorLibrary(studies).find(f=>f.id===id) : undefined
-  function related(label:string, ids:string[] = [], section='library') {
-    return ids.length ? <section><h2>{label}</h2>
-      {ids.map(key=><a className="row bt-line" key={key} href={link(section,key)}>
-        {studies.find(item=>item.id===key)?.title || key}<Icon name="arrow" size={14}/>
-      </a>)}
-    </section> : null
-  }
-  return <article className="stack bt-detail">
-    <header>
-      <div className="row bt-top small muted">
-        <span>{stamp(s.createdAt)} UTC+8</span><span>{s.id}</span>
-        <button className="ghost" aria-label={t('刷新研究','Refresh study')} onClick={reload}><Icon name="refresh" size={16}/></button>
-      </div>
-      <div className="row bt-title">
-        <Heading>{s.title || (s.action === 'research' ? t('自动研究','Auto research') : s.action === 'generate' ? t('生成因子','Factor generation') :
-          s.execute === false ? t('仅预测回放','Forecast-only replay') : t('原生回放','Native replay'))}</Heading>
-        <Status value={s.status}/>
-      </div>
-      <div className="row small muted">
-        {(s.action==='generate'||s.action==='import') && <strong>G{s.generation ?? 1}</strong>}
-        {s.retrospective && <strong>{t('回顾性回放','Retrospective replay')}</strong>}
-        <span>{t('研究截止日','Research cutoff')} · {s.researchEnd}</span>
-        {s.start && <span>{s.start} → {s.end} UTC {t('（不含结束日）','(end exclusive)')}</span>}
-        {s.target && <span>{s.target}</span>}
-        {s.receipt && <span>NautilusTrader {s.receipt.nautilus}</span>}
-      </div>
-      {s.brief && <p className="bt-brief">{s.brief}</p>}
-    </header>
-    {error && <Notice error={error} retry={reload}/>}
-    {s.error && <Notice error={errorText(s.error,lang)}/>}
-    {s.blockedCallId && <ResolveCall id={s.blockedCallId} reload={reload}/>}
-    {s.researchId && <a href={link('research',s.researchId)}>{t('查看自动研究','View auto research')}</a>}
-    {s.action==='research' && <section>
-      <h2>{t('代际进度','Generations')} · {s.rounds?.length ?? 0}/{s.generations}</h2>
-      {s.rounds?.map(({factor,replay},index)=>{
-        const signal=studies.find(item=>item.id===factor)
-        const run=studies.find(item=>item.id===replay)
-        const status=run?.status ?? signal?.status
-        return <div key={factor} className="row bt-line">
-          <strong>G{index+1}</strong>
-          <a href={link('research',factor)}>{signal?.title || t('因子','Factor')}</a>
-          {replay && <a href={link('research',replay)}>{run ? run.start+' → '+run.end : t('回放','Replay')}</a>}
-          {status && <Status value={status}/>}
-        </div>
-      })}
-    </section>}
-    {s.hypothesis && <section><h2>{t('研究假设','Research hypothesis')}</h2>{s.hypothesis}</section>}
-    {s.diagnosis && <section><h2>{t('回放诊断','Replay diagnosis')}</h2>{s.diagnosis}</section>}
-    {s.followupQuery && <p>{t('补充检索词','Follow-up search')} · {s.followupQuery}</p>}
-    {!!s.followupPaperIds?.length && <div className="row">
-      {s.followupPaperIds.map((key,i)=><a key={key} href={link('papers',key)}>{t('补充文献','Follow-up source')} {i+1}</a>)}
-    </div>}
-    {s.followupError && <Notice>{t('补充检索未取得完整结果，本代使用基础文献。','Follow-up search incomplete. This generation used the initial sources.')}</Notice>}
-    {!!s.references?.length && <section><h2>{t('文献应用','Use of sources')}</h2>
-      {s.references.map(({paperId,section,application},i)=><div className="bt-line" key={i}>
-        <a href={link('papers',paperId)}>{t('查看文献','View paper')} · {section}</a>
-        <p>{application}</p>
-      </div>)}
-    </section>}
-    {s.query && <p className="small muted">{t('检索词','Search terms')} · {s.query}</p>}
-    {!!s.literature?.length && <section>
-      <h2>{t('论文和研报','Papers and reports')}</h2>
-      {s.literature.filter((doc,i,docs)=>docs.findIndex(d=>d.url===doc.url)===i).map(({kind,title,url,text,published,pdf,source,format,fullTextUrl,arxivId,updated})=><div key={url} className="bt-line">
-        <span className="small muted">{kind==='paper' ? t('论文','Paper') : t('研报','Report')} · {published && published+" · "}{source && source+' · '}{arxivId && arxivId+' · '+t('版本日期','Version date')+' '+updated+' · '}</span>
-        <a href={url} target="_blank" rel="noreferrer">{title}</a>
-        {pdf && <a href={pdf.url} target="_blank" rel="noreferrer"> · PDF ({pdf.pages} {t('页','pages')})</a>}
-        {!pdf && fullTextUrl && <a href={fullTextUrl} target="_blank" rel="noreferrer"> · {format?.toUpperCase()}</a>}
-        <Details title={pdf ? t('PDF 正文节选','PDF passages') : format==='abstract' ? t('仅摘要','Abstract only') :
-          format ? t('正文节选','Article passages') : t('检索摘要','Retrieved excerpt')}><p className="bt-brief">{text}</p></Details>
-      </div>)}
-    </section>}
-    {s.receipt && <StudyResults metrics={s.receipt.metrics}/>}
-    {related(t('来源因子','Source factors'),s.factors)}
-    {(s.action==='generate'||s.action==='import') && <>
-      {s.status==='ready' && <div><a className="button primary" href={link('research','generate',s.id)}>{t('生成下一代','Generate next generation')}</a></div>}
-      {related(t('父因子','Parents'),s.parents)}
-      {related(t('参考回放','Replay feedback'),s.feedback,'research')}
-      {related(t('子因子','Children'),entry?.children)}
-      {related(t('关联回放','Related replays'),entry?.replays,'research')}
-    </>}
-    <Details title={t('研究配置','Study configuration')}><Fields value={s.config}/></Details>
-    {s.source && <Source code={s.source}/>}
-  </article>
+type Index = Map<string, StudySummary>
+type Sessions = NonNullable<StudyReceipt['metrics']['study']['sessions']>
+type Stat = [string, string, string?]
+
+function signed(value: number | null, unit: 'amount' | 'percent') {
+  if (value == null || !Number.isFinite(value)) return '—'
+  return (value > 0 ? '+' : '') + (unit === 'percent' ? pct(value, 3) : fmt(value, 2))
 }
 
-function StudyResults({metrics: m}: {metrics: StudyReceipt['metrics']}) {
+function tone(value: number | null) {
+  return !value ? '' : value > 0 ? 'study-positive' : 'study-negative'
+}
+
+// Study windows exclude the end date. Show the last included day.
+function dates(study: StudySummary) {
+  if (!study.start || !study.end) return ''
+  const last = new Date(Date.parse(study.end) - 86400000).toISOString().slice(0, 10)
+  return last === study.start ? last : study.start + ' – ' + last
+}
+
+function Fold({title, children}: {title: string; children: ReactNode}) {
+  return <details className="panel study-fold">
+    <summary>{title}<ChevronDown aria-hidden size={17}/></summary>
+    <div className="stack">{children}</div>
+  </details>
+}
+
+function Stats({items}: {items: Stat[]}) {
+  return <dl className="study-stats">
+    {items.map(([label, value, accent]) => <div key={label}>
+      <dt className="small muted">{label}</dt>
+      <dd className={accent}>{value}</dd>
+    </div>)}
+  </dl>
+}
+
+function Monthly({items}: {items: NonNullable<Sessions['monthly']>}) {
   const {t} = useLang()
-  const {factor, rank, sessions: cash, execution, costs} = m.study
+  const peak = items.reduce((max, row) => Math.max(max, Math.abs(row.returnPct)), 0) || 1
+  return <section className="panel study-monthly">
+    <h2>{t('每月表现', 'Monthly results')}</h2>
+    <div className="table-wrap">
+      <table>
+        <thead><tr>
+          <th>{t('月份', 'Month')}</th><th>{t('收益率', 'Return')}</th>
+          <th>{t('净收益', 'Net gain')} · USD</th><th>{t('交易日', 'Market days')}</th>
+        </tr></thead>
+        <tbody>{items.map(row => {
+          const width = Math.abs(row.returnPct) / peak * 99
+          return <tr key={row.month}>
+            <td>{row.month}</td>
+            <td className={tone(row.returnPct)}>
+              <div className="study-bar">
+                <svg viewBox="0 0 200 16" preserveAspectRatio="none" aria-hidden>
+                  <path d="M100 0v16" stroke="var(--muted)" strokeWidth=".8"/>
+                  <rect x={row.returnPct < 0 ? 100 - width : 100} y="3" height="10" width={width} rx="2" fill="currentColor"/>
+                </svg>
+                {signed(row.returnPct, 'percent')}
+              </div>
+            </td>
+            <td>{fmt(row.netPnl, 2)}</td><td>{fmt(row.sessions)}</td>
+          </tr>
+        })}</tbody>
+      </table>
+    </div>
+  </section>
+}
+
+function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean}) {
+  const {t} = useLang()
+  const {metrics} = receipt
+  const {factor, rank, costs, sessions} = metrics.study
+  const valid = validAccount(sessions)
+  const opening = Number(sessions?.openingBalance)
+  const gain = Number(sessions?.latestBalance) - opening
+  const average = rank.askToBid.selectedMean
+  const quotes: Stat[] = [
+    [t('平均报价涨跌', 'Avg. quote change'), signed(average, 'percent'), tone(average)],
+    [t('发出信号', 'Signals'), fmt(factor.selected)],
+    [t('报价完整的信号', 'Priced signals'), fmt(rank.selectedMeasured)],
+  ]
+  const stats: Stat[] = [
+    [t('检查次数', 'Checks'), fmt(factor.decisions)],
+    [t('并列跳过', 'Skipped ties'), fmt(factor.ties)],
+    [t('样本不足', 'Too few stocks'), fmt(factor.insufficient)],
+  ]
   return <>
-    <section className="bt-summary">
-      <h2>{t('原生现金账户','Native cash account')}</h2>
-      {cash && validAccount(cash) ? <Metrics items={[
-        [t('期初余额（美元）','Opening USD'), fmt(cash.openingBalance)],
-        [t('最新余额（美元）','Latest USD'), fmt(cash.latestBalance)],
-        [t('交易日','Sessions'), fmt(cash.sessions)],
-        [t('无成交日','Zero-trade days'), fmt(cash.zeroTradeDays)],
-        [t('平均日收益','Mean daily return'), pct(cash.mean,4)],
-        [t('日收益标准差','Daily std. dev.'), pct(cash.stdDev,4)],
-        [t('年化夏普','Annualized Sharpe'), fmt(cash.annualizedSharpe)]
-      ]}/> : <Status value="unavailable"/>}
-      {cash && validAccount(cash) && !!cash.monthly?.length && <Details title={t('按月表现','Monthly performance')}>
-        <div className="scroll bt-account"><table>
-          <thead><tr><th>{t('月份','Month')}</th><th>{t('交易日','Sessions')}</th><th>{t('无成交日','Zero-trade days')}</th><th>{t('净损益（美元）','Net P&L (USD)')}</th><th>{t('收益率','Return')}</th></tr></thead>
-          <tbody>{cash.monthly.map(row => <tr key={row.month}>
-            <td>{row.month}</td><td>{fmt(row.sessions)}</td><td>{fmt(row.zeroTradeDays)}</td>
-            <td>{fmt(row.netPnl)}</td><td>{pct(row.returnPct,4)}</td>
-          </tr>)}</tbody>
-        </table></div>
-      </Details>}
-      {!!cash?.invalidSessions.length && <Details title={t('无效交易日','Invalid sessions') + ' · ' + cash.invalidSessions.length}>
-        {cash.invalidSessions.map(({date,reasons}) => <div className="row bt-line" key={date}>{date || '—'}<span>{reasons.join(', ')}</span></div>)}
-      </Details>}
-    </section>
-    <section>
-      <h2>{t('预测诊断（报价，未扣佣金）','Forecast diagnostics (quotes before fees)')}</h2>
-      <Metrics items={[
-        [t('决策次数','Decisions'), fmt(factor.decisions)], [t('有选股的决策','With selections'), fmt(factor.selected)],
-        [t('入选边界并列','Cutoff ties'), fmt(factor.ties)], [t('样本不足','Insufficient names'), fmt(factor.insufficient)],
-        [t('报价完整的选股决策','Fully priced selections'), fmt(rank.selectedMeasured)]
-      ]}/>
-      <div className="scroll bt-account"><table>
-        <thead><tr><th>{t('报价口径','Quote basis')}</th><th>Rank IC</th><th>{t('入选平均收益','Selected mean return')}</th></tr></thead>
-        <tbody>
-          <tr><td>{t('卖价买入 → 买价卖出','Ask → bid')}</td><td>{fmt(rank.askToBid.rankIC)}</td><td>{pct(rank.askToBid.selectedMean,4)}</td></tr>
-          <tr><td>{t('中间价 → 中间价','Midpoint → midpoint')}</td><td>{fmt(rank.midpoint.rankIC)}</td><td>{pct(rank.midpoint.selectedMean,4)}</td></tr>
-        </tbody>
-      </table></div>
-    </section>
-    <section>
-      <h2>{t('回放统计','Replay activity')}</h2>
-      <Metrics items={[
-        [t('订单数','Orders'), fmt(m.orders)], [t('有成交的订单','Orders with fills'), fmt(m.filledOrders)],
-        [t('持仓总数','Total positions'), fmt(m.positions)], [t('迭代次数','Iterations'), fmt(m.iterations)]
-      ]}/>
-    </section>
-    {costs?.pnl && <section>
-      <h2>{t('按实际回放成交量归因（美元）','Attribution on replayed fills (USD)')}</h2>
-      <Metrics items={[
-        [t('提交时中间价损益','Midpoint P&L at submission'), costs.pnl.midpoint],
-        [t('买卖价差成本','Spread cost'), costs.pnl.spreadCost],
-        [t('成交偏差成本','Fill deviation cost'), costs.pnl.fillVsQuoteCost],
-        [t('取整成本','Rounding cost'), costs.pnl.roundingCost],
-        [t('佣金前损益','Pre-commission P&L'), costs.pnl.beforeFees],
-        [t('佣金','Commission'), costs.pnl.commission],
-        [t('净损益','Net P&L'), costs.pnl.net]
-      ]}/>
-    </section>}
-    {costs && <Details title={t('报价和成交记录','Quotes and fill examples')}><Fields value={costs}/></Details>}
-    {execution && <Details title={t('执行明细','Execution details')}><Fields value={execution}/></Details>}
+    {sessions && valid ? <>
+      <section className="panel stack">
+        <h2>{t('账户回测', 'Account backtest')}</h2>
+        <Stats items={[
+          [t('总收益率', 'Total return'), signed(opening > 0 ? gain / opening : null, 'percent'), tone(gain)],
+          [t('净收益', 'Net gain') + ' · USD', signed(gain, 'amount'), tone(gain)],
+          [t('期末余额', 'Final balance') + ' · USD', fmt(sessions.latestBalance, 2)],
+        ]}/>
+      </section>
+      {!!sessions.monthly?.length && <Monthly items={sessions.monthly}/>}
+      <Fold title={t('账户明细', 'Account details')}>
+        <Stats items={[
+          [t('期初余额', 'Initial balance') + ' · USD', fmt(sessions.openingBalance, 2)],
+          [t('交易日', 'Market days'), fmt(sessions.sessions)],
+          [t('无成交日', 'Idle days'), fmt(sessions.zeroTradeDays)],
+          [t('成交订单', 'Filled orders'), fmt(metrics.filledOrders)],
+          [t('佣金', 'Commission') + ' · USD', fmt(costs?.commission, 2)],
+          [t('平均日收益率', 'Avg. daily return'), pct(sessions.mean, 3)],
+        ]}/>
+      </Fold>
+    </> : (execute || sessions) && <div className="panel row" role="status">
+      <span className="badge warn">{t('账户数据不完整', 'Incomplete account data')}</span>
+      {!!sessions?.invalidSessions.length && <span>{t('异常天数', 'Invalid days')} · {sessions.invalidSessions.length}</span>}
+    </div>}
+    {valid ? <Fold title={t('信号表现', 'Signal results')}><Stats items={[...quotes, ...stats]}/></Fold>
+      : <section className="panel stack"><h2>{t('信号表现', 'Signal results')}</h2><Stats items={quotes}/><Stats items={stats}/></section>}
   </>
 }
 
-function ResolveCall({id,reload}:{id:string;reload:()=>void}) {
-  const {t,lang} = useLang()
-  const [busy,setBusy] = useState(false)
-  const [error,setError] = useState('')
-  async function submit(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const data = new FormData(event.currentTarget)
-    setBusy(true)
-    try {
-      await request('/api/model-calls/'+encodeURIComponent(id)+'/resolve',{action:data.get('action')},undefined,String(data.get('token')).trim())
-      reload()
-    } catch(e) {
-      setError(errorText(e,lang))
-    } finally {setBusy(false)}
-  }
-  return <form className="stack" onSubmit={submit}>
-    <strong>{t('等待处理模型调用','Awaiting model call resolution')} · {id}</strong>
-    <div className="row">
-      <select required name="action" aria-label={t('处理方式','Resolution')}>
-        <option value="">{t('请先选择操作','Choose an action')}</option>
-        <option value="retry">{t('重试，可能重复计费','Retry, possible duplicate charge')}</option>
-        <option value="fail">{t('标记失败','Mark failed')}</option>
-      </select>
-      <label>{t('策略令牌','Strategy token')} <input type="password" required autoComplete="off" name="token"/></label>
-      <button disabled={busy}>{t('确认','Confirm')}</button>
+function Rounds({study, index}: {study: StudyRecord; index: Index}) {
+  const {t} = useLang()
+  const rows = study.rounds ?? []
+  return <section className="panel">
+    <div className="split">
+      <h2>{t('研究进度', 'Progress')}</h2>
+      <span className="muted">{t('轮次', 'Round')} {rows.length} / {study.generations}</span>
     </div>
-    {error && <Notice error={error}/>}
-  </form>
+    <ol className="study-rounds">
+      {rows.map(({factor, replay}, i) => {
+        const signal = index.get(factor)
+        const run = replay && index.get(replay)
+        const status = (run || signal)?.status
+        return <li key={factor}>
+          <span className="study-number">{String(i + 1).padStart(2, '0')}</span>
+          <div>
+            <a className="study-link" href={link('research', factor)}>
+              {signal?.title || t('第' + (i + 1) + '轮信号', 'Round ' + (i + 1) + ' signal')} <ArrowUpRight aria-hidden size={15}/>
+            </a>
+            {run && <div className="muted small">{dates(run)}</div>}
+          </div>
+          <div className="row">
+            {status && <StudyStatus status={status}/>}
+            {replay && <a className="btn compact" href={link('research', replay)}>{t('查看回测', 'View backtest')}</a>}
+          </div>
+        </li>
+      })}
+    </ol>
+  </section>
+}
+
+function Related({title, ids, index}: {title: string; ids?: string[]; index: Index}) {
+  const {t} = useLang()
+  if (!ids?.length) return null
+  return <section className="study-related">
+    <h3>{title}</h3>
+    {ids.map(id => {
+      const record = index.get(id)
+      const name = record?.title || (record?.action === 'replay' ? dates(record) : record?.query) || short(id)
+      return <a className="study-link split" key={id} href={link('research', id)}>
+        <span>{name} <ArrowUpRight aria-hidden size={15}/></span>
+        <span className="row">
+          {record?.retrospective && <span className="badge warn">{t('回顾性', 'Retrospective')}</span>}
+          {record && <StudyStatus status={record.status}/>}
+        </span>
+      </a>
+    })}
+  </section>
+}
+
+function Signal({study, index}: {study: StudyRecord; index: Index}) {
+  const {t} = useLang()
+  const studies = [...index.values()]
+  const children = studies.filter(s => s.parents?.includes(study.id)).map(s => s.id)
+  const runs = studies.filter(s => s.factors?.includes(study.id)).map(s => s.id)
+  return <>
+    {study.hypothesis && <section className="panel stack">
+      <h2>{t('信号思路', 'Signal idea')}</h2>
+      <div className="study-text">{study.hypothesis}</div>
+    </section>}
+    {!!runs.length && <div className="panel"><Related title={t('回测记录', 'Backtests')} ids={runs} index={index}/></div>}
+    {(study.parents?.length || study.feedback?.length || children.length || study.diagnosis) ? <Fold title={t('版本记录', 'Version history')}>
+      {study.diagnosis && <div className="study-text">{study.diagnosis}</div>}
+      <Related title={t('基于', 'Based on')} ids={study.parents} index={index}/>
+      <Related title={t('参考回测', 'Backtests used')} ids={study.feedback} index={index}/>
+      <Related title={t('衍生版本', 'Later versions')} ids={children} index={index}/>
+    </Fold> : null}
+    {!!study.references?.length && <Fold title={t('参考资料', 'References') + ' · ' + study.references.length}>
+      {study.references.map(({paperId, section, application}, i) => {
+        const paper = study.literature?.find(doc => 'id' in doc && doc.id === paperId)
+        return <article key={i} className="study-reference">
+          <a className="study-link" href={link('papers', paperId)}>{paper?.title || section} <ArrowUpRight aria-hidden size={15}/></a>
+          {paper && <span className="muted small">{section}</span>}
+          <span>{application}</span>
+        </article>
+      })}
+    </Fold>}
+    {study.source && <Fold title={t('源代码', 'Source code')}><pre>{study.source}</pre></Fold>}
+  </>
+}
+
+function Actions({study}: {study: StudyRecord}) {
+  const {t} = useLang()
+  const latest = study.rounds?.at(-1)
+  if (latest?.replay) return <a className="btn primary" href={link('research', latest.replay)}>
+    <ChartNoAxesCombined size={17}/>{t('最新回测', 'Latest backtest')}
+  </a>
+  const ids = study.action === 'replay' ? study.factors : study.status === 'ready' ? [study.id] : undefined
+  if (!ids?.length) return null
+  const refine = new URLSearchParams({parents: ids.join(',')})
+  if (study.action === 'replay' && study.status === 'completed') refine.set('feedback', study.id)
+  const replay = new URLSearchParams({factors: ids.join(',')})
+  return <>
+    <a className="btn" href={link('new', 'generate') + '?' + refine}><GitBranch size={16}/>{t('改进信号', 'Refine signal')}</a>
+    <a className="btn primary" href={link('new', 'replay') + '?' + replay}>
+      <ChartNoAxesCombined size={17}/>{study.action === 'replay' ? t('重新回测', 'Backtest again') : t('回测', 'Backtest')}
+    </a>
+  </>
+}
+
+export function NativeStudy({parts, query}: PageProps) {
+  const {t, lang} = useLang()
+  const [poll, setPoll] = useState(false)
+  const endpoint = '/api/studies/' + encodeURIComponent(parts[1])
+  const {data: study, error, loading, reload} = useResource<StudyRecord>(endpoint, poll ? 4000 : undefined)
+  const list = useResource<{studies: StudySummary[]}>('/api/studies', poll ? 4000 : undefined)
+  useEffect(() => {
+    if (study) setPoll(active(study.status))
+  }, [study])
+  const index = new Map(list.data?.studies.map(s => [s.id, s]))
+  const title = study?.title || (!study || study.action === 'research' ? t('研究详情', 'Research details')
+    : study?.action === 'replay' ? t('回测详情', 'Backtest details') : t('信号详情', 'Signal details'))
+  const back = query.get('from') === 'signals' ? link('signals')
+    : study?.researchId ? link('research', study.researchId) : link('research')
+  return <div className="stack study-view">
+    <PageTitle title={title} back={back}>{study && <Actions study={study}/>}</PageTitle>
+    <Feedback loading={loading && !study} error={error} retry={reload}/>
+    {study && <>
+      <div className="row muted small" role="status">
+        <StudyStatus status={study.status}/>
+        {study.retrospective && <span className="badge warn">{t('回顾性', 'Retrospective')}</span>}
+        {(study.action === 'generate' || study.action === 'import') &&
+          <span>{t('版本', 'Version')} {study.generation ?? 1}</span>}
+        {study.start && <span>{dates(study)}</span>}
+        <span>{t('创建于', 'Created')} {stamp(study.createdAt)}</span>
+      </div>
+      {study.error && <div className="study-negative" role="alert">{errorText(Error(study.error), lang)}</div>}
+      {study.blockedCallId && <BlockedCall id={study.blockedCallId} onResolved={reload}/>}
+      {study.brief && !study.hypothesis && <section className="panel stack">
+        <h3 className="row"><Sparkles aria-hidden size={16}/>{t('研究想法', 'Research idea')}</h3>
+        <div className="study-text">{study.brief}</div>
+      </section>}
+      {list.error ? <Feedback loading={false} error={list.error} retry={list.reload}/> : null}
+      {study.action === 'research' ? <Rounds study={study} index={index}/>
+        : study.action === 'replay' ? <>
+          {study.receipt && <Results receipt={study.receipt} execute={study.execute}/>}
+          <div className="panel"><Related title={t('所用信号', 'Signals used')} ids={study.factors} index={index}/></div>
+        </> : <Signal study={study} index={index}/>}
+      <Fold title={t('研究设置', 'Study settings')}>
+        {study.brief && study.hypothesis && <div className="study-text">{study.brief}</div>}
+        <dl className="study-info">
+          {study.target && <><dt>{t('回测环境', 'Backtest target')}</dt><dd>{study.target}</dd></>}
+          {study.execute != null && <><dt>{t('模式', 'Mode')}</dt><dd>{study.execute ? t('账户回测', 'Account backtest') : t('仅信号', 'Signals only')}</dd></>}
+          <dt>{t('资料早于', 'Sources before')}</dt><dd>{study.researchEnd}</dd>
+          {study.query && <><dt>{t('关键词', 'Keywords')}</dt><dd>{study.query}</dd></>}
+          {study.followupQuery && <><dt>{t('补充搜索', 'Follow-up search')}</dt><dd>{study.followupQuery}</dd></>}
+          <dt>ID</dt><dd>{study.id}</dd>
+        </dl>
+        <pre>{JSON.stringify(study.config, null, 2)}</pre>
+        <div><a className="btn compact" href={endpoint} download={study.id + '.json'}>
+          <Download size={16}/>{t('下载完整记录', 'Download full record')}
+        </a></div>
+      </Fold>
+    </>}
+  </div>
 }

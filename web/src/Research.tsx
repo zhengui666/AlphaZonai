@@ -1,131 +1,181 @@
-import {useState, type FormEvent} from 'react'
-import type {StudySummary} from '../../src/studies.ts'
-import {active, filterStudies, studyRequest} from './BacktestsData.ts'
-import NativeStudy from './NativeStudy.tsx'
-import {Back, Icon, Notice, Status, errorText, link, request, short, stamp, useApi, useLang, useMobile, type PageProps} from './shared.tsx'
-import './backtests.css'
+import {useState} from 'react'
+import {
+  ArrowUpRight, ChevronRight, CircleCheck, Clock3, FileInput, FlaskConical,
+  Layers3, ListFilter, Play, Plus, RefreshCw, Search, Sparkles, Timer, Waves,
+} from 'lucide-react'
+import type {StudySummary} from '../../src/studies'
+import {readyFactor, type factorLibrary} from '../../src/factor-library'
+import {active, filterStudies} from './BacktestsData'
+import {link, stamp, type PageProps} from './client'
+import {Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
+import {templates} from './ideas'
+import {Composer} from './Composer'
+import './research.css'
 
-export default function Research({parts}: PageProps) {
+export function Research(props: PageProps) {
+  if (props.parts[0] === 'new') return <Composer {...props}/>
+  if (props.parts[0] === 'signals' || props.parts[0] === 'factors') return <Signals/>
+  return <Workspace/>
+}
+
+function Workspace() {
   const {t} = useLang()
-  const mobile = useMobile()
-  const [search,setSearch] = useState('')
-  const library = parts[0] === 'library'
-  const section = library ? 'library' : 'research'
-  const id = parts[1]
-  const creating = !library && (id === 'auto' || id === 'generate' || id === 'replay')
-  const list = useApi<{studies:StudySummary[]}>('/api/studies', data =>
-    data.studies.some(s=>active(s.status)) ? 4000 : 30000)
-  const all = list.data?.studies ?? []
-  const studies = filterStudies(all,search,library)
-  const selected = id || (!mobile && studies[0]?.id)
-  const detail = creating ? <StudyForm key={parts.join('/')} action={id==='auto'?'research':id} seed={parts[2]} studies={all} reload={list.reload}/> :
-    selected ? <NativeStudy key={selected} id={selected} studies={all}/> : null
-  if (mobile && detail) return <div className="page bt"><Back href={link(section)}/>{detail}</div>
-  return <div className="bt split">
-    <aside className="rail">
-      <div className="stack bt-header">
-        <div className="row bt-top">
-          <h1>{library ? t('因子库','Factor library') : t('研究','Research')}</h1>
-          <button className="ghost" onClick={list.reload} aria-label={t('刷新','Refresh')}><Icon name="refresh"/></button>
-        </div>
-        <div className="row">
-          <a className="button primary" href={link('research','auto')}>{t('自动研究','Auto research')}</a>
-          <a className="button" href={link('research','generate')}>{t('生成因子','Generate factor')}</a>
-          <a className="button" href={link('research','replay')}>{t('组合回放','Replay')}</a>
-        </div>
-        <input type="search" value={search} onChange={e=>setSearch(e.target.value)}
-          aria-label={t('搜索研究','Search studies')} placeholder={t('搜索研究、因子或目标','Search studies, factors or targets')}/>
+  const list = useResource<{studies:StudySummary[]}>('/api/studies', 12000)
+  const studies = list.data?.studies ?? []
+  const roots = studies.filter(s => !s.researchId)
+  const total = (n:number) => list.data ? n : '—'
+  return <div className="workspace">
+    <section className="observatory">
+      <h1>{t('研究工作台','Research desk')}</h1>
+      <div className="totals">
+        <span><Clock3/>{t('进行中','Running')} <b>{total(roots.filter(s => active(s.status) && s.status !== 'blocked').length)}</b></span>
+        <span><CircleCheck/>{t('已完成','Completed')} <b>{total(roots.filter(s => ['ready','completed'].includes(s.status)).length)}</b></span>
+        <a href={link('signals')}><Layers3/>{t('信号','Signals')} <b>{total(studies.filter(readyFactor).length)}</b></a>
       </div>
-      {list.error && <Notice error={list.error} retry={list.reload}/>}
-      {list.loading && <Notice loading/>}
-      {list.data && !studies.length && <Notice>{t('暂无匹配的研究','No matching studies')}</Notice>}
-      {studies.map(s => <a key={s.id} href={link(section,s.id)}
-        className={'item bt-item' + (selected === s.id ? ' active' : '')} aria-current={selected === s.id ? 'page' : undefined}>
-        <strong>{s.title || s.query || [s.target,short(s.id)].filter(Boolean).join(' · ')}</strong>
-        <span className="row small muted"><Status value={s.status}/>
-          {s.action === 'research' ? t('自动研究','Auto research') + ' ' + (s.rounds?.length ?? 0) + '/' + s.generations : s.action === 'replay' ? t('回放','Replay') : 'G' + (s.generation ?? 1)} · {stamp(s.createdAt)}
-        </span>
-      </a>)}
-    </aside>
-    {!mobile && <div className="page">{detail || <Notice>{t('生成因子或选择一项研究','Generate a factor or select a study')}</Notice>}</div>}
+      <div className="row">
+        <a className="btn primary" href={link('new','research')}><Plus/>{t('新建研究','New research')}</a>
+        <a className="btn secondary" href={link('new','replay')}><Play/>{t('回测信号','Backtest')}</a>
+      </div>
+    </section>
+    <Ideas/>
+    <Records studies={studies} feedback={<Feedback {...list} retry={list.reload}/>} loaded={!!list.data}/>
   </div>
 }
 
-function StudyForm({action,studies,reload,seed}:{seed?:string;action:string;studies:StudySummary[];reload:()=>void}) {
-  const {t,lang} = useLang()
-  const [id] = useState(()=>crypto.randomUUID())
-  const [busy,setBusy] = useState(false)
-  const [error,setError] = useState('')
-  const auto = action === 'research'
-  const replay = action === 'replay'
-  const [parents,setParents] = useState<string[]>(seed ? [seed] : [])
-  const ready = studies.filter(s=>s.status==='ready')
-  const base = ready.find(s=>s.id===parents[0])
-  const feedback = parents.length ? studies.filter(s=>s.status==='completed' && s.factors?.some(f=>parents.includes(f))) : []
-  const targets = useApi<{targets:{id:string;label:string}[]}>(auto || replay ? '/api/strategy-targets' : null)
-  const title = auto ? t('自动研究','Auto research') : replay ? t('回放因子或组合','Replay a factor or combination') : t('生成因子','Generate factor')
-  async function submit(event:FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const data = new FormData(event.currentTarget)
-    setBusy(true)
-    setError('')
-    try {
-      const body = studyRequest(action,id,data,parents)
-      await request('/api/studies',body,undefined,String(data.get('token')).trim())
-      reload()
-      location.hash = link('research',id)
-    } catch(e) {
-      setError(e instanceof SyntaxError ? t('请检查配置 JSON','Check the configuration JSON') : errorText(e,lang))
-    } finally {setBusy(false)}
+function Ideas() {
+  const {lang,t} = useLang()
+  const [offset, setOffset] = useState(0)
+  const items = templates(lang)
+  return <section>
+    <div className="split section-title">
+      <h2>{t('快速开始','Quick start')}</h2>
+      <button className="shuffle" onClick={() => setOffset((offset+3) % items.length)}><RefreshCw size={15}/>{t('换一组','Shuffle')}</button>
+    </div>
+    <div className="ideas">
+      {items.slice(offset,offset+3).map(item =>
+        <a key={item.id} href={link('new','research')+'?idea='+item.id} className={'idea '+item.id}>
+          <span className="sprite" aria-hidden="true"/>
+          <div>
+            <h3>{item.title}</h3>
+            <span className="idea-meta"><Timer size={14}/>{item.minutes} {t('分钟','min')}</span>
+          </div>
+          <ArrowUpRight size={20}/>
+        </a>
+      )}
+    </div>
+  </section>
+}
+
+function SearchBox({value, onChange, title}: {value:string; onChange:(q:string)=>void; title:string}) {
+  return <label className="research-search"><Search size={16}/>
+    <input type="search" value={value} onChange={e => onChange(e.target.value)} placeholder={title} aria-label={title}/>
+  </label>
+}
+
+function Records({studies,feedback,loaded}: {studies: StudySummary[]; feedback:React.ReactNode; loaded:boolean}) {
+  const {lang,t} = useLang()
+  const [search,setSearch] = useState('')
+  const [filter,setFilter] = useState('all')
+  const ideas = templates(lang)
+  const types = {
+    generate: t('生成信号','New signal'), import: t('导入信号','Import'),
+    research: t('自动研究','Research'), replay: t('回测','Backtest'),
   }
-  return <form className="stack study-form" onSubmit={submit}>
-    <h1>{title}</h1>
-    {auto && <>
-      <label>{t('研究代数','Generations')}<input name="generations" type="number" min={1} defaultValue={3} required/></label>
-      <p className="small muted">{t('按日历天数顺序分段。每代自动检索论文和研报，生成因子并在对应区间回放。下一代参考上一代的源码和回放结果。','Each generation searches papers and reports, generates a factor and replays its own calendar segment. The next generation uses the previous source and results.')}</p>
-    </>}
-    {replay &&
-      <label>{t('就绪因子（可多选，配置须相同）','Ready factors (multi-select, same configuration)')}
-        <select name="factors" multiple required size={8}>
-          {ready.map(s=><option key={s.id} value={s.id}>{s.title} · {short(s.id)}</option>)}
-        </select>
-      </label>
-    }
-    {(auto || replay) && <>
-      {targets.error && <Notice error={targets.error} retry={targets.reload}/>}
-      <label>{t('本地回测目标','Local backtest target')}<select name="target" required>
-        <option value="">{t('选择目标','Select target')}</option>
-        {targets.data?.targets.map(x=><option value={x.id} key={x.id}>{x.label} · {x.id}</option>)}
-      </select></label>
-      <div className="row">
-        <label>{t('开始日期','Start')} UTC<input required name="start" type="date"/></label>
-        <label>{t('结束日期（不含）','End (exclusive)')} UTC<input required name="end" type="date"/></label>
+  const titles = new Map(studies.map(s => [s.id,s.title]))
+  const items = studies.filter(s => !s.researchId).map(s => {
+    const related = s.factors?.map(id=>titles.get(id)).filter(Boolean).join(' + ')
+    const latest = s.rounds?.at(-1)?.factor
+    const topic = ideas.find(i => s.query === i.query)?.title
+    const title = s.title || related || topic || (latest && titles.get(latest)) ||
+      (s.query === 'intraday stock returns' ? t('自定义研究','Custom research') : s.query) || types[s.action]
+    return {...s,title}
+  })
+  const results = filterStudies(items,search).filter(s => {
+    if (filter === 'all') return true
+    if (filter === 'completed') return s.status === 'ready' || s.status === 'completed'
+    if (filter === 'active') return active(s.status) && s.status !== 'blocked'
+    return s.status === filter
+  })
+  const filtered = search || filter!=='all'
+  return <section>
+    <div className="split section-title">
+      <h2>{t('研究记录','Research history')}</h2>
+      <div className="record-tools">
+        <SearchBox title={t('搜索研究','Search')} value={search} onChange={setSearch}/>
+        <label className="record-filter"><ListFilter size={16}/>
+          <select value={filter} onChange={e=>setFilter(e.target.value)} aria-label={t('筛选状态','Filter status')}>
+            <option value="all">{t('全部状态','All statuses')}</option>
+            <option value="active">{t('进行中','Running')}</option>
+            <option value="completed">{t('已完成','Completed')}</option>
+            <option value="blocked">{t('待处理','Needs attention')}</option>
+            <option value="failed">{t('失败','Failed')}</option>
+          </select>
+        </label>
       </div>
-      <label className="row"><input type="checkbox" name="execute" defaultChecked/>{t('回测现金账户','Backtest cash account')}</label>
-      {replay && <label className="row"><input type="checkbox" name="retrospective"/>{t('允许在研究截止日前回顾性回放','Allow retrospective replay before the research cutoff')}</label>}
-    </>}
-    {!auto && !replay && <>
-      <label>{t('父因子（可多选，配置须相同，留空创建第一代）','Parents (same configuration, leave empty for generation 1)')}
-        <select multiple size={5} value={parents} onChange={e=>setParents(Array.from(e.target.selectedOptions,o=>o.value))}>
-          {ready.map(s=><option key={s.id} value={s.id}>G{s.generation ?? 1} · {s.title} · {short(s.id)}</option>)}
-        </select>
-      </label>
-      {feedback.length>0 && <label>{t('参考回放（可多选，研究截止日须覆盖所选回放）','Replay feedback (optional, include selected periods in the cutoff)')}
-        <select multiple name="feedback" size={4}>
-          {feedback.map(s=><option key={s.id} value={s.id}>{s.start} → {s.end} · {s.id}</option>)}
-        </select>
-      </label>}
-      <label>{t('研究截止日（不含）','Research cutoff (exclusive)')} UTC<input required name="researchEnd" type="date" min={ready.filter(s=>parents.includes(s.id)).map(s=>s.researchEnd).sort().at(-1)}/></label>
-    </>}
-    {!replay && <>
-      <label>{t('论文和研报检索词（仅填写可公开的英文关键词）','Paper and report search (public English keywords only)')}<input required name="query" maxLength={300} placeholder="Intraday liquidity and small-cap returns"/></label>
-      <label>{t('研究要求','Research brief')}<textarea required name="brief" maxLength={8000} rows={6}/></label>
-      <label>{t('因子配置（JSON，时间单位为纳秒）','Factor configuration (JSON, nanoseconds)')}
-        <textarea readOnly={!!base} key={base?.id} required name="config" rows={6} defaultValue={JSON.stringify(base?.config ?? {offset_ns:300000000000,horizon_ns:60000000000,max_age_ns:1000000000},null,2)}/>
-      </label>
-    </>}
-    <label>{t('策略令牌','Strategy token')}<input required type="password" name="token" autoComplete="off"/></label>
-    {error && <Notice error={error}/>}
-    <div><button className="primary" disabled={busy || (!!seed && !studies.length)}>{busy?t('提交中…','Submitting…'):title}</button></div>
-  </form>
+    </div>
+    {loaded ? feedback : <div className="empty">{feedback}</div>}
+    {loaded && <div className="record-list panel">
+      {results.length ? results.map(item => {
+        const Icon = {research:FlaskConical,generate:Sparkles,import:FileInput,replay:Play}[item.action]
+        return <a className="record" key={item.id} href={link('research',item.id)}>
+          <span className="record-symbol"><Icon size={18}/></span>
+          <span className="record-name">{item.title}</span>
+          <span className="record-type small muted">{types[item.action]}</span>
+          <span className="record-time small muted">{stamp(item.createdAt)}</span>
+          <span><StudyStatus status={item.status}/></span>
+          <ChevronRight size={17}/>
+        </a>
+      }) : <div className="empty record-empty">
+        <span className={'sprite '+(filtered ? 'folder':'scope')} aria-hidden="true"/>
+        <span>{filtered ? t('没有匹配的研究','No matches') : t('暂无研究记录','No research yet')}</span>
+        {filtered && <button className="btn compact" onClick={()=>{setSearch('');setFilter('all')}}>{t('清除筛选','Clear filters')}</button>}
+      </div>}
+    </div>}
+  </section>
+}
+
+function Signals() {
+  const {t} = useLang()
+  const list = useResource<{factors:ReturnType<typeof factorLibrary>}>('/api/factor-library')
+  const access = useResource<{canImport:boolean}>('/api/strategy-targets')
+  const [search,setSearch] = useState('')
+  const [selection,select] = useState<string[]>([])
+  const create = <a className="btn primary" href={link('new','generate')}><Plus/>{t('生成信号','New signal')}</a>
+  const items = list.data?.factors ?? []
+  const matches = new Set(filterStudies(items,search).map(s=>s.id))
+  const ids = selection.join(',')
+  return <div className="stack">
+    <PageTitle title={t('信号库','Signals')}>
+      {access.data?.canImport && <a className="btn" href={link('new','import')}><FileInput/>{t('导入','Import')}</a>}
+      {!!items.length && create}
+    </PageTitle>
+    <Feedback {...list} retry={list.reload}/>
+    {list.data && (!items.length ? <div className="empty">
+      <span className="sprite folder" aria-hidden="true"/>{t('暂无信号','No saved signals')}{create}
+    </div> : <>
+      <div className="split">
+        <SearchBox value={search} onChange={setSearch} title={t('搜索信号','Search signals')}/>
+        {!!selection.length && <div className="row">
+          <button className="btn ghost" onClick={()=>select([])}>{t('取消选择','Clear')} ({selection.length})</button>
+          <a className="btn" href={link('new','generate')+'?parents='+ids}><Sparkles/>{t('改进信号','Refine')}</a>
+          <a className="btn primary" href={link('new','replay')+'?factors='+ids}><Play/>{t('回测','Backtest')}</a>
+        </div>}
+      </div>
+      <div className="record-list panel">
+        {!matches.size && <div className="empty">{t('没有匹配的信号','No matches')}</div>}
+        {items.filter(item => matches.has(item.id)).map(item => <div className="signal-row" key={item.id}>
+          <input type="checkbox" aria-label={item.title} checked={selection.includes(item.id)}
+            onChange={e=>select(e.target.checked ? [...selection,item.id] : selection.filter(id => id !== item.id))}/>
+          <a className="record" href={link('research',item.id)+'?from=signals'}>
+            <span className="record-symbol"><Waves size={18}/></span>
+            <span className="record-name">{item.title}</span>
+            <span className="record-type muted">{t('版本','Version')} {item.generation}</span>
+            <span className="record-time small muted">{stamp(item.createdAt)}</span>
+            <span className="small">{t('回测','Backtests')} · {item.replays.length}</span>
+            <ChevronRight size={17}/>
+          </a>
+        </div>)}
+      </div>
+    </>)}
+  </div>
 }

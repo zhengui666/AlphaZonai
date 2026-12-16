@@ -56,7 +56,8 @@ async function syncDailySchedule(changed=false){
 }
 await syncDailySchedule();
 const site=fileURLToPath(new URL('../web/dist/',import.meta.url));
-const mime:Record<string,string>={html:'text/html',css:'text/css',js:'text/javascript',svg:'image/svg+xml'};
+const mime:Record<string,string>={html:'text/html;charset=utf-8',css:'text/css;charset=utf-8',js:'text/javascript;charset=utf-8',
+  svg:'image/svg+xml',webp:'image/webp',woff2:'font/woff2'};
 const send=(res:ServerResponse,status:number,result:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
 async function body(req:IncomingMessage,kind?:'report'|'settings'|'factor-import'){
   const limit=kind==='report'?32*1024*1024:kind==='factor-import'?2*1024*1024:kind==='settings'?1024*1024:16000;
@@ -104,7 +105,8 @@ const server=createServer(async (req,res)=>{
     const path=url.pathname;
     const method=req.method;
     const local=localSettingsRequest(req.headers.host,req.socket,gateway);
-    if(method==='GET'&&(path==='/'||/^\/assets\/[\w-]+\.(?:css|js|svg)$/.test(path))){
+    const canImport=local&&process.env.ALPHAZONAI_TRUSTED_FACTOR_IMPORT==='1';
+    if(method==='GET'&&(path==='/'||/^\/assets\/[\w-]+\.(?:css|js|svg|webp|woff2)$/.test(path))){
       const name=path==='/'?'index.html':path.slice(1);
       const content=await readFile(join(site,name)).catch(e=>{
         if(e.code!=='ENOENT')throw e;
@@ -112,7 +114,7 @@ const server=createServer(async (req,res)=>{
       if(!content)return send(res,404,{code:'NOT_FOUND'});
       const etag='"'+hash('sha1',content,'base64url')+'"',tags=req.headers['if-none-match'];
       const unchanged=tags==='*'||tags?.split(/\s*,\s*/).some(tag=>tag===etag||tag==='W/'+etag);
-      res.writeHead(unchanged?304:200,{ETag:etag,'Content-Type':mime[name.split('.').at(-1)!]+';charset=utf-8','Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});
+      res.writeHead(unchanged?304:200,{ETag:etag,'Content-Type':mime[name.split('.').at(-1)!],'Cache-Control':'private, no-cache','Content-Security-Policy':"default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"});
       res.end(unchanged?undefined:content);return;
     }
     const origin=req.headers.origin;
@@ -122,7 +124,7 @@ const server=createServer(async (req,res)=>{
       const settings=await nautilusSettings();
       if(!authorizedStrategyWrite(req.headers.authorization,settings.strategyToken))return send(res,401,{code:'STRATEGY_AUTH_REQUIRED'});
       const importing=path==='/api/studies/import';
-      if(importing&&(!local||process.env.ALPHAZONAI_TRUSTED_FACTOR_IMPORT!=='1'))
+      if(importing&&!canImport)
         return send(res,403,{code:'STUDY_IMPORT_DISABLED'});
       const raw=await body(req,importing?'factor-import':undefined);
       if(importing!==(raw.action==='import'))return send(res,400,{code:'BAD_REQUEST'});
@@ -212,7 +214,7 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/strategy-targets'&&method==='GET'){
       const {targets,strategyToken}=await nautilusSettings();
-      return send(res,200,{targets:targets.map(({id,label,roles})=>({id,label,roles})),enabled:Boolean(strategyToken)});
+      return send(res,200,{targets:targets.map(({id,label,roles})=>({id,label,roles})),enabled:Boolean(strategyToken),canImport});
     }
     if(path==='/api/runtime'&&method==='GET'){
       const queue=await root.commit(({db})=>Object.fromEntries(db.prepare(

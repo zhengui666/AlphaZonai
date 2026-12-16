@@ -1,91 +1,92 @@
-import {useEffect, useLayoutEffect, useState} from 'react';
-import {createRoot} from 'react-dom/client';
-import './app.css';
-import {Icon, LanguageContext, language, link, route, translate, type Language} from './shared.tsx';
-import Research from './Research.tsx';
-import Papers from './Papers.tsx';
-import Performance from './Performance.tsx';
-import Settings from './Settings.tsx';
-import logo from './logo.svg';
+import {useEffect, useState} from 'react'
+import {createRoot} from 'react-dom/client'
+import {BookOpen, ChartNoAxesCombined, Globe2, History, Layers3, LayoutGrid, Settings as Gear} from 'lucide-react'
+import {language, link, route, translate, type Language, type PageProps} from './client'
+import {LanguageContext} from './shared'
+import logo from './logo.svg'
+import './app.css'
+import {Research} from './Research'
+import {NativeStudy} from './NativeStudy'
+import {Papers} from './Papers'
+import {Performance} from './Performance'
+import {Reviews} from './review-pages'
+import {Settings} from './Settings'
 
-const pages = {
-  research: [Research, '研究', 'Research'],
-  library: [Research, '因子库', 'Factor library'],
-  papers: [Papers, '文献库', 'Papers'],
-  performance: [Performance, '绩效', 'Performance'],
-  settings: [Settings, '设置', 'Settings'],
-} as const;
-const languageKey = 'az.workbench.language';
-const initialHash = location.hash || link('research');
-const positions = new Map<string,number>();
-history.scrollRestoration = 'manual';
-history.replaceState({workbench:true},'',initialHash);
+const languageKey = 'alphazonai.language'
+function initialLanguage() {
+  let saved = null
+  try { saved = localStorage.getItem(languageKey) } catch { /* Storage is optional. */ }
+  return language(saved, navigator.language)
+}
 
-function useLocation() {
-  const [hash,setHash] = useState(initialHash);
-  useEffect(() => {
-    function move() {
-      const next = location.hash || link('research');
-      positions.set(hash,scrollY);
-      if (!history.state?.workbench) {
-        history.replaceState({workbench:true,previous:hash},'');
-        positions.delete(next);
-      }
-      setHash(next);
-    }
-    window.addEventListener('hashchange',move);
-    return () => window.removeEventListener('hashchange',move);
-  }, [hash]);
-  useLayoutEffect(()=>{
-    const y = positions.get(hash) ?? 0;
-    window.scrollTo(0,y);
-    // Lists may be shorter than the saved position until the response arrives.
-    const observer = new ResizeObserver(()=>{
-      if (document.documentElement.scrollHeight - innerHeight >= y) {
-        window.scrollTo(0,y);
-        observer.disconnect();
-      }
-    });
-    if (scrollY < y) observer.observe(document.body);
-    return () => observer.disconnect();
-  },[hash]);
-  return route(hash);
+function Screen(props: PageProps) {
+  switch (props.parts[0]) {
+    case 'research': if (props.parts[1]) return <NativeStudy {...props}/>; break
+    case 'papers': return <Papers {...props}/>
+    case 'performance': return <Performance {...props}/>
+    case 'reviews': return <Reviews {...props}/>
+    case 'settings': return <Settings {...props}/>
+  }
+  return <Research {...props}/>
 }
 
 function App() {
-  const [lang,setLang] = useState<Language>(()=>language(localStorage.getItem(languageKey),navigator.language));
-  const t=translate(lang);
-  const props=useLocation();
-  const key=props.parts[0];
-  const section = key==='reviews' ? 'performance'
-    : Object.hasOwn(pages,key) ? key as keyof typeof pages : 'research';
-  const [Page,zh,en] = pages[section];
-  useLayoutEffect(()=>{
-    document.documentElement.lang=lang;
-    document.title=t(zh,en)+' · AlphaZonai';
-    localStorage.setItem(languageKey,lang);
-  },[lang,zh,en]);
-  const next = t('English','简体中文');
+  const [lang, setLang] = useState<Language>(initialLanguage)
+  const [hash, setHash] = useState(location.hash)
+  const page = route(hash)
+  const t = translate(lang)
+  const items = [
+    ['research', t('研究台','Workspace'), LayoutGrid],
+    ['signals', t('信号库','Signals'), Layers3],
+    ['papers', t('资料库','Library'), BookOpen],
+    ['performance', t('表现','Performance'), ChartNoAxesCombined],
+    ['reviews', t('复盘','Reviews'), History],
+  ] as const
+  const [section, subpage] = page.parts
+  const signalPage = (section === 'research' && page.query.get('from') === 'signals') ||
+    (section === 'new' && ['generate','import'].includes(subpage))
+  const active = signalPage || section === 'factors' ? 'signals' : section === 'new' ? 'research' : section
+  const settings = t('设置','Settings')
+  const title = active === 'settings' ? settings : items.find(([key]) => key === active)?.[1]
+  useEffect(() => {
+    document.documentElement.lang = lang
+    document.title = title ? title + ' · AlphaZonai' : 'AlphaZonai'
+  }, [lang, title])
+  useEffect(() => {
+    function navigate() {
+      setHash(location.hash)
+      window.scrollTo(0, 0)
+    }
+    window.addEventListener('hashchange', navigate)
+    return () => window.removeEventListener('hashchange', navigate)
+  }, [])
+  function switchLanguage() {
+    const next = lang === 'en' ? 'zh-CN' : 'en'
+    setLang(next)
+    try { localStorage.setItem(languageKey, next) } catch { /* Keep the in-memory choice. */ }
+  }
   return <LanguageContext.Provider value={lang}>
-    <a className="skip" href="#content" onClick={e=>{e.preventDefault();document.querySelector('main')?.focus();}}>
-      {t('跳到主要内容','Skip to content')}
-    </a>
-    <header className="mast">
-      <div className="mast-inner">
-        <a href={link('research')} className="wordmark"><img src={logo} alt="" width="31" height="31"/>AlphaZonai</a>
-        <nav aria-label={t('主导航','Main navigation')}>
-          {Object.entries(pages).map(([id,[,cn,english]])=>
-            <a key={id} href={link(id)} aria-current={section===id?'page':undefined}>
-              <Icon name={id}/>{t(cn,english)}
-            </a>)}
+    <header className="site-header">
+      <div className="site-bar">
+        <a className="brand" href={link('research')}><img src={logo} alt="" width="37" height="37"/>AlphaZonai</a>
+        <nav aria-label={t('导航','Navigation')} className="site-nav">
+          {items.map(([route, label, Icon]) =>
+            <a key={route} href={link(route)} aria-current={active === route ? 'page' : undefined}>
+              <Icon size={18} strokeWidth={1.8}/>{label}
+            </a>
+          )}
         </nav>
-        <span className="timezone">UTC+8</span>
-        <button className="locale ghost" onClick={()=>setLang(lang==='en'?'zh-CN':'en')} aria-label={next}>
-          <Icon name="globe" size={16}/>{t('EN','中文')}
-        </button>
+        <div className="site-tools">
+          <button type="button" className="lang-btn" onClick={switchLanguage} aria-label={t('Switch to English','切换到中文')}>
+            <Globe2 size={18}/>{t('EN','中文')}
+          </button>
+          <a className="icon-btn" aria-current={active === 'settings' ? 'page' : undefined}
+            href={link('settings')} aria-label={settings} title={settings}><Gear size={20}/></a>
+        </div>
       </div>
     </header>
-    <main id="content" tabIndex={-1}><Page {...props}/></main>
-  </LanguageContext.Provider>;
+    <main><Screen {...page} key={page.parts.join('/')}/></main>
+  </LanguageContext.Provider>
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+
+createRoot(document.getElementById('root')!).render(<App/>)
