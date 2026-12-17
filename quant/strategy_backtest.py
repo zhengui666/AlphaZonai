@@ -386,6 +386,8 @@ def main():
             metrics["study"]["market"]["openingSnapshots"] = node.opening_books.count
         return metrics
     finally:
+        if node.ordered_history is not None:
+            node.ordered_history.close()
         node.dispose()
 
 
