@@ -24,18 +24,33 @@ from nautilus_trader.model.identifiers import InstrumentId
 class Signal(Factor):
     def on_start(self):
         self.trades = 0
+        self.members = set()
         self.msgbus.subscribe("alphazonai.session", self.subscribe_session)
 
     def subscribe_session(self, row):
+        self.session = row
         self.signal_inputs = row.get("signal_inputs")
-        for i in row["instrument_ids"]:
-            self.subscribe_trade_ticks(InstrumentId.from_str(i))
+        current = {InstrumentId.from_str(i) for i in row["instrument_ids"]}
+        for i in self.members - current:
+            self.unsubscribe_trade_ticks(i)
+        for i in current - self.members:
+            self.subscribe_trade_ticks(i)
+        self.members = current
 
     def on_trade_tick(self, trade):
-        self.trades += 1
+        if trade.instrument_id in self.members and (
+            int(self.session["open_ns"]) <= trade.ts_event <= trade.ts_init < int(self.session["close_ns"])
+        ):
+            self.trades += 1
+
+    def on_stop(self):
+        self.msgbus.unsubscribe("alphazonai.session", self.subscribe_session)
+        for i in self.members:
+            self.unsubscribe_trade_ticks(i)
 
     def report(self):
-        return {**super().report(), "trades": self.trades, "signal_inputs": self.signal_inputs}
+        return {**super().report(), "diagnostics": {"trades": self.trades, "inputsPresent": self.signal_inputs is not None},
+                "signal_inputs": self.signal_inputs}
 """
 
 
@@ -113,7 +128,7 @@ class TradeSignalTest(unittest.TestCase):
             self.assertEqual(describe(profile_path)["nameCount"], 1)
             result = receive(profile, self.request())["metrics"]
             self.assertEqual(result["study"]["factor"]["signal_inputs"], envelope)
-            self.assertEqual(result["study"]["factor"]["trades"], 1)
+            self.assertEqual(result["study"]["factor"]["diagnostics"], {"trades": 1, "inputsPresent": True})
             self.assertEqual(result["study"]["coverage"]["assigned"], 1)
             self.assertEqual(result["study"]["coverage"]["observed"], 0)
             self.assertEqual(result["orders"], 0)

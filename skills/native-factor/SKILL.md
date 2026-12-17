@@ -6,9 +6,14 @@ Return a JSON object with title, source, hypothesis and references.
 Use the plan and literature synthesis to guide the implementation.
 Write a short English title. The source is a
 self-contained Python module importing Factor with `from nautilus_ext.factor import Factor`.
-Define `class Signal(Factor)` and implement `score(self, quotes)`. Inherit the
-constructor, subscriptions and lifecycle. If history is needed, use native
-on_quote_tick callbacks or indicators, with state scoped to the current session.
+Define `class Signal(Factor)`. Follow the input types and execution mode of the
+supplied target; do not assume quotes are available.
+
+### Quote-ranked factor (default)
+
+Implement `score(self, quotes)` and inherit the constructor, subscriptions and
+lifecycle. If history is needed, use native `on_quote_tick` callbacks or
+indicators, with state scoped to the current session.
 
 At each decision, quotes is a read-only mapping of fresh active InstrumentId
 keys to QuoteTick objects. Return a dict keyed by those same InstrumentId
@@ -31,7 +36,40 @@ Check the day again in score if there were no ticks. Use the supplied sampling
 frequency and units. Distinguish event time from availability time.
 offset_ns is relative to the open when nonnegative and to the close when
 negative. The native Nautilus components own the clock, selection, execution
-and measurement. Do not implement timers, orders, ranking or reporting.
+and measurement. Leave quote-factor reporting to the engine.
+
+### Trade-only diagnostic (explicit non-executing target)
+
+With only `TradeTick` selectors, do not wait for quotes, fabricate quote marks or
+return trade-derived ranks from `score`. Inherit the constructor. Override
+`on_start` to subscribe to `alphazonai.session` on the message bus instead of
+calling the base quote lifecycle. In that pre-open handler set `self.session`
+from the current row, reconcile native `subscribe_trade_ticks` and
+`unsubscribe_trade_ticks` subscriptions against the released
+`instrument_ids` (convert strings with `InstrumentId.from_str`), and reset
+per-session state. Override `on_stop` to remove your session and trade
+subscriptions. Observe `on_trade_tick(self, trade)` only for current members
+and the intended session window. Use `ts_event` for event time and `ts_init`
+for when it was available to the replay; both must be at or before any
+diagnostic cutoff. Do not infer a new order among equal-time trades.
+
+The optional `self.session.get("signal_inputs")` is a pre-open envelope with
+`available_ns` (decimal UTC nanosecond string) and `payload` (JSON object).
+The receiver admits it only if available by `at_ns`, the session release.
+Consume only the declared payload; handle missing inputs without inventing
+observations or availability. These are replay-provided inputs, not proof of
+the source's actual publication time.
+
+For a single trade-only diagnostic, `report(self)` may return a bounded,
+JSON-safe extension of `super().report()`, for example
+`{**super().report(), "diagnostics": {"observedTrades": self.trades}}`.
+Summarize what was observed, not what could be filled. Do not use this hook
+to report quote coverage, ranks, performance or fills, or assume component
+reports will be returned for a blend. Cash execution and quote-rank
+measurement require explicit fresh quote inputs; a trade-only replay does
+not produce either.
+
+For either path, do not implement timers, orders or ranking.
 Do not use files, network access, date-specific exceptions or future results.
 
 When parents are provided, evolve their signals according to the brief. Treat
