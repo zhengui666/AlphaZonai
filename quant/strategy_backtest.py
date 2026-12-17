@@ -96,11 +96,12 @@ class SessionSchedule(Actor):
                 self.sessions[at] = row
         opens = sorted({int(row["open_ns"]) for row in self.sessions.values()})
         self.selectors = defaultdict(list)
+        selector_kind = TradeTick if configs and all(d.data_type is TradeTick for d in configs) else QuoteTick
         for data in configs:
-            if data.data_type is QuoteTick:
+            if data.data_type is selector_kind:
                 ids = [data.instrument_id] if data.instrument_id else data.instrument_ids
                 if not ids:
-                    raise ValueError("Session schedule needs explicit quote selectors")
+                    raise ValueError("Session schedule needs explicit instrument selectors")
                 group = tuple(map(str, ids))
                 for i in range(bisect_left(opens, data.start_time_nanos), bisect_right(opens, data.end_time_nanos)):
                     self.selectors[opens[i]].append(group)

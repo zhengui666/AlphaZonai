@@ -93,6 +93,8 @@ def run_backtest(profile, request):
     if (not isinstance(study, dict) or not profile.get("session_schedule")
             or not study.get("factors") or type(study.get("execute")) is not bool):
         raise ReceiverError("STRATEGY_PLAN_INVALID", "Expected a scheduled native factor study")
+    if study["execute"] and trade_only(profile.get("run", {}).get("data", [])):
+        raise ReceiverError("STRATEGY_PLAN_INVALID", "Cash execution requires explicit quote selectors")
     retrospective = study.get("retrospective") is True
     if end <= start or (start < research_end and not retrospective):
         raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
@@ -174,6 +176,19 @@ def load_profile(path, expected=None):
         return profile, before
 
 
+def trade_only(data):
+    return bool(data) and all(d["data_cls"].split(":")[-1] == "TradeTick" for d in data)
+
+
+def instrument_names(data, kind):
+    names = set()
+    for selector in data:
+        if selector["data_cls"].split(":")[-1] == kind:
+            names.update(selector.get("instrument_ids") or [selector.get("instrument_id")])
+    names.discard(None)
+    return names
+
+
 def describe(path):
     try:
         profile, rev = load_profile(path)
@@ -187,11 +202,7 @@ def describe(path):
                         for s in schedule})
         venue, = profile["run"]["venues"]
         data = profile["run"]["data"]
-        names = set()
-        for d in data:
-            if d["data_cls"].endswith("QuoteTick"):
-                names.update(d.get("instrument_ids") or [d.get("instrument_id")])
-        names.discard(None)
+        names = instrument_names(data, "TradeTick" if trade_only(data) else "QuoteTick")
         if not names:
             return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
         config = (venue.get("fee_model") or {}).get("config", {})
