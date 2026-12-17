@@ -87,12 +87,32 @@ def isolated_result(command, payload, seconds):
                 p.kill()
 
 
+def validate_signal_inputs(schedule):
+    for row in schedule:
+        if "signal_inputs" not in row:
+            continue
+        data = row["signal_inputs"]
+        error = ReceiverError("STRATEGY_PLAN_INVALID", "Signal inputs must be available at session release")
+        if not isinstance(data, dict) or data.keys() != {"available_ns", "payload"} or not isinstance(data["payload"], dict):
+            raise error
+        available, release = data["available_ns"], row.get("at_ns")
+        clocks = (available, release)
+        if (not all(isinstance(n, str) and re.fullmatch(r"0|[1-9][0-9]{0,18}", n) for n in clocks)
+                or int(available) > int(release)):
+            raise error
+        try:
+            json.dumps(data["payload"], allow_nan=False)
+        except (TypeError, ValueError):
+            raise error from None
+
+
 def run_backtest(profile, request):
     start, end, research_end = map(normalize_time, (request["start"], request["end"], request["research_end"]))
     study = request.get("study")
     if (not isinstance(study, dict) or not profile.get("session_schedule")
             or not study.get("factors") or type(study.get("execute")) is not bool):
         raise ReceiverError("STRATEGY_PLAN_INVALID", "Expected a scheduled native factor study")
+    validate_signal_inputs(profile["session_schedule"])
     if study["execute"] and trade_only(profile.get("run", {}).get("data", [])):
         raise ReceiverError("STRATEGY_PLAN_INVALID", "Cash execution requires explicit quote selectors")
     retrospective = study.get("retrospective") is True
@@ -197,6 +217,10 @@ def describe(path):
             return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
         if "backtest" not in profile["allow"] or not Path(profile["catalog"]).is_dir():
             return {"revision": rev, "error": "STRATEGY_TARGET_MISSING"}
+        try:
+            validate_signal_inputs(schedule)
+        except ReceiverError as exc:
+            return {"revision": rev, "error": exc.code}
         # The native calendar filters on UTC release time, not the venue's local date.
         dates = sorted({datetime.fromtimestamp(int(s["at_ns"]) // 10**9, timezone.utc).date().isoformat()
                         for s in schedule})

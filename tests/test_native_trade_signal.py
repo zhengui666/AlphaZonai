@@ -27,6 +27,7 @@ class Signal(Factor):
         self.msgbus.subscribe("alphazonai.session", self.subscribe_session)
 
     def subscribe_session(self, row):
+        self.signal_inputs = row.get("signal_inputs")
         for i in row["instrument_ids"]:
             self.subscribe_trade_ticks(InstrumentId.from_str(i))
 
@@ -34,7 +35,7 @@ class Signal(Factor):
         self.trades += 1
 
     def report(self):
-        return {**super().report(), "trades": self.trades}
+        return {**super().report(), "trades": self.trades, "signal_inputs": self.signal_inputs}
 """
 
 
@@ -71,6 +72,28 @@ class TradeSignalTest(unittest.TestCase):
             p.write_text(json.dumps(profile))
             self.assertEqual(describe(p)["error"], "STRATEGY_PLAN_INVALID")
 
+    def test_signal_inputs_invalid_or_future_are_rejected_at_admission(self):
+        with TemporaryDirectory() as root:
+            profile = self.profile(root)
+            row = profile["session_schedule"][0]
+            p = Path(root) / "profile.json"
+            release = str(OPEN-S)
+            valid = {"available_ns": release, "payload": {}}
+            for bad, at in ((dict(valid, available_ns=str(OPEN-S+1)), release),
+                            (dict(valid, available_ns=OPEN-S), release),
+                            (dict(valid, available_ns="0"+release), release),
+                            (dict(valid, payload=[]), release),
+                            ({"available_ns": release}, release),
+                            (dict(valid, payload={"nested": [float("nan")]}), release),
+                            (valid, OPEN-S), (valid, "0"+release), (valid, None)):
+                with self.subTest(bad=bad, at=at):
+                    row["signal_inputs"], row["at_ns"] = bad, at
+                    p.write_text(json.dumps(profile))
+                    self.assertEqual(describe(p)["error"], "STRATEGY_PLAN_INVALID")
+                    with self.assertRaisesRegex(ReceiverError, "Signal inputs must be available") as e:
+                        receive(profile, self.request())
+                    self.assertEqual(e.exception.code, "STRATEGY_PLAN_INVALID")
+
     @unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1", "Native sandbox required")
     def test_observes_real_native_events_without_marks_or_orders(self):
         with TemporaryDirectory() as root:
@@ -79,7 +102,17 @@ class TradeSignalTest(unittest.TestCase):
             catalog.write_data([inst])
             catalog.write_data([TradeTick(inst.id, inst.make_price(11), inst.make_qty(100),
                                           AggressorSide.BUYER, TradeId("1"), OPEN + S, OPEN + S)])
-            result = receive(self.profile(root), self.request())["metrics"]
+            profile = self.profile(root)
+            unchanged = receive(profile, self.request())["metrics"]
+            self.assertIsNone(unchanged["study"]["factor"]["signal_inputs"])
+            row = profile["session_schedule"][0]
+            envelope = {"available_ns": row["at_ns"], "payload": {"observation": {"value": 7}}}
+            row["signal_inputs"] = envelope
+            profile_path = Path(root) / "profile.json"
+            profile_path.write_text(json.dumps(profile))
+            self.assertEqual(describe(profile_path)["nameCount"], 1)
+            result = receive(profile, self.request())["metrics"]
+            self.assertEqual(result["study"]["factor"]["signal_inputs"], envelope)
             self.assertEqual(result["study"]["factor"]["trades"], 1)
             self.assertEqual(result["study"]["coverage"]["assigned"], 1)
             self.assertEqual(result["study"]["coverage"]["observed"], 0)
