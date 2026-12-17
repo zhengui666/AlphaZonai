@@ -46,10 +46,12 @@ case "$check" in
       "$image" node --test tests/codex-isolation.test.ts
     ;;
   isolated)
-    docker run --rm --network none -e ALPHA_TEST_NATIVE=1 \
-      --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
-      --mount "type=bind,source=$(realpath tests),target=/app/tests,readonly" \
-      "$image" python -m unittest discover -s tests -p test_native_study.py
+    for pattern in test_native_study.py test_native_trade_signal.py; do
+      docker run --rm --network none -e ALPHA_TEST_NATIVE=1 \
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
+        --mount "type=bind,source=$(realpath tests),target=/app/tests,readonly" \
+        "$image" python -m unittest discover -v -s tests -p "$pattern"
+    done
     ;;
   *) printf 'Unknown image check: %s\n' "$check" >&2; exit 2 ;;
 esac
