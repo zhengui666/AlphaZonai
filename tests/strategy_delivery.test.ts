@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {submitStudy} from '../src/studies.ts';
+import {ctx} from '../src/store.ts';
 import {receiverProblem,authorizedStrategyWrite,callTarget,targetViews,validateTargets} from '../src/strategy.ts';
 
 test('bearer authorizes writes; absence and mismatches do not',()=>{
@@ -44,4 +46,38 @@ test('targets sharing a profile keep their own labels and report missing calenda
   assert.equal(views[0].summary.error,'STRATEGY_PLAN_INVALID');
   assert.deepEqual(views[0].summary,views[1].summary);
   assert.equal((await targetViews({python:'/missing/python',targets}))[0].summary.error,'STRATEGY_TARGET_CONFIG');
+});
+
+test('ordered observation windows reject execution and missing UTC dates before model or enqueue',async()=>{
+  const args={target:'history',id:'10000000-1000-4000-8000-100000000000',start:'2020-01-01',end:'2020-01-04'};
+  const replay={action:'replay',factors:['20000000-2000-4000-8000-200000000000']};
+  const research={action:'research',brief:'Study native events',query:'event order',config:{},generations:1};
+  const settings={python:'unused',targets:validateTargets([
+    {id:'history',label:'History',kind:'local',roles:['backtest'],profile:'/profile.json'},
+  ])};
+  const enqueue=new Error('enqueue boundary');
+  const admit=(raw:unknown,dates:string[],observationOnly?:true)=>{
+    type Admission=Parameters<typeof submitStudy>[0];
+    let reads=0;
+    const root={commit:async fn=>{
+      if(++reads===2)throw enqueue;
+      return fn({db:{prepare:()=>({get:()=>undefined})}});
+    }} as Admission['root'];
+    return submitStudy({root,ctx,raw,settings,Study:null as unknown as Admission['Study'],
+      models:()=>assert.fail('No model may be selected for a rejected observation request'),
+      describe:async()=>({dates,observationOnly,inputs:['OrderBookDelta','TradeTick'],nameCount:2,fee:'',
+        latencyNs:0,revision:'test'})});
+  };
+  const allDates=['2020-01-01','2020-01-02','2020-01-03'];
+  const gap=['2020-01-01','2020-01-03'];
+  for(const action of [replay,research]){
+    assert.deepEqual(await admit({...args,...action,execute:true},allDates,true),{
+      status:400,body:{code:'STRATEGY_PLAN_INVALID'},
+    });
+    assert.deepEqual(await admit({...args,...action,execute:false},gap,true),{
+      status:400,body:{code:'STRATEGY_BACKTEST_DATES'},
+    });
+  }
+  await assert.rejects(admit({...args,...replay,execute:false},allDates,true),error=>error===enqueue);
+  await assert.rejects(admit({...args,...replay,execute:true},gap),error=>error===enqueue);
 });

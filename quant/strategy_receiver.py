@@ -12,6 +12,8 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 
+from nautilus_ext.history_selectors import distinct_session_releases, roster_kinds, validate_ordered_profile
+
 
 FACTOR_ERRORS = {"AttributeError", "KeyError", "NameError", "TypeError", "IndexError", "ValueError",
                  "SyntaxError", "IndentationError", "ZeroDivisionError", "ImportError", "ModuleNotFoundError",
@@ -127,7 +129,26 @@ def run_backtest(profile, request):
     if (not isinstance(study, dict) or not profile.get("session_schedule")
             or not study.get("factors") or type(study.get("execute")) is not bool):
         raise ReceiverError("STRATEGY_PLAN_INVALID", "Expected a scheduled native factor study")
-    validate_signal_inputs(profile["session_schedule"])
+    schedule = profile["session_schedule"]
+    validate_signal_inputs(schedule)
+    if profile.get("ordered_history") is True:
+        if study["execute"]:
+            raise ReceiverError("STRATEGY_PLAN_INVALID", "Ordered history is observation only")
+        data = profile.get("run", {}).get("data", [])
+        try:
+            validate_ordered_profile(profile, data, (d["data_cls"].split(":")[-1] for d in data))
+            schedule = ordered_schedule(schedule, data)
+        except ValueError as exc:
+            raise ReceiverError("STRATEGY_PLAN_INVALID", str(exc)) from None
+        # The worker's data selectors and sidecar both span the full request.
+        # A gap in the admitted dates would still feed callbacks into a live subscription.
+        days = (end.date() - start.date()).days
+        admitted = {release_date(row).date() for row in schedule
+                    if start.date() <= release_date(row).date() < end.date()}
+        if (start != start.replace(hour=0, minute=0, second=0, microsecond=0)
+                or end != end.replace(hour=0, minute=0, second=0, microsecond=0)
+                or days <= 0 or len(admitted) != days):
+            raise ReceiverError("STRATEGY_BACKTEST_DATES", "Ordered backtest requires every UTC date to be admitted")
     if study["execute"] and trade_only(profile.get("run", {}).get("data", [])):
         raise ReceiverError("STRATEGY_PLAN_INVALID", "Cash execution requires explicit quote selectors")
     retrospective = study.get("retrospective") is True
@@ -173,7 +194,7 @@ def run_backtest(profile, request):
         try:
             payload = {"run": profile["run"], "study": native,
                        "start": start.isoformat(), "end": end.isoformat()}
-            payload["session_schedule"] = profile["session_schedule"]
+            payload["session_schedule"] = schedule
             if profile.get("stream_by_day") is True:
                 if not profile["run"].get("chunk_size"):
                     raise ValueError("Daily streaming requires run.chunk_size")
@@ -225,6 +246,30 @@ def instrument_names(data, kind):
     return names
 
 
+def release_date(row):
+    return datetime.fromtimestamp(int(row["at_ns"]) // 10**9, timezone.utc)
+
+
+def ordered_schedule(schedule, data):
+    # Reuse Nautilus's exact selector clock (including ISO nanoseconds).
+    from nautilus_trader.core.datetime import dt_to_unix_nanos
+
+    def bound(value, default):
+        return default if value is None else dt_to_unix_nanos(value)
+
+    selectors = [(d["data_cls"].split(":")[-1], bound(d.get("start_time"), 0),
+                  bound(d.get("end_time"), sys.maxsize)) for d in data]
+    day_ns = 86_400 * 10**9
+    rows = []
+    for row in schedule:
+        at, opened = int(row["at_ns"]), int(row["open_ns"])
+        # Study generation can run a single UTC date. Both roster inputs must
+        # cover that session's open inside the date defined by its release.
+        if at // day_ns == opened // day_ns and len({kind for kind, lo, hi in selectors if lo <= opened <= hi}) == 2:
+            rows.append(row)
+    return list(distinct_session_releases(rows).values())
+
+
 def describe(path):
     try:
         profile, rev = load_profile(path)
@@ -238,14 +283,21 @@ def describe(path):
             sampled = sampled_quote_settings(profile)
         except ReceiverError as exc:
             return {"revision": rev, "error": exc.code}
-        # The native calendar filters on UTC release time, not the venue's local date.
-        dates = sorted({datetime.fromtimestamp(int(s["at_ns"]) // 10**9, timezone.utc).date().isoformat()
-                        for s in schedule})
+        ordered = profile.get("ordered_history") is True
         venue, = profile["run"]["venues"]
         data = profile["run"]["data"]
-        names = instrument_names(data, "TradeTick" if trade_only(data) else "QuoteTick")
-        if not names:
+        kinds = {d["data_cls"].split(":")[-1] for d in data}
+        try:
+            chosen = validate_ordered_profile(profile, data, kinds) if ordered else roster_kinds(kinds)
+            if ordered:
+                schedule = ordered_schedule(schedule, data)
+        except ValueError:
             return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
+        names = set().union(*(instrument_names(data, kind) for kind in chosen))
+        if not names or not schedule:
+            return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
+        # The native calendar filters on UTC release time, not the venue's local date.
+        dates = sorted({release_date(s).date().isoformat() for s in schedule})
         model = venue.get("fee_model") or {}
         config = model.get("config", {})
         fee = config.get("commission", "")
@@ -257,9 +309,10 @@ def describe(path):
         return dict(revision=rev, dates=dates, inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),
                     fee=fee, latencyNs=delay.get("base_latency_nanos", 0) + delay.get("insert_latency_nanos", 0),
                     nameCount=len(names), nautilus=NAUTILUS,
+                    **({"observationOnly": True} if ordered else {}),
                     **({"quoteSampling": {"seconds": 60, "executionMaxAgeNs": sampled["execution_max_age_ns"]}}
                        if sampled is not None else {}))
-    except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError):
+    except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError, ImportError):
         return {"error": "STRATEGY_TARGET_CONFIG"}
 
 

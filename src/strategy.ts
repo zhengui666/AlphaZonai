@@ -29,7 +29,8 @@ export function authorizedStrategyWrite(header:string|undefined,token:string){
 }
 
 export type TargetSummary={dates:string[];inputs:string[];fee:string;latencyNs:number;nameCount:number;
-  revision:string;nautilus?:string;error?:string;quoteSampling?:{seconds:number;executionMaxAgeNs:number}};
+  revision:string;nautilus?:string;error?:string;observationOnly?:true;
+  quoteSampling?:{seconds:number;executionMaxAgeNs:number}};
 const summaries=new Map<string,TargetSummary>();
 const inspect=promisify(execFile);
 

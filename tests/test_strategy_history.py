@@ -1,5 +1,6 @@
 """Native historical bars initialize state before dated mixed-stream replay."""
 from datetime import datetime, timezone
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -62,3 +63,37 @@ class HistoryTest(unittest.TestCase):
                 node.build()
             self.assertEqual([call.kwargs["instrument_ids"] for call in read.call_args_list], [[a.id], [b.id], None])
             self.assertEqual(node.get_engine(config.id).cache.instrument_ids(), [a.id, b.id, c.id])
+
+    def test_ordered_admission_requires_a_distinct_preopen_release(self):
+        from strategy_receiver import ReceiverError, describe, run_backtest
+
+        open_ns = T + 10
+        good = {"at_ns": str(T + 9), "open_ns": str(open_ns), "close_ns": str(T + 20)}
+        run = {"chunk_size": 1, "venues": [
+            {"book_type": "L2_MBP", "trade_execution": False, "bar_execution": False},
+        ], "data": [{"data_cls": f"nautilus_trader.model.data:{kind}", "instrument_id": "S.XSIM",
+                     "start_time": T, "end_time": T + DAY} for kind in ("OrderBookDelta", "TradeTick")]}
+        request = {"start": "2016-12-01T00:00:00Z", "end": "2016-12-02T00:00:00Z",
+                   "research_end": "2016-12-01T00:00:00Z", "study": {"execute": False, "factors": [{}]}}
+
+        with TemporaryDirectory() as root:
+            path = Path(root) / "profile.json"
+            for rows, code in (([dict(good, at_ns=str(open_ns))], "STRATEGY_PLAN_INVALID"),
+                               ([dict(good, close_ns=str(open_ns))], "STRATEGY_PLAN_INVALID"),
+                               ([good, good], "STRATEGY_PLAN_INVALID"),
+                               ([good], "STRATEGY_BACKTEST_DATES")):
+                profile = {"instance": "test", "allow": ["backtest"], "catalog": root,
+                           "ordered_history": True, "session_schedule": rows, "run": run}
+                path.write_text(json.dumps(profile))
+                date_range = request if code != "STRATEGY_BACKTEST_DATES" else dict(request, end="2016-12-03T00:00:00Z")
+                with self.subTest(rows=rows, code=code), patch("strategy_receiver.isolated_result") as isolate:
+                    summary = describe(path)
+                    if code == "STRATEGY_BACKTEST_DATES":
+                        self.assertEqual(summary["dates"], ["2016-12-01"])
+                        self.assertTrue(summary["observationOnly"])
+                    else:
+                        self.assertEqual(summary["error"], code)
+                    with self.assertRaises(ReceiverError) as caught:
+                        run_backtest(profile, date_range)
+                    self.assertEqual(caught.exception.code, code)
+                    isolate.assert_not_called()

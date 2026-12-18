@@ -317,6 +317,13 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
     if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
     const summary=await describe(settings,data.target);
     if(summary?.error)return failure(400,summary.error);
+    if(summary?.observationOnly){
+      if(data.execute)return failure(400,'STRATEGY_PLAN_INVALID');
+      // The ordered tape and sidecar use the entire UTC request window.
+      const days=(Date.parse(data.end)-Date.parse(data.start))/86_400_000;
+      const admitted=new Set(summary.dates.filter(d=>data.start<=d&&d<data.end));
+      if(days<=0||admitted.size!==days)return failure(400,'STRATEGY_BACKTEST_DATES');
+    }
     if(summary)({dates,...environment}=summary);
     if(data.action==='replay'&&dates&&!dates.some(d=>d>=data.start&&d<data.end))
       return failure(400,'STRATEGY_BACKTEST_DATES');

@@ -85,26 +85,27 @@ class VenueClock(Actor):
 class SessionSchedule(Actor):
     """Publish the opening universe at each configured pre-open release."""
 
-    def __init__(self, sessions, configs, start, end):
+    def __init__(self, sessions, configs, start, end, ordered=False):
         super().__init__()
-        self.sessions = {}
-        for row in sessions:
-            at = int(row["at_ns"])
-            if start <= at <= end:
-                if not at < int(row["open_ns"]) < int(row["close_ns"]) or at in self.sessions:
-                    raise ValueError("Expected distinct pre-open session releases")
-                self.sessions[at] = row
+        from nautilus_ext.history_selectors import distinct_session_releases, roster_kinds
+
+        self.sessions = distinct_session_releases(sessions, start, end)
         opens = sorted({int(row["open_ns"]) for row in self.sessions.values()})
         self.selectors = defaultdict(list)
-        selector_kind = TradeTick if configs and all(d.data_type is TradeTick for d in configs) else QuoteTick
+        self.ordered = ordered
+        self.by_kind = defaultdict(lambda: defaultdict(list))
+        chosen = roster_kinds((d.data_type.__name__ for d in configs), ordered)
         for data in configs:
-            if data.data_type is selector_kind:
+            kind = data.data_type.__name__
+            if kind in chosen:
                 ids = [data.instrument_id] if data.instrument_id else data.instrument_ids
                 if not ids:
                     raise ValueError("Session schedule needs explicit instrument selectors")
                 group = tuple(map(str, ids))
                 for i in range(bisect_left(opens, data.start_time_nanos), bisect_right(opens, data.end_time_nanos)):
                     self.selectors[opens[i]].append(group)
+                    if ordered:
+                        self.by_kind[opens[i]][kind].append(group)
 
     def on_start(self):
         for at in self.sessions:
@@ -114,7 +115,11 @@ class SessionSchedule(Actor):
         row = self.sessions[event.ts_event]
         opened = int(row["open_ns"])
         names = {name for ids in self.selectors[opened] for name in ids}
-        self.msgbus.publish(topic="alphazonai.session", msg=dict(row, instrument_ids=sorted(names)))
+        message = dict(row, instrument_ids=sorted(names))
+        if self.ordered:
+            message["observation_inputs"] = {kind: sorted({name for ids in groups for name in ids})
+                                             for kind, groups in sorted(self.by_kind[opened].items())}
+        self.msgbus.publish(topic="alphazonai.session", msg=message)
 
 
 class AlignedCatalogNode(BacktestNode):
@@ -341,7 +346,7 @@ def main():
         node.build()
         fields = ("date", "at_ns", "open_ns", "close_ns", "settlement_date", "roster_value", "signal_inputs")
         schedule = [{k: row[k] for k in fields if k in row} for row in schedule]
-        calendar = SessionSchedule(schedule, config.data, ns(start), end_ns)
+        calendar = SessionSchedule(schedule, config.data, ns(start), end_ns, study.get("ordered_history") is True)
         node.get_engine(config.id).add_actor(calendar)
         if streaming_catalog:
             use_streamed_data(node.get_engine(config.id), config.data)
