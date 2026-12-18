@@ -246,9 +246,12 @@ def describe(path):
         names = instrument_names(data, "TradeTick" if trade_only(data) else "QuoteTick")
         if not names:
             return {"revision": rev, "error": "STRATEGY_PLAN_INVALID"}
-        config = (venue.get("fee_model") or {}).get("config", {})
+        model = venue.get("fee_model") or {}
+        config = model.get("config", {})
         fee = config.get("commission", "")
-        if "rate" in config:
+        if model.get("fee_model_path") == "nautilus_ext.fees:AlpacaRetailNmsFeeModel":
+            fee = "Alpaca retail NMS (2026-12-11): zero base, daily SEC and CAT"
+        elif "rate" in config:
             fee = f'{config["rate"]} USD/share, min {config["minimum"]}, cap {config["cap_fraction"]}'
         delay = (venue.get("latency_model") or {}).get("config", {})
         return dict(revision=rev, dates=dates, inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),

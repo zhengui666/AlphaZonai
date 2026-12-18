@@ -23,7 +23,8 @@ from nautilus_ext.execution import CashExecution
 from nautilus_ext.factor import Decision
 from nautilus_ext.costs import ExecutionCosts
 from nautilus_ext.sessions import TradingSessions
-from nautilus_ext.fees import DailyEquityAssessment, PerShareBaseFeeConfig, PerShareBaseFeeModel
+from nautilus_ext.fees import (AlpacaRetailNmsFeeConfig, AlpacaRetailNmsFeeModel, DailyEquityAssessment,
+                                PerShareBaseFeeConfig, PerShareBaseFeeModel)
 from nautilus_ext.opening_book import OpeningBooks
 from strategy_backtest import SessionSchedule, VenueClock
 
@@ -142,6 +143,24 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(report["costReport"]["closingBalance"], "100.90")
         self.assertEqual(report["costReport"]["dailyEquityAssessmentsUsd"], "0.04")
         self.assertEqual(Decimal(report["costReport"]["baseCommissionUsd"]), 0)
+
+    def test_alpaca_retail_fees_post_to_native_cash_and_reset_by_day(self):
+        model = AlpacaRetailNmsFeeModel(AlpacaRetailNmsFeeConfig())
+        ticks = []
+        for d in (0, DAY):
+            ticks.extend([tick(d+S), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
+                          tick(d+5*S, bid_size=4)])
+        signals = [(d+S, d+2*S, (A.id,)) for d in (0, DAY)]
+        orders, report = self.replay(ticks, signals, days=2, release="open", ticket_cap_usd="40",
+                                     close_slots_ns=[[3*S, 2*S], [S, S//2]], observe=True,
+                                     fee_model=model, fee_rule=model.rule)
+        self.assertEqual([int(o.filled_qty) for o in orders], [3, 1, 2]*2)
+        self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+        self.assertEqual([Decimal(row["balance"]) for row in report["sessionReport"]["daily"]],
+                         [Decimal("100.95"), Decimal("100.90")])
+        self.assertTrue(report["costReport"]["cashReconciled"])
+        self.assertEqual(report["costReport"]["commission"], "0.04")
+        self.assertEqual(report["feeSchedule"]["kind"], "alpaca_retail_nms")
 
     def test_per_share_base_fee_changes_affordable_quantity_and_native_commission(self):
         model = PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0.25", minimum="1", cap_fraction="0.5"))

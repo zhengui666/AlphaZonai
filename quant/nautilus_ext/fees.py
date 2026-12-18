@@ -1,16 +1,32 @@
 """Explicit USD-equity per-share base commissions for historical replay."""
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
 
 from nautilus_trader.backtest.config import FeeModelConfig
 from nautilus_trader.backtest.models.fee import FeeModel
 from nautilus_trader.model.currencies import USD
+from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.instruments import Equity
 from nautilus_trader.model.objects import Money
 
 
+class PurchaseFeeRule:
+    def affordable(self, budget, price, notional_for=None):
+        low, high = 0, max(0, int(budget // price))
+        while low < high:
+            mid = (low + high + 1) // 2
+            notional = notional_for(mid) if notional_for else price * mid
+            if notional + self.charge(mid, notional) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        return low
+
+
 @dataclass(frozen=True, slots=True)
-class PerShareRule:
+class PerShareRule(PurchaseFeeRule):
     rate: Decimal
     minimum: Decimal
     cap_fraction: Decimal
@@ -28,17 +44,6 @@ class PerShareRule:
             return Decimal(0)
         value = min(self.cap_fraction * notional, max(self.minimum, self.rate * shares))
         return value.quantize(Decimal("0.01"), ROUND_HALF_UP)
-
-    def affordable(self, budget, price, notional_for=None):
-        low, high = 0, max(0, int(budget // price))
-        while low < high:
-            mid = (low + high + 1) // 2
-            notional = notional_for(mid) if notional_for else price * mid
-            if notional + self.charge(mid, notional) <= budget:
-                low = mid
-            else:
-                high = mid - 1
-        return low
 
     def report(self):
         return {"kind": "per_share_base", "rate": str(self.rate), "minimum": str(self.minimum),
@@ -100,8 +105,6 @@ class DailyEquityAssessment:
 
     @staticmethod
     def cents(value):
-        from decimal import ROUND_CEILING
-
         return value.quantize(Decimal("0.01"), ROUND_CEILING)
 
     def begin(self, day):
@@ -119,8 +122,6 @@ class DailyEquityAssessment:
         return self.cents(self.active[1] * shares)
 
     def fill(self, event, instrument):
-        from nautilus_trader.model.enums import OrderSide
-
         # The strategy and both account observers consume the same fill event.
         if event.id in self._fill_deltas:
             return self._fill_deltas[event.id]
@@ -132,3 +133,45 @@ class DailyEquityAssessment:
         self.total += delta
         self._fill_deltas[event.id] = delta
         return delta
+
+
+class AlpacaRetailNmsFeeConfig(FeeModelConfig, frozen=True):
+    """Apply Alpaca's December 11, 2026 retail NMS equity rates to replay sessions."""
+
+
+class AlpacaRetailNmsRule(PurchaseFeeRule):
+    sec = Decimal("0.0000206")
+    cat = Decimal("0.000003")
+
+    def charge(self, shares, notional):
+        # An IOC can increase the account's rounded daily CAT total by at most this.
+        return DailyEquityAssessment.cents(self.cat * shares)
+
+    def report(self):
+        return dict(kind="alpaca_retail_nms", scheduleDate="2026-12-11",
+                    commission="0", secSellNotionalRate=str(self.sec), tafPerShare="0",
+                    catPerShare=str(self.cat), aggregation="account_day_ceiling_per_component")
+
+
+class AlpacaRetailNmsFeeModel(FeeModel):
+    _ny = ZoneInfo("America/New_York")
+
+    def __init__(self, config):
+        self.rule = AlpacaRetailNmsRule()
+        self._day = None
+
+    def get_commission(self, order, fill_qty, fill_px, instrument):
+        if not isinstance(instrument, Equity) or instrument.quote_currency != USD:
+            raise ValueError("Alpaca retail NMS fees require a USD equity")
+        # Native replay uses same-session IOC orders; the fee hook receives no fill timestamp.
+        day = datetime.fromtimestamp(order.ts_last // 10**9, timezone.utc).astimezone(self._ny).date()
+        if day != self._day:
+            self._day = day
+            self._sec = self._cat = Decimal(0)
+        round_cents = DailyEquityAssessment.cents
+        prior = round_cents(self._sec) + round_cents(self._cat)
+        shares = fill_qty.as_decimal()
+        if order.side == OrderSide.SELL:
+            self._sec += shares * fill_px.as_decimal() * self.rule.sec
+        self._cat += shares * self.rule.cat
+        return Money(round_cents(self._sec) + round_cents(self._cat) - prior, USD)
