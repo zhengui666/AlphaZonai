@@ -9,7 +9,7 @@ from nautilus_trader.model.events import OrderDenied, OrderRejected
 from nautilus_trader.model.instruments import Equity
 from nautilus_trader.trading.strategy import Strategy
 
-from .factor import fresh_quote
+from .factor import fresh_quote, quote_key
 
 
 class CashExecution(Strategy):
@@ -153,8 +153,8 @@ class CashExecution(Strategy):
             if str(iid) not in self._members or not isinstance(instrument, Equity) or instrument.quote_currency != USD:
                 self._counts["ineligible"] += 1
                 continue
-            quote = decision.quotes.get(iid)
-            if not self._fresh(quote, now) or quote.instrument_id != iid or quote != self.cache.quote_tick(iid):
+            quote = decision.pricing_quotes.get(iid)
+            if (not self._fresh(quote, now) or quote.instrument_id != iid or quote_key(quote) != quote_key(self.cache.quote_tick(iid))):
                 self._counts["invalidEntryQuote"] += 1
                 continue
             price = quote.ask_price.as_decimal()

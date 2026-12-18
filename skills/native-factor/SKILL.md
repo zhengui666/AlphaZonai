@@ -38,6 +38,20 @@ offset_ns is relative to the open when nonnegative and to the close when
 negative. The native Nautilus components own the clock, selection, execution
 and measurement. Leave quote-factor reporting to the engine.
 
+### Sampled quotes with raw venue execution (opt-in target)
+
+If the target documents `quoteSampling` or minute features derived from an original
+L1 tape, import `SampledQuoteFactor` from `nautilus_ext.sampled_quotes` and define
+`class Signal(SampledQuoteFactor)`. Implement `score(self, quotes)` and, if history
+is needed, `on_sampled_quote(self, tick)` instead of `on_quote_tick`. Inherit the
+sampling and callback lifecycle. Use decision offsets and intervals on minute
+boundaries. Keep state by session. An observation has the most recent unique
+receipt strictly before the minute boundary and an observation `ts_init` at the
+boundary. Preserve original event time. Never use those sampled prices as fills
+or use the live quote cache to change the minute-based score. Cash and priced
+marks use actual venue updates and their independent execution freshness.
+Use the default Factor on other quote targets, never silently mix input modes.
+
 ### Trade-only diagnostic (explicit non-executing target)
 
 With only `TradeTick` selectors, do not wait for quotes, fabricate quote marks or

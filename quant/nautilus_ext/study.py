@@ -7,8 +7,9 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Money
 
 from .execution import CashExecution
-from .factor import Factor
+from .factor import Factor, quote_key
 from .rank import RankIC, ranks
+from .sampled_quotes import SampledQuoteFactor
 from .sessions import TradingSessions
 
 
@@ -27,8 +28,14 @@ class EqualRanks(Factor):
         self.msgbus.unsubscribe("factor.component.*", self.collect)
 
     def collect(self, decision):
-        if self.pending and self.pending[0].at_ns != decision.at_ns:
-            raise ValueError("Components have different decision clocks")
+        if self.pending:
+            first = self.pending[0]
+            if first.at_ns != decision.at_ns:
+                raise ValueError("Components have different decision clocks")
+            a, b = first.venue_quotes, decision.venue_quotes
+            if (a is None) != (b is None) or (a is not None and (
+                    a.keys() != b.keys() or any(quote_key(q) != quote_key(b[i]) for i, q in a.items()))):
+                raise ValueError("Components have different execution quote inputs")
         self.pending.append(decision)
         if len(self.pending) == self.count:
             common = set.intersection(*(set(d.scores) for d in self.pending))
@@ -36,7 +43,7 @@ class EqualRanks(Factor):
             columns = [ranks(d.scores[i] for i in ids) for d in self.pending]
             scores = {i: sum(row) / self.count for i, row in zip(ids, zip(*columns))}
             self.pending.clear()
-            self.emit(decision.at_ns, decision.quotes, scores)
+            self.emit(decision.at_ns, decision.quotes, scores, venue_quotes=decision.venue_quotes)
 
 
 class QuoteCoverage(Actor):
@@ -84,12 +91,17 @@ class QuoteCoverage(Actor):
 
 def register(engine, study, venues, latency, calendar):
     config = study["config"]
-    age = config["max_age_ns"]
+    sampling = study.get("sampled_quotes")
+    age = config["max_age_ns"] if sampling is None else sampling["execution_max_age_ns"]
     modules = study["modules"]
     for module in modules:
         cls = import_module(module).Signal
         if not issubclass(cls, Factor):
             raise TypeError("Expected a native signal actor")
+        if (sampling is not None) != issubclass(cls, SampledQuoteFactor):
+            raise ValueError("Factor must match the receiver's sampled quote input")
+        if sampling is not None and cls.on_quote_tick is not SampledQuoteFactor.on_quote_tick:
+            raise ValueError("Sampled factors must use the on_sampled_quote hook")
         signal = cls(component_id=module, **config)
         if len(modules) > 1:
             signal.topic = f"factor.component.{module}"
@@ -150,6 +162,9 @@ def results(observers, study, config, sessions):
     report["market"] = dict(venue=venue.name, selectors=len(config.data),
                             liquidityConsumption=venue.liquidity_consumption,
                             barExecution=venue.bar_execution, tradeExecution=venue.trade_execution)
+    if (sampling := study.get("sampled_quotes")) is not None:
+        report["market"].update(signalQuotes="derived-minute-quote", pricingQuotes="venue-quote",
+                                executionMaxAgeNs=str(sampling["execution_max_age_ns"]))
     if "sessions" in observers:
         values = None
         if rule := study.get("benchmark"):

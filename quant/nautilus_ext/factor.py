@@ -11,6 +11,12 @@ from nautilus_trader.common.config import ActorConfig
 from nautilus_trader.model.data import QuoteTick
 from nautilus_trader.model.identifiers import InstrumentId
 
+def quote_key(q):
+    if q is None:
+        return None
+    return (q.instrument_id, q.ts_event, q.ts_init, q.bid_price.raw, q.ask_price.raw,
+            q.bid_size.raw, q.ask_size.raw)
+
 
 def fresh_quote(quote, at_ns, max_age_ns, *, open_ns=0, allow_locked=False):
     return (quote is not None and open_ns <= quote.ts_event <= quote.ts_init <= at_ns
@@ -27,6 +33,12 @@ class Decision:
     selected: tuple[InstrumentId, ...]
     quotes: Mapping[InstrumentId, QuoteTick]
     scores: Mapping[InstrumentId, int | Decimal | Fraction | float]
+    venue_quotes: Mapping[InstrumentId, QuoteTick] | None = None
+
+    @property
+    def pricing_quotes(self):
+        # Only a legacy single stream may use the signal quote as an executable reference.
+        return self.quotes if self.venue_quotes is None else self.venue_quotes
 
 
 class Factor(Actor):
@@ -101,7 +113,7 @@ class Factor(Actor):
         })
         self.emit(at, quotes, self.score(quotes))
 
-    def emit(self, at_ns, quotes, scores):
+    def emit(self, at_ns, quotes, scores, *, venue_quotes=None):
         """Select and publish once, also for ensembles on this clock."""
         if not isinstance(scores, dict):
             raise TypeError("score() must return a dict keyed by quoted InstrumentId")
@@ -118,7 +130,8 @@ class Factor(Actor):
                and scores[ranked[self.top - 1]] == scores[ranked[self.top]])
         selected = () if insufficient or tie else tuple(ranked[:self.top])
         decision = Decision(at_ns, at_ns + self.horizon_ns, selected,
-                            MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)))
+                            MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)),
+                            None if venue_quotes is None else MappingProxyType(dict(venue_quotes)))
         report = self._report
         # Keep the common daily single-name path compact even for a decade of sessions.
         if self.interval_ns == 0 and self.top == 1:

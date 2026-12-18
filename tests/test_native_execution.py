@@ -39,9 +39,10 @@ def tick(offset, instrument=A, bid=9.99, ask=10, bid_size=100, ask_size=100, age
 
 
 class Publisher(Actor):
-    def __init__(self, selections):
+    def __init__(self, selections, venue_scope=None):
         super().__init__()
         self.selections = selections
+        self.venue_scope = venue_scope
 
     def on_start(self):
         for i, (offset, exit_offset, ids) in enumerate(self.selections):
@@ -50,12 +51,15 @@ class Publisher(Actor):
     def publish(self, event):
         offset, exit_offset, ids = self.selections[int(event.name)]
         quotes = {iid: self.cache.quote_tick(iid) for iid in ids}
-        self.msgbus.publish("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}))
+        venue = None if self.venue_scope is None else {i: q for i, q in quotes.items() if i in self.venue_scope}
+        if venue is not None:
+            quotes = {i: tick(offset, A if i == A.id else B, bid=4, ask=5) for i in ids}
+        self.msgbus.publish("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}, venue))
 
 
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
-               opening_snapshot=False, fee_model=None, observe=False, **execution):
+               opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
@@ -79,7 +83,7 @@ class CashExecutionTest(unittest.TestCase):
         engine.add_data(events, validate=False)
         engine.add_actor(calendar)
         engine.add_actor(VenueClock({A.id.venue.value: delay}, end))
-        engine.add_actor(Publisher(selections))
+        engine.add_actor(Publisher(selections, venue_scope))
         strategy = CashExecution(allocation_divisor=1, retry_ns=S, **execution)
         if observe:
             assessments = execution.get("assessments")
@@ -93,6 +97,18 @@ class CashExecutionTest(unittest.TestCase):
         if observe:
             report.update(sessionReport=sessions.report(), costReport=costs.report())
         return orders, json.loads(json.dumps(report))
+
+    def test_separate_quote_uses_venue_price_for_actual_order(self):
+        orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))],
+                                     venue_scope={A.id})
+        self.assertEqual([int(o.filled_qty) for o in orders], [10, 10])
+        self.assertEqual(orders[0].avg_px, 10)
+        self.assertEqual(report["invalidEntryQuote"], 0)
+
+    def test_explicitly_empty_execution_feed_never_falls_back(self):
+        orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))], venue_scope=set())
+        self.assertFalse(orders)
+        self.assertEqual(report["invalidEntryQuote"], 1)
 
     def test_daily_assessments_require_exact_decimal_strings(self):
         rate = dict(sale_notional_rate="0", share_rate="0.02")
