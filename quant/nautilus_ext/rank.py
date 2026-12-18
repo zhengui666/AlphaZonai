@@ -77,8 +77,9 @@ class RankIC(Actor):
         c = self._counts
         c["exits"] += 1
         marks = {}
+        entry_quotes = d.pricing_quotes
         for iid in d.scores:
-            entry = d.quotes.get(iid)
+            entry = entry_quotes.get(iid)
             if not fresh_quote(entry, d.at_ns, self.max_age_ns):
                 c["missingEntry"] += 1
                 continue
@@ -98,7 +99,7 @@ class RankIC(Actor):
         c["selectedMeasured"] += complete
         if self.selected_marks and d.selected:
             self.selected_marks(d.at_ns, {
-                i: self.cache.quote_tick(i).bid_price.as_decimal() - d.quotes[i].ask_price.as_decimal()
+                i: self.cache.quote_tick(i).bid_price.as_decimal() - entry_quotes[i].ask_price.as_decimal()
                 if i in marks else None for i in d.selected
             })
         if example is not None:
@@ -107,7 +108,7 @@ class RankIC(Actor):
                 item.update(askToBid=None, midpoint=None)
                 if iid in marks:
                     end = self.cache.quote_tick(iid)
-                    item.update(entryAsk=str(d.quotes[iid].ask_price), exitBid=str(end.bid_price),
+                    item.update(entryAsk=str(entry_quotes[iid].ask_price), exitBid=str(end.bid_price),
                                 exitReceiptNs=str(end.ts_init), askToBid=float(marks[iid][0]),
                                 midpoint=float(marks[iid][1]))
         scores = ranks(d.scores[i] for i in marks)

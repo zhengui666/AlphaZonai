@@ -71,6 +71,22 @@ To evolve a factor, use the same `studies generate` command with a new ID and `-
 
 Use `studies list` for the job history. Native studies support historical replay only.
 
+### Derived minute observations on a native quote tape
+
+For a historical native L1 profile with explicit original QuoteTick selectors, opt
+in with `"sampled_quotes": {"execution_max_age_ns": 1000000000}`. The CLI target
+summary shows `quoteSampling`; leave legacy profiles unchanged. All components
+must inherit `SampledQuoteFactor` and use `on_sampled_quote` for minute history.
+Minute slots require a unique most recent receipt strictly before the boundary;
+the sampled observation stays out of matching. An absent or conflicting latest
+receipt cannot be used as a sampled feature or a selected entry reference.
+The factor config's `max_age_ns` applies to features. Cash IOC orders use actual
+venue quotes with an independent age limit that includes modeled venue arrival.
+Priced rank marks use quote-time freshness, not order-arrival timestamps or
+fills. Existing exits follow the recorded native venue/cache order. This
+option does not add a maker queue or passive fill model. Do not select a
+minute-sampled catalog as the venue tape.
+
 ### Historical SIP trade archives
 
 For a local monthly archive with `universe-inputs/alpaca-calendar.json`, dated `monthly-admitted` or `monthly-prepared` jobs, and `sip-YYYY/YYYY-MM/SYMBOL/trades` payloads and receipts, use the native importer. Month bounds are inclusive. Resume with the same catalog and manifest.

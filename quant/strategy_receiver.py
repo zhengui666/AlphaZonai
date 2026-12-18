@@ -106,6 +106,21 @@ def validate_signal_inputs(schedule):
             raise error from None
 
 
+def sampled_quote_settings(profile):
+    if "sampled_quotes" not in profile:
+        return None
+    config = profile["sampled_quotes"]
+    run = profile["run"]
+    if (not isinstance(config, dict) or config.keys() != {"execution_max_age_ns"}
+            or type(config["execution_max_age_ns"]) is not int
+            or not 0 <= config["execution_max_age_ns"] <= 60_000_000_000
+            or not run["data"] or any(d["data_cls"].split(":")[-1] != "QuoteTick" for d in run["data"])
+            or profile.get("ordered_history") is True
+            or any(v.get("book_type", "L1_MBP") != "L1_MBP" for v in run["venues"])):
+        raise ReceiverError("STRATEGY_PLAN_INVALID", "Sampled quotes require a native L1 quote tape and explicit execution freshness")
+    return config
+
+
 def run_backtest(profile, request):
     start, end, research_end = map(normalize_time, (request["start"], request["end"], request["research_end"]))
     study = request.get("study")
@@ -123,7 +138,8 @@ def run_backtest(profile, request):
               "execution": profile.get("execution", {}), "retrospective": retrospective,
               "benchmark": profile.get("benchmark"),
               "ordered_history": profile.get("ordered_history") is True,
-              "opening_snapshot": profile.get("opening_snapshot") is True}
+              "opening_snapshot": profile.get("opening_snapshot") is True,
+              "sampled_quotes": sampled_quote_settings(profile)}
     catalog = Path(profile["catalog"]).resolve(strict=True)
     if not catalog.is_dir() or not isinstance(profile["run"], dict):
         raise ValueError("Invalid native backtest profile")
@@ -219,6 +235,7 @@ def describe(path):
             return {"revision": rev, "error": "STRATEGY_TARGET_MISSING"}
         try:
             validate_signal_inputs(schedule)
+            sampled = sampled_quote_settings(profile)
         except ReceiverError as exc:
             return {"revision": rev, "error": exc.code}
         # The native calendar filters on UTC release time, not the venue's local date.
@@ -236,7 +253,9 @@ def describe(path):
         delay = (venue.get("latency_model") or {}).get("config", {})
         return dict(revision=rev, dates=dates, inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),
                     fee=fee, latencyNs=delay.get("base_latency_nanos", 0) + delay.get("insert_latency_nanos", 0),
-                    nameCount=len(names), nautilus=NAUTILUS)
+                    nameCount=len(names), nautilus=NAUTILUS,
+                    **({"quoteSampling": {"seconds": 60, "executionMaxAgeNs": sampled["execution_max_age_ns"]}}
+                       if sampled is not None else {}))
     except (KeyError, TypeError, ValueError, OSError, OverflowError, AttributeError):
         return {"error": "STRATEGY_TARGET_CONFIG"}
 

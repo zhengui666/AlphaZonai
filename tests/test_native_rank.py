@@ -29,7 +29,7 @@ def quote(stock, at, bid, ask, event=None):
 
 
 class NativeRankTest(unittest.TestCase):
-    def replay(self, data, scores, selected, times=(T,), age=S, end=T + S + 1):
+    def replay(self, data, scores, selected, times=(T,), age=S, end=T + S + 1, split=False):
         class Publisher(Actor):
             def on_start(self):
                 for stock in scores:
@@ -42,6 +42,10 @@ class NativeRankTest(unittest.TestCase):
                 d = Decision(t, t + S, tuple(s.id for s in selected),
                              {s.id: self.cache.quote_tick(s.id) for s in scores},
                              {s.id: v for s, v in scores.items()})
+                if split:
+                    d = Decision(d.at_ns, d.exit_ns, d.selected,
+                                 {s.id: quote(s, t, 4, 5) for s in scores}, d.scores,
+                                 {A.id: self.cache.quote_tick(A.id)})
                 for _ in range(2):  # The same notification must not double-count a decision.
                     self.msgbus.publish(topic="factor.decision", msg=d)
 
@@ -56,6 +60,16 @@ class NativeRankTest(unittest.TestCase):
         engine.add_actor(Publisher())
         engine.run(start=T - S, end=end)
         return json.loads(json.dumps(actor.report(), allow_nan=False))
+
+    def test_exec_marks_use_only_separate_venue_quotes(self):
+        data = [quote(A, T, 9, 10), quote(B, T, 8, 9),
+                quote(A, T + S, 11, 12), quote(B, T + S, 10, 11)]
+        out = self.replay(data, {A: 1, B: 2}, [A, B], split=True)
+        self.assertEqual((out["priced"], out["missingEntry"], out["selectedMeasured"]), (1, 1, 0))
+        a, b = out["examples"][0]["marks"]
+        self.assertEqual(a["entryAsk"], "10.00")
+        self.assertAlmostEqual(a["askToBid"], .1)
+        self.assertIsNone(b["askToBid"])
 
     def test_midranks_are_exact_and_preserve_order(self):
         self.assertEqual(ranks([]), [])
