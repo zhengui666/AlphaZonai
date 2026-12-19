@@ -4,15 +4,21 @@ import {outputContract} from '../src/output-contract.ts';
 
 test('diagnosis quotes numeric fields from this request with the original units',()=>{
   const {decode}=outputContract('study-diagnosis',JSON.stringify({
-    feedback:[{factor:{count:0}},{factor:{count:37},id:'private'}],comparison:{delta:-0.0123},
+    feedback:[{factor:{count:0}},{factor:{count:37},id:'12345',costs:{pnl:{net:'9007199254740993.00'}}}],
+    comparison:{delta:-0.0123,netDelta:'-6.00'},
   }));
   const quote=(diagnosis:string)=>JSON.parse(decode(JSON.stringify({diagnosis,action:'stop',topic:'missing data'}))).diagnosis;
   assert.equal(quote('{{/feedback/0/factor/count}} vs {{/feedback/1/factor/count}}'), '0 vs 37');
   assert.equal(quote('Delta {{/comparison/delta}}.'),'Delta -0.0123.');
+  assert.equal(quote('{{/feedback/1/costs/pnl/net}} ({{/comparison/netDelta}})'), '9007199254740993.00 (-6.00)');
   assert.equal(quote('{{/feedback/1/id}} or {{/feedback/2/factor/count}}'),'unavailable or unavailable');
   assert.equal(quote('No comparison.'),'No comparison.');
 });
 
+test('a missing plan cannot become the fixed context for later generations',()=>{
+  const {decode}=outputContract('study-plan');
+  assert.throws(()=>decode(JSON.stringify({plan:'  '})));
+});
 
 test('structured replies declare every field and reject changes to the agreed factor contract',()=>{
   function check(schema:any){

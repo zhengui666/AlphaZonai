@@ -12,7 +12,7 @@ export const studyDiagnosis=z.strictObject({
     'factor attribution','market exposure','selection bias','matched controls','missing data','time alignment']),
 });
 export const paperNotes=z.strictObject({formula:text,market:text,costs:text,section:text,mechanism:text});
-export const studyPlan=z.strictObject({plan:text});
+export const studyPlan=z.strictObject({plan:text.trim().min(1)});
 export const studyLiterature=z.strictObject({
   synthesis:text,
   notes:z.array(paperNotes.extend({paperId:text})),
@@ -35,6 +35,15 @@ const contracts={
 
 export type AgentPurpose=keyof typeof contracts;
 
+// Native cash amounts are decimal strings. Preserve their precision and keep identifiers out of prose.
+function cashPath(key:string,path:string){
+  if(key==='comparison')return /^\/(net|midpoint|spreadCost|commission)Delta$/.test(path);
+  return /^\/\d+\/costs\/pnl\/(net|beforeFees|midpoint|commission|spreadCost|fillVsQuoteCost|roundingCost)$/.test(path)
+    ||/^\/\d+\/costs\/(openingBalance|closingBalance|commission|cashEffect|dailyEquityAssessmentsUsd|baseCommissionUsd)$/.test(path)
+    ||/^\/\d+\/costs\/bySelection\/(fullyPriced|missingMarks|unmatched)\/(net|beforeFees|commission|paidMarkUsd)$/.test(path)
+    ||/^\/\d+\/sessions\/(openingBalance|latestBalance|maxFillExposure|monthly\/\d+\/netPnl)$/.test(path);
+}
+
 function quoteNumbers(text:string,data:Record<string,unknown>){
   return text.replace(/\{\{\/(feedback|comparison)((?:\/[\w.-]+)+)\}\}/g,(_,key,path)=>{
     let value=data[key];
@@ -42,6 +51,7 @@ function quoteNumbers(text:string,data:Record<string,unknown>){
       if(!value||typeof value!=='object'||!Object.hasOwn(value,part))return 'unavailable';
       value=(value as Record<string,unknown>)[part];
     }
+    if(typeof value==='string'&&cashPath(key,path)&&/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value))return value;
     return typeof value==='number'?String(value):'unavailable';
   });
 }
