@@ -55,7 +55,11 @@ function quoteNumbers(text:string,data:Record<string,unknown>){
       if(!value||typeof value!=='object'||!Object.hasOwn(value,part))return 'unavailable';
       value=(value as Record<string,unknown>)[part];
     }
-    if(typeof value==='string'&&numericStringPath(key,path)&&/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value))return value;
+    if(typeof value==='string'&&numericStringPath(key,path)){
+      if(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value))return value;
+      // EqualRanks preserves the exact Fraction in each selected mark.
+      if(path.endsWith('/score')&&/^-?\d+\/[1-9]\d*$/.test(value))return value;
+    }
     return typeof value==='number'?String(value):'unavailable';
   });
 }

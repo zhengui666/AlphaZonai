@@ -19,13 +19,14 @@ test('diagnosis quotes numeric fields from this request with the original units'
 test('a requested refinement quotes native quantities and clocks without deciding the action',()=>{
   const costs={bySelection:{fullyPriced:{shares:'47'}},examples:[{price:'5.0400',orderId:'76543',
     submissionQuote:{receiptNs:'1731617300123456789'}}]};
-  const rank={examples:[{marks:[{instrument:'0123',entryAsk:'5.05'}]}]};
+  const rank={examples:[{marks:[{instrument:'0123',entryAsk:'5.05',score:'-17/31',exitBid:'5/1'}]}]};
   const {schema,decode}=outputContract('study-diagnosis',JSON.stringify({parents:[{}],feedback:[{rank,costs}]}));
   assert.deepEqual(schema.required,['diagnosis','topic']);
   const fields=['costs/bySelection/fullyPriced/shares','costs/examples/0/price','costs/examples/0/submissionQuote/receiptNs',
-    'rank/examples/0/marks/0/entryAsk','rank/examples/0/marks/0/instrument','costs/examples/0/orderId'];
+    'rank/examples/0/marks/0/entryAsk','rank/examples/0/marks/0/score','rank/examples/0/marks/0/exitBid',
+    'rank/examples/0/marks/0/instrument','costs/examples/0/orderId'];
   const reply={topic:'liquidity',diagnosis:fields.map(f=>'{{/feedback/0/'+f+'}}').join(' ')};
-  const value={topic:reply.topic,diagnosis:'47 5.0400 1731617300123456789 5.05 unavailable unavailable'};
+  const value={topic:reply.topic,diagnosis:'47 5.0400 1731617300123456789 5.05 -17/31 unavailable unavailable unavailable'};
   assert.deepEqual(JSON.parse(decode(JSON.stringify(reply))),value);
   assert.deepEqual(JSON.parse(decode(JSON.stringify({...reply,action:'keep'}))),value);
 });
