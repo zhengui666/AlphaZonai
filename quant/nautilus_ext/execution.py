@@ -1,6 +1,6 @@
 """Execute one dated selection at a time on a single native USD cash account."""
 from collections import defaultdict
-from decimal import Decimal, ROUND_DOWN
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.model.currencies import USD
@@ -17,7 +17,8 @@ class CashExecution(Strategy):
 
     def __init__(self, *, fee_usd="1", allocation_divisor=3, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
-                 ticket_cap_usd=None, close_slots_ns=None, assessments=None):
+                 ticket_cap_usd=None, close_slots_ns=None, assessments=None,
+                 max_entry_spread_bp=None, min_entry_depth_usd=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -35,6 +36,14 @@ class CashExecution(Strategy):
         self._ticket_cap = None if ticket_cap_usd is None else Decimal(str(ticket_cap_usd))
         if self._ticket_cap is not None and (not self._ticket_cap.is_finite() or self._ticket_cap <= 0):
             raise ValueError("Fixed ticket cap must be positive and finite")
+        try:
+            self._max_entry_spread = None if max_entry_spread_bp is None else Decimal(str(max_entry_spread_bp))
+            self._min_entry_depth = None if min_entry_depth_usd is None else Decimal(str(min_entry_depth_usd))
+        except InvalidOperation as exc:
+            raise ValueError("Entry quote limits must be finite nonnegative numbers") from exc
+        if any(x is not None and (not x.is_finite() or x < 0)
+               for x in (self._max_entry_spread, self._min_entry_depth)):
+            raise ValueError("Entry quote limits must be finite nonnegative numbers")
         self._slots = ()
         if close_slots_ns is not None:
             if (not isinstance(close_slots_ns, list) or not 1 <= len(close_slots_ns) <= 2
@@ -62,7 +71,7 @@ class CashExecution(Strategy):
         self._counts = dict.fromkeys((
             "decisions", "selected", "outsideWindow", "overlapping", "ineligible", "fundingLimited",
             "unfunded", "invalidEntryQuote", "invalidExitQuote", "entryQuoteAlreadyUsed", "exitQuoteAlreadyUsed",
-            "entryDepthLimited", "exitDepthLimited",
+            "entryDepthLimited", "exitDepthLimited", "entrySpreadSkipped", "entryDepthSkipped",
             "buyOrders", "buyRejected", "buyMissed", "buyPartial", "sellOrders", "sellRejected",
             "sellMissed", "sellPartial", "exitRetries"), 0)
 
@@ -158,6 +167,17 @@ class CashExecution(Strategy):
                 self._counts["invalidEntryQuote"] += 1
                 continue
             price = quote.ask_price.as_decimal()
+            if self._max_entry_spread is not None or self._min_entry_depth is not None:
+                bid = quote.bid_price.as_decimal()
+                if (self._max_entry_spread is not None
+                        and 20_000 * (price - bid) > self._max_entry_spread * (price + bid)):
+                    self._counts["entrySpreadSkipped"] += 1
+                    continue
+                if self._min_entry_depth is not None and min(
+                        bid * quote.bid_size.as_decimal(), price * quote.ask_size.as_decimal()
+                ) < self._min_entry_depth:
+                    self._counts["entryDepthSkipped"] += 1
+                    continue
             if self._assessments:
                 low, high = 0, max(0, int(ticket // price))
                 while low < high:
@@ -289,6 +309,8 @@ class CashExecution(Strategy):
         return {**self._counts, "release": self._release,
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
+                **({"maxEntrySpreadBp": str(self._max_entry_spread)} if self._max_entry_spread is not None else {}),
+                **({"minEntryDepthUsd": str(self._min_entry_depth)} if self._min_entry_depth is not None else {}),
                 "allocationDivisor": self._divisor, "retryNs": str(self._retry),
                 **({"ticketCapUsd": str(self._ticket_cap)} if self._ticket_cap is not None else {}),
                 **({"closeSlotsNs": [[str(n) for n in slot] for slot in self._slots],

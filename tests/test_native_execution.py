@@ -106,6 +106,20 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(orders[0].avg_px, 10)
         self.assertEqual(report["invalidEntryQuote"], 0)
 
+    def test_entry_quote_limits_use_selected_venue_quotes_and_leave_exit_unchanged(self):
+        ticks = [tick(S), tick(S, B, bid=9.90), tick(3*S, bid=9.90, bid_size=8)]
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id, B.id))],
+                                     max_entry_spread_bp=12, min_entry_depth_usd="900")
+        self.assertEqual([(o.instrument_id, o.side) for o in orders],
+                         [(A.id, OrderSide.BUY), (A.id, OrderSide.SELL)])
+        self.assertEqual(report["entrySpreadSkipped"], 1)
+        self.assertEqual(report["entryDepthSkipped"], 0)
+
+        orders, report = self.replay([tick(S, bid_size=89)], [(S, 3*S, (A.id,))],
+                                     min_entry_depth_usd=900)
+        self.assertEqual(orders, [])
+        self.assertEqual(report["entryDepthSkipped"], 1)
+
     def test_explicitly_empty_execution_feed_never_falls_back(self):
         orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))], venue_scope=set())
         self.assertFalse(orders)
