@@ -4,7 +4,7 @@ export const maxTranslationChars=16_000;
 type Language='zh-CN'|'en';
 const literal=/⟨[^⟩]+⟩|\[[\w-]{16}\]|```[\s\S]*?```|`[^`\n]*`|https?:\/\/[^\s)\]，。！？；]+|\{[\w.]+\}|\b[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\b/;
 const identifier=/\b(?:[A-Za-z_][\w-]*\/)+[\w-]+|\b\w*_\w+\b|\b[A-Za-z]+-?\d[\w-]*\b|\b[A-Z]?[a-z]+[A-Z][A-Za-z]*\b|\b[A-Za-z]+\.[A-Za-z]\w*\b/;
-const amount=/\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|[+\-−]?[$€£]?(?:(?:\d[\d,]*\d|\d)(?:\.\d+|\.(?=[eE][+\-]?\d))?|\.\d+)(?:[eE][+\-]?\d+)?(?:%|°[CF]|\s*(?:ms|ns|bps?)\b)?|\p{Nd}+/u;
+const amount=/\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|[+\-−]?\d+\/[1-9]\d*(?!\d|\.\d|[eE][+\-]?\d)|[+\-−]?[$€£]?(?:(?:\d[\d,]*\d|\d)(?:\.\d+|\.(?=[eE][+\-]?\d))?|\.\d+)(?:[eE][+\-]?\d+)?(?:%|°[CF]|\s*(?:ms|ns|bps?)\b)?|\p{Nd}+/u;
 const label=/(?<![A-Z] )\b[A-Z]{2,}\b(?! [A-Z]{2})|\[|\]/;
 const link=/\[([^\]\n]+)\](\((?:[^()\\\n]|\\.|\([^()\n]*\))*\))/;
 const fixed=new RegExp([link,literal,identifier,amount,label].map(pattern=>pattern.source).join('|'),'gu');
@@ -25,7 +25,9 @@ export function needsTranslation(text:string,language:Language){
 
 // Distinct slots keep each value attached to its clause when translation changes word order.
 const slot=/⟨[a-z]+\d+⟩/g;
-const slots=(text:string)=>text.match(slot)?.sort().join('');
+// The displayed number already carries its own sign, including on cache hits.
+const slots=(text:string)=>text.match(/(?:[+\-−＋－]\s*(?=⟨(?:percent|money|value)))?⟨[a-z]+\d+⟩/g)
+  ?.map(s=>s.replace(/\s/g,'')).sort().join('');
 // Source numbers and literals are already in slots. Any left in the reply are new.
 const unmasked=new RegExp(literal.source+'|\\p{Nd}','u');
 export function validTranslation(texts:string[],sources:string[]){

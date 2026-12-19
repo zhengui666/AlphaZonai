@@ -31,6 +31,17 @@ test('a requested refinement quotes native quantities and clocks without decidin
   assert.deepEqual(JSON.parse(decode(JSON.stringify({...reply,action:'keep'}))),value);
 });
 
+test('diagnosis preserves execution units and actor scores without copying identifiers',()=>{
+  const factor={examples:[{atNs:'1726000200012345678',scores:{'BRK.B.XNYS':'7/13'},selected:['0440']}],样本数:19};
+  const execution={feeSchedule:{rate:'0.00350',kind:'1234'},closeSlotsNs:[['0','31000000000']]};
+  const {decode}=outputContract('study-diagnosis',JSON.stringify({feedback:[{factor,execution}]}));
+  const paths=['factor/样本数','factor/examples/0/atNs','factor/examples/0/scores/BRK.B.XNYS',
+    'execution/feeSchedule/rate','execution/closeSlotsNs/0/1','factor/examples/0/selected/0','execution/feeSchedule/kind'];
+  const diagnosis=paths.map(path=>'{{/feedback/0/'+path+'}}').join(' ');
+  const reply=decode(JSON.stringify({action:'stop',topic:'liquidity',diagnosis}));
+  assert.equal(JSON.parse(reply).diagnosis,'19 1726000200012345678 7/13 0.00350 31000000000 unavailable unavailable');
+});
+
 test('a missing plan cannot become the fixed context for later generations',()=>{
   const {decode}=outputContract('study-plan');
   assert.throws(()=>decode(JSON.stringify({plan:'  '})));

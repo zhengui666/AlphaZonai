@@ -31,7 +31,8 @@ function simulator(t:any,fail=false){
         if(threadId==='conflict')texts.push(JSON.stringify(other));
         return texts.map((text,i)=>({id:'m'+i,type:'agentMessage',phase:'final_answer',text}));
       };
-      if(method==='thread/turns/list')send({id,result:{data:[{id:'turn-'+p.threadId,status:'completed'}]}});
+      if(method==='thread/turns/list')send({id,result:{data:[{id:'turn-'+p.threadId,
+        status:p.threadId==='interrupted'?'interrupted':'completed'}]}});
       if(method==='thread/items/list')send({id,result:{data:finals(p.threadId).map(item=>({item}))}});
       if(method==='turn/start'){
         const threadId=p.threadId,turnId='turn-'+threadId;
@@ -102,6 +103,13 @@ test('stream and recovery select the same structurally valid final, fold equival
       assert.equal(result.text,'');
     }else assert.equal(JSON.parse(decode(result.text)).source,'no field');
   }
+});
+
+test('recovery distinguishes a missing acknowledged turn from an interruption',async t=>{
+  const api=await simulator(t).initialize();
+  await assert.rejects(api.reconcile('one','attempt','turn-later'),e=>e instanceof Error&&!(e instanceof TurnError));
+  assert.equal(await api.reconcile('one','attempt'),null);
+  assert.equal(await api.reconcile('interrupted','attempt','turn-interrupted'),null);
 });
 
 test('Malformed messages and child exit reject all pending requests',async t=>{

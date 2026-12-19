@@ -90,7 +90,7 @@ test('Markdown captions translate independently of their destination and surroun
 });
 
 test('signed fractions and decimal exponents reach the translator as one value',()=>{
-  const amounts=['-.25','+.5E+3','−.7e-5','1.e-8','-3,210.05'];
+  const amounts=['-.25','+.5E+3','−.7e-5','1.e-8','-3,210.05','-7/19'];
   const plan=translationPlan({language:'zh-CN',texts:amounts.map(v=>'Net change '+v+' USD.')});
   assert.deepEqual(plan.prompt.texts,['Net change ⟨value0⟩ ⟨term1⟩.']);
   assert.deepEqual(plan.restore({texts:['净变动 ⟨value0⟩ ⟨term1⟩。']}).texts,
@@ -99,6 +99,9 @@ test('signed fractions and decimal exponents reach the translator as one value',
 
 test('translations cannot introduce numeric claims outside protected slots',()=>{
   const price=translationPlan({language:'zh-CN',texts:['Price reached $100.']});
+  for(const sign of ['−','+ ','-','＋','－']){
+    assert.throws(()=>price.restore({texts:['价格达到 '+sign+'⟨money0⟩。']}),/MODEL_FORMAT/);
+  }
   for(const extra of ['上涨 15%','下跌 １５％','再加 $20','耗时 5 ms','截至 09:30','误差 -.25e-3']){
     assert.throws(()=>price.restore({texts:['价格达到 ⟨money0⟩，'+extra+'。']}),/MODEL_FORMAT/);
   }

@@ -43,13 +43,16 @@ function numericStringPath(key:string,path:string){
     ||/^\/\d+\/costs\/(openingBalance|closingBalance|commission|cashEffect|dailyEquityAssessmentsUsd|baseCommissionUsd)$/.test(path)
     ||/^\/\d+\/costs\/(bySelection\/(fullyPriced|missingMarks|unmatched)|missingMarkExamples\/\d+\/basket)\/(shares|net|beforeFees|commission|paidMarkUsd)$/.test(path)
     ||/^\/\d+\/costs\/(examples|missingMarkExamples)\/\d+\/([^/]+\/)*(price|quantity|commission|bought|bid|ask|eventNs|receiptNs|submitNs|fillNs|decisionNs|plannedExitNs)$/.test(path)
+    ||/^\/\d+\/execution\/(feeUsd|dailyEquityAssessmentsUsd|maxEntrySpreadBp|minEntryDepthUsd|ticketCapUsd|unsettledUsd|reservedUsd|retryNs|orderLatencyNs|maxAgeNs|closeSlotsNs\/\d+\/\d+)$/.test(path)
+    ||/^\/\d+\/execution\/feeSchedule\/(rate|minimum|capFraction|commission|secSellNotionalRate|tafPerShare|catPerShare)$/.test(path)
+    ||/^\/\d+\/factor\/(signal_inputs\/available_ns|examples\/\d+\/(atNs|exitNs|scores\/[^/]+))$/.test(path)
     ||/^\/\d+\/rank\/examples\/\d+\/(atNs|exitNs|marks\/\d+\/(score|entryAsk|exitBid|exitReceiptNs))$/.test(path)
     ||/^\/\d+\/icSamples\/(midpoint|askToBid)\/(firstAtNs|lastAtNs|firstHorizonNs)$/.test(path)
     ||/^\/\d+\/sessions\/(openingBalance|latestBalance|maxFillExposure|monthly\/\d+\/netPnl)$/.test(path);
 }
 
 function quoteNumbers(text:string,data:Record<string,unknown>){
-  return text.replace(/\{\{\/(feedback|comparison)((?:\/[\w.-]+)+)\}\}/g,(_,key,path)=>{
+  return text.replace(/\{\{\/(feedback|comparison)(\/[^{}\r\n]+)\}\}/g,(_,key,path)=>{
     let value=data[key];
     for(const part of path.slice(1).split('/')){
       if(!value||typeof value!=='object'||!Object.hasOwn(value,part))return 'unavailable';
@@ -58,7 +61,7 @@ function quoteNumbers(text:string,data:Record<string,unknown>){
     if(typeof value==='string'&&numericStringPath(key,path)){
       if(/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value))return value;
       // EqualRanks preserves the exact Fraction in each selected mark.
-      if(path.endsWith('/score')&&/^-?\d+\/[1-9]\d*$/.test(value))return value;
+      if((path.endsWith('/score')||path.includes('/scores/'))&&/^-?\d+\/[1-9]\d*$/.test(value))return value;
     }
     return typeof value==='number'?String(value):'unavailable';
   });

@@ -149,6 +149,8 @@ export class Client extends Rpc {
       if(turn.status==='interrupted')return null;
       return answer(turn,items,decode);
     }
+    // Listing can lag turn/start. Use the bounded history-read retries for an acknowledged turn.
+    if(turnId)throw new Error('Acknowledged Codex turn missing from history');
     return null;
   }
 }
