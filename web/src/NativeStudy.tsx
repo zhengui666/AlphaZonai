@@ -465,7 +465,7 @@ export function NativeStudy({parts, query}: PageProps) {
       {study.detail && <div className={study.repairOf?'muted':'study-negative'}>{study.detail.type} · {t('信号','Signal')} {study.detail.index+1} · {t('行','Line')} {study.detail.line} {study.detail.field}</div>}
       {study.fromReplay && <a href={link('backtests',study.fromReplay)}>{t('来源回测','Original backtest')} · {short(study.fromReplay)} ↗</a>}
       {study.repairOf && <a href={link('research',study.repairOf)}>{t('修订自','Repaired from')} · {short(study.repairOf)} ↗</a>}
-      {study.blockedCallId && <BlockedCall id={study.blockedCallId} onResolved={reload}/>}
+      {study.blockedCallId && <BlockedCall id={study.blockedCallId} onResolved={() => { reload(); list.reload() }}/>}
       {study.brief && !study.hypothesis && <section className="panel stack">
         <h3 className="row"><Sparkles aria-hidden size={16}/>{t('研究想法', 'Research idea')}</h3>
         <div className="study-text">{study.brief}</div>
