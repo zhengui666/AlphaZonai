@@ -11,8 +11,9 @@ The application fills numeric fields from feedback or comparison in original
 units. Use zero-based array positions. Explain derived quantities separately.
 
 State the decisive comparison in one sentence. Name the candidate, the planned
-metric and its direction relative to the baseline. Check which dates and
-observations actually overlap. If alignment is unknown, qualify the comparison.
+metric and its direction relative to the baseline. Match each estimate to
+its own unit and usable sample. Check which dates and observations actually
+overlap. Equal counts alone leave alignment unknown. Qualify such comparisons.
 For a tie or missing outcome, specify which metric is equal or which side
 lacks it. Deltas are candidate minus baseline. Distinguish midpoint and
 ask-to-bid rank IC, selected quote marks and reconciled cash after costs.

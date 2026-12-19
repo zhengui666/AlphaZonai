@@ -97,10 +97,10 @@ function activeId(root:StudyRecord){
 }
 
 function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,parents?:string[]){
-  const {factor:{...factor}={},rank,costs,sessions,coverage,execution}=receipt!.metrics.study;
+  const {factor:{...factor}={},rank,icSamples,costs,sessions,coverage,execution}=receipt!.metrics.study;
   delete (factor as Record<string,unknown>).picks;
   const {daily,...summary}=sessions??{};
-  return {start,end,target,retrospective,factor,rank,costs,coverage,execution,
+  return {start,end,target,retrospective,factor,rank,icSamples,costs,coverage,execution,
     factorCount:factors!.length,parentIndices:parents?.flatMap((id,i)=>factors!.includes(id)?[i]:[]),
     sessions:sessions&&{...summary,invalidSessions:sessions.invalidSessions.length}};
 }

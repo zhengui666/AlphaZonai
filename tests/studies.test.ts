@@ -172,6 +172,7 @@ test('automatic research searches before every generation and reuses only earlie
   const prompts=[],requests=[],queries=[];
   const observations=Array.from({length:12},(_,i)=>({day:i,score:i===0?null:i-1}));
   const partial=[...observations,{day:12}];
+  const icSamples={askToBid:{utcDays:1,firstAtNs:'1',lastAtNs:'2',firstHorizonNs:'1',pricedPairs:6}};
   const app=service(t,async({prompt,onTurn})=>{
     const turnId=randomUUID();
     await onTurn(turnId);
@@ -179,7 +180,7 @@ test('automatic research searches before every generation and reuses only earlie
     return {turnId,retryCount:0,text:JSON.stringify({title:'signal',source:'code '+prompts.length})};
   },async(_settings,_target,input)=>{
     requests.push(input);
-    return {metrics:{study:{rank:{askToBid:{rankIC:requests.length/10}},factor:{observations,partial}}}};
+    return {metrics:{study:{rank:{askToBid:{rankIC:requests.length/10}},icSamples,factor:{observations,partial}}}};
   },async(query,_signal,cutoff)=>{
     queries.push([query,cutoff]);
     return [{kind:'paper',url:query,text:'abstract'},{kind:'report',url:'fed',text:'report'}];
@@ -224,6 +225,7 @@ test('automatic research searches before every generation and reuses only earlie
     const factor=await app.read(round.factor),run=await app.read(round.replay);
     assert.deepEqual(run.factors,[round.factor]);
     assert.deepEqual(app.diagnoses[i].feedback[0].rank,run.receipt.metrics.study.rank);
+    assert.deepEqual(app.diagnoses[i].feedback[0].icSamples,icSamples);
     const detail=app.diagnoses[i].feedback[0].factor;
     assert.deepEqual(detail.observations,{columns:['day','score'],rows:observations.map(Object.values)});
     assert.deepEqual(detail.partial,partial);
