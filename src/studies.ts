@@ -8,7 +8,7 @@ import {json,type Ask} from './agent.ts';
 
 import type {ModelChoice} from './model-settings.ts';
 import {type Factor,archivePapers,annotatedReading,paperId,readingList,checkResearch,linkResearch} from './papers.ts';
-import {nativeFactor,studyDiagnosis,studyPlan,studyLiterature} from './output-contract.ts';
+import {nativeFactor,parentDiagnosis,studyDiagnosis,studyPlan,studyLiterature} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
 import {compareReceipts,type Comparison} from './comparison.ts';
 import {targetSummary,type TargetSummary,callTarget,strategyId,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
@@ -195,7 +195,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           let topic=previous?.topic;
           if(lineage?.feedback?.length&&!diagnosis){
             const prior=JSON.stringify({...market,query,brief,config,researchEnd,parents:lineage.parents,feedback:lineage.feedback});
-            const result=studyDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis',prior,owner(models.diagnostician!))));
+            const result=parentDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis',prior,owner(models.diagnostician!))));
             diagnosis=result.diagnosis.trim();
             if(!diagnosis)throw Error('STUDY_DIAGNOSIS_INVALID');
             topic=result.topic;

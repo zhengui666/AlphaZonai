@@ -19,8 +19,10 @@ lacks it. Deltas are candidate minus baseline. Distinguish midpoint and
 ask-to-bid rank IC, selected quote marks and reconciled cash after costs.
 Discuss only limitations that materially affect this decision.
 
-Apply the brief's decision rule. Use improve to continue with the candidate,
-keep only to retain a supplied baseline, or stop to end without a winner.
+For a requested refinement of supplied parents, explain what to test next.
+When the schema asks for an action, apply the brief's rule. Use improve to
+continue with the candidate, keep only to retain a supplied baseline, or stop
+to end without a winner.
 Give the reason, one discriminating follow-up and a relevant allowed public
 topic. On the final round summarize the limits of the finding. Dates used to
 revise a factor are development history. Avoid causal or profit projections.

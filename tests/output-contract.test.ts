@@ -16,6 +16,20 @@ test('diagnosis quotes numeric fields from this request with the original units'
   assert.equal(quote('No comparison.'),'No comparison.');
 });
 
+test('a requested refinement quotes native quantities and clocks without deciding the action',()=>{
+  const costs={bySelection:{fullyPriced:{shares:'47'}},examples:[{price:'5.0400',orderId:'76543',
+    submissionQuote:{receiptNs:'1731617300123456789'}}]};
+  const rank={examples:[{marks:[{instrument:'0123',entryAsk:'5.05'}]}]};
+  const {schema,decode}=outputContract('study-diagnosis',JSON.stringify({parents:[{}],feedback:[{rank,costs}]}));
+  assert.deepEqual(schema.required,['diagnosis','topic']);
+  const fields=['costs/bySelection/fullyPriced/shares','costs/examples/0/price','costs/examples/0/submissionQuote/receiptNs',
+    'rank/examples/0/marks/0/entryAsk','rank/examples/0/marks/0/instrument','costs/examples/0/orderId'];
+  const reply={topic:'liquidity',diagnosis:fields.map(f=>'{{/feedback/0/'+f+'}}').join(' ')};
+  const value={topic:reply.topic,diagnosis:'47 5.0400 1731617300123456789 5.05 unavailable unavailable'};
+  assert.deepEqual(JSON.parse(decode(JSON.stringify(reply))),value);
+  assert.deepEqual(JSON.parse(decode(JSON.stringify({...reply,action:'keep'}))),value);
+});
+
 test('a missing plan cannot become the fixed context for later generations',()=>{
   const {decode}=outputContract('study-plan');
   assert.throws(()=>decode(JSON.stringify({plan:'  '})));

@@ -11,6 +11,7 @@ export const studyDiagnosis=z.strictObject({
     'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay',
     'factor attribution','market exposure','selection bias','matched controls','missing data','time alignment']),
 });
+export const parentDiagnosis=studyDiagnosis.omit({action:true});
 export const paperNotes=z.strictObject({formula:text,market:text,costs:text,section:text,mechanism:text});
 export const studyPlan=z.strictObject({plan:text.trim().min(1)});
 export const studyLiterature=z.strictObject({
@@ -40,7 +41,9 @@ function numericStringPath(key:string,path:string){
   if(key==='comparison')return /^\/(net|midpoint|spreadCost|commission)Delta$/.test(path);
   return /^\/\d+\/costs\/pnl\/(net|beforeFees|midpoint|commission|spreadCost|fillVsQuoteCost|roundingCost)$/.test(path)
     ||/^\/\d+\/costs\/(openingBalance|closingBalance|commission|cashEffect|dailyEquityAssessmentsUsd|baseCommissionUsd)$/.test(path)
-    ||/^\/\d+\/costs\/bySelection\/(fullyPriced|missingMarks|unmatched)\/(net|beforeFees|commission|paidMarkUsd)$/.test(path)
+    ||/^\/\d+\/costs\/(bySelection\/(fullyPriced|missingMarks|unmatched)|missingMarkExamples\/\d+\/basket)\/(shares|net|beforeFees|commission|paidMarkUsd)$/.test(path)
+    ||/^\/\d+\/costs\/(examples|missingMarkExamples)\/\d+\/([^/]+\/)*(price|quantity|commission|bought|bid|ask|eventNs|receiptNs|submitNs|fillNs|decisionNs|plannedExitNs)$/.test(path)
+    ||/^\/\d+\/rank\/examples\/\d+\/(atNs|exitNs|marks\/\d+\/(score|entryAsk|exitBid|exitReceiptNs))$/.test(path)
     ||/^\/\d+\/icSamples\/(midpoint|askToBid)\/(firstAtNs|lastAtNs|firstHorizonNs)$/.test(path)
     ||/^\/\d+\/sessions\/(openingBalance|latestBalance|maxFillExposure|monthly\/\d+\/netPnl)$/.test(path);
 }
@@ -61,7 +64,7 @@ function studyResponse(purpose:AgentPurpose,prompt?:string){
   if(!prompt)return;
   if(purpose==='study-diagnosis'){
     const data=JSON.parse(prompt),{feedback}=data;
-    const schema=feedback?.length===1&&feedback[0].role==='candidate'
+    const schema=data.parents?.length?parentDiagnosis:feedback?.length===1&&feedback[0].role==='candidate'
       ?studyDiagnosis.extend({action:studyDiagnosis.shape.action.exclude(['keep'])}):studyDiagnosis;
     return schema.transform(x=>({...x,diagnosis:quoteNumbers(x.diagnosis,data)}));
   }
@@ -93,9 +96,10 @@ export function outputContract(purpose:AgentPurpose,prompt?:string){
   const {$schema,...schema}=z.toJSONSchema(contract,{io:'input'});
   return {schema,decode(answer:string){
     const reply=JSON.parse(answer);
-    if(prompt===undefined&&purpose==='study-diagnosis'&&reply&&typeof reply==='object'){
-      // Older diagnoses always continued the candidate.
-      if(!('action' in reply))reply.action='improve';
+    if(purpose==='study-diagnosis'&&reply&&typeof reply==='object'){
+      // Saved manual refinements may still include an unused action.
+      if(!schema.properties?.action)delete reply.action;
+      else if(prompt===undefined&&!('action' in reply))reply.action='improve';
     }
     const value=contract.parse(reply);
     return JSON.stringify(value,(_,item)=>item===null?undefined:item);

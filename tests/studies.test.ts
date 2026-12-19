@@ -27,7 +27,8 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
       if(fields.includes('plan')){plans.push(input);return reply({plan:'Compare spreads'});}
       if(fields.includes('topic')){
         diagnoses.push(input);
-        return reply({action:actions.shift()??'improve',diagnosis:'Check spread drag',topic:'bid ask spread'});
+        const action=fields.includes('action')?actions.shift()??'improve':undefined;
+        return reply({action,diagnosis:'Check spread drag',topic:'bid ask spread'});
       }
       readings.push(input);
       assert.ok(fields.includes('relevance'));
