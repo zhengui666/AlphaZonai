@@ -1,6 +1,19 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {curveGeometry} from '../web/src/PerformanceCurve.ts'
+import {reviewContext} from '../src/review-analysis.ts'
+import {reviewSources} from '../web/src/review-sources.ts'
+
+test('fee citations link every contributing report and leave ordinary references scoped to one', () => {
+  const first = {id:'first',sessionId:'session',mode:'paper' as const,accountId:'A',strategyId:'trend',
+    asOf:'2026-08-03T20:00:00Z',parameters:{'cost/bps':2},currencies:[],balances:[],fills:[],positions:[]}
+  const context = reviewContext([first,{...first,id:'other',accountId:'B'},{...first,id:'second'}],'')
+  const refs = [context.feeTotals[0].ref,context.reports[0].parameters[0].ref]
+  const sources = reviewSources(refs,context)
+  assert.deepEqual(sources.map(s => [s.id,s.kind,s.values]),[
+    ['first','fee-total',[]],['second','fee-total',[]],['first','parameter',['cost/bps']],
+  ])
+})
 
 test('PnL follows event time and preserves intrabucket peaks', () => {
   const point = (ms:number, pnl:number) => ({time:new Date(ms).toISOString(), pnl:String(pnl)})

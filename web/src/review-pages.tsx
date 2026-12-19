@@ -4,6 +4,7 @@ import type {DailyScheduleState} from '../../src/daily-review.ts'
 import type {PerformanceIndex, Report} from '../../src/performance.ts'
 import type {Reviews as ReviewTable} from '../../src/review.ts'
 import type {ReviewContext} from '../../src/review-analysis.ts'
+import {reviewSources} from './review-sources'
 import {errorText, fmt, link, newId, request, short, stamp, type PageProps} from './client'
 import {BlockedCall, Empty, Feedback, PageTitle, useLang, useResource, useTranslation} from './shared'
 import './performance.css'
@@ -369,18 +370,19 @@ function FeeTotals({context}:{context:ReviewContext}) {
 function Sources({refs,context}:{refs:string[];context:ReviewContext|null}) {
   const {t} = useLang()
   if (!refs.length || !context) return null
+  const sources = reviewSources(refs,context)
   return <details className="pf-extra small">
-    <summary className="muted">{t('依据','Sources')} · {refs.length}</summary>
+    <summary className="muted">{t('依据','Sources')} · {sources.length}</summary>
     <div className="stack">
-      {refs.map(ref => {
-        const [id,kind,...values] = ref.split('/')
-        const report = context.reports.find(r => r.ref===id || r.sourceReportIds?.includes(id))
+      {sources.map(({ref,id,kind,values,fees,report}) => {
         const type = ({
           'fee-total':t('手续费','Fees'), instrument:t('品种','Instrument'),parameter:t('参数','Setting'),
           currency:t('币种','Currency'),fill:t('成交','Trade'),position:t('持仓','Position')
         } as Record<string,string>)[kind]
-        return <a key={ref} className="pf-link" href={link('performance',id)}>
-          {[report?.strategyId ?? short(id),type,...values.map(decodeURIComponent)].filter(Boolean).join(' · ')}
+        const labels = fees ? [fees.strategyId,fees.accountId,report?.ref===id && stamp(report.asOf),short(id)] :
+          [report?.strategyId ?? short(id)]
+        return <a key={ref+'/'+id} className="pf-link" href={link('performance',id)}>
+          {[...labels,type,...values].filter(Boolean).join(' · ')}
         </a>
       })}
     </div>
