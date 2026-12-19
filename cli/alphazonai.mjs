@@ -24,7 +24,7 @@ const cashExecution=arg('boolean','Include the native historical cash strategy o
 const output=arg('file','New file for the raw JSON export.');
 const waiting={'wait-ms':integer('Maximum wait in milliseconds (default 30000).',1,2147483647),
   'interval-ms':integer('Polling interval in milliseconds (default 1000).',1,2147483647)};
-const researchProfiles=['lead','research','coder','diagnostician','reviewer'];
+const researchProfiles=['lead','research','coder','diagnostician','reviewer','translator'];
 const settingsFields={
   model:['action','key','profile','connection','model','effort','serviceTier'],
   nautilus:['python','targets','targetsRevision','strategyToken'],
@@ -35,7 +35,7 @@ const commands={
   id:{description:'Generate a request UUID locally.',options:{}},
   doctor:{description:'Inspect the advertised models, strategy targets and strategy-write availability.',options:{}},
   'settings get':{description:'Read settings locally or through Cloudflare Access.',method:'GET',path:'/api/settings',auth:'cloudflare-access',
-    options:{profile:pick('Show effective settings for one research role.',researchProfiles)}},
+    options:{profile:pick('Show effective settings for one model role.',researchProfiles)}},
   'settings set':{description:'Update one settings section locally or through Cloudflare Access.',method:'POST',path:'/api/settings/:section',auth:'cloudflare-access',
     fields:settingsFields,modelActions:['connect-api-key','disconnect-api-key','start-chatgpt-login','cancel-chatgpt-login','disconnect-chatgpt','set-default','set-profile','clear-profile'],researchProfiles,
     options:{section:pick('Settings section.',Object.keys(settingsFields),true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},

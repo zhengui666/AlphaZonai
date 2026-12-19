@@ -1,8 +1,36 @@
 import {translate, type Language} from './client.ts'
 
+const second = 1_000_000_000, minute = 60*second
+
 export function signalSettings(minutes = 30) {
-  const minute = 60_000_000_000
   return {offset_ns: 30*minute, horizon_ns: minutes*minute, max_age_ns: minute}
+}
+
+export function signalFields(lang: Language) {
+  const t = translate(lang)
+  return [
+    {key:'offset_ns', label:t('首次决策时间','First decision'), scale:minute, required:true},
+    {key:'horizon_ns', label:t('观察时长','Time window'), scale:minute, min:1, required:true},
+    {key:'max_age_ns', label:t('报价有效期','Maximum quote age'), scale:second, min:0, required:true},
+    {key:'top', label:t('选取数量','Top picks'), scale:1, min:1},
+    {key:'min_names', label:t('最少标的数','Minimum instruments'), scale:1, min:1},
+    {key:'interval_ns', label:t('决策间隔','Decision interval'), scale:minute, min:0},
+    {key:'max_decisions_per_session', label:t('单日决策上限','Decisions per session'), scale:1, min:1},
+    {key:'end_buffer_ns', label:t('收盘前预留时间','Buffer before close'), scale:second, min:0},
+  ].map(field=>({...field, unit:field.scale===minute ? t('分钟','min') : field.scale===second ? t('秒','s') : ''}))
+}
+
+export function signalValue(key:string, value:number, lang:Language) {
+  const t = translate(lang)
+  if (!key.endsWith('_ns')) return String(value)
+  if (key==='interval_ns' && value===0) return t('每日一次','Once per session')
+  if (key==='offset_ns' && value===0) return t('开盘时','At open')
+  const n = Math.abs(value)
+  const duration = n && n%minute===0 ? n/minute+t(' 分钟',' min')
+    : n%second===0 ? n/second+t(' 秒',' s') : n%1e6===0 ? n/1e6+' ms' : n+' ns'
+  if (key==='offset_ns') return value<0 ? t('收盘前 '+duration, duration+' before close')
+    : t('开盘后 '+duration, duration+' after open')
+  return value<0 ? '−'+duration : duration
 }
 
 export function templates(lang: Language) {

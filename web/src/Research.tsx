@@ -5,12 +5,13 @@ import {
 } from 'lucide-react'
 import type {StudySummary} from '../../src/studies'
 import {readyFactor, type factorLibrary} from '../../src/factor-library'
-import {active, hasRunning, dates, filterStudies, inWorkspace} from './BacktestsData'
+import {running, hasRunning, dates, filterStudies, inWorkspace} from './BacktestsData'
 import {link, stamp, type PageProps} from './client'
-import {Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
+import {Feedback, PageTitle, StudyStatus, useLang, useResource, useTranslation} from './shared'
 import {templates} from './ideas'
 import {Composer} from './Composer'
 import {Lineage} from './Lineage'
+import {lineage} from './lineageLayout'
 import './research.css'
 
 export function Research(props: PageProps) {
@@ -29,7 +30,7 @@ function Workspace({backtests}: {backtests:boolean}) {
     <section className="observatory">
       <h1>{backtests ? t('回测工作台','Backtests') : t('研究工作台','Research desk')}</h1>
       <div className="totals">
-        <span><Clock3/>{t('进行中','Running')} <b>{total(roots.filter(s => active(s.status) && s.status !== 'blocked').length)}</b></span>
+        <span><Clock3/>{t('进行中','Running')} <b>{total(roots.filter(running).length)}</b></span>
         <span><CircleCheck/>{t('已完成','Completed')} <b>{total(roots.filter(s => ['ready','completed'].includes(s.status)).length)}</b></span>
         <a href={link('signals')}><Layers3/>{t('信号','Signals')} <b>{total(studies.filter(readyFactor).length)}</b></a>
       </div>
@@ -90,16 +91,19 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
       (s.query === 'intraday stock returns' ? t('自定义研究','Custom research') : s.query) || types[s.action]
     return {...s,title}
   })
-  const results = filterStudies(items,search).filter(s => {
+  const [results,translation] = useTranslation((text,cache) => filterStudies(items,search,cache).filter(s => {
     if (filter === 'all') return true
     if (filter === 'completed') return s.status === 'ready' || s.status === 'completed'
-    if (filter === 'active') return active(s.status) && s.status !== 'blocked'
+    if (filter === 'active') return running(s)
     return s.status === filter
-  })
+  }).map(s => ({...s,title:text(s.title)})))
   const filtered = search || filter!=='all'
   return <section>
     <div className="split section-title">
-      <h2>{backtests ? t('回测记录','Backtest history') : t('研究记录','Research history')}</h2>
+      <div className="row">
+        <h2>{backtests ? t('回测记录','Backtest history') : t('研究记录','Research history')}</h2>
+        {translation}
+      </div>
       <div className="record-tools">
         <SearchBox title={backtests ? t('搜索回测','Search backtests') : t('搜索研究','Search')} value={search} onChange={setSearch}/>
         <label className="record-filter"><ListFilter size={16}/>
@@ -144,10 +148,18 @@ function Signals({id}: {id?: string}) {
   const [selection,select] = useState<string[]>([])
   const create = <a className="btn primary" href={link('new','generate')}><Plus/>{t('生成信号','New signal')}</a>
   const items = list.data?.factors ?? []
-  const matches = new Set(filterStudies(items,search).map(s=>s.id))
+  const focus = items.find(f => f.id === id) ?? items.find(f => f.parents.length) ?? items[0]
+  const graph = focus && lineage(items,focus.id)
+  const [{matches,titles},translation] = useTranslation((text,cache) => {
+    const matches = filterStudies(items,search,cache).map(item => ({...item,title:text(item.title) || item.id}))
+    const titles = new Map<string,string>()
+    for (const {factor} of graph?.nodes.values() ?? []) titles.set(factor.id,text(factor.title) || factor.id)
+    return {matches,titles}
+  })
   const ids = selection.join(',')
   return <div className="stack">
     <PageTitle title={t('信号库','Signals')}>
+      {translation}
       {access.data?.canImport && <a className="btn" href={link('new','import')}><FileInput/>{t('导入','Import')}</a>}
       {!!items.length && create}
     </PageTitle>
@@ -155,7 +167,7 @@ function Signals({id}: {id?: string}) {
     {list.data && (!items.length ? <div className="empty">
       <span className="sprite folder" aria-hidden="true"/>{t('暂无信号','No saved signals')}{create}
     </div> : <>
-      <Lineage items={items} id={id}/>
+      <Lineage graph={graph} focus={focus} titles={titles}/>
       <div className="split">
         <SearchBox value={search} onChange={setSearch} title={t('搜索信号','Search signals')}/>
         {!!selection.length && <div className="row">
@@ -165,8 +177,8 @@ function Signals({id}: {id?: string}) {
         </div>}
       </div>
       <div className="record-list panel">
-        {!matches.size && <div className="empty">{t('没有匹配的信号','No matches')}</div>}
-        {items.filter(item => matches.has(item.id)).map(item => <div className="signal-row" key={item.id}>
+        {!matches.length && <div className="empty">{t('没有匹配的信号','No matches')}</div>}
+        {matches.map(item => <div className="signal-row" key={item.id}>
           <input type="checkbox" aria-label={item.title} checked={selection.includes(item.id)}
             onChange={e=>select(e.target.checked ? [...selection,item.id] : selection.filter(id => id !== item.id))}/>
           <a className="icon-btn" href={link('signals',item.id)} title={t('查看血缘','View lineage')}

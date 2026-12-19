@@ -115,15 +115,18 @@ export function newId() {
   return Array.from(bytes, (b,i) => ([4,6,8,10].includes(i) ? '-' : '') + b.toString(16).padStart(2,'0')).join('');
 }
 
+const numberFormats: Intl.NumberFormat[] = [];
+function numeric(value: unknown) {
+  return (typeof value === 'number' || (typeof value === 'string' && !!value.trim())) && Number.isFinite(Number(value));
+}
 export function fmt(value: unknown, digits = 4) {
-  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return '—';
-  const n = Number(value);
-  if (!Number.isFinite(n)) return '—';
+  if (!numeric(value)) return '—';
+  const formatter = numberFormats[digits] ??= new Intl.NumberFormat('en-US', {maximumFractionDigits:digits});
   // Keep decimal amounts as supplied rather than rounding through binary floating point.
-  return new Intl.NumberFormat('en-US', {maximumFractionDigits:digits}).format(value as number);
+  return formatter.format(value as number);
 }
 export function pct(value: unknown, digits = 1) {
-  if (fmt(value) === '—') return '—';
+  if (!numeric(value)) return '—';
   return fmt(Number(value) * 100, digits) + '%';
 }
 export function stamp(value: string | number | null | undefined, full = false) {

@@ -2,16 +2,20 @@ import {DatabaseSync} from 'node:sqlite';
 import {summarizePromptCache} from './prompt-cache-metrics.mjs';
 
 // Observe existing Codex turns without opening a model connection or reading prompt bodies.
-export function measurePromptCache(db,studyId){
+export function measurePromptCache(db,studyId=null){
   const rows=db.prepare(`
     SELECT c.connection,c.model,c.purpose,a.call_id,a.status,a.timing_json,a.usage_json,
-      row_number() OVER (PARTITION BY a.thread_id ORDER BY a.rowid) AS sequence
+      max(a.status='succeeded') OVER (
+        PARTITION BY a.thread_id ORDER BY a.rowid ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+      ) AS continued
     FROM model_attempts a JOIN model_calls c ON c.id=a.call_id
-    WHERE c.owner_type='study' AND c.owner_id=? ORDER BY a.rowid
-  `).all(studyId);
+    WHERE $study IS NULL OR (c.owner_type='study' AND (c.owner_id=$study OR c.task_id=(
+      SELECT json_extract(data,'$.task') FROM studies WHERE id=$study
+    ))) ORDER BY a.rowid
+  `).all({$study:studyId});
   return summarizePromptCache(rows.map(row=>({
     connection:row.connection,model:row.model,purpose:row.purpose,callId:row.call_id,
-    turn:row.sequence===1?'first':'later',status:row.status,
+    turn:row.continued?'later':'first',status:row.status,
     timing:JSON.parse(row.timing_json),usage:row.usage_json?JSON.parse(row.usage_json):null,
   })));
 }

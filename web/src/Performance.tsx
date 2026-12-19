@@ -4,7 +4,7 @@ import type {Report} from '../../src/performance.ts'
 import {fmt, link, pct, request, stamp, type PageProps} from './client'
 import {Dialog, Empty, Feedback, PageTitle, TokenField, useLang, useResource} from './shared'
 import {curveGeometry} from './PerformanceCurve'
-import {ModeBadge, ReportFilters, ReviewLinks, useReviews, type ReportIndex} from './review-pages'
+import {ModeBadge, ReportFilters, ReviewLinks, useReviews, useReviewTitles, type ReportIndex} from './review-pages'
 import './performance.css'
 
 const endpoint = '/api/performance'
@@ -81,6 +81,7 @@ function ReportPage({id}: {id:string}) {
   const {t} = useLang()
   const report = useResource<Report>(endpoint+'/'+encodeURIComponent(id))
   const reviews = useReviews(id)
+  const [rows,translation] = useReviewTitles(reviews.data?.reviews ?? [])
   const data = report.data
   return <>
     <PageTitle title={data?.strategyId ?? t('表现报告','Report')} back={link('performance')}>
@@ -98,9 +99,9 @@ function ReportPage({id}: {id:string}) {
       {!!data.currencies.length && <Results report={data}/>}
       <Ledger report={data}/>
       <Feedback {...reviews} retry={reviews.reload}/>
-      {!!reviews.data?.reviews.length && <section className="stack">
-        <h2>{t('相关复盘','Reviews')}</h2>
-        <ReviewLinks reviews={reviews.data.reviews}/>
+      {!!rows.length && <section className="stack">
+        <div className="split"><h2>{t('相关复盘','Reviews')}</h2>{translation}</div>
+        <ReviewLinks reviews={rows}/>
       </section>}
     </div>}
   </>

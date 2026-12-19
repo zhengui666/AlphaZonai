@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {signalSettings, templates} from '../web/src/ideas.ts'
-import {dayAfter, inWorkspace, studyRequest} from '../web/src/BacktestsData.ts'
+import {signalFields, signalSettings, signalValue, templates} from '../web/src/ideas.ts'
+import {dayAfter, inWorkspace, parseSignalSettings, studyRequest} from '../web/src/BacktestsData.ts'
 import {errorText, newId} from '../web/src/client.ts'
 import {strategyId} from '../src/strategy.ts'
 
@@ -17,6 +17,19 @@ test('quick start keeps the same topics and measurement windows in both language
     assert.ok(item.brief.includes(item.minutes+' 分钟'))
     assert.equal(signalSettings(item.minutes).horizon_ns, en[index].minutes*60e9)
   }
+})
+
+test('signal settings describe the session clock and preserve custom parameters', () => {
+  const config = {...signalSettings(15), offset_ns:-30*60e9, filters:[{active:false, limit:null}]}
+  assert.deepEqual(parseSignalSettings(JSON.stringify(config)),config)
+  assert.deepEqual(signalFields('en').filter(f=>f.required).map(f=>f.key),Object.keys(signalSettings()))
+  assert.equal(signalValue('offset_ns', config.offset_ns, 'en'),'30 min before close')
+  assert.equal(signalValue('offset_ns', 0, 'zh-CN'),'开盘时')
+  assert.equal(signalValue('offset_ns', 500e6, 'zh-CN'),'开盘后 500 ms')
+  assert.equal(signalValue('horizon_ns', config.horizon_ns, 'zh-CN'),'15 分钟')
+  assert.equal(signalValue('interval_ns', 0, 'en'),'Once per session')
+  assert.equal(signalValue('max_age_ns', 1, 'en'),'1 ns')
+  assert.equal(signalValue('top', 3, 'en'),'3')
 })
 
 test('one-day backtests include the selected date and default to signals only', () => {

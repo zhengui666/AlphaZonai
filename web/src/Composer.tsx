@@ -4,10 +4,10 @@ import type {StudySummary} from '../../src/studies'
 import {readyFactor} from '../../src/factor-library'
 import type {TargetSummary} from '../../src/strategy'
 import {researchWindow} from '../../src/windows'
-import {dayAfter, lastDay, differentSettings, dates, studyRequest} from './BacktestsData'
+import {dayAfter, lastDay, differentSettings, dates, parseSignalSettings, studyRequest} from './BacktestsData'
 import {link, newId, request, type PageProps} from './client'
-import {Feedback, PageTitle, TokenField, useLang, useResource} from './shared'
-import {signalSettings, templates} from './ideas'
+import {Feedback, PageTitle, TokenField, useLang, useResource, useTranslation} from './shared'
+import {signalFields, signalSettings, templates} from './ideas'
 
 type Action = StudySummary['action']
 type Environments = {enabled:boolean; canImport:boolean; targets:{id:string; label:string; summary:TargetSummary}[]}
@@ -36,14 +36,17 @@ export function Composer({parts,query}:PageProps) {
     generate:refine?t('改进信号','Refine signals'):t('生成信号','New signal'),
     import:t('导入信号','Import signal'),
   }[action]
-  const signals = list.data?.studies.filter(readyFactor) ?? []
-  const parents = refine ? signals.filter(s => selected.includes(s.id)) : []
+  const [signals,translation] = useTranslation(text => (list.data?.studies ?? [])
+    .filter(s => readyFactor(s) && (!refine || selected.includes(s.id)))
+    .map(s => ({...s,title:text(s.title) || s.id})))
+  const parents = refine ? signals : []
   const back = action === 'import' || action === 'generate' ? link('signals') : link(action === 'replay' ? 'backtests' : 'research')
   const replaySourceMissing = action==='replay' && query.has('fromReplay') &&
     !list.data?.studies.some(s=>s.action==='replay' && s.id===query.get('fromReplay'))
   const waiting = env.loading || list.loading
   return <div className="composer stack">
     <PageTitle title={title} back={back}>
+      {translation}
       {idea && <div className={'idea-label row '+idea.id}><span className="sprite"/>{idea.title}</div>}
     </PageTitle>
     <Feedback {...env} retry={env.reload}/>
@@ -246,7 +249,8 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
           <input type="checkbox" name="retrospective" checked={retrospective} onChange={e=>setRetrospective(e.target.checked)}/>
           {t('允许回看信号生成前的数据','Include dates before the signal cutoff')}
         </label>}
-        {!replay && <SignalOptions parent={parents[0]} idea={idea} importing={importing}/>}
+        {!replay && (parents.length ? <input type="hidden" name="config" value={JSON.stringify(parents[0].config)}/>
+          : <SignalOptions minutes={idea?.minutes}/>)}
       </div>
     </details>
     {env.enabled && <TokenField/>}
@@ -264,29 +268,53 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   </form>
 }
 
-function SignalOptions({parent,idea,importing}: {parent?:StudySummary; idea?:Idea; importing:boolean}) {
-  const {t} = useLang()
-  const [minutes, setMinutes] = useState(idea?.minutes ?? 30)
-  const [custom, setCustom] = useState(importing)
-  const settings = JSON.stringify(parent?.config ?? signalSettings(minutes),null,2)
-  if (parent) return <input type="hidden" name="config" value={settings}/>
-  return <>
-    {!importing && <div className="split">
-      <div className="row">
-        {t('观察时长','Time window')}
-        {custom || idea ? null :
-          <select className="duration" aria-label={t('观察时长','Time window')} value={minutes} onChange={e=>setMinutes(Number(e.target.value))}>
-            {[5,15,30,60,120].map(value=>
-              <option key={value} value={value}>{value} {t('分钟','min')}</option>)}
-          </select>}
-        {!custom && idea && <strong>{minutes} {t('分钟','min')}</strong>}
-      </div>
-      <button className="btn compact" type="button" onClick={()=>setCustom(!custom)}>
-        {custom ? t('使用预设','Use preset') : t('自定义 JSON','Custom JSON')}
+function SignalOptions({minutes}: {minutes?:number}) {
+  const {lang,t} = useLang()
+  const [config,setConfig] = useState<StudySummary['config']>(()=>signalSettings(minutes))
+  const [json,setJson] = useState<string>()
+  const [error,setError] = useState<unknown>()
+  const fields = signalFields(lang)
+  const extra = Object.keys(config).filter(key=>!fields.some(f=>f.key===key))
+  const title = t('信号参数','Signal settings')
+  function toggle() {
+    if (json===undefined) return setJson(JSON.stringify(config,null,2))
+    try {
+      setConfig(parseSignalSettings(json))
+      setJson(undefined)
+    } catch (e) { setError(e) }
+  }
+  return <div className="stack">
+    <div className="split">
+      <h3>{title}</h3>
+      <button className="btn compact" type="button" onClick={toggle}>
+        {json===undefined ? t('编辑 JSON','Edit JSON') : t('返回表单','Use form')}
       </button>
-    </div>}
-    {custom ? <label className="field">{t('信号参数','Signal settings')} · JSON
-      <textarea name="config" required className="code-input" spellCheck={false} rows={5} defaultValue={settings}/>
-    </label> : <input type="hidden" name="config" value={settings}/>}
-  </>
+    </div>
+    {json!==undefined ? <>
+      <textarea name="config" aria-label={title+' · JSON'} required className="code-input" spellCheck={false} rows={7}
+        value={json} onChange={e=>{ setJson(e.target.value); setError(undefined) }}/>
+      <Feedback error={error}/>
+    </> : <>
+      <input type="hidden" name="config" value={JSON.stringify(config)}/>
+      <div className="form-pair">
+        {fields.map(({key,label,scale,min,required,unit})=>{
+          const value = config[key]
+          return <label key={key} className="field">
+            {label}{unit && ' · '+unit}
+            <input type="number" required={required} min={(min ?? Number.MIN_SAFE_INTEGER)/scale} max={Number.MAX_SAFE_INTEGER/scale}
+              step={scale===1 ? 1 : 'any'} placeholder={required ? '' : t('默认值','Default')}
+              defaultValue={typeof value==='number' ? value/scale : ''}
+              onChange={e=>{
+                const next = {...config}
+                if (!e.target.value) delete next[key]
+                else next[key] = scale===1 ? e.target.valueAsNumber : Math.round(e.target.valueAsNumber*scale)
+                setConfig(next)
+              }}/>
+          </label>
+        })}
+      </div>
+      <div className="small muted">{t('首次决策从开盘起算，负数表示收盘前。决策间隔为 0 时每天决策一次。','The first decision is relative to the open. Negative values count back from the close. A zero interval schedules one decision per session.')}</div>
+      {!!extra.length && <div className="small muted">{t('自定义参数','Custom settings')} · {extra.join(', ')}</div>}
+    </>}
+  </div>
 }

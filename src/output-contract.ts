@@ -8,7 +8,8 @@ const decision=z.strictObject({
 export const studyDiagnosis=z.strictObject({
   action:z.enum(['improve','keep','stop']),
   diagnosis:text,topic:z.enum(['bid ask spread','transaction costs','market impact','liquidity','price reversal',
-    'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay']),
+    'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay',
+    'factor attribution','market exposure','selection bias','matched controls','missing data','time alignment']),
 });
 export const paperNotes=z.strictObject({formula:text,market:text,costs:text,section:text,mechanism:text});
 export const studyPlan=z.strictObject({plan:text});
@@ -16,12 +17,14 @@ export const studyLiterature=z.strictObject({
   synthesis:text,
   notes:z.array(paperNotes.extend({paperId:text})),
 });
+const reference=z.strictObject({section:text,application:text});
 export const nativeFactor=z.strictObject({
   title:text,source:text,hypothesis:text,
-  references:z.array(z.strictObject({paperId:text,section:text,application:text})),
+  references:z.array(reference.extend({paperId:text})),
 });
 const contracts={
   factor:nativeFactor,
+  translation:z.strictObject({texts:strings}),
   'study-plan':studyPlan,
   'study-literature':studyLiterature,
   'study-diagnosis':studyDiagnosis,
@@ -32,13 +35,39 @@ const contracts={
 
 export type AgentPurpose=keyof typeof contracts;
 
-export function outputContract(purpose:AgentPurpose){
-  const contract=contracts[purpose];
-  const {$schema,...schema}=z.toJSONSchema(contract);
+function paperResponse(purpose:AgentPurpose,prompt?:string){
+  if(!prompt||(purpose!=='study-literature'&&purpose!=='factor'))return;
+  const {literature=[],repair}=JSON.parse(prompt) as {
+    literature:{id:string;notes?:unknown}[];repair?:Partial<z.infer<typeof nativeFactor>>;
+  };
+  if(purpose==='study-literature'){
+    const fresh=literature.filter(p=>!p.notes);
+    return z.strictObject({
+      synthesis:text.trim().min(1),relevance:z.array(text.trim().min(1)).length(literature.length),notes:z.array(paperNotes).length(fresh.length),
+    }).transform(({synthesis,relevance,notes})=>({
+      synthesis:[synthesis,...relevance.map((line,i)=>'['+literature[i].id+'] '+line)].join('\n'),
+      notes:notes.map((note,i)=>({paperId:fresh[i].id,...note})),
+    }));
+  }
+  if(repair?.title&&repair.hypothesis&&repair.references){
+    const {title,hypothesis,references}=repair;
+    return nativeFactor.pick({source:true}).transform(({source})=>({title,source,hypothesis,references}));
+  }
+  return nativeFactor.extend({references:z.array(reference.nullable()).length(literature.length)})
+    .transform(({references,...factor})=>({...factor,
+      references:references.flatMap((ref,i)=>ref?[{paperId:literature[i].id,...ref}]:[]),
+    }));
+}
+
+export function outputContract(purpose:AgentPurpose,prompt?:string){
+  const contract=paperResponse(purpose,prompt)??contracts[purpose];
+  const {$schema,...schema}=z.toJSONSchema(contract,{io:'input'});
   return {schema,decode(answer:string){
     const reply=JSON.parse(answer);
-    // Saved diagnoses predate the action field and always continued the candidate.
-    if(purpose==='study-diagnosis'&&reply&&typeof reply==='object'&&!('action' in reply))reply.action='improve';
+    if(purpose==='study-diagnosis'&&reply&&typeof reply==='object'){
+      // Older diagnoses always continued the candidate.
+      if(!('action' in reply))reply.action='improve';
+    }
     const value=contract.parse(reply);
     return JSON.stringify(value,(_,item)=>item===null?undefined:item);
   }};

@@ -68,6 +68,12 @@ test('model settings report persisted per-connection usage across turns to autho
     const runtime=await (await fetch(url+'/runtime')).json();
     assert.deepEqual(runtime.connections,{'api-key':false,chatgpt:false});
     assert.equal(runtime.engine,'codex');
+    const translate=(language:string,texts:string[])=>fetch(url+'/translate',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({language,texts})});
+    assert.deepEqual(await (await translate('zh-CN',['无需翻译'])).json(),{texts:['无需翻译']});
+    assert.deepEqual(await (await translate('en',['请翻译'])).json(),{code:'MODEL_REQUIRED'});
+    assert.equal((await translate('other',['Hello'])).status,400);
+    assert.equal((await translate('en',['x'.repeat(16001)])).status,400);
     for(const payload of [{action:'connect-api-key',key:'short'},{action:'clear-profile',profile:'unknown'}]){
       const response=await fetch(url+'/settings/model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
       assert.equal(response.status,400);
@@ -87,6 +93,9 @@ test('model settings report persisted per-connection usage across turns to autho
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
         const [row]=studyUsage(tx,key);
         assert.equal(row.totalTokens,usage(units).totalTokens);
+        assert.equal(row.inputTokens,usage(units).inputTokens);
+        assert.equal(row.outputTokens,usage(units).outputTokens);
+        assert.equal(row.cachedInputTokens,usage(units).cachedInputTokens);
         assert.equal(row.attempts,1);
       }
     });

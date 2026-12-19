@@ -78,6 +78,11 @@ test('Codex native sandbox, dynamic tools, schema, usage and history',{timeout:3
   const coder=await restarted.createThread({model,instructions:'Return JSON.'});
   const run=(id:string,prompt:string)=>restarted.execute({threadId:id,attemptId:crypto.randomUUID(),prompt,
     model,effort:'medium',outputSchema,onTurn(){}},AbortSignal.timeout(10000));
+  const next=await run(threadId,'Next');
+  assert.equal(next.usage?.totalTokens,result.usage!.totalTokens+15);
+  assert.deepEqual(requests.at(-1).input.slice(0,requests[0].input.length),requests[0].input);
+  assert.equal(requests[0].prompt_cache_key,threadId);
+  assert.equal(requests.at(-1).prompt_cache_key,threadId);
   const [continued,independent]=await Promise.all([run(fork,'Continue'),run(coder,'No tools')]);
   assert.equal(continued.text,'{"ok":true}');
   assert.equal(independent.text,'{"ok":false}');

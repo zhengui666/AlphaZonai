@@ -30,12 +30,12 @@ export function initializeModelLog(db:DatabaseSync){
   `);
 }
 export type Request={
-  taskId:string;ownerType:'study'|'review';ownerId:string;requestKey:string;sessionKey:string;
+  taskId:string;ownerType:'study'|'review'|'translation';ownerId:string;requestKey:string;sessionKey:string;
   purpose:AgentPurpose;
-  model:ModelChoice;instructions:string;prompt:string;tools:string[];
+  model:ModelChoice;instructions:string;prompt:string;continuation?:string[];tools:string[];
 };
-export type Call={id:string;status:string;result?:string;errorCode?:string;replayUsed:number;rateWaits:number};
-export function reserveCall(tx:Tx,request:Request,resume=false):Call&{created:boolean;request:Request}{
+export type Call={id:string;request:Request;status:string;result?:string;errorCode?:string;replayUsed:number;rateWaits:number};
+export function reserveCall(tx:Tx,request:Request,resume=false):Call{
   const {taskId,ownerType,ownerId,requestKey,sessionKey,purpose,model}=request;
   const data=JSON.stringify(request);
   const prior=tx.db.prepare(`SELECT id,status,result,error_code as errorCode,request_json,replay_used as replayUsed,rate_waits as rateWaits
@@ -44,14 +44,15 @@ export function reserveCall(tx:Tx,request:Request,resume=false):Call&{created:bo
     // A resumed phase can render different text after an upgrade. Deliver the original turn.
     const saved:Request=JSON.parse(String(prior.request_json));
     if(prior.request_json!==data&&(!resume||!isDeepStrictEqual(
-      {...saved,instructions:request.instructions,prompt:request.prompt},JSON.parse(data)
+      {...saved,sessionKey,instructions:request.instructions,prompt:request.prompt,
+        ...(request.continuation&&{continuation:request.continuation})},JSON.parse(data)
     )))throw Error('MODEL_INPUT_CHANGED');
-    return {...prior as unknown as Call,created:false,request:saved};
+    return {...prior as unknown as Call,request:saved};
   }
   const id=randomUUID();
   tx.db.prepare(`INSERT INTO model_calls(id,task_id,owner_type,owner_id,request_key,session_key,purpose,connection,model,request_json,status,created_at)
     VALUES(?,?,?,?,?,?,?,?,?,?,'ready',?)`).run(id,taskId,ownerType,ownerId,requestKey,sessionKey,purpose,model.connection,model.model,data,Date.now());
-  return {id,status:'ready',created:true,replayUsed:0,rateWaits:0,request};
+  return {id,status:'ready',replayUsed:0,rateWaits:0,request};
 }
 
 type Usage=NonNullable<TurnResult['usage']>;
@@ -75,14 +76,24 @@ export function pendingDispatch(tx:Tx,callId:string):Dispatch|undefined{
   const row=tx.db.prepare("SELECT * FROM model_attempts WHERE call_id=? AND status='running'").get(callId);
   if(row)return {id:String(row.id),threadId:String(row.thread_id),turnId:row.turn_id as string|undefined,timing:JSON.parse(String(row.timing_json))};
 }
-export function beginDispatch(tx:Tx,callId:string,threadId:string,queueMs:number,now:number):Dispatch{
+export function dispatchKey(tx:Tx,call:Call,recover:boolean){
+  // A pending attempt belongs to the account that sent it, even after a new login.
+  if(recover)return String(tx.db.prepare('SELECT session_key FROM model_calls WHERE id=?').get(call.id)!.session_key);
+  const {sessionKey,model,ownerType,ownerId}=call.request;
+  if(!model.authRef||!call.request.continuation)return sessionKey;
+  const ref=tx.db.prepare('SELECT auth_ref FROM model_authorizations WHERE owner_type=? AND owner_id=? AND connection=?')
+    .get(ownerType,ownerId,model.connection)?.auth_ref;
+  return sessionKey+':'+(ref??model.authRef);
+}
+export function beginDispatch(tx:Tx,callId:string,threadId:string,queueMs:number,now:number,key?:string):Dispatch{
   const row=tx.db.prepare(`SELECT count(*) as attempts,sum(status='interrupted') as unknown FROM model_attempts WHERE call_id=?`).get(callId)!;
   const id=randomUUID(),replayCount=Number(row.unknown);
   const timing:Attempt={number:Number(row.attempts)+1,startedAt:now,status:'running',queueMs,replayCount,
     ...(replayCount&&{possibleDuplicateCharge:true})};
   tx.db.prepare("INSERT INTO model_attempts(id,call_id,attempt_no,thread_id,status,timing_json) VALUES(?,?,?,?,'running',?)")
     .run(id,callId,timing.number,threadId,JSON.stringify(timing));
-  tx.db.prepare("UPDATE model_calls SET status='running',error_code=NULL WHERE id=?").run(callId);
+  tx.db.prepare("UPDATE model_calls SET status='running',error_code=NULL,session_key=coalesce(?,session_key) WHERE id=?")
+    .run(key??null,callId);
   return {id,threadId,timing};
 }
 export function saveDispatch(tx:Tx,dispatch:Dispatch,usage?:Usage){
@@ -118,12 +129,13 @@ export function accept(tx:Tx,callId:string,key:string,attempt:Dispatch,result:Tu
 }
 
 const summary=`SELECT id,owner_type as ownerType,owner_id as ownerId,request_key as requestKey,purpose,connection,model,
-  status,error_code as errorCode,created_at as createdAt,completed_at as completedAt FROM model_calls`;
+  status,error_code as errorCode,created_at as createdAt,completed_at as completedAt FROM model_calls
+  WHERE owner_type IN ('study','review','translation')`;
 export function listCalls(tx:Tx){
-  return tx.db.prepare(summary+" WHERE owner_type IN ('study','review') ORDER BY created_at DESC").all();
+  return tx.db.prepare(summary+' ORDER BY created_at DESC').all();
 }
 export function showCall(tx:Tx,id:string){
-  const row=tx.db.prepare(summary+" WHERE owner_type IN ('study','review') AND id=?").get(id);
+  const row=tx.db.prepare(summary+' AND id=?').get(id);
   if(!row)return;
   const attempts=tx.db.prepare('SELECT * FROM model_attempts WHERE call_id=? ORDER BY attempt_no').all(id)
     .map(a=>({id:a.id,threadId:a.thread_id,turnId:a.turn_id,...JSON.parse(String(a.timing_json)),usage:a.usage_json?JSON.parse(String(a.usage_json)):null}));
@@ -186,6 +198,8 @@ export function studyUsage(tx:Tx,task:string){
   return tx.db.prepare(`
     SELECT purpose,model,count(*) attempts,
       sum(coalesce(json_extract(usage_json,'$.totalTokens'),0)) totalTokens,
+      sum(coalesce(json_extract(usage_json,'$.inputTokens'),0)) inputTokens,
+      sum(coalesce(json_extract(usage_json,'$.outputTokens'),0)) outputTokens,
       sum(coalesce(json_extract(usage_json,'$.cachedInputTokens'),0)) cachedInputTokens,
       sum(coalesce(json_extract(timing_json,'$.durationMs'),0)) durationMs,
       sum(a.status='running') pending,sum(a.status!='running' AND usage_json IS NULL) missing

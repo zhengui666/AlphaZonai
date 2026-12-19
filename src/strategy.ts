@@ -65,7 +65,6 @@ export async function targetSummary(settings:ReceiverSettings,id:string):Promise
   return (await targetViews({python:settings.python,targets:[target]}))[0].summary;
 }
 
-export type FactorError={type:string;line:number;index:number;field?:string};
 type Request={id:string;profileRevision?:string;study:JsonValue;start:string;end:string;research_end:string};
 const reasons=new Set(['STRATEGY_RECEIVER_TIMEOUT','STRATEGY_CONFIG_MISMATCH','STRATEGY_BACKTEST_DATES',
   'STRATEGY_TITLE_TOO_LONG','STRATEGY_SOURCE_TOO_LARGE','STRATEGY_CONFIG_TOO_LARGE',

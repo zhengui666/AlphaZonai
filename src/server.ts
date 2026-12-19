@@ -7,6 +7,7 @@ import {mkdir,readFile,writeFile,access} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {Store,ctx,type Tx} from './store.ts';
+import {WorkflowError} from './agent.ts';
 import {createCogAlpha} from './extension.ts';
 import {configureCodex,closeCodex} from './codex/client.ts';
 import {modelRoutes} from './model-routes.ts';
@@ -33,7 +34,7 @@ const {data:startup,model:savedModel}=await store.read();
 const nautilusSettings=async()=>(await store.read()).nautilus;
 const models=modelRoutes(store,savedModel);
 const {availableModels}=models;
-const {jobs,Study,PerformanceReview}=createCogAlpha({nautilusSettings});
+const {jobs,Study,PerformanceReview,translate}=createCogAlpha({nautilusSettings});
 
 const DailySchedule=createDailySchedule({modelSettings:reviewModel,startReview});
 await mkdir(startup.stateDir,{recursive:true});
@@ -84,7 +85,9 @@ async function modelSelector(){
     const selected=model.profiles?.[role]??model.defaults;
     if(!selected)throw Error('MODEL_REQUIRED');
     if(!status.connections[selected.connection])throw Error(status.error??'MODEL_CREDENTIAL');
-    return bindAccount(choice(selected,catalog),model);
+    const request=role==='translator'&&!model.profiles?.translator
+      ?{...selected,profile:role,effort:undefined}:selected;
+    return bindAccount(choice(request,catalog),model);
   };
 }
 async function reviewModel(){
@@ -278,7 +281,8 @@ const server=createServer(async (req,res)=>{
     const section=path.match(/^\/api\/settings\/(model|nautilus|review|data)$/)?.[1];
     const quotaRequest=path==='/api/settings/model/quota'&&method==='GET';
     const usageRequest=path==='/api/settings/model/usage'&&method==='GET';
-    if((path==='/api/settings'&&method==='GET')||quotaRequest||usageRequest||(section&&method==='POST')){
+    const translation=path==='/api/translate'&&method==='POST';
+    if((path==='/api/settings'&&method==='GET')||quotaRequest||usageRequest||translation||(section&&method==='POST')){
       const saved=await store.read();
       const writable=local||await cloudflareSettingsAccess(req.headers['cf-access-jwt-assertion'],saved.data);
       if(path==='/api/settings')return send(res,200,writable?await settingsView(saved):{writable:false});
@@ -288,6 +292,7 @@ const server=createServer(async (req,res)=>{
       if((!origin&&req.headers['sec-fetch-site'])||(!local&&origin&&origin!=='https://'+req.headers.host))
         return send(res,403,{code:'SETTINGS_ACCESS'});
       const raw=await body(req,'settings');
+      if(translation)return send(res,200,await translate(root,raw,async()=>(await modelSelector())('translator')));
       if(section&&section!=='model'){
         await store.edit(s=>applySettings(s,section,raw));
         if(section==='review')await syncDailySchedule();
@@ -305,7 +310,7 @@ const server=createServer(async (req,res)=>{
       'INVALID_PERFORMANCE_REPORT'];
     const status=message==='STUDY_PAPER_NOT_FOUND'?404:['SANDBOX_UNAVAILABLE','STUDY_LITERATURE_UNAVAILABLE'].includes(message)?503:invalid.includes(message)?400:
       ['MODEL_CALL_INACTIVE','TARGETS_CHANGED','STUDY_COMPARISON_MISMATCH'].includes(message)?409:
-      message==='PERFORMANCE_REPORT_TOO_LARGE'?413:500;
+      message==='PERFORMANCE_REPORT_TOO_LARGE'?413:error instanceof WorkflowError?502:500;
     if(status===500)console.error(error);
     if(res.headersSent)res.end();
     else send(res,status,{code:status===500?'SERVER_ERROR':message,field,reason,params});

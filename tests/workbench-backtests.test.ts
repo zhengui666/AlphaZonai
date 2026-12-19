@@ -1,14 +1,25 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {accountCurve, active, hasRunning, differentSettings, lastDay, dayAfter, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
+import {factorLibrary} from '../src/factor-library.ts'
+import {highlightPython} from '../web/src/python.ts'
+import {accountCurve, pollStudy, hasRunning, differentSettings, lastDay, dayAfter, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
+
+test('source view highlights Python and keeps embedded markup inert across lines', () => {
+  const {html, lines} = highlightPython('def f():\r\n    return """<img src=x>\n&"""')
+  assert.match(html, /class="hljs-keyword">def</)
+  assert.match(html, /&lt;img src=x&gt;\n&amp;/)
+  assert.equal(lines, '1\n2\n3')
+})
 
 test('native replay search includes source factors and polling stops at terminal states', () => {
   const replay = {action:'replay', status:'completed', task:'task', createdAt:1, researchEnd:'2019-01-01', config:{}} as const
   const studies = [{...replay, id:'replay', factors:['Alpha1']}, {...replay, id:'other'}]
   assert.deepEqual(filterStudies(studies, ' alpha1 '), [studies[0]])
-  assert.equal(active('ready'), false)
-  assert.equal(active('completed'), false)
-  assert.equal(active('backtesting'), true)
+  assert.equal(pollStudy({status:'ready'}), false)
+  assert.equal(pollStudy(replay), false)
+  assert.equal(pollStudy({status:'backtesting'}), true)
+  assert.equal(pollStudy({status:'blocked'}), true)
+  assert.equal(hasRunning({studies:[{...studies[0],status:'blocked'}]}), false)
 })
 
 test('native account performance requires a valid session report even when balances are present', () => {
@@ -23,8 +34,8 @@ test('native account performance requires a valid session report even when balan
 test('library lists ready factors and searches generation and parent', () => {
   const base = {action:'generate',status:'ready',task:'task',createdAt:1,researchEnd:'2019-01-01',config:{}} as const
   const child = {...base,id:'child',parents:['ancestor'],generation:2}
-  const rows = [child,{...base,id:'new',status:'generating' as const}]
-  for (const query of ['', 'ancestor', 'g2']) assert.deepEqual(filterStudies(rows,query,true),[{...child,operator:'mutate',feedback:[],children:[],replays:[]}])
+  const rows = factorLibrary([child,{...base,id:'new',status:'generating' as const}])
+  for (const query of ['', 'ancestor', 'g2']) assert.deepEqual(filterStudies(rows,query),[{...child,operator:'mutate',feedback:[],children:[],replays:[]}])
 })
 
 test('automatic research submits the requested rounds and public search terms',()=>{

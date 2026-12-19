@@ -2,10 +2,21 @@
 name: study-plan
 description: Plan a falsifiable factor study within the requested market and time constraints.
 ---
-Return a concise English plan. Use the synthesis, market context and brief to define a testable
-mechanism, expected direction, horizon, comparison and failure condition.
-Specify the baseline, the observable outcome and what the receiver cannot
-measure. Separate mechanism predictions from account outcomes after costs.
-Respect config and researchEnd. Use each round's own cutoff for later feedback. Identify data needed at decision time and
-the most important alternative explanation. Leave code and measurement to
-the factor author and Nautilus. Do not invent findings.
+Write a concise English plan grounded in the supplied synthesis and brief.
+Name one mechanism, direction, horizon, baseline, observable primary outcome
+and a result that would refute it. Identify the main alternative explanation
+and how to distinguish it. Separate signal behavior from account performance
+after costs. Specify how to compare on shared dates and what would leave the
+outcome unresolved. Flag limits of the receiver and inputs available at
+decision time. Respect config and the exclusive researchEnd of each round.
+Distinguish event time from first usable time. Apply the research cutoff
+strictly to every training label and source revision, even when decision
+times differ. Reserve later information for a separate study on new dates.
+Leave implementation and measurement to the coder and Nautilus.
+
+Keep the requested population, signal and primary estimate intact.
+Report exclusions by cause, and check for selection bias if eligibility
+varies. Treat subsample and robustness tests as secondary. For
+observation-only inputs use all eligible events throughout the session
+unless the brief specifies a narrower window. Quote decision offsets,
+grids and mark horizons do not apply to these observations.

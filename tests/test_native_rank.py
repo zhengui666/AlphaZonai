@@ -98,6 +98,14 @@ class NativeRankTest(unittest.TestCase):
         self.assertAlmostEqual(out["askToBid"]["selectedMean"], -1 / 11)
         self.assertEqual(out["midpoint"], dict(rankIC=None, rankDecisions=0, selectedMean=0))
 
+    def test_distinct_returns_with_the_same_float_still_rank(self):
+        data = [quote(A, T, 99_999_999, 100_000_000), quote(B, T, 99_999_999, 100_000_000.01),
+                quote(A, T + S, 1, 2), quote(B, T + S, 1, 2)]
+        out = self.replay(data, {A: 2, B: 1}, [A, B])
+        first, second = out["examples"][0]["marks"]
+        self.assertEqual(first["askToBid"], second["askToBid"])
+        self.assertEqual(out["askToBid"]["rankIC"], 1)
+
     def test_proportional_returns_tie_on_sparse_clocks(self):
         data = [quote(A, T - 1, 0.99, 1), quote(B, T - 1, 2.97, 3),
                 quote(A, T + S - 1, 1.01, 1.02), quote(B, T + S - 1, 3.03, 3.06),

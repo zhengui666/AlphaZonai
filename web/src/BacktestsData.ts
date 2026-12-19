@@ -1,15 +1,13 @@
 import type {PaperEntry} from '../../src/papers.ts'
-import {factorLibrary} from '../../src/factor-library.ts'
 import type {StudySummary} from '../../src/studies.ts'
 
 export function inWorkspace(study: Pick<StudySummary,'action'|'researchId'>, backtests: boolean) {
   return backtests ? study.action === 'replay' : study.action !== 'replay' && !study.researchId
 }
 
-export function filterStudies(studies: StudySummary[], search: string, library = false) {
-  if (library) studies = factorLibrary(studies)
+export function filterStudies<T extends StudySummary>(studies: T[], search: string, translations?: ReadonlyMap<string,string>) {
   const q = search.trim().toLowerCase()
-  return q ? studies.filter(s => [s.id, s.title, s.query, s.target, ...(s.factors ?? []), ...(s.parents ?? []),
+  return q ? studies.filter(s => [s.id, s.title, s.title && translations?.get(s.title), s.query, s.target, ...(s.factors ?? []), ...(s.parents ?? []),
     (s.action === 'generate'||s.action==='import') ? `G${s.generation ?? 1}` : undefined]
     .some(field => field?.toLowerCase().includes(q))) : studies
 }
@@ -18,8 +16,12 @@ export function validAccount(report?: {sessions: number; latestBalance: string |
   return !!report && report.sessions > 0 && report.latestBalance != null && report.invalidSessions.length === 0
 }
 
-export function active(status: StudySummary['status']) {
-  return status === 'generating' || status === 'backtesting' || status === 'blocked'
+export function running({status}: Pick<StudySummary,'status'>) {
+  return status === 'generating' || status === 'backtesting'
+}
+
+export function pollStudy(study: Pick<StudySummary,'status'>) {
+  return running(study) || study.status === 'blocked'
 }
 
 // Date pickers include the final day. The receiver uses an exclusive end date.
@@ -29,13 +31,18 @@ export function dayAfter(iso:string) {
   return end.toISOString().slice(0,10)
 }
 
+export function parseSignalSettings(text:string):StudySummary['config'] {
+  let config
+  try { config = JSON.parse(text) }
+  catch { throw Error('STUDY_CONFIG_INVALID') }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('STUDY_CONFIG_INVALID')
+  return config
+}
+
 export function studyRequest(action:string,id:string,data:FormData,parents:string[]) {
   const replay = {target:data.get('target'),start:data.get('start'),end:data.get('end'),execute:data.has('execute')}
   if (action==='replay') return {action,id,...replay,...(data.has('fromReplay') && {fromReplay:data.get('fromReplay')}),factors:data.getAll('factors'),retrospective:data.has('retrospective')}
-  let config: unknown
-  try { config = JSON.parse(String(data.get('config'))) }
-  catch { throw Error('STUDY_CONFIG_INVALID') }
-  if (!config || typeof config !== 'object' || Array.isArray(config)) throw Error('STUDY_CONFIG_INVALID')
+  const config = parseSignalSettings(String(data.get('config')))
   if (action==='import') return {action,id,title:data.get('title'),source:data.get('source'),config,researchEnd:data.get('researchEnd')}
   const query = String(data.get('query')).trim()
   if (!query) throw Error('STUDY_QUERY_REQUIRED')
@@ -45,9 +52,9 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
   return {...definition,researchEnd:data.get('researchEnd'),...(parents.length && {parents}),...(feedback.length && {feedback})}
 }
 
-export function filterPapers(papers:PaperEntry[],search:string) {
+export function filterPapers(papers:PaperEntry[],search:string,translations?:ReadonlyMap<string,string>) {
   const q=search.trim().toLowerCase()
-  return q ? papers.filter(p=>[p.title,p.source,p.doi,p.arxivId,p.published,p.text,...p.factors,...Object.values(p.notes??{})]
+  return q ? papers.filter(p=>[p.title,translations?.get(p.title),p.source,p.doi,p.arxivId,p.published,p.text,...p.factors,...Object.values(p.notes??{})]
     .some(field=>field?.toLowerCase().includes(q))) : papers
 }
 
@@ -81,5 +88,5 @@ export function dates(study: StudySummary) {
 }
 
 export function hasRunning({studies}:{studies:StudySummary[]}) {
-  return studies.some(s=>active(s.status) && s.status!=='blocked')
+  return studies.some(running)
 }

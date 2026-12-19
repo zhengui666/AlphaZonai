@@ -3,11 +3,11 @@ import {
   Bot, Check, Clock3, Database, ExternalLink, KeyRound, LockKeyhole, Plus, Trash2,
   Unplug, Waypoints,
 } from 'lucide-react'
-import { researchProfileNames, type ModelChoice, type ResearchProfile } from '../../src/model-settings'
+import { profileEffort, researchProfileNames, type ModelChoice, type ResearchProfile } from '../../src/model-settings'
 import type { modelRoutes } from '../../src/model-routes'
 import type { modelUsage } from '../../src/model-log'
 import type { Target } from '../../src/strategy'
-import { fmt, link, request, type PageProps } from './client'
+import { fmt, link, pct, request, type PageProps } from './client'
 import { changes, type Preferences, type Section } from './settings'
 import { Dialog, Empty, Feedback, PageTitle, useLang, useResource } from './shared'
 import './settings.css'
@@ -150,7 +150,7 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
         <details className="prefs-separator">
           <summary>{t('按任务设置', 'Choose by task')}</summary>
           <div className="stack">
-            <p className="small muted">{t('未单独设置的任务使用默认模型。每项研究调用一次规划模型，每代调用文献和因子模型，有回测反馈时再调用诊断模型。', 'Tasks inherit the default model. Each study calls the planner once. Each generation calls the literature and coding models, plus diagnosis when replay feedback is available.')}</p>
+            <p className="small muted">{t('未单独设置的任务使用默认模型。点击翻译时，仅翻译与界面语言不同的内容。', 'Tasks inherit the default model. Click Translate to read content in the interface language.')}</p>
             {researchProfileNames.map(role => <Profile key={role} model={model} role={role} save={save} />)}
           </div>
         </details>
@@ -183,6 +183,7 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
     coder: t('因子编写', 'Factor coding'),
     diagnostician: t('回测诊断', 'Backtest diagnosis'),
     reviewer: t('交易复盘', 'Trade review'),
+    translator: t('翻译', 'Translation'),
   }[role] : t('模型', 'Model')
   const inherit = !choice && !!role
   const changed = choice?.connection !== stored?.connection || choice?.model !== stored?.model ||
@@ -200,7 +201,8 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
       <select value={choice ? selected ? model.models.indexOf(selected) : 'missing' : ''} onChange={event => {
         const m = model.models[Number(event.target.value)]
         setChoice(event.target.value ? {
-          connection: m.connection, model: m.id, effort: m.defaultEffort, serviceTier: m.defaultServiceTier,
+          connection: m.connection, model: m.id, serviceTier: m.defaultServiceTier,
+          effort: profileEffort(m, role),
         } : null)
       }}>
         <option value="" disabled={!role}>{role ? t('使用默认模型', 'Use default') : t('选择模型', 'Choose model')}</option>
@@ -380,7 +382,7 @@ function Usage({ connected }: { connected: boolean }) {
     {models.map(([name, usage]) => {
       const stats = [
         [t('输入', 'Input'), usage.inputTokens],
-        [t('其中缓存读取', 'Of input · cached'), usage.cachedInputTokens],
+        [t('其中缓存读取', 'Of input · cached') + (usage.inputTokens && usage.cachedInputTokens != null ? ' · '+pct(usage.cachedInputTokens / usage.inputTokens) : ''), usage.cachedInputTokens],
         [t('缓存写入', 'Cache writes'), usage.cacheWriteInputTokens],
         [t('输出', 'Output'), usage.outputTokens],
         [t('其中推理', 'Of output · reasoning'), usage.reasoningOutputTokens],

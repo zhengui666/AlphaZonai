@@ -10,14 +10,24 @@ from .factor import Decision, fresh_quote
 
 def ranks(values) -> list[Fraction]:
     """One-based ascending midranks in input order, preserving exact comparisons."""
+    return [Fraction(rank, 2) for rank in _double_ranks(values)]
+
+
+def _double_ranks(values, key=None):
+    # Correlation is scale invariant. Twice every midrank is an exact integer.
     values = list(values)
-    counts = Counter(values)
-    rank = {}
+    ranks = Counter(values)
     below = 0
-    for value in sorted(counts):
-        rank[value] = below + Fraction(counts[value] + 1, 2)
-        below += counts[value]
-    return [rank[value] for value in values]
+    for value in sorted(ranks, key=key):
+        size = ranks[value]
+        ranks[value] = 2 * below + size + 1
+        below += size
+    return [ranks[value] for value in values]
+
+
+def _return_key(value):
+    # Compare bounded price ratios cheaply, with exact ordering for float collisions.
+    return float(value), value
 
 
 class RankIC(Actor):
@@ -111,10 +121,11 @@ class RankIC(Actor):
                     item.update(entryAsk=str(entry_quotes[iid].ask_price), exitBid=str(end.bid_price),
                                 exitReceiptNs=str(end.ts_init), askToBid=float(marks[iid][0]),
                                 midpoint=float(marks[iid][1]))
-        scores = ranks(d.scores[i] for i in marks)
+        scores = _double_ranks(d.scores[i] for i in marks)
         for j, total in enumerate(self._totals.values()):
             try:
-                total["ic"] += correlation(scores, ranks(m[j] for m in marks.values()))
+                returns = _double_ranks((m[j] for m in marks.values()), _return_key)
+                total["ic"] += correlation(scores, returns)
                 total["n"] += 1
             except StatisticsError:  # Fewer than two pairs or a constant rank.
                 pass

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import type {Report} from '../src/performance.ts';
-import {decisionPrompt,diagnosisPrompt,hasDailyActivity,reviewContext,validateDecisions,validateDiagnosis} from '../src/review-analysis.ts';
+import {decisionPrompt,diagnosisPrompt,hasDailyActivity,questionPrompt,reviewContext,validateAnswer,validateDecisions,validateDiagnosis} from '../src/review-analysis.ts';
 
 const time=(day:number)=>new Date(Date.UTC(2026,10,day)).toISOString();
 function report(account:string,days:number[],outcomes:string[]):Report {
@@ -40,17 +40,53 @@ test('requires grounded observations and accepts only the decisions supported by
   const diagnosis=validateDiagnosis({findings:[finding]},context);
   const [label,reportData]=diagnosisPrompt(context).split('\n');
   const decisionText=decisionPrompt(context,diagnosis);
-  assert.deepEqual(JSON.parse(reportData),context);
+  const [row]=JSON.parse(reportData).reports;
+  assert.ok(!decisionText.includes(source.id));
+  assert.deepEqual(JSON.parse(decisionText.split('\n').at(-1)!).findings[0].refs,[row.ref]);
+  assert.deepEqual(validateDiagnosis({findings:[{...finding,refs:[row.ref]}]},context),diagnosis);
   assert.ok(decisionText.startsWith(label+'\n'+reportData+'\n'));
   assert.match(decisionText,/One reported close/);
   const change={action:'adjust',refs,reason:'Test the reported stop',uncertainty:'One outcome',nextStep:'Compare an adjacent setting on held-out data'};
   const decisions={strategy:{...change,action:'keep'},portfolio:{...change,action:'insufficient'},parameters:change};
   assert.deepEqual(validateDecisions(decisions,context),decisions);
+  assert.deepEqual(validateDecisions({parameters:{...change,refs:[row.parameters[0].ref]}},context),{parameters:change});
   assert.throws(()=>validateDiagnosis({findings:[{...finding,refs:[source.id+'/fill/missing']}]},context),/MODEL_FORMAT/);
   assert.throws(()=>validateDecisions({...decisions,parameters:{...change,refs:[refs[0],refs[0]]}},context),/MODEL_FORMAT/);
   assert.throws(()=>validateDecisions({...decisions,parameters:{...change,action:'deploy'}},context),/MODEL_FORMAT/);
   assert.deepEqual(validateDecisions({parameters:change},context),{parameters:change});
   assert.deepEqual(validateDecisions({},context),{});
+});
+
+test('reused order and trade IDs at distinct times have independent review references',()=>{
+  const source=report('A',[1,2,3],['1 USD','2 USD','3 USD']);
+  const [first,second]=source.fills;
+  Object.assign(second,{tradeId:first.tradeId,orderId:first.orderId});
+  const context=reviewContext([source],'Compare the two executions');
+  const {fills}=context.reports[0];
+  assert.notEqual(fills[0].ref,fills[1].ref);
+  assert.equal(fills[2].ref,source.id+'/fill/BTC-PERP/order-3/trade-3');
+  const [a,b]=JSON.parse(questionPrompt(context).split('\n').at(-1)!).reports[0].fills;
+  assert.deepEqual(validateAnswer({answer:'Two executions',refs:[b.ref,a.ref]},context).refs,
+    [fills[1].ref,fills[0].ref]);
+});
+
+test('review row selections recover stored sources without altering prose, amounts or timestamps',()=>{
+  const first=report('A',[1],['-0.00000001 USD']);
+  const repeat={...first,id:'00000000-0000-4000-8000-000000000007'};
+  const context=reviewContext([first,repeat],'What did the two reports record?','en');
+  const prompt=questionPrompt(context);
+  const {reports:[a,b],feeTotals:[group]}=JSON.parse(prompt.split('\n').at(-1)!);
+  assert.ok(![first.id,repeat.id,first.sessionId].some(id=>prompt.includes(id)));
+  assert.deepEqual(group.sourceReportIds,[a.ref,b.ref]);
+  assert.equal(a.positions[0].realizedPnl,first.positions[0].realizedPnl);
+  assert.equal(a.fills[0].time,first.fills[0].time);
+  const answer='Account A, position 1, reported -0.00000001 USD.';
+  assert.deepEqual(validateAnswer({answer,refs:[group.ref]},context),{answer,refs:[first.id+'/fee-total']});
+  assert.deepEqual(validateAnswer({answer,refs:[a.positions[0].ref,b.ref]},context),{
+    answer,refs:[context.reports[0].positions[0].ref,repeat.id],
+  });
+  for(const refs of [[a.ref],[group.ref,group.ref],[group.ref,'9999'],[group.ref,first.id],[a.sessionId,b.ref]])
+    assert.throws(()=>validateAnswer({answer,refs},context),/MODEL_FORMAT/);
 });
 
 test('keeps overlapping captures and modes separate, samples native fills, and exposes empty coverage',()=>{

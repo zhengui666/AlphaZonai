@@ -96,12 +96,12 @@ function activeId(root:StudyRecord){
   return current?.baselineReplay??current?.replay??current?.factor??root.id;
 }
 
-function feedback(tx:Tx,key:string){
-  const {id,factors,start,end,target,retrospective,receipt}=getStudy(tx,key)!;
+function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,parents?:string[]){
   const {factor:{...factor}={},rank,costs,sessions,coverage,execution}=receipt!.metrics.study;
   delete (factor as Record<string,unknown>).picks;
   const {daily,...summary}=sessions??{};
-  return {id,factors,start,end,target,retrospective,factor,rank,costs,coverage,execution,
+  return {start,end,target,retrospective,factor,rank,costs,coverage,execution,
+    factorCount:factors!.length,parentIndices:parents?.flatMap((id,i)=>factors!.includes(id)?[i]:[]),
     sessions:sessions&&{...summary,invalidSessions:sessions.invalidSessions.length}};
 }
 
@@ -130,7 +130,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
     phases:{run:async({input,state},api,ctx)=>{
       const root=(await api.snapshot(StudyRecord,input.id,ctx))!;
       const id=state.checkpoint.diagnose?root.id:activeId(root);
-      const market={target:root.target,marketContext:input.destination?.target.marketContext,environment:root.environment,
+      const market={target:root.target,marketContext:input.destination?.target.marketContext,
+        environment:root.environment&&{...root.environment,revision:undefined},
         execute:root.execute,initialCutoff:root.researchEnd};
       const current=root.rounds?.at(-1),previous=root.rounds?.at(-2);
       let conclusion:Partial<Round>|undefined;
@@ -143,16 +144,16 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const candidate=(await api.snapshot(StudyRecord,round.replay!))!;
           const baseline=round.baselineReplay&&await api.snapshot(StudyRecord,round.baselineReplay);
           const comparison=baseline?await compareReceipts(input.destination!.python,baseline.receipt!,candidate.receipt!,api.signal):undefined;
-          const reports=await api.transaction(tx=>[round.replay!,...(round.baselineReplay?[round.baselineReplay]:[])].map(key=>{
-            const report=feedback(tx,key);
-            const {hypothesis,title}=getStudy(tx,report.factors![0])!;
-            return {...report,title,hypothesis};
+          const reports=await api.transaction(tx=>(baseline?[candidate,baseline]:[candidate]).map(replay=>{
+            const {hypothesis,title}=getStudy(tx,replay.factors![0])!;
+            return {...feedback(replay),role:replay===candidate?'candidate':'baseline',title,hypothesis};
           }));
           const {daily,...comparisonSummary}=comparison??{};
-          const prompt=JSON.stringify({...market,brief:root.brief,query:root.query,plan:root.plan,config,
-            researchEnd:candidate.end,feedback:reports,comparison:comparison&&{...comparisonSummary,days:daily?.length},final:root.rounds!.length===root.generations});
+          const continuation={researchEnd:candidate.end,feedback:reports,
+            comparison:comparison&&{...comparisonSummary,days:daily?.length},final:root.rounds!.length===root.generations};
+          const prompt=JSON.stringify({...market,brief:root.brief,query:root.query,plan:root.plan,config,...continuation});
           const {diagnosis,topic,action}=studyDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis:'+candidate.id,
-            prompt,{ownerId:root.id,model:input.models!.diagnostician!})));
+            prompt,{ownerId:root.id,model:input.models!.diagnostician!,generation:root.rounds!.length,continuation})));
           if(!diagnosis.trim())throw Error('STUDY_DIAGNOSIS_INVALID');
           conclusion={comparison,diagnosis,topic,decision:action,
             selectedFactor:action==='stop'?undefined:action==='keep'&&baseline?baseline.factors![0]:round.factor};
@@ -161,10 +162,10 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const lineage=record.parents&&await api.transaction(tx=>({
             generation:record.generation,
             parents:record.parents!.map(key=>{
-              const {id,title,source,hypothesis,generation=1}=getStudy(tx,key)!;
-              return {id,title,source,hypothesis,generation};
+              const {title,source,hypothesis,generation=1}=getStudy(tx,key)!;
+              return {title,source,hypothesis,generation};
             }),
-            feedback:record.feedback?.map(key=>feedback(tx,key)),
+            feedback:record.feedback?.map(key=>feedback(getStudy(tx,key)!,record.parents)),
           }));
           const models=input.models!;
           const owner=(model:ModelChoice)=>({ownerId:id,model});
@@ -203,28 +204,33 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             const rows=await archivePapers(tx,literature!);
             // Resume with the same reading assignment even if a parallel study added notes.
             item.newPaperIds=rows.filter(p=>!p.notes).map(p=>p.id);
-            const docs=rows.map(({factors,...doc})=>item.newPaperIds!.includes(doc.id)?{...doc,notes:undefined}:doc);
+            const docs=rows.map(({factors,...doc})=>doc);
             Object.assign(item,{literature:docs,diagnosis,followupQuery,followupError,followupPaperIds});
             return docs;
           });
           const evaluation=root.rounds&&researchWindow(root.start!,root.end!,root.generations!,root.rounds.length-1,input.dates);
-          const context={...market,brief,config,query,researchEnd,evaluation,diagnosis,followupQuery,followupError,followupPaperIds};
+          const window={researchEnd,evaluation,diagnosis,followupQuery,followupError,followupPaperIds};
+          const context={...market,brief,config,query,...window};
           let plan=root.plan;
-          const reading=JSON.stringify({...context,plan,literature:readingList(papers)});
           const repair=record.repairOf?await api.snapshot(StudyRecord,record.repairOf):undefined;
           const {notes,synthesis}=repair?{notes:[],synthesis:repair.synthesis}:
-            studyLiterature.parse(json(await ask(api,ctx,'study:literature',reading,owner(models.research))));
+            studyLiterature.parse(json(await ask(api,ctx,'study:literature',
+              JSON.stringify({...context,plan,literature:readingList(papers)}),owner(models.research))));
           const annotated=repair?readingList(papers):annotatedReading(papers,notes);
           if(!plan){
             const scope=JSON.stringify({...context,synthesis,literature:annotated,generations:root.generations});
             plan=studyPlan.parse(json(await ask(api,ctx,'study:plan',scope,owner(models.lead)))).plan;
             await api.transaction(async tx=>{(await tx.edit(StudyRecord,root.id,null)).plan=plan;});
           }
-          const prompt=JSON.stringify({...context,plan,synthesis,literature:annotated,...lineage,
-            repair:repair&&{source:repair.source,hypothesis:repair.hypothesis,error:record.detail,
-              instruction:'Fix only this implementation error. Preserve the hypothesis and selection logic.'}});
-          const reply=await ask(api,ctx,'study:factor',prompt,{...owner(models.coder),skill:record.skill});
+          const continuation={...window,synthesis,literature:annotated,...lineage,
+            repair:repair&&{title:repair.title,source:repair.source,hypothesis:repair.hypothesis,
+              references:repair.references,error:record.detail}};
+          const prompt=JSON.stringify({...market,brief,config,query,plan,...continuation});
+          const reply=await ask(api,ctx,'study:factor',prompt,{...owner(models.coder),skill:record.skill,
+            generation:record.generation,continuation:repair?{repair:continuation.repair}:continuation});
           const answer={...nativeFactor.parse(json(reply)),notes};
+          // A code correction cannot redefine the experiment or change its citations.
+          if(repair)Object.assign(answer,{title:repair.title,hypothesis:repair.hypothesis,references:repair.references});
           const {title,source,hypothesis,references}=answer;
           if(!validTitle(title)||!validSource(source))throw Error('STUDY_FACTOR_INVALID');
           checkResearch(papers,answer);

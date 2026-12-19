@@ -4,7 +4,7 @@ import type {PaperEntry} from '../../src/papers'
 import type {StudySummary} from '../../src/studies'
 import {filterPapers} from './BacktestsData'
 import {link, request, short, type PageProps} from './client'
-import {Dialog, Empty, Feedback, PageTitle, TokenField, useLang, useResource} from './shared'
+import {Dialog, Empty, Feedback, PageTitle, TokenField, useLang, useResource, useTranslation} from './shared'
 import './papers.css'
 
 type Title = Pick<PaperEntry, 'id' | 'kind' | 'title' | 'published' | 'source' | 'notes'>
@@ -36,7 +36,8 @@ function AddPapers({onSaved, onClose}: {onSaved: () => void; onClose: () => void
   const [source, setSource] = useState<Source>('all')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<unknown>()
-  const [saved, setSaved] = useState<Title[]>()
+  const [results, setSaved] = useState<Title[]>()
+  const [saved,translation] = useTranslation(text => results?.map(p => ({...p,title:text(p.title)})))
   const doi = source === 'doi'
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -68,7 +69,7 @@ function AddPapers({onSaved, onClose}: {onSaved: () => void; onClose: () => void
   return <Dialog title={saved ? t('已保存', 'Saved') : t('添加资料', 'Add sources')} onClose={onClose}>
     {saved ? <div className="stack">
       <div className="paper-list">{saved.map(paper => <PaperRow key={paper.id} paper={paper} onOpen={onClose}/>)}</div>
-      <button className="btn primary" onClick={onClose}>{t('完成', 'Done')}</button>
+      <div className="row">{translation}<button className="btn primary" onClick={onClose}>{t('完成', 'Done')}</button></div>
     </div> : <form className="stack" onSubmit={submit}>
       <div className="tabs">
         {(['all', 'arxiv', 'doi'] as const).map(value =>
@@ -102,18 +103,23 @@ function PaperDetail({paper}: {paper: PaperEntry}) {
   const {notes, url, fullTextUrl, pdf, doi, arxivId} = paper
   const full = fullTextUrl ?? pdf?.url
   const research = link('new', 'research') + '?' + new URLSearchParams({query: paper.title.slice(0, 300)})
-  const fields = [
-    [t('市场', 'Market'), notes?.market],
-    [t('费用', 'Costs'), notes?.costs],
-    [t('计算方法', 'Calculation'), notes?.formula],
-    [t('章节', 'Section'), notes?.section],
-  ]
+  const [view,translation] = useTranslation(text => ({
+    title:text(paper.title), mechanism:text(notes?.mechanism), excerpt:text(paper.text),
+    fields:[
+      [t('市场', 'Market'), text(notes?.market)],
+      [t('费用', 'Costs'), text(notes?.costs)],
+      [t('计算方法', 'Calculation'), text(notes?.formula)],
+      [t('章节', 'Section'), text(notes?.section)],
+    ],
+    factors:paper.factors.map(id => ({id,title:text(titles.get(id)) || short(id)})),
+  }))
   return <div className="stack paper-detail">
     <PageTitle title={paper.kind === 'paper' ? t('论文', 'Paper') : t('研报', 'Report')} back={link('papers')}>
+      {translation}
       <a href={research} className="btn primary"><Plus size={17}/>{t('新建研究', 'New research')}</a>
     </PageTitle>
     <article className="panel stack">
-      <h2>{paper.title}</h2>
+      <h2>{view.title}</h2>
       <div className="split">
         <span className="paper-meta muted small">
           {paper.source}<time>{paper.published}</time>
@@ -129,15 +135,15 @@ function PaperDetail({paper}: {paper: PaperEntry}) {
       </div>
       {notes && <section className="stack">
         <h3>{t('笔记', 'Notes')}</h3>
-        <div className="paper-text">{notes.mechanism}</div>
+        <div className="paper-text">{view.mechanism}</div>
         <details>
           <summary>{t('研究细节', 'Study details')}</summary>
-          <dl>{fields.map(([label, value]) => value && <div key={label}><dt className="muted">{label}</dt><dd>{value}</dd></div>)}</dl>
+          <dl>{view.fields.map(([label, value]) => value && <div key={label}><dt className="muted">{label}</dt><dd>{value}</dd></div>)}</dl>
         </details>
       </section>}
       <details open={!notes}>
         <summary>{paper.format === 'abstract' ? t('摘要', 'Abstract') : t('原文摘录', 'Excerpt')}</summary>
-        <div className="paper-text">{paper.text}</div>
+        <div className="paper-text">{view.excerpt}</div>
         {(arxivId || doi) && <div className="paper-meta muted small">
           {arxivId && <span>arXiv {arxivId}</span>}{doi && <span>DOI {doi}</span>}
         </div>}
@@ -145,8 +151,8 @@ function PaperDetail({paper}: {paper: PaperEntry}) {
     </article>
     {paper.factors.length > 0 && <section className="panel stack">
       <h3>{t('相关信号', 'Related signals')}</h3>
-      <div className="row">{paper.factors.map(id => <a key={id} className="btn compact" href={link('research', id)}>
-        {titles.get(id) ?? short(id)}<ChevronRight size={15}/>
+      <div className="row">{view.factors.map(({id,title}) => <a key={id} className="btn compact" href={link('research', id)}>
+        {title}<ChevronRight size={15}/>
       </a>)}</div>
     </section>}
   </div>
@@ -159,6 +165,8 @@ export function Papers({parts, query}: PageProps) {
   const [kind, setKind] = useState<Kind>('all')
   const [search, setSearch] = useState(query.get('q') ?? '')
   const papers = data?.papers ?? []
+  const [matching,translation] = useTranslation((text,cache) => parts[1] ? [] : filterPapers(papers,search,cache)
+    .filter(p => kind === 'all' || p.kind === kind).map(p => ({...p,title:text(p.title)})))
   const feedback = <Feedback loading={loading} error={error} retry={reload}/>
 
   if (parts[1]) {
@@ -170,12 +178,11 @@ export function Papers({parts, query}: PageProps) {
       {data && <Empty icon={SearchX} title={t('未找到资料', 'Source not found')}/>}
     </div>
   }
-  const matching = filterPapers(papers, search).filter(p => kind === 'all' || p.kind === kind)
   const add = <button className="btn primary" onClick={() => setAdding(true)}>
     <Plus size={17}/>{t('添加资料', 'Add sources')}
   </button>
   return <div className="stack">
-    <PageTitle title={t('资料库', 'Library')}>{papers.length > 0 && add}</PageTitle>
+    <PageTitle title={t('资料库', 'Library')}>{translation}{papers.length > 0 && add}</PageTitle>
     {feedback}
     {data && (!papers.length ? <div className="empty">
       <span className="sprite book" aria-hidden="true"/>{t('暂无资料', 'No saved sources')}{add}

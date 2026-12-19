@@ -6,6 +6,7 @@ import {mkdtemp,rm,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {researchProfileNames} from '../src/model-settings.ts';
 
 const cli=fileURLToPath(new URL('../cli/alphazonai.mjs',import.meta.url));
 const run='10000000-0000-4000-8000-000000000001';
@@ -68,7 +69,7 @@ test('CLI reads settings and submits each section without printing secret input 
   const schema=await invoke(['schema','settings','set']);
   const {fields,researchProfiles}=JSON.parse(schema.out).data;
   assert.deepEqual(Object.keys(fields),Object.keys(updates));
-  assert.deepEqual(researchProfiles,['lead','research','coder','diagnostician','reviewer']);
+  assert.deepEqual(researchProfiles,researchProfileNames);
   const defaults={connection:'api-key',model:'gpt-6.2-sol',effort:'low',serviceTier:'default'};
   const coder={...defaults,effort:'high',serviceTier:'priority'};
   const view={writable:true,model:{defaults,profiles:{coder}},nautilus:{strategyTokenConfigured:true},review:updates.review,data:{}};

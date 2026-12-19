@@ -2,13 +2,11 @@ import {useLayoutEffect, useRef} from 'react'
 import {ArrowUpRight, GitFork} from 'lucide-react'
 import {link} from './client'
 import {useLang} from './shared'
-import {lineage, type Factors} from './lineageLayout'
+import type {lineage, Factors} from './lineageLayout'
 import './lineage.css'
 
-export function Lineage({items, id}: {items: Factors; id?: string}) {
+export function Lineage({graph, focus, titles}: {graph: ReturnType<typeof lineage>; focus: Factors[number]; titles: Map<string,string>}) {
   const {t} = useLang()
-  const focus = items.find(f => f.id === id) ?? items.find(f => f.parents.length) ?? items[0]
-  const graph = lineage(items, focus.id)
   const view = useRef<HTMLDivElement>(null)
   const current = graph.nodes.get(focus.id)!
   useLayoutEffect(() => {
@@ -41,14 +39,14 @@ export function Lineage({items, id}: {items: Factors; id?: string}) {
         </svg>
         {[...graph.nodes.values()].map(({factor,x,y}) =>
           <a key={factor.id} href={link('signals',factor.id)} style={{left:x,top:y}}
-            title={factor.title ?? factor.id} aria-current={factor===focus ? 'true' : undefined}>
+            title={titles.get(factor.id)} aria-current={factor===focus ? 'true' : undefined}>
             <small>G{factor.generation} · {labels[factor.operator]} · {factor.id.slice(0,8)}</small>
-            <strong>{factor.title || factor.id}</strong>
+            <strong>{titles.get(factor.id)}</strong>
           </a>)}
       </div>
     </div>
     <div className="row small">
-      <a href={link('research',focus.id)+'?from=signals'}>{focus.title || focus.id} <ArrowUpRight size={14}/></a>
+      <a href={link('research',focus.id)+'?from=signals'}>{titles.get(focus.id)} <ArrowUpRight size={14}/></a>
       {!focus.skill && focus.action==='generate' && <span className="badge">{t('推断算子','Inferred operator')}</span>}
       {focus.repairOf && <a href={link('signals',focus.repairOf)}>{t('修订自','Repaired from')} · {focus.repairOf.slice(0,8)} ↗</a>}
       {focus.skill && <code>Skill · {focus.skill}</code>}

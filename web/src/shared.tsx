@@ -1,12 +1,49 @@
 import {createContext, useCallback, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode} from 'react'
-import {ArrowLeft, CircleAlert, LoaderCircle, RefreshCw, X, type LucideIcon} from 'lucide-react'
+import {ArrowLeft, CircleAlert, Languages, LoaderCircle, RefreshCw, X, type LucideIcon} from 'lucide-react'
 import type {StudySummary} from '../../src/studies'
 import {errorText, link, request, translate, type Language} from './client'
+import {translationView, type TranslationRender} from './translation'
 
 export const LanguageContext = createContext<Language>('zh-CN')
 export function useLang() {
   const lang = useContext(LanguageContext)
   return {lang, t: translate(lang)}
+}
+
+export function useTranslation<T>(render: TranslationRender<T>) {
+  const {lang,t} = useLang()
+  const [result, setResult] = useState<{lang:Language; cache:Map<string,string>; shown:boolean; error?:unknown}>()
+  const [pending, setPending] = useState<AbortController>()
+  useEffect(() => () => pending?.abort(), [pending, lang])
+  const current = result?.lang === lang ? result : undefined
+  const {view,batches,canTranslate,showOriginal} = translationView(lang, render, current?.cache, current?.shown)
+
+  async function translatePage() {
+    if (current && !batches.length) return setResult({...current,shown:true,error:undefined})
+    const controller = new AbortController()
+    const cache = new Map(current?.cache)
+    setPending(controller)
+    try {
+      for (const texts of batches) {
+        const response = await request<{texts:string[]}>('/api/translate', {language:lang,texts}, controller.signal)
+        controller.signal.throwIfAborted()
+        texts.forEach((source,i) => cache.set(source,response.texts[i]))
+      }
+      setResult({lang,cache,shown:true})
+    } catch (error) {
+      if (!controller.signal.aborted) setResult({lang,cache,shown:cache.size>0,error})
+    } finally { setPending(undefined) }
+  }
+  const button = (canTranslate || showOriginal) && <>
+    {canTranslate && <button className="btn compact" type="button" disabled={!!pending} onClick={translatePage} aria-live="polite">
+      <Languages/>{pending ? t('翻译中…','Translating…') : t('翻译','Translate')}
+    </button>}
+    {showOriginal && current && <button className="btn compact" type="button" disabled={!!pending} onClick={()=>setResult({...current,shown:false,error:undefined})}>
+      <Languages/>{t('查看原文','Show original')}
+    </button>}
+    {!pending && !!batches.length && !!current?.error && <Feedback error={current.error}/>}
+  </>
+  return [view,button] as const
 }
 
 type Resource<T> = {path: string | null; data?: T; error?: unknown}

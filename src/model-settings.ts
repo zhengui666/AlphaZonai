@@ -3,7 +3,7 @@ import type {settingsStore} from './settings.ts';
 
 export type {Connection};
 export type ModelChoice={connection:Connection;model:string;effort:string;serviceTier:string|null;authRef?:string};
-export const researchProfileNames=['lead','research','coder','diagnostician','reviewer'] as const;
+export const researchProfileNames=['lead','research','coder','diagnostician','reviewer','translator'] as const;
 export type ResearchProfile=typeof researchProfileNames[number];
 export type ResearchProfiles=Record<ResearchProfile,ModelChoice>;
 export type ModelState={references?:Partial<Record<Connection,string>>;defaults?:ModelChoice;profiles?:Partial<ResearchProfiles>};
@@ -30,13 +30,17 @@ export function modelView(connection:Connection,m:CatalogModel){
 }
 export type ModelView=ReturnType<typeof modelView>;
 
+export function profileEffort(m:ModelView,profile:unknown){
+  return profile==='translator'&&m.efforts.includes('low')?'low':m.defaultEffort;
+}
+
 export function choice(raw:Record<string,unknown>,available:ModelView[]):ModelChoice{
   if(typeof raw.model!=='string'||!raw.model)throw Error('MODEL_REQUIRED');
   const matches=available.filter(m=>m.id===raw.model&&(raw.connection===undefined||m.connection===raw.connection));
   if(matches.length>1)throw Object.assign(Error('MODEL_CONNECTION_REQUIRED'),{field:'connection'});
   const m=matches[0];
   if(!m)throw Error('MODEL_UNKNOWN');
-  const effort=raw.effort===undefined?m.defaultEffort:raw.effort;
+  const effort=raw.effort===undefined?profileEffort(m,raw.profile):raw.effort;
   if(typeof effort!=='string'||!m.efforts.includes(effort))
     throw Object.assign(Error('EFFORT_UNSUPPORTED'),{field:'effort',params:{available:m.efforts}});
   const serviceTier=raw.serviceTier===undefined?m.defaultServiceTier:raw.serviceTier;

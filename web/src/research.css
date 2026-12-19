@@ -132,7 +132,6 @@
 .composer .submit-row > a:not(.btn) { font-size: 13px; color: var(--muted) }
 .composer .submit-row > a:hover:not(.btn) { color: var(--accent) }
 .composer .code-input { font: 13px/1.6 ui-monospace, monospace; color: var(--text) }
-.composer select.duration { width: auto }
 .advanced { border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); padding: 16px 0 }
 .advanced summary { list-style: none; display: flex; align-items: center; gap: 10px; color: var(--muted) }
 .advanced summary::-webkit-details-marker { display: none }

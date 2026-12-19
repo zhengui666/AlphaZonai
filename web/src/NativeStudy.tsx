@@ -1,12 +1,13 @@
-import {useEffect, useState, type ReactNode} from 'react'
-import {ArrowUpRight, ChartNoAxesCombined, ChevronDown, Download, GitBranch, Sparkles} from 'lucide-react'
+import {useMemo, useState, type ReactNode} from 'react'
+import {ArrowUpRight, ChartNoAxesCombined, ChevronDown, Copy, Download, GitBranch, Sparkles} from 'lucide-react'
 import type {StudyRecord, StudySummary} from '../../src/studies'
 import type {Comparison} from '../../src/comparison'
 import type {StudyReceipt} from '../../src/strategy'
 import {ProfitChart} from './Performance'
-import {accountCurve, active, hasRunning, dates, validAccount} from './BacktestsData'
+import {accountCurve, pollStudy, hasRunning, dates, validAccount} from './BacktestsData'
+import {signalFields, signalValue} from './ideas'
 import {errorText, fmt, link, pct, short, stamp, type PageProps} from './client'
-import {BlockedCall, Feedback, PageTitle, StudyStatus, useLang, useResource} from './shared'
+import {BlockedCall, Feedback, PageTitle, StudyStatus, useLang, useResource, useTranslation} from './shared'
 import './backtests.css'
 
 type Index = Map<string, StudySummary>
@@ -22,13 +23,39 @@ function tone(value: number | null) {
   return !value ? '' : value > 0 ? 'study-positive' : 'study-negative'
 }
 
-// Study windows exclude the end date. Show the last included day.
-
-function Fold({title, children}: {title: string; children: ReactNode}) {
-  return <details className="panel study-fold">
+function Fold({title, children, onOpen}: {title: string; children: ReactNode; onOpen?: () => void}) {
+  return <details className="panel study-fold" onToggle={e => { if (e.currentTarget.open) onOpen?.() }}>
     <summary>{title}<ChevronDown aria-hidden size={17}/></summary>
     <div className="stack">{children}</div>
   </details>
+}
+
+function Source({source}: {source: string}) {
+  const {t} = useLang()
+  const [python, setPython] = useState<typeof import('./python')>()
+  const [copied, setCopied] = useState<boolean>()
+  const code = useMemo(() => python?.highlightPython(source), [python, source])
+  const title = t('源代码', 'Source code')
+  function load() {
+    if (!python) import('./python').then(setPython).catch(() => { /* Keep the plain text. */ })
+  }
+  async function copy() {
+    try { await navigator.clipboard.writeText(source); setCopied(true) }
+    catch { setCopied(false) }
+  }
+  return <Fold title={title} onOpen={load}>
+    <div className="split small muted">Python
+      <button className="btn compact" type="button" onClick={copy} onBlur={() => setCopied(undefined)} aria-live="polite">
+        <Copy aria-hidden/>{copied === undefined ? t('复制', 'Copy') : copied ? t('已复制', 'Copied') : t('请手动复制', 'Copy manually')}
+      </button>
+    </div>
+    <pre className="study-source hljs" tabIndex={0} aria-label={title}>
+      {code ? <>
+        <span aria-hidden="true">{code.lines}</span>
+        <code className="language-python" dangerouslySetInnerHTML={{__html: code.html}}/>
+      </> : <code>{source}</code>}
+    </pre>
+  </Fold>
 }
 
 function Stats({items}: {items: Stat[]}) {
@@ -38,6 +65,47 @@ function Stats({items}: {items: Stat[]}) {
       <dd className={accent}>{value}</dd>
     </div>)}
   </dl>
+}
+
+function Parameters({config}: {config: StudyRecord['config']}) {
+  const {t, lang} = useLang()
+  if (!Object.keys(config).length) return null
+  const stats: Stat[] = []
+  const extra = {...config}
+  for (const {key,label} of signalFields(lang)) {
+    const value = config[key]
+    if (typeof value==='number') stats.push([label,signalValue(key,value,lang)])
+    else if (key==='max_decisions_per_session' && value===null) stats.push([label,t('不限','Unlimited')])
+    else continue
+    delete extra[key]
+  }
+  return <>
+    <h3>{t('信号参数','Signal settings')}</h3>
+    {!!stats.length && <Stats items={stats}/>}
+    {!!Object.keys(extra).length && <CustomSettings data={extra}/>}
+  </>
+}
+
+function CustomSettings({data,nested=false}: {data: object; nested?: boolean}) {
+  const {t} = useLang()
+  const [open,setOpen] = useState(!nested)
+  function show(value: unknown): ReactNode {
+    if (typeof value==='boolean') return value ? t('是','Yes') : t('否','No')
+    if (value && typeof value==='object') return <CustomSettings data={value} nested/>
+    return String(value) || '""'
+  }
+  const rows = open && <dl className="study-params">
+    {Object.entries(data).map(([key,value]) => <div key={key}>
+      <dt>{Array.isArray(data) ? '#'+(Number(key)+1) : key}</dt><dd>{show(value)}</dd>
+    </div>)}
+  </dl>
+  if (!nested) return rows
+  const count = Object.keys(data).length
+  if (!count) return Array.isArray(data) ? t('空列表','Empty list') : t('空对象','Empty object')
+  return <details onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>{count} {t('项',count===1?'item':'items')}</summary>
+    {rows}
+  </details>
 }
 
 function AccountChart({sessions}: {sessions: Sessions}) {
@@ -217,7 +285,7 @@ function Compare({study,index,initial}:{study:StudyRecord;index:Index;initial?:s
   </section>
 }
 
-type Usage={purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;cachedInputTokens:number;missing:number;pending:number}
+type Usage={purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;inputTokens:number;cachedInputTokens:number;missing:number;pending:number}
 function UsageRows({rows}:{rows:Usage[]}) {
   const {t}=useLang()
   return <Fold title={t('整个任务的模型用量','Whole-task model usage')}>
@@ -227,7 +295,11 @@ function UsageRows({rows}:{rows:Usage[]}) {
         {r.missing>0 && ' · '+t('缺失','Missing')+' '+r.missing}
         {r.pending>0 && ' · '+t('运行中','Pending')+' '+r.pending}
       </div></div>
-      <div>{fmt(r.totalTokens)} tokens<div className="small muted">{t('其中缓存读取','Cached input')} · {fmt(r.cachedInputTokens)}</div></div>
+      <div>{fmt(r.totalTokens)} tokens
+        <div className="small muted">{t('缓存输入','Cached input')} · {fmt(r.cachedInputTokens)} / {fmt(r.inputTokens)}
+          {r.inputTokens>0 && ' · '+pct(r.cachedInputTokens/r.inputTokens)}
+        </div>
+      </div>
     </div>)}
   </Fold>
 }
@@ -255,8 +327,8 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
           </div>
           <div className="row">
             {status && <StudyStatus status={status}/>}
-            {baselineReplay && <a className="btn compact" href={link('backtests',baselineReplay)}>{t('基线','Baseline')}</a>}
-            {replay && <a className="btn compact" href={link('backtests', replay)}>{t('查看回测', 'View backtest')}</a>}
+            {baselineReplay && <a className="btn compact" href={link('backtests',baselineReplay)}>{t('基线','Baseline')} · {short(baselineReplay)}</a>}
+            {replay && <a className="btn compact" href={link('backtests', replay)}>{t('候选回测', 'Candidate')} · {short(replay)}</a>}
           </div>
           {(comparison || diagnosis || decision) && <div className="stack round-review">
             <div className="row">
@@ -318,7 +390,7 @@ function Signal({study, index}: {study: StudyRecord; index: Index}) {
         </article>
       })}
     </Fold>}
-    {study.source && <Fold title={t('源代码', 'Source code')}><pre>{study.source}</pre></Fold>}
+    {study.source && <Source source={study.source}/>}
   </>
 }
 
@@ -344,21 +416,30 @@ function Actions({study}: {study: StudyRecord}) {
 
 export function NativeStudy({parts, query}: PageProps) {
   const {t, lang} = useLang()
-  const [poll, setPoll] = useState(false)
   const endpoint = '/api/studies/' + encodeURIComponent(parts[1])
-  const {data: study, error, loading, reload} = useResource<StudyRecord & {usage?:Usage[]}>(endpoint, poll ? 4000 : undefined)
+  const {data, error, loading, reload} = useResource<StudyRecord & {usage?:Usage[]}>(endpoint, 4000, pollStudy)
   const list = useResource<{studies: StudySummary[]}>('/api/studies?compact=1', 4000, hasRunning)
-  useEffect(() => {
-    if (study) setPoll(active(study.status))
-  }, [study])
-  const index = new Map(list.data?.studies.map(s => [s.id, s]))
+  const [{study,index},translation] = useTranslation(text => {
+    const related = new Set([...(data?.parents ?? []), ...(data?.factors ?? []), ...(data?.rounds ?? []).map(r => r.factor)])
+    const index = new Map(list.data?.studies.map(s => [s.id, s.title && (related.has(s.id) || (data && s.parents?.includes(data.id)))
+      ? {...s,title:text(s.title)} : s]))
+    const study = data && {
+      ...data, title:text(data.title), brief:text(data.brief), hypothesis:text(data.hypothesis),
+      plan:text(data.plan), synthesis:text(data.synthesis), diagnosis:text(data.diagnosis),
+      rounds:data.rounds?.map(r => ({...r,diagnosis:text(r.diagnosis)})),
+      references:data.references?.map(r => ({...r,section:text(r.section),application:text(r.application)})),
+      literature:data.literature?.map(doc => 'id' in doc && data.references?.some(r => r.paperId === doc.id)
+        ? {...doc,title:text(doc.title)} : doc),
+    }
+    return {study,index}
+  })
   const title = study?.title || (!study || study.action === 'research' ? t('研究详情', 'Research details')
     : study?.action === 'replay' ? t('回测详情', 'Backtest details') : t('信号详情', 'Signal details'))
   const back = query.get('from') === 'signals' ? link('signals')
     : study?.action === 'replay' ? link('backtests')
     : study?.researchId ? link('research', study.researchId) : link('research')
   return <div className="stack study-view">
-    <PageTitle title={title} back={back}>{study && <Actions study={study}/>}</PageTitle>
+    <PageTitle title={title} back={back}>{translation}{study && <Actions study={study}/>}</PageTitle>
     <Feedback loading={loading && !study} error={error} retry={reload}/>
     {study && <>
       <div className="row muted small" role="status">
@@ -400,7 +481,7 @@ export function NativeStudy({parts, query}: PageProps) {
           {study.followupQuery && <><dt>{t('补充搜索', 'Follow-up search')}</dt><dd>{study.followupQuery}</dd></>}
           <dt>ID</dt><dd>{study.id}</dd>
         </dl>
-        <pre>{JSON.stringify(study.config, null, 2)}</pre>
+        <Parameters config={study.config}/>
         <div><a className="btn compact" href={endpoint} download={study.id + '.json'}>
           <Download size={16}/>{t('下载完整记录', 'Download full record')}
         </a></div>

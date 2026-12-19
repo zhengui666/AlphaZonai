@@ -25,9 +25,11 @@ function summarize(rows){
     running:rows.filter(r=>r.status==='running').length,
     possibleDuplicateCharges:rows.filter(r=>r.timing.possibleDuplicateCharge).length,
     retries:total(rows.map(r=>r.timing.retryCount).filter(isCount)),
-    cache:{observed:measured.length,inputTokens:input,cachedInputTokens:cached,
+    continuedTurns:completed.filter(r=>r.turn==='later').length,
+    promptChars:total(completed.map(r=>r.timing.promptChars).filter(isCount)),
+    cache:{observed:measured.length,inputTokens:input,cachedInputTokens:cached,uncachedInputTokens:input===null?null:input-cached,
       weightedFraction:input>0?cached/input:null,hits,turnHitRate:measured.length?hits/measured.length:null},
-    usageIncomplete:rows.some(r=>!r.usage),timings,
+    usageIncomplete:measured.length<completed.length||rows.some(r=>!r.usage),timings,
     outputTokens:total(rows.map(r=>r.usage?.outputTokens).filter(isCount)),
     reasoningOutputTokens:total(rows.map(r=>r.usage?.reasoningOutputTokens).filter(isCount)),
   };

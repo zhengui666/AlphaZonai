@@ -5,7 +5,7 @@ import type {PerformanceIndex, Report} from '../../src/performance.ts'
 import type {Reviews as ReviewTable} from '../../src/review.ts'
 import type {ReviewContext} from '../../src/review-analysis.ts'
 import {errorText, fmt, link, newId, request, short, stamp, type PageProps} from './client'
-import {BlockedCall, Empty, Feedback, PageTitle, useLang, useResource} from './shared'
+import {BlockedCall, Empty, Feedback, PageTitle, useLang, useResource, useTranslation} from './shared'
 import './performance.css'
 
 type Summary = ReturnType<typeof PerformanceIndex.initial>['reports'][string]
@@ -85,17 +85,21 @@ function Status({status}:{status:Review['status']}) {
   return <span className={'badge status '+color} role="status">{label}</span>
 }
 
+export function useReviewTitles(reviews:Entry[]) {
+  return useTranslation(text => reviews.map(r => ({...r,objective:text(r.objective)})))
+}
+
 function History() {
   const {t} = useLang()
   const list = useReviews()
   const [mode,setMode] = useState<Mode|'all'>('all')
   const data = list.data
-  const rows = data?.reviews.filter(review => mode==='all'||review.mode===mode) ?? []
+  const [rows,translation] = useReviewTitles((data?.reviews ?? []).filter(review => mode==='all'||review.mode===mode))
   const create = data?.writable && <a className="btn primary" href={link('reviews','new')}>
     <Plus size={17}/>{t('新建复盘','New review')}
   </a>
   return <>
-    <PageTitle title={t('复盘','Reviews')}>{!!data?.reviews.length && create}</PageTitle>
+    <PageTitle title={t('复盘','Reviews')}>{translation}{!!data?.reviews.length && create}</PageTitle>
     <Feedback {...list} retry={list.reload}/>
     {data && <div className="stack">
       <div className="split">
@@ -248,18 +252,27 @@ function ReviewForm({reports,origin}:{reports:Summary[];origin?:Summary}) {
 function ReviewPage({id}:{id:string}) {
   const {t,lang} = useLang()
   const review = useResource<Detail>(endpoint+'/'+encodeURIComponent(id))
-  const {data,reload} = review
+  const {data:raw,reload} = review
   useEffect(() => {
-    if (!data || data.status==='completed' || data.status==='failed' || review.error) return
+    if (!raw || raw.status==='completed' || raw.status==='failed' || review.error) return
     const timer = setTimeout(reload,5000)
     return () => clearTimeout(timer)
-  },[data,reload,review.error])
+  },[raw,reload,review.error])
+  const [data,translation] = useTranslation(text => raw && ({
+    ...raw,objective:text(raw.objective),
+    answer:raw.answer && {...raw.answer,answer:text(raw.answer.answer),actions:text(raw.answer.actions),limitations:text(raw.answer.limitations)},
+    diagnosis:raw.diagnosis && {findings:raw.diagnosis.findings.map(item =>
+      ({...item,observation:text(item.observation),uncertainty:text(item.uncertainty)}))},
+    decisions:Object.fromEntries(Object.entries(raw.decisions ?? {}).map(([key,d]) => [key,d && {
+      ...d,reason:text(d.reason),uncertainty:text(d.uncertainty),nextStep:text(d.nextStep),
+    }])),
+  }))
   const context = data?.context ?? null
   const modes = new Set(context?.reports.map(r => r.mode))
   if (data) modes.add(data.mode)
   const title = data ? kindTitle(t,{kind:data.kind,trigger:data.trigger??'manual'}) : t('复盘','Review')
   return <>
-    <PageTitle title={title} back={link('reviews')}>{data && <Status status={data.status}/>}</PageTitle>
+    <PageTitle title={title} back={link('reviews')}>{translation}{data && <Status status={data.status}/>}</PageTitle>
     <Feedback {...review} retry={review.reload}/>
     {data && <div className="stack">
       <div className="row muted small">
