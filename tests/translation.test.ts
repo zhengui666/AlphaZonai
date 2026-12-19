@@ -40,15 +40,18 @@ test('translation skips local text, preserves order, reuses matching turns and n
   assert.deepEqual(await Promise.all([run(texts),run(texts)]),[result,result]);
   assert.deepEqual(await run(texts),result);
   assert.deepEqual(prompts,[{language:'zh-CN',texts:['Spread widened','Volume fell']}]);
+  // A reply saved before number masking must not keep serving a fabricated percentage.
+  await root.commit(tx=>tx.db.prepare("UPDATE jobs SET state=json_set(state,'$.outcome.result[0]','价差扩大 15%') WHERE kind=?").run(job.name));
+  assert.deepEqual(await run(texts),result);
   for(const amount of ['12.50%','3.72%']){
     const result=await run(['Spread widened '+amount,'Volume fell '+amount]);
     assert.deepEqual(result.texts,['价差扩大 '+amount,'成交量下降 '+amount]);
   }
-  assert.equal(prompts.length,2);
+  assert.equal(prompts.length,3);
   await assert.rejects(run(texts,'short'),/MODEL_FORMAT/);
   await assert.rejects(run(texts,'expired'),/MODEL_AUTH_REQUIRED/);
   const calls=await root.commit(listCalls);
-  assert.equal(calls.length,4);
+  assert.equal(calls.length,5);
   assert.ok(calls.every(row=>row.ownerType==='translation'&&row.status!=='blocked'));
 });
 
@@ -84,4 +87,22 @@ test('Markdown captions translate independently of their destination and surroun
   const plan=translationPlan({language:'zh-CN',texts:['详情见 [full report]('+url+')。','[full report](/report/2)']});
   assert.deepEqual(plan.prompt.texts,['full report']);
   assert.deepEqual(plan.restore({texts:['完整报告']}).texts,['详情见 [完整报告]('+url+')。','[完整报告](/report/2)']);
+});
+
+test('signed fractions and decimal exponents reach the translator as one value',()=>{
+  const amounts=['-.25','+.5E+3','−.7e-5','1.e-8','-3,210.05'];
+  const plan=translationPlan({language:'zh-CN',texts:amounts.map(v=>'Net change '+v+' USD.')});
+  assert.deepEqual(plan.prompt.texts,['Net change ⟨value0⟩ ⟨term1⟩.']);
+  assert.deepEqual(plan.restore({texts:['净变动 ⟨value0⟩ ⟨term1⟩。']}).texts,
+    amounts.map(v=>'净变动 '+v+' USD。'));
+});
+
+test('translations cannot introduce numeric claims outside protected slots',()=>{
+  const price=translationPlan({language:'zh-CN',texts:['Price reached $100.']});
+  for(const extra of ['上涨 15%','下跌 １５％','再加 $20','耗时 5 ms','截至 09:30','误差 -.25e-3']){
+    assert.throws(()=>price.restore({texts:['价格达到 ⟨money0⟩，'+extra+'。']}),/MODEL_FORMAT/);
+  }
+  const label=translationPlan({language:'en',texts:['第一笔来自 RV_01。']});
+  assert.deepEqual(label.restore({texts:['The first entry came from ⟨text0⟩.']}).texts,
+    ['The first entry came from RV_01.']);
 });

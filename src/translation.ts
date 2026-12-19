@@ -36,9 +36,13 @@ export function createTranslation(ask:Ask){
     const input={...prompt,model:await select()};
     const task=await root.commit(tx=>{
       // The saved input includes the selected account, model and target language.
-      const prior=tx.db.prepare(`SELECT id FROM jobs WHERE kind=? AND cancel=0 AND
+      const prior=tx.db.prepare(`SELECT id,state FROM jobs WHERE kind=? AND cancel=0 AND
         (finished_at IS NULL OR status='completed') AND input=? ORDER BY rowid DESC LIMIT 1`).get(job.name,JSON.stringify(input));
-      return prior?String(prior.id) as JobId<string[]>:tx.enqueue(job,input);
+      if(prior){
+        const {outcome}=JSON.parse(String(prior.state));
+        if(!outcome||validTranslation(outcome.result,prompt.texts))return String(prior.id) as JobId<string[]>;
+      }
+      return tx.enqueue(job,input);
     });
     root.resume();
     const {outcome}=(await root.waitForJob(task)).state;

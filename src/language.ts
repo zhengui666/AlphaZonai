@@ -4,7 +4,7 @@ export const maxTranslationChars=16_000;
 type Language='zh-CN'|'en';
 const literal=/⟨[^⟩]+⟩|\[[\w-]{16}\]|```[\s\S]*?```|`[^`\n]*`|https?:\/\/[^\s)\]，。！？；]+|\{[\w.]+\}|\b[\da-fA-F]{8}(?:-[\da-fA-F]{4}){3}-[\da-fA-F]{12}\b/;
 const identifier=/\b(?:[A-Za-z_][\w-]*\/)+[\w-]+|\b\w*_\w+\b|\b[A-Za-z]+-?\d[\w-]*\b|\b[A-Z]?[a-z]+[A-Z][A-Za-z]*\b|\b[A-Za-z]+\.[A-Za-z]\w*\b/;
-const amount=/\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|[+\-−]?[$€£]?(?:\d[\d,]*\d|\d)(?:\.\d+)?(?:[eE][+\-]?\d+)?(?:%|°[CF]|\s*(?:ms|ns|bps?)\b)?/;
+const amount=/\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?|[+\-−]?[$€£]?(?:(?:\d[\d,]*\d|\d)(?:\.\d+|\.(?=[eE][+\-]?\d))?|\.\d+)(?:[eE][+\-]?\d+)?(?:%|°[CF]|\s*(?:ms|ns|bps?)\b)?|\p{Nd}+/u;
 const label=/(?<![A-Z] )\b[A-Z]{2,}\b(?! [A-Z]{2})|\[|\]/;
 const link=/\[([^\]\n]+)\](\((?:[^()\\\n]|\\.|\([^()\n]*\))*\))/;
 const fixed=new RegExp([link,literal,identifier,amount,label].map(pattern=>pattern.source).join('|'),'gu');
@@ -26,9 +26,11 @@ export function needsTranslation(text:string,language:Language){
 // Distinct slots keep each value attached to its clause when translation changes word order.
 const slot=/⟨[a-z]+\d+⟩/g;
 const slots=(text:string)=>text.match(slot)?.sort().join('');
+// Source numbers and literals are already in slots. Any left in the reply are new.
+const unmasked=new RegExp(literal.source+'|\\p{Nd}','u');
 export function validTranslation(texts:string[],sources:string[]){
   return Array.isArray(texts)&&texts.length===sources.length&&texts.every((text,i)=>
-    typeof text==='string'&&text.trim()&&slots(text)===slots(sources[i])&&!literal.test(text.replace(slot,'')));
+    typeof text==='string'&&text.trim()&&slots(text)===slots(sources[i])&&!unmasked.test(text.replace(slot,'')));
 }
 
 export function translationPlan({language,texts}:{language:Language;texts:string[]}){
@@ -40,8 +42,8 @@ export function translationPlan({language,texts}:{language:Language;texts:string
     const prefix=heading&&!needsTranslation(heading,language)?heading:'';
     const values=new Map<string,Render>();
     const source=text.slice(prefix.length).replace(fixed,(value,caption,target)=>{
-      const type=caption||literal.test(value)||identifier.test(value)?'text':/[$€£]/.test(value)?'money':
-        value.endsWith('%')?'percent':/\d/.test(value)?'value':'term';
+      const type=caption||literal.test(value)||identifier.exec(value)?.index===0?'text':/[$€£]/.test(value)?'money':
+        value.endsWith('%')?'percent':/\p{Nd}/u.test(value)?'value':'term';
       const key='⟨'+type+values.size+'⟩';
       // A translated link may move as a unit, but its delimiters and target never move separately.
       if(caption){
