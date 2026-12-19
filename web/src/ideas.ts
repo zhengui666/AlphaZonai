@@ -20,6 +20,14 @@ export function signalFields(lang: Language) {
   ].map(field=>({...field, unit:field.scale===minute ? t('分钟','min') : field.scale===second ? t('秒','s') : ''}))
 }
 
+export function jsonOnlyField(config:Record<string,unknown>, fields:ReturnType<typeof signalFields>) {
+  return fields.find(({key,min})=>{
+    const value = config[key]
+    if (value===undefined || (key==='max_decisions_per_session' && value===null)) return false
+    return typeof value!=='number' || !Number.isSafeInteger(value) || (min!==undefined && value<min)
+  })?.key
+}
+
 export function signalValue(key:string, value:number, lang:Language) {
   const t = translate(lang)
   if (!key.endsWith('_ns')) return String(value)

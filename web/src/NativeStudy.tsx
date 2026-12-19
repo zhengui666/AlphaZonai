@@ -4,7 +4,7 @@ import type {StudyRecord, StudySummary} from '../../src/studies'
 import type {Comparison} from '../../src/comparison'
 import type {StudyReceipt} from '../../src/strategy'
 import {ProfitChart} from './Performance'
-import {accountCurve, pollStudy, hasRunning, dates, validAccount} from './BacktestsData'
+import {accountCurve, pollStudy, hasRunning, dates, replayLabel, validAccount} from './BacktestsData'
 import {signalFields, signalValue} from './ideas'
 import {errorText, fmt, link, pct, short, stamp, type PageProps} from './client'
 import {BlockedCall, Feedback, PageTitle, StudyStatus, useLang, useResource, useTranslation} from './shared'
@@ -279,7 +279,7 @@ function Compare({study,index,initial}:{study:StudyRecord;index:Index;initial?:s
     <label className="field">{t('同窗对照','Same-window comparison')} · {options.length+1} {t('次尝试','attempts')}
       <select value={choice} onChange={e=>select(e.target.value)}>
         <option value="">{t('选择基线回测','Select a baseline')}</option>
-        {options.map(s=><option key={s.id} value={s.id}>
+        {options.map(s=><option key={s.id} value={s.id} title={s.id}>
           {s.factors?.map(k=>index.get(k)?.title ?? short(k)).join(' + ')} · {short(s.id)}
           {s.retrospective && t(' · 回顾性',' · Retrospective')}
         </option>)}
@@ -361,8 +361,8 @@ function Related({title, ids, index}: {title: string; ids?: string[]; index: Ind
     <h3>{title}</h3>
     {ids.map(id => {
       const record = index.get(id)
-      const name = record?.title || (record?.action === 'replay' ? dates(record) : record?.query) || short(id)
-      return <a className="study-link split" key={id} href={link(record?.action === 'replay' ? 'backtests' : 'research', id)}>
+      const name = record?.action === 'replay' ? replayLabel(record,t) : record?.title || record?.query || short(id)
+      return <a className="study-link split" key={id} title={id} href={link(record?.action === 'replay' ? 'backtests' : 'research', id)}>
         <span>{name} <ArrowUpRight aria-hidden size={15}/></span>
         <span className="row">
           {record?.retrospective && <span className="badge warn">{t('回顾性', 'Retrospective')}</span>}

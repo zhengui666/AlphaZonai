@@ -1,6 +1,15 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {changes, type Preferences, type Section} from '../web/src/settings.ts'
+import {changes, hasModelSettings, type Preferences, type Section} from '../web/src/settings.ts'
+
+test('a role override stays visible after disconnecting the last account without a default',()=>{
+  const offline = {models:[], defaults:null, profiles:{}, inherited:{}, connected:false,
+    chatGPTConnected:false, chatGPT:{status:'idle'}, error:undefined} satisfies Preferences['model']
+  assert.equal(hasModelSettings(offline),false)
+  assert.equal(hasModelSettings({...offline,profiles:{
+    translator:{connection:'chatgpt',model:'example',effort:'low',serviceTier:null},
+  }}),true)
+})
 
 test('Settings submit only edited fields, preserving secrets and binding target updates to the loaded revision',()=>{
   const saved: Pick<Preferences,Section> = {

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {signalFields, signalSettings, signalValue, templates} from '../web/src/ideas.ts'
-import {dayAfter, inWorkspace, parseSignalSettings, studyRequest} from '../web/src/BacktestsData.ts'
-import {errorText, newId} from '../web/src/client.ts'
+import {jsonOnlyField, signalFields, signalSettings, signalValue, templates} from '../web/src/ideas.ts'
+import {dayAfter, inWorkspace, parseSignalSettings, replayLabel, studyRequest} from '../web/src/BacktestsData.ts'
+import {errorText, newId, translate} from '../web/src/client.ts'
 import {strategyId} from '../src/strategy.ts'
 
 test('quick start keeps the same topics and measurement windows in both languages', () => {
@@ -30,6 +30,29 @@ test('signal settings describe the session clock and preserve custom parameters'
   assert.equal(signalValue('interval_ns', 0, 'en'),'Once per session')
   assert.equal(signalValue('max_age_ns', 1, 'en'),'1 ns')
   assert.equal(signalValue('top', 3, 'en'),'3')
+})
+
+test('only switch to numeric inputs when they can represent the JSON settings', () => {
+  const fields = signalFields('en')
+  const config = {...signalSettings(), interval_ns:0, max_decisions_per_session:null, filters:[{top:null}]}
+  assert.equal(jsonOnlyField(config,fields),undefined)
+  assert.equal(jsonOnlyField({...config,top:null},fields),'top')
+  assert.equal(jsonOnlyField({...config,interval_ns:'0'},fields),'interval_ns')
+  const form = new FormData()
+  form.set('config',JSON.stringify({...config,top:null}))
+  assert.deepEqual(studyRequest('import','id',form,[]).config,{...config,top:null})
+})
+
+test('same-day feedback choices show the mode and short ID but submit the complete ID', () => {
+  const run = {id:'12345678-1234-1234-1234-123456789abc',action:'replay',status:'completed',
+    start:'2024-02-29',end:'2024-03-01',createdAt:1,researchEnd:'2024-02-01',config:{}} as const
+  assert.equal(replayLabel({...run,execute:false},translate('zh-CN')),'2024-02-29 · 信号 · 12345678')
+  assert.equal(replayLabel({...run,execute:true},translate('en')),'2024-02-29 · Account · 12345678')
+  const form = new FormData()
+  form.set('query','prices')
+  form.set('config','{}')
+  form.set('feedback',run.id)
+  assert.partialDeepStrictEqual(studyRequest('generate','id',form,['parent']),{feedback:[run.id]})
 })
 
 test('one-day backtests include the selected date and default to signals only', () => {

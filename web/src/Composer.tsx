@@ -4,10 +4,10 @@ import type {StudySummary} from '../../src/studies'
 import {readyFactor} from '../../src/factor-library'
 import type {TargetSummary} from '../../src/strategy'
 import {researchWindow} from '../../src/windows'
-import {dayAfter, lastDay, differentSettings, dates, parseSignalSettings, studyRequest} from './BacktestsData'
+import {dayAfter, lastDay, differentSettings, replayLabel, parseSignalSettings, studyRequest} from './BacktestsData'
 import {link, newId, request, type PageProps} from './client'
 import {Feedback, PageTitle, TokenField, useLang, useResource, useTranslation} from './shared'
-import {signalFields, signalSettings, templates} from './ideas'
+import {jsonOnlyField, signalFields, signalSettings, templates} from './ideas'
 
 type Action = StudySummary['action']
 type Environments = {enabled:boolean; canImport:boolean; targets:{id:string; label:string; summary:TargetSummary}[]}
@@ -162,7 +162,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
     {source && <div className="small stack">
       {!!changed?.length && <span className="muted">{t('已更改','Changed')} · {changed.join(' / ')}</span>}
       <input type="hidden" name="fromReplay" value={source.id}/>
-      <a href={link('backtests',source.id)}>{t('原回测','Original backtest')} · {source.target} · {dates(source)} · {source.execute?t('账户','Account'):t('信号','Signals')} {source.retrospective && t('回顾性','Retrospective')} ↗</a>
+      <a href={link('backtests',source.id)} title={source.id}>{t('原回测','Original backtest')} · {source.target} · {replayLabel(source,t)} {source.retrospective && t('回顾性','Retrospective')} ↗</a>
       {!source.environment ? t('原环境版本未知','Original environment revision unknown') :
         source.environment.revision!==summary?.revision && t('环境版本已变化','Environment revision changed')}
     </div>}
@@ -227,9 +227,9 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
     {!!feedback.length && <fieldset className="signal-picker">
       <legend>{t('参考回测（可选）','Past backtests (optional)')}</legend>
       <div className="pick-list">{feedback.map(run=>
-        <label className="row" key={run.id}>
+        <label className="row" key={run.id} title={run.id}>
           <input type="checkbox" name="feedback" value={run.id} defaultChecked={ids(query.get('feedback')).includes(run.id)}/>
-          <span>{run.target}</span><span className="muted small">{dates(run)}</span>
+          <span>{run.target}</span><span className="muted small">{replayLabel(run,t)}</span>
         </label>)}</div>
     </fieldset>}
     <details className="advanced" open={!!source || importing || (error instanceof Error && ['STUDY_CONFIG_INVALID','STUDY_RESEARCH_DATES'].includes(error.message)) || undefined}>
@@ -279,7 +279,10 @@ function SignalOptions({minutes}: {minutes?:number}) {
   function toggle() {
     if (json===undefined) return setJson(JSON.stringify(config,null,2))
     try {
-      setConfig(parseSignalSettings(json))
+      const next = parseSignalSettings(json)
+      const field = jsonOnlyField(next, fields)
+      if (field) return setError(field)
+      setConfig(next)
       setJson(undefined)
     } catch (e) { setError(e) }
   }
@@ -293,7 +296,9 @@ function SignalOptions({minutes}: {minutes?:number}) {
     {json!==undefined ? <>
       <textarea name="config" aria-label={title+' · JSON'} required className="code-input" spellCheck={false} rows={7}
         value={json} onChange={e=>{ setJson(e.target.value); setError(undefined) }}/>
-      <Feedback error={error}/>
+      {typeof error==='string'
+        ? <div className="small muted" role="status">{t('请在 JSON 中编辑此参数','Edit this setting in JSON')} · {error}</div>
+        : <Feedback error={error}/>}
     </> : <>
       <input type="hidden" name="config" value={JSON.stringify(config)}/>
       <div className="form-pair">
@@ -302,7 +307,7 @@ function SignalOptions({minutes}: {minutes?:number}) {
           return <label key={key} className="field">
             {label}{unit && ' · '+unit}
             <input type="number" required={required} min={(min ?? Number.MIN_SAFE_INTEGER)/scale} max={Number.MAX_SAFE_INTEGER/scale}
-              step={scale===1 ? 1 : 'any'} placeholder={required ? '' : t('默认值','Default')}
+              step={scale===1 ? 1 : 'any'} placeholder={required ? '' : value===null ? t('不限','Unlimited') : t('默认值','Default')}
               defaultValue={typeof value==='number' ? value/scale : ''}
               onChange={e=>{
                 const next = {...config}

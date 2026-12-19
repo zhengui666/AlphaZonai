@@ -1,5 +1,6 @@
 import type {PaperEntry} from '../../src/papers.ts'
 import type {StudySummary} from '../../src/studies.ts'
+import {short, type translate} from './client.ts'
 
 export function inWorkspace(study: Pick<StudySummary,'action'|'researchId'>, backtests: boolean) {
   return backtests ? study.action === 'replay' : study.action !== 'replay' && !study.researchId
@@ -85,6 +86,10 @@ export function dates(study: StudySummary) {
   if (!study.start || !study.end) return ''
   const last = lastDay(study.end)
   return last === study.start ? last : study.start + ' – ' + last
+}
+
+export function replayLabel(study: StudySummary, t: ReturnType<typeof translate>) {
+  return [dates(study), study.execute ? t('账户','Account') : t('信号','Signals'), short(study.id)].join(' · ')
 }
 
 export function hasRunning({studies}:{studies:StudySummary[]}) {

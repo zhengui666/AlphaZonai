@@ -8,7 +8,7 @@ import type { modelRoutes } from '../../src/model-routes'
 import type { modelUsage } from '../../src/model-log'
 import type { Target } from '../../src/strategy'
 import { fmt, link, pct, request, type PageProps } from './client'
-import { changes, type Preferences, type Section } from './settings'
+import { changes, hasModelSettings, type Preferences, type Section } from './settings'
 import { Dialog, Empty, Feedback, PageTitle, useLang, useResource } from './shared'
 import './settings.css'
 
@@ -142,7 +142,7 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
       </form>}
       {model.error && <Feedback error={model.error} />}
     </section>
-    {!!(model.models.length || model.defaults || model.connected || model.chatGPTConnected) &&
+    {hasModelSettings(model) &&
       <section className="panel stack">
         <h2>{t('默认模型', 'Default model')}</h2>
         {!model.models.length && <span className="muted">{t('暂无可用模型', 'No models available')}</span>}
