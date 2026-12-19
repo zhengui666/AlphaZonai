@@ -1,3 +1,4 @@
+import {hash} from 'node:crypto';
 import type {FactorSkill} from './studies.ts';
 import {readFile} from 'node:fs/promises';
 import {type Context,type JobRuntime} from './store.ts';
@@ -51,7 +52,8 @@ export function createAgent(connect:Connect):Ask{
       stage?await skillInstructions(stage):purpose==='translation'?translationInstructions:reviewInstructions;
     // Keep at most three generations of history per operator. Each reading has a separate source set.
     const scopeId=purpose==='study-literature'?ownerId:api.taskId;
-    const sessionKey=scopeId+':'+(skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'');
+    const sessionKey=scopeId+':'+(skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'')+
+      (continuation?':'+hash('sha1',instructions,'base64url'):'');
     const request:Request={taskId:api.taskId,ownerType:study?'study':purpose==='translation'?'translation':'review',ownerId,
       requestKey:id,sessionKey,purpose,model,instructions,prompt,...(study&&{continuation:Object.keys(continuation??{})}),tools:[]};
     const call=await api.transaction(tx=>reserveCall(tx,request,true),ctx);

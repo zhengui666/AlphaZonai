@@ -19,6 +19,7 @@ export function initializeModelLog(db:DatabaseSync){
       result TEXT,accepted_attempt_id TEXT,error_code TEXT,created_at INTEGER NOT NULL,completed_at INTEGER,
       UNIQUE(owner_type,owner_id,request_key)
     );
+    CREATE INDEX IF NOT EXISTS model_calls_task ON model_calls(task_id);
     CREATE TABLE IF NOT EXISTS model_attempts(
       id TEXT PRIMARY KEY,call_id TEXT NOT NULL REFERENCES model_calls(id),attempt_no INTEGER NOT NULL,
       thread_id TEXT NOT NULL,turn_id TEXT,status TEXT NOT NULL,timing_json TEXT NOT NULL,usage_json TEXT,

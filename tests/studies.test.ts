@@ -384,7 +384,7 @@ test('fixed rounds honor retained baseline and refresh context after three gener
   assert.deepEqual((await app.read(result.rounds[2].factor)).parents,[result.rounds[0].factor]);
 });
 
-test('study continuations require accessible history from the authorized account',async t=>{
+test('study continuations require matching instructions and accessible history from the authorized account',async t=>{
   const root=new Store(':memory:'),sent=[];
   t.after(()=>root.close());
   const api={taskId:randomUUID(),transaction:root.commit,signal:ctx.abortSignal,now:Date.now};
@@ -404,7 +404,13 @@ test('study continuations require accessible history from the authorized account
     },
   }));
   login('first');
+  await root.commit(tx=>reserveCall(tx,{taskId:api.taskId,ownerType:'study',ownerId:'old',model,requestKey:'study:factor',
+    purpose:'factor',sessionKey:api.taskId+':factor-improve:0',instructions:'Previous skill',prompt,continuation:['literature'],tools:[]}));
+  await ask(api,ctx,'study:factor',prompt,owner('old'));
+  const previous=sent.pop();
   await ask(api,ctx,'study:factor',prompt,owner('a'));
+  assert.notEqual(sent[0].threadId,previous.threadId);
+  assert.equal(sent[0].prompt,prompt);
   await ask(api,ctx,'study:factor',prompt,owner('b'));
   assert.equal(sent[1].threadId,sent[0].threadId);
   assert.deepEqual(JSON.parse(sent[1].prompt),{literature:[{id:'paper'}]});

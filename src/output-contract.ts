@@ -64,7 +64,7 @@ export function outputContract(purpose:AgentPurpose,prompt?:string){
   const {$schema,...schema}=z.toJSONSchema(contract,{io:'input'});
   return {schema,decode(answer:string){
     const reply=JSON.parse(answer);
-    if(purpose==='study-diagnosis'&&reply&&typeof reply==='object'){
+    if(prompt===undefined&&purpose==='study-diagnosis'&&reply&&typeof reply==='object'){
       // Older diagnoses always continued the candidate.
       if(!('action' in reply))reply.action='improve';
     }
