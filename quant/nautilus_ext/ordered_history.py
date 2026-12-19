@@ -36,12 +36,8 @@ class OrderedHistory:
     @staticmethod
     def _read_groups(path, start, end):
         previous = -1
-        total = 0
         with path.open("rb") as stream:
             while line := stream.readline(MAX_GROUP_BYTES + 1):
-                total += len(line)
-                if total > MAX_INDEX_BYTES:
-                    raise ValueError("Ordered history index exceeds 256 MiB")
                 if len(line) > MAX_GROUP_BYTES and not line.endswith(b"\n"):
                     raise ValueError("Ordered history receipt group exceeds 4 MiB")
                 time, events = json.loads(line)
