@@ -29,8 +29,8 @@ int(self.session["close_ns"]) for UTC ns. Other keys include date,
 settlement_date and instrument_ids. Look up optional roster values via
 self.session.get("roster_value", {}).get(str(iid)). The optional signal_inputs
 envelope contains a payload and available_ns at or before the session release.
-Read a named per-instrument field from payload[field][str(iid)].
-Use only declared inputs. A release cannot establish actual publication time.
+Follow the target's declared payload layout and units. Do not assume a
+particular nesting or key order. A release cannot establish publication time.
 Scope history by session. Reset on date change before updating and check again
 at decision time in case there were no ticks.
 

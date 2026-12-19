@@ -8,7 +8,8 @@ baseline when present. Attribute a basket's results to the basket. Interpret
 the observations without transcribing identifiers, labels or raw values.
 
 State the decisive comparison in one sentence. Name the candidate, the planned
-metric and its direction relative to the baseline on the shared window.
+metric and its direction relative to the baseline. Check which dates and
+observations actually overlap. If alignment is unknown, qualify the comparison.
 For a tie or missing outcome, specify which metric is equal or which side
 lacks it. Deltas are candidate minus baseline. Distinguish midpoint and
 ask-to-bid rank IC, selected quote marks and reconciled cash after costs.

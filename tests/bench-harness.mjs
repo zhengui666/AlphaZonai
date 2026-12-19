@@ -30,6 +30,8 @@ export function benchmarkProfiles(models,cases){
   return profiles;
 }
 
+// A persistent database resumes the same run by question name. Use a new path
+// when changing the question bank, model, skill or harness.
 export async function generate(connect,models,cases,{observe,collect,database=':memory:'}={}){
   const profiles=benchmarkProfiles(models,cases);
   const ask=createAgent(connect),store=new Store(database);
