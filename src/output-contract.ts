@@ -35,13 +35,24 @@ const contracts={
 
 export type AgentPurpose=keyof typeof contracts;
 
+function quoteNumbers(text:string,data:Record<string,unknown>){
+  return text.replace(/\{\{\/(feedback|comparison)((?:\/[\w.-]+)+)\}\}/g,(_,key,path)=>{
+    let value=data[key];
+    for(const part of path.slice(1).split('/')){
+      if(!value||typeof value!=='object'||!Object.hasOwn(value,part))return 'unavailable';
+      value=(value as Record<string,unknown>)[part];
+    }
+    return typeof value==='number'?String(value):'unavailable';
+  });
+}
+
 function studyResponse(purpose:AgentPurpose,prompt?:string){
   if(!prompt)return;
   if(purpose==='study-diagnosis'){
-    const {feedback}=JSON.parse(prompt);
-    if(feedback?.length===1&&feedback[0].role==='candidate')
-      return studyDiagnosis.extend({action:studyDiagnosis.shape.action.exclude(['keep'])});
-    return;
+    const data=JSON.parse(prompt),{feedback}=data;
+    const schema=feedback?.length===1&&feedback[0].role==='candidate'
+      ?studyDiagnosis.extend({action:studyDiagnosis.shape.action.exclude(['keep'])}):studyDiagnosis;
+    return schema.transform(x=>({...x,diagnosis:quoteNumbers(x.diagnosis,data)}));
   }
   if(purpose!=='study-literature'&&purpose!=='factor')return;
   const {literature=[],repair}=JSON.parse(prompt) as {

@@ -2,6 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {outputContract} from '../src/output-contract.ts';
 
+test('diagnosis quotes numeric fields from this request with the original units',()=>{
+  const {decode}=outputContract('study-diagnosis',JSON.stringify({
+    feedback:[{factor:{count:0}},{factor:{count:37},id:'private'}],comparison:{delta:-0.0123},
+  }));
+  const quote=(diagnosis:string)=>JSON.parse(decode(JSON.stringify({diagnosis,action:'stop',topic:'missing data'}))).diagnosis;
+  assert.equal(quote('{{/feedback/0/factor/count}} vs {{/feedback/1/factor/count}}'), '0 vs 37');
+  assert.equal(quote('Delta {{/comparison/delta}}.'),'Delta -0.0123.');
+  assert.equal(quote('{{/feedback/1/id}} or {{/feedback/2/factor/count}}'),'unavailable or unavailable');
+  assert.equal(quote('No comparison.'),'No comparison.');
+});
+
 
 test('structured replies declare every field and reject changes to the agreed factor contract',()=>{
   function check(schema:any){
