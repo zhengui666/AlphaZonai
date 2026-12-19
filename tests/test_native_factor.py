@@ -112,11 +112,12 @@ class FactorTest(unittest.TestCase):
         self.assertFalse(fresh_quote(tick(A, 10, lag=5), T+10, 4))
         self.assertFalse(fresh_quote(tick(A, 10, ask=9), T+10, 1, allow_locked=True))
 
-    def test_component_topic_and_id_keep_same_class_outputs_separate(self):
+    def test_snapshot_components_share_quotes_and_keep_outputs_separate(self):
         params = dict(offset_ns=10, horizon_ns=5, max_age_ns=0, end_buffer_ns=0)
         left = Signal(component_id="left", **params)
         right = Signal(component_id="right", **params)
         right.topic = "factor.component.right"
+        right._shared_feed = True
         row, = self.replay(left, [tick(A, 10), tick(B, 10, ask=10.03)], others=(right,))
         self.assertEqual(row.selected, (A.id,))
         self.assertEqual(left.report(), right.report())

@@ -44,6 +44,8 @@ class Decision:
 class Factor(Actor):
     """Subclass score() to return signed scores. Omit names to abstain."""
 
+    _shared_feed = False
+
     def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=2,
                  interval_ns=0, end_buffer_ns=60_000_000_000, max_decisions_per_session=None,
                  component_id=None, topic="factor.decision"):
@@ -77,17 +79,27 @@ class Factor(Actor):
 
     def on_stop(self):
         self.msgbus.unsubscribe(topic="alphazonai.session", handler=self._session)
-        for iid in self._members:
-            self.unsubscribe_quote_ticks(iid)
+        if not self._shared_feed:
+            for iid in self._members:
+                self.unsubscribe_quote_ticks(iid)
         self._members.clear()
+
+    def register_indicator_for_quote_ticks(self, instrument_id, indicator):
+        super().register_indicator_for_quote_ticks(instrument_id, indicator)
+        # A component may first register an indicator during score().
+        if self._shared_feed:
+            self._shared_feed = False
+            for iid in self._members:
+                self.subscribe_quote_ticks(iid)
 
     def _session(self, row):
         self.session = row
         members = dict.fromkeys(map(InstrumentId.from_str, row["instrument_ids"]))
-        for iid in self._members.keys() - members.keys():
-            self.unsubscribe_quote_ticks(iid)
-        for iid in members.keys() - self._members.keys():
-            self.subscribe_quote_ticks(iid)
+        if not self._shared_feed:
+            for iid in self._members.keys() - members.keys():
+                self.unsubscribe_quote_ticks(iid)
+            for iid in members.keys() - self._members.keys():
+                self.subscribe_quote_ticks(iid)
         self._members = members
         opened, closed = int(row["open_ns"]), int(row["close_ns"])
         first = (opened if self.offset_ns >= 0 else closed) + self.offset_ns

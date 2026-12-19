@@ -94,6 +94,7 @@ def register(engine, study, venues, latency, calendar):
     sampling = study.get("sampled_quotes")
     age = config["max_age_ns"] if sampling is None else sampling["execution_max_age_ns"]
     modules = study["modules"]
+    has_feed = False
     for module in modules:
         cls = import_module(module).Signal
         if not issubclass(cls, Factor):
@@ -105,6 +106,12 @@ def register(engine, study, venues, latency, calendar):
         signal = cls(component_id=module, **config)
         if len(modules) > 1:
             signal.topic = f"factor.component.{module}"
+            # One subscription keeps the native cache current for snapshot-only components.
+            if not study["execute"] and all(getattr(cls, method) is getattr(Factor, method) for method in (
+                    "__init__", "on_start", "_session", "on_stop", "on_quote_tick", "handle_quote_tick",
+                    "subscribe_quote_ticks", "unsubscribe_quote_ticks", "register_indicator_for_quote_ticks")):
+                signal._shared_feed = has_feed
+                has_feed = True
         engine.add_actor(signal)
     if len(modules) > 1:
         signal = EqualRanks(len(modules), **config)
