@@ -14,7 +14,8 @@ const config={offset_ns:0,horizon_ns:1,max_age_ns:1};
 const generate=(brief:string)=>({action:'generate',id:randomUUID(),brief,config,query:'market liquidity',researchEnd:'2016-12-01'});
 const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,target:'history',
   start:'2016-12-01',end:'2026-12-01',execute:false});
-function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'excerpt'},{kind:'report',text:'analysis'}]){
+function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'excerpt'},{kind:'report',text:'analysis'}],
+  reconcile=async()=>null){
   const diagnoses=[],readings=[],actions=[],plans=[];
   async function execute(request){
     const input=JSON.parse(request.prompt);
@@ -43,7 +44,7 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
     return {...answer,text:JSON.stringify({references,hypothesis:'Test a reversal',...JSON.parse(answer.text)})};
   }
   const ask=createAgent(async()=>({
-    createThread:async()=>randomUUID(),resumeThread:async()=>{},unsubscribe:async()=>{},reconcile:async()=>null,execute,
+    createThread:async()=>randomUUID(),resumeThread:async()=>{},unsubscribe:async()=>{},reconcile,execute,
   }));
   const target={kind:'local',id:'history',roles:['backtest'],profile:'/history'};
   const settings={python:'python',targets:[target,{...target,id:'remote',kind:'ssh'}]};
@@ -135,6 +136,24 @@ test('native study turns preserve the independent owner when blocked and on manu
   await until(async()=> (await read(factor.id)).status==='failed');
   assert.equal((await read(factor.id)).error,'MODEL_UNANSWERED');
   assert.equal(attempts,3);
+});
+
+test('a history timeout retries the original turn lookup without resending',async t=>{
+  const sent=[],reads=[],turnId=randomUUID();
+  const app=service(t,async request=>{
+    sent.push([request.threadId,request.attemptId,turnId]);
+    await request.onTurn(turnId);
+    throw Error('disconnected');
+  },assert.fail,undefined,async(thread,attempt,turn)=>{
+    reads.push([thread,attempt,turn]);
+    if(reads.length===1)throw Error('Codex thread/items/list timeout');
+    return {turnId,retryCount:0,text:JSON.stringify({title:'Recovered',source:'code',hypothesis:'Reversal',
+      references:[{section:'Methods',application:'Check reversal'},null]})};
+  });
+  const factor=await app.finish(generate('A'));
+  assert.equal(sent.length,1);
+  assert.deepEqual(reads,[sent[0],sent[0]]);
+  assert.equal(factor.title,'Recovered');
 });
 
 test('descendants use selected parents and completed native feedback only through the cutoff',async t=>{

@@ -9,6 +9,7 @@ import type {Tx} from './store.ts';
 type Transport=Pick<Client,'createThread'|'forkThread'|'resumeThread'|'execute'|'reconcile'|'unsubscribe'>;
 export type Connect=(connection:Connection)=>Promise<Transport>;
 const queues={chatgpt:new TurnQueue(),'api-key':new TurnQueue()};
+const missingHistory=/no rollout found|(?:thread|rollout).*?(?:not found|no such file)/i;
 function classify(error:unknown){
   const code=error instanceof TurnError?error.code:'';
   const detail=code+' '+(error instanceof Error?error.message:'');
@@ -85,7 +86,7 @@ export async function performTurn(connect:Connect,api:AgentApi,
                 threadId=session.threadId;
               }
             }catch(error){
-              if(!(error instanceof Error&&/no rollout found|(?:thread|rollout).*?(?:not found|no such file)/i.test(error.message)))throw error;
+              if(!(error instanceof Error&&missingHistory.test(error.message)))throw error;
               await transaction(tx=>tx.db.prepare('DELETE FROM model_sessions WHERE id=?').run(sessionKey));
             }
           }
@@ -131,25 +132,27 @@ export async function performTurn(connect:Connect,api:AgentApi,
         await transaction(tx=>accept(tx,call.id,sessionKey,complete,answer));
         return result.text;
       }
-      const code=classify(failure);
+      const background=request.ownerType!=='translation';
+      // A failed history read leaves the original turn pending. A TurnError reports its outcome.
+      const readFailed=background&&recover&&failure instanceof Error&&!(failure instanceof TurnError)&&!missingHistory.test(failure.message);
+      const classified=classify(failure);
+      const code=readFailed&&classified==='MODEL_OUTCOME_UNKNOWN'?'MODEL_TRANSPORT':classified;
       const delay=code==='MODEL_RATE_LIMIT'?limited(failure,attempt):1000*2**call.rateWaits;
       if(release)queue.completed(false);
       if(code==='MODEL_IN_PROGRESS')return api.suspend(()=>{},now()+2000);
       const ambiguous=!!attempt&&code==='MODEL_OUTCOME_UNKNOWN';
-      // Translation is interactive and has no owner waiting for manual recovery.
-      const background=request.ownerType!=='translation';
       const replay=background&&ambiguous&&!call.replayUsed;
       const transient=code==='MODEL_RATE_LIMIT'||code==='MODEL_TRANSPORT';
       const wait=background&&transient&&call.rateWaits<3;
       const block=background&&((!replay&&ambiguous)||code==='MODEL_AUTH_REQUIRED'||code==='MODEL_QUOTA'||(transient&&!wait));
       const reason=!attempt&&code==='MODEL_OUTCOME_UNKNOWN'?'MODEL_UNANSWERED':code;
       const finish=async(tx:Tx)=>{
-        // An account change during recovery leaves the existing send pending for history reconciliation.
-        if(attempt&&!(block&&recover&&code==='MODEL_AUTH_REQUIRED')){
+        const pending=(wait||block)&&recover&&(readFailed||code==='MODEL_AUTH_REQUIRED');
+        if(attempt&&!pending){
           Object.assign(attempt.timing,{status:ambiguous?'interrupted':'failed',reason,durationMs:now()-attempt.timing.startedAt});
           accountDispatch(tx,sessionKey,attempt,failure instanceof TurnError?failure.usage:undefined);
         }
-        const status=block?'blocked':wait?'waiting':replay?'retry':'failed';
+        const status=block?'blocked':pending?'running':wait?'waiting':replay?'retry':'failed';
         tx.db.prepare(`UPDATE model_calls SET status=?,error_code=?,replay_used=?,rate_waits=?,completed_at=? WHERE id=?`)
           .run(status,reason,replay?1:call.replayUsed,call.rateWaits+Number(wait),status==='failed'?now():null,call.id);
         if(block)await updateOwner(tx,request,reason);
