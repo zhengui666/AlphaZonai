@@ -105,6 +105,18 @@ function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,p
     sessions:sessions&&{...summary,invalidSessions:sessions.invalidSessions.length}};
 }
 
+// Use a single header for long tables in diagnostic prompts. Receipts retain the original rows.
+function diagnosticTable(value:unknown):unknown{
+  if(!value||typeof value!=='object')return value;
+  if(!Array.isArray(value))return Object.fromEntries(Object.entries(value)
+    .map(([key,item])=>[key,key==='examples'?item:diagnosticTable(item)]));
+  if(value.length<8||value.some(row=>!row||typeof row!=='object'||Array.isArray(row)))return value;
+  const columns=Object.keys(value[0]);
+  if(!columns.length||!value.every(row=>isDeepStrictEqual(Object.keys(row),columns)
+    &&Object.values(row).every(v=>v===null||typeof v!=='object')))return value;
+  return {columns,rows:value.map(row=>Object.values(row))};
+}
+
 async function addReplay(tx:Tx,plan:StudyRecord,factorId:string,dates?:string[]){
   const id=randomUUID(),factor=await tx.edit(StudyRecord,factorId,null);
   const window=researchWindow(plan.start!,plan.end!,plan.generations!,plan.rounds!.length-1,dates);
@@ -146,7 +158,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const comparison=baseline?await compareReceipts(input.destination!.python,baseline.receipt!,candidate.receipt!,api.signal):undefined;
           const reports=await api.transaction(tx=>(baseline?[candidate,baseline]:[candidate]).map(replay=>{
             const {hypothesis,title}=getStudy(tx,replay.factors![0])!;
-            return {...feedback(replay),role:replay===candidate?'candidate':'baseline',title,hypothesis};
+            const report=feedback(replay);
+            return {...report,factor:diagnosticTable(report.factor),role:replay===candidate?'candidate':'baseline',title,hypothesis};
           }));
           const {daily,...comparisonSummary}=comparison??{};
           const continuation={researchEnd:candidate.end,feedback:reports,
