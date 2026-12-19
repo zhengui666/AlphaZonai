@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {Client} from '../src/codex/client.ts';
 import {settingsStore} from '../src/settings.ts';
-import {bindAccount,checkOpenAIKey,choice,modelView,researchProfileNames} from '../src/model-settings.ts';
+import {bindAccount,checkOpenAIKey,choice,inheritedProfiles,modelView,researchProfileNames} from '../src/model-settings.ts';
 import {allowReauth,authReady,modelRoutes} from '../src/model-routes.ts';
 import {Store} from '../src/store.ts';
 
@@ -19,6 +19,9 @@ const api={connection:'api-key',model:'shared',effort:'medium',serviceTier:'quic
 const chat={...api,connection:'chatgpt',effort:'high',serviceTier:null} as const;
 
 test('choices follow the catalog and validate connection settings',()=>{
+  const both=[models[0],{...models[1],efforts:['low','medium','high']}];
+  assert.equal(inheritedProfiles(api,both).translator?.effort,'medium');
+  assert.equal(inheritedProfiles(chat,both).translator?.effort,'low');
   assert.throws(()=>choice({model:'shared'},models),/MODEL_CONNECTION_REQUIRED/);
   assert.throws(()=>choice({...api,effort:'invalid'},models),/EFFORT_UNSUPPORTED/);
   assert.throws(()=>choice({...api,serviceTier:'invalid'},models),/SERVICE_TIER_UNSUPPORTED/);

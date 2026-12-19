@@ -16,7 +16,7 @@ import {z} from 'zod';
 import {lookupPaper,searchLiterature} from './literature.ts';
 import {factorLibrary} from './factor-library.ts';
 import {getStudy,listStudies,submitStudy} from './studies.ts';
-import {bindAccount,choice,type ModelChoice,type ResearchProfile} from './model-settings.ts';
+import {bindAccount,choice,inheritedProfiles,type ModelChoice,type ResearchProfile} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {compareReceipts} from './comparison.ts';
@@ -80,14 +80,12 @@ async function body(req:IncomingMessage,kind?:'report'|'settings'|'factor-import
 async function modelSelector(){
   const {model}=await store.read();
   const status=await models.status();
-  const catalog=await availableModels(status);
+  const catalog=await availableModels(status),inherited=inheritedProfiles(model.defaults,catalog);
   return (role:ResearchProfile)=>{
-    const selected=model.profiles?.[role]??model.defaults;
+    const selected=model.profiles?.[role]??inherited[role]??model.defaults;
     if(!selected)throw Error('MODEL_REQUIRED');
     if(!status.connections[selected.connection])throw Error(status.error??'MODEL_CREDENTIAL');
-    const request=role==='translator'&&!model.profiles?.translator
-      ?{...selected,profile:role,effort:undefined}:selected;
-    return bindAccount(choice(request,catalog),model);
+    return bindAccount(choice(selected,catalog),model);
   };
 }
 async function reviewModel(){

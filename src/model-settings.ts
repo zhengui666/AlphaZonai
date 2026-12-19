@@ -34,6 +34,12 @@ export function profileEffort(m:ModelView,profile:unknown){
   return profile==='translator'&&m.efforts.includes('low')?'low':m.defaultEffort;
 }
 
+export function inheritedProfiles(defaults:ModelChoice|undefined,models:ModelView[]):Partial<ResearchProfiles>{
+  if(!defaults)return {};
+  const m=models.find(m=>m.connection===defaults.connection&&m.id===defaults.model);
+  return m?{translator:{...defaults,effort:profileEffort(m,'translator')}}:{};
+}
+
 export function choice(raw:Record<string,unknown>,available:ModelView[]):ModelChoice{
   if(typeof raw.model!=='string'||!raw.model)throw Error('MODEL_REQUIRED');
   const matches=available.filter(m=>m.id===raw.model&&(raw.connection===undefined||m.connection===raw.connection));

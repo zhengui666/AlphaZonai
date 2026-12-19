@@ -3,7 +3,7 @@ import {z} from 'zod';
 import type {Tx} from './store.ts';
 import type {Request} from './model-log.ts';
 import {client} from './codex/client.ts';
-import {checkOpenAIKey,choice,modelStore,modelView,researchProfileNames,
+import {checkOpenAIKey,choice,inheritedProfiles,modelStore,modelView,researchProfileNames,
   type CatalogModel,type Connection,type ModelState,type ModelView} from './model-settings.ts';
 import type {settingsStore} from './settings.ts';
 
@@ -163,9 +163,9 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
     }
   }
   async function settings(model:ModelState){
-    const accounts=await status();
+    const accounts=await status(),models=await availableModels(accounts);
     return {connected:accounts.connections['api-key'],chatGPTConnected:accounts.connections.chatgpt,chatGPT:device,error:accounts.error,
-      defaults:model.defaults??null,profiles:model.profiles??{},models:await availableModels(accounts)};
+      defaults:model.defaults??null,profiles:model.profiles??{},inherited:inheritedProfiles(model.defaults,models),models};
   }
   let updates=Promise.resolve();
   function apply(raw:unknown){

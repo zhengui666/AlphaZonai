@@ -388,7 +388,7 @@ async function execute({name,raw,spec,selected}){
   if(name==='strategies targets')result={...data,targets:raw.target?data.targets.filter(t=>t.id===raw.target):targetList(data.targets)};
   if(name==='settings get'&&raw.profile&&data.writable){
     const override=data.model.profiles?.[raw.profile];
-    result={profile:raw.profile,inherited:!override,choice:override??data.model.defaults};
+    result={profile:raw.profile,inherited:!override,choice:override??data.model.inherited?.[raw.profile]??data.model.defaults};
   }
   if(raw.output){
     try{await writeFile(raw.output,JSON.stringify(result,null,2)+'\n',{flag:'wx',mode:0o600});}

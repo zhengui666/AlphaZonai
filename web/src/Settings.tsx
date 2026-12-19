@@ -186,6 +186,7 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
     translator: t('翻译', 'Translation'),
   }[role] : t('模型', 'Model')
   const inherit = !choice && !!role
+  const fallback = role && (model.inherited?.[role] ?? model.defaults)
   const changed = choice?.connection !== stored?.connection || choice?.model !== stored?.model ||
     choice?.effort !== stored?.effort || choice?.serviceTier !== stored?.serviceTier
   const canSave = changed && (!choice ? inherit : selected?.efforts.includes(choice.effort) &&
@@ -205,7 +206,8 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
           effort: profileEffort(m, role),
         } : null)
       }}>
-        <option value="" disabled={!role}>{role ? t('使用默认模型', 'Use default') : t('选择模型', 'Choose model')}</option>
+        <option value="" disabled={!role}>{role ? t('使用默认模型', 'Use default') : t('选择模型', 'Choose model')}
+          {fallback && ` · ${fallback.model} · ${levels[fallback.effort] ?? fallback.effort}`}</option>
         {choice && !selected && <option disabled value="missing">{choice.model} · {t('不可用', 'Unavailable')}</option>}
         {model.models.map((m, index) =>
           <option key={index} value={index}>{m.name || m.id} · {accounts[m.connection]}</option>)}
