@@ -454,6 +454,25 @@ test('study continuations require matching instructions and accessible history f
   assert.equal(sent[3].prompt,prompt);
 });
 
+test('a saved first round can finish with its original action without another request',async t=>{
+  const root=new Store(':memory:');
+  t.after(()=>root.close());
+  const api={taskId:randomUUID(),transaction:root.commit,signal:ctx.abortSignal,now:Date.now};
+  const ownerId=randomUUID(),model={connection:'chatgpt',model:'diagnostic',effort:'low',serviceTier:null};
+  const requestKey='study:diagnosis:'+randomUUID(),continuation={feedback:[{role:'candidate'}]};
+  const answer={action:'keep',topic:'liquidity',diagnosis:'Retain this candidate.'};
+  const prompt=JSON.stringify(continuation);
+  await root.commit(tx=>{
+    const {id}=reserveCall(tx,{taskId:api.taskId,ownerType:'study',ownerId,model,requestKey,
+      purpose:'study-diagnosis',sessionKey:api.taskId+':study-diagnosis:0',instructions:'Compare the candidates.',
+      prompt,continuation:Object.keys(continuation),tools:[]});
+    tx.db.prepare("UPDATE model_calls SET status='completed',result=? WHERE id=?").run(JSON.stringify(answer),id);
+  });
+  const ask=createAgent(async()=>assert.fail('already answered'));
+  const result=await ask(api,ctx,requestKey,prompt,{ownerId,model,generation:1,continuation});
+  assert.deepEqual(JSON.parse(result),answer);
+});
+
 test('retrying a saved reading keeps its original paper ID schema',async t=>{
   const root=new Store(':memory:');
   t.after(()=>root.close());

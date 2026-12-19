@@ -52,14 +52,15 @@ export function createAgent(connect:Connect):Ask{
       stage?await skillInstructions(stage):purpose==='translation'?translationInstructions:reviewInstructions;
     // Keep at most three generations of history per operator. Each reading has a separate source set.
     const scopeId=purpose==='study-literature'?ownerId:api.taskId;
-    const sessionKey=scopeId+':'+(skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'')+
-      (continuation?':'+hash('sha1',instructions,'base64url'):'');
+    const scopeKey=scopeId+':'+(skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'');
+    const sessionKey=continuation?scopeKey+':'+hash('sha1',instructions,'base64url'):scopeKey;
     const request:Request={taskId:api.taskId,ownerType:study?'study':purpose==='translation'?'translation':'review',ownerId,
       requestKey:id,sessionKey,purpose,model,instructions,prompt,...(study&&{continuation:Object.keys(continuation??{})}),tools:[]};
     const call=await api.transaction(tx=>reserveCall(tx,request,true),ctx);
     if(['failed','blocked','cancelled'].includes(call.status))throw new WorkflowError(call.errorCode??'MODEL_UNANSWERED');
-    // Saved requests before continuation keys used explicit paper IDs on the wire.
-    const contract=outputContract(purpose,call.request.continuation&&call.request.prompt);
+    // Older rounds used the full action set even without a baseline. Older readings used explicit paper IDs.
+    const legacyRound=purpose==='study-diagnosis'&&continuation&&call.request.sessionKey===scopeKey;
+    const contract=outputContract(purpose,legacyRound?undefined:call.request.continuation&&call.request.prompt);
     const answer=call.result??await performTurn(connect,api,call,contract);
     if(call.errorCode==='MODEL_CONFLICT')invalidReply('Conflicting final answers. Return one unambiguous JSON object.');
     if(!answer.trim())throw new WorkflowError('MODEL_EMPTY');

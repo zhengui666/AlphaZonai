@@ -195,7 +195,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           let topic=previous?.topic;
           if(lineage?.feedback?.length&&!diagnosis){
             const prior=JSON.stringify({...market,query,brief,config,researchEnd,parents:lineage.parents,feedback:lineage.feedback});
-            const result=parentDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis',prior,owner(models.diagnostician!))));
+            const result=parentDiagnosis.strip().parse(json(await ask(api,ctx,'study:diagnosis',prior,owner(models.diagnostician!))));
             diagnosis=result.diagnosis.trim();
             if(!diagnosis)throw Error('STUDY_DIAGNOSIS_INVALID');
             topic=result.topic;
