@@ -59,6 +59,7 @@ class NativeRankTest(unittest.TestCase):
         engine.add_actor(actor)
         engine.add_actor(Publisher())
         engine.run(start=T - S, end=end)
+        self.samples = actor.ic_samples()
         return json.loads(json.dumps(actor.report(), allow_nan=False))
 
     def test_exec_marks_use_only_separate_venue_quotes(self):
@@ -86,6 +87,8 @@ class NativeRankTest(unittest.TestCase):
         for name in ("askToBid", "midpoint"):
             self.assertAlmostEqual(out[name]["rankIC"], 5 / 6)
             self.assertEqual(out[name]["rankDecisions"], 1)
+            self.assertEqual(self.samples[name], dict(utcDays=1, pricedPairs=4, firstAtNs=str(T),
+                                                      lastAtNs=str(T), firstHorizonNs=str(S)))
         self.assertAlmostEqual(out["askToBid"]["selectedMean"], 0.001)
         mark = out["examples"][0]["marks"][0]
         self.assertEqual((mark["entryAsk"], mark["exitBid"], mark["exitReceiptNs"]), ("10.00", "10.01", str(T + S)))
@@ -97,6 +100,7 @@ class NativeRankTest(unittest.TestCase):
         self.assertAlmostEqual(out["askToBid"]["rankIC"], -1)
         self.assertAlmostEqual(out["askToBid"]["selectedMean"], -1 / 11)
         self.assertEqual(out["midpoint"], dict(rankIC=None, rankDecisions=0, selectedMean=0))
+        self.assertEqual(list(self.samples), ["askToBid"])
 
     def test_distinct_returns_with_the_same_float_still_rank(self):
         data = [quote(A, T, 99_999_999, 100_000_000), quote(B, T, 99_999_999, 100_000_000.01),

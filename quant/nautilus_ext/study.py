@@ -172,6 +172,7 @@ def results(observers, study, config, sessions):
     """Only the reporting engine receives the benchmark, after the account replay."""
     report = {key: actor.report() for key, actor in observers.items() if key != "sessions"}
     venue, = config.venues
+    report["icSamples"] = observers["rank"].ic_samples()
     report["retrospective"] = study.get("retrospective", False)
     report["market"] = dict(venue=venue.name, selectors=len(config.data),
                             liquidityConsumption=venue.liquidity_consumption,

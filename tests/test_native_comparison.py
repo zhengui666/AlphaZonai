@@ -4,6 +4,16 @@ from quant.nautilus_ext.comparison import compare
 
 
 class ComparisonTest(TestCase):
+    def test_coverage_can_disprove_but_not_prove_sample_alignment(self):
+        rank = dict(midpoint=dict(rankIC=0.1, rankDecisions=2))
+        sample = dict(utcDays=1, firstAtNs="1", lastAtNs="2", firstHorizonNs="1", pricedPairs=6)
+        a = dict(rank=rank, icSamples=dict(midpoint=sample))
+        self.assertEqual(compare(a, a)["midpointSample"]["status"], "unknown")
+        self.assertEqual(compare(a, dict(rank=rank))["midpointSample"]["status"], "unknown")
+        b = dict(rank=rank, icSamples=dict(midpoint=dict(sample, lastAtNs="3", pricedPairs=5)))
+        self.assertEqual(compare(a, b)["midpointSample"],
+                         dict(status="different", differences=["lastAtNs", "pricedPairs"]))
+
     def test_paired_days_include_idle_and_do_not_bridge_missing_observations(self):
         a = {"rank": {"askToBid": {"rankIC": None}}, "costs": {"status": "no_fills"},
              "sessions": dict(openingBalance="6000", invalidSessions=[], daily=[

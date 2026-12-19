@@ -229,6 +229,14 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
 
 function Difference({value:c}:{value:Comparison}) {
   const {t}=useLang()
+  const field={
+    clockCount:t('有效时点数','Valid clock count'),utcDays:t('UTC 日数','UTC day count'),
+    firstAtNs:t('首个时点','First clock'),lastAtNs:t('最后时点','Last clock'),
+    firstHorizonNs:t('首个观察间隔','First horizon'),pricedPairs:t('计价证券时点数','Priced pairs'),
+  }
+  const sample=(s:Comparison['midpointSample'])=>s?.status==='different'
+    ? t('样本有差异','Sample differs')+' · '+s.differences.map(key=>field[key]).join(' / ')
+    : t('未确认同样本','Sample alignment unknown')
   const stats:Stat[]=[
     [t('买卖价 IC 差','Bid/ask IC Δ'),fmt(c.rankICDelta)],
     [t('中间价 IC 差','Midpoint IC Δ'),fmt(c.midpointICDelta)],
@@ -246,6 +254,8 @@ function Difference({value:c}:{value:Comparison}) {
   return <div className="stack">
     <span className="small muted">{t('本次减基线，成本差为正表示成本增加','Current minus baseline. A positive cost difference means higher costs.')}</span>
     <Stats items={stats}/>
+    {c.midpointICDelta!=null && <span className="small muted">{t('中间价 IC','Midpoint IC')} · {sample(c.midpointSample)}</span>}
+    {c.rankICDelta!=null && <span className="small muted">{t('买卖价 IC','Bid/ask IC')} · {sample(c.askToBidSample)}</span>}
     {c.mode==='account' && <div className="row small muted">
       <span>{t('未配对天数','Excluded days')} · {c.excludedDays}</span>
       <span>{t('最长间隔（天）','Longest gap (days)')} · {fmt(c.maxGapDays)}</span>

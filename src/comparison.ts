@@ -3,7 +3,9 @@ import {fileURLToPath} from 'node:url';
 import type {StudyReceipt} from './strategy.ts';
 
 type Day={date:string;deltaBp:number};
+type ICSample={status:'different'|'unknown';differences:('clockCount'|'utcDays'|'firstAtNs'|'lastAtNs'|'firstHorizonNs'|'pricedPairs')[]};
 export type Comparison={
+  midpointSample?:ICSample;askToBidSample?:ICSample;
   mode:'account'|'signal';samePicks?:number;commonDecisions?:number;rankICDelta:number|null;midpointICDelta:number|null;
   scoredDelta:number|null;pricedDelta:number|null;selectedMeasuredDelta:number|null;
   netDelta:string|null;midpointDelta:string|null;spreadCostDelta:string|null;commissionDelta:string|null;

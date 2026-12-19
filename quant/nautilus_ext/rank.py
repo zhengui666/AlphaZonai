@@ -50,6 +50,7 @@ class RankIC(Actor):
                                       "missingExit", "selectedDecisions", "selected",
                                       "selectedPriced", "selectedUnpriced", "selectedMeasured"), 0)
         self._totals = {k: Counter() for k in ("askToBid", "midpoint")}
+        self._ic_days = {key: set() for key in self._totals}
 
     def on_start(self):
         self.msgbus.subscribe(topic="factor.decision", handler=self._decision)
@@ -122,15 +123,27 @@ class RankIC(Actor):
                                 exitReceiptNs=str(end.ts_init), askToBid=float(marks[iid][0]),
                                 midpoint=float(marks[iid][1]))
         scores = _double_ranks(d.scores[i] for i in marks)
-        for j, total in enumerate(self._totals.values()):
+        for j, (key, total) in enumerate(self._totals.items()):
             try:
                 returns = _double_ranks((m[j] for m in marks.values()), _return_key)
                 total["ic"] += correlation(scores, returns)
                 total["n"] += 1
+                total["pairs"] += len(marks)
+                self._ic_days[key].add(d.at_ns // 86_400_000_000_000)
+                if total["n"] == 1 or d.at_ns < total["first"]:
+                    total["first"] = d.at_ns
+                    total["horizon"] = d.exit_ns - d.at_ns
+                total["last"] = max(total["last"], d.at_ns)
             except StatisticsError:  # Fewer than two pairs or a constant rank.
                 pass
             if complete:
                 total["mean"] += fmean(m[j] for m in selected)
+
+    def ic_samples(self):
+        """Coverage of defined correlations only. Equal summaries cannot establish equal samples."""
+        return {key: dict(utcDays=len(self._ic_days[key]), pricedPairs=t["pairs"],
+                          firstAtNs=str(t["first"]), lastAtNs=str(t["last"]), firstHorizonNs=str(t["horizon"]))
+                for key, t in self._totals.items() if t["n"]}
 
     def report(self):
         measured = self._counts["selectedMeasured"]
