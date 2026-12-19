@@ -35,8 +35,15 @@ const contracts={
 
 export type AgentPurpose=keyof typeof contracts;
 
-function paperResponse(purpose:AgentPurpose,prompt?:string){
-  if(!prompt||(purpose!=='study-literature'&&purpose!=='factor'))return;
+function studyResponse(purpose:AgentPurpose,prompt?:string){
+  if(!prompt)return;
+  if(purpose==='study-diagnosis'){
+    const {feedback}=JSON.parse(prompt);
+    if(feedback?.length===1&&feedback[0].role==='candidate')
+      return studyDiagnosis.extend({action:studyDiagnosis.shape.action.exclude(['keep'])});
+    return;
+  }
+  if(purpose!=='study-literature'&&purpose!=='factor')return;
   const {literature=[],repair}=JSON.parse(prompt) as {
     literature:{id:string;notes?:unknown}[];repair?:Partial<z.infer<typeof nativeFactor>>;
   };
@@ -60,7 +67,7 @@ function paperResponse(purpose:AgentPurpose,prompt?:string){
 }
 
 export function outputContract(purpose:AgentPurpose,prompt?:string){
-  const contract=paperResponse(purpose,prompt)??contracts[purpose];
+  const contract=studyResponse(purpose,prompt)??contracts[purpose];
   const {$schema,...schema}=z.toJSONSchema(contract,{io:'input'});
   return {schema,decode(answer:string){
     const reply=JSON.parse(answer);

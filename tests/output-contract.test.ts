@@ -31,6 +31,12 @@ test('structured replies declare every field and reject changes to the agreed fa
   const legacy=JSON.stringify({...analyzed,action:undefined});
   assert.equal(JSON.parse(diagnosis.decode(legacy)).action,'improve');
   assert.throws(()=>outputContract('study-diagnosis','{}').decode(legacy));
+  const compare=(...roles:string[])=>outputContract('study-diagnosis',JSON.stringify({feedback:roles.map(role=>({role}))}));
+  const keep=JSON.stringify({...analyzed,action:'keep'});
+  const first=compare('candidate');
+  assert.deepEqual(first.schema.properties.action.enum,['improve','stop']);
+  assert.throws(()=>first.decode(keep));
+  assert.deepEqual(JSON.parse(compare('candidate','baseline').decode(keep)),JSON.parse(keep));
   assert.throws(()=>diagnosis.decode(JSON.stringify({...analyzed,action:'unknown'})));
   assert.equal(JSON.parse(diagnosis.decode(JSON.stringify({...analyzed,topic:'factor attribution'}))).topic,'factor attribution');
   assert.throws(()=>diagnosis.decode(JSON.stringify({diagnosis:'test',topic:'private brief'})));
