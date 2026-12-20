@@ -1,6 +1,6 @@
-"""Execute one dated selection at a time on a single native USD cash account."""
+"""Execute dated selections on a single native USD cash account."""
 from collections import defaultdict
-from decimal import Decimal, InvalidOperation, ROUND_DOWN
+from decimal import Decimal, InvalidOperation
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.model.currencies import USD
@@ -17,7 +17,7 @@ class CashExecution(Strategy):
 
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
-                 ticket_cap_usd=None, close_slots_ns=None, assessments=None,
+                 close_slots_ns=None, assessments=None,
                  max_entry_spread_bp=None, min_entry_depth_usd=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
@@ -32,9 +32,6 @@ class CashExecution(Strategy):
         self._retry = retry_ns
         self._latency = order_latency_ns
         self._release = release
-        self._ticket_cap = None if ticket_cap_usd is None else Decimal(str(ticket_cap_usd))
-        if self._ticket_cap is not None and (not self._ticket_cap.is_finite() or self._ticket_cap <= 0):
-            raise ValueError("Fixed ticket cap must be positive and finite")
         try:
             self._max_entry_spread = None if max_entry_spread_bp is None else Decimal(str(max_entry_spread_bp))
             self._min_entry_depth = None if min_entry_depth_usd is None else Decimal(str(min_entry_depth_usd))
@@ -45,9 +42,8 @@ class CashExecution(Strategy):
             raise ValueError("Entry quote limits must be finite nonnegative numbers")
         self._slots = ()
         if close_slots_ns is not None:
-            if (not isinstance(close_slots_ns, list) or not 1 <= len(close_slots_ns) <= 2
-                    or self._ticket_cap is None):
-                raise ValueError("Close slots require a fixed ticket cap and one or two windows")
+            if not isinstance(close_slots_ns, list) or not close_slots_ns:
+                raise ValueError("Expected close windows")
             prior = None
             for pair in close_slots_ns:
                 if not isinstance(pair, list) or len(pair) != 2 or any(type(x) is not int for x in pair):
@@ -57,8 +53,8 @@ class CashExecution(Strategy):
                     raise ValueError("Close slots must be sorted, disjoint and allow arrival before close")
                 prior = end
             self._slots = tuple(tuple(pair) for pair in close_slots_ns)
-        self._watched = None
-        self._entry_seen = False
+        self._watched = {}
+        self._batches = {}
         self._used_slots = set()
         self._slot_attempts = [0] * len(self._slots)
         self._terminal_invalid = None
@@ -68,7 +64,7 @@ class CashExecution(Strategy):
         self._pending = {}
         self._used_through = {}
         self._counts = dict.fromkeys((
-            "decisions", "selected", "outsideWindow", "overlapping", "ineligible", "fundingLimited",
+            "decisions", "selected", "outsideWindow", "ineligible", "fundingLimited",
             "unfunded", "invalidEntryQuote", "invalidExitQuote", "entryQuoteAlreadyUsed", "exitQuoteAlreadyUsed",
             "entryDepthLimited", "exitDepthLimited", "entrySpreadSkipped", "entryDepthSkipped",
             "buyOrders", "buyRejected", "buyMissed", "buyPartial", "sellOrders", "sellRejected",
@@ -95,15 +91,14 @@ class CashExecution(Strategy):
         self._members = set(row["instrument_ids"])
         if self._slots:
             self._unwatch()
-            self._entry_seen = False
             self._used_slots.clear()
             self.clock.set_time_alert_ns("cash-close-" + self._day, self._close, self._check_close, allow_past=False)
         self.clock.set_time_alert_ns("settle", self._open, self._settle, allow_past=False)
 
     def _unwatch(self):
-        if self._watched is not None:
-            self.unsubscribe_quote_ticks(self._watched)
-            self._watched = None
+        for iid in self._watched:
+            self.unsubscribe_quote_ticks(iid)
+        self._watched.clear()
 
     def _check_close(self, event):
         if self._pending or self.cache.positions_open(strategy_id=self.id):
@@ -129,7 +124,7 @@ class CashExecution(Strategy):
         now = self.clock.timestamp_ns()
         outside = now != decision.at_ns or now < self._open
         if self._slots:
-            if self._terminal_invalid is not None or self._entry_seen or len(ids) != 1:
+            if self._terminal_invalid is not None:
                 self._counts["ineligible"] += len(ids)
                 return
             outside |= self._close - self._slots[0][0] <= now + self._latency
@@ -139,23 +134,17 @@ class CashExecution(Strategy):
         if outside:
             self._counts["outsideWindow"] += len(ids)
             return
-        if self._pending or self.cache.positions_open(strategy_id=self.id):
-            self._counts["overlapping"] += len(ids)
-            return
         if now == self._open:
             self._settle(None)  # An open decision may fire before the open alert.
         balance = self._account.balance(USD)
         assessment_total = self._assessments.total if self._assessments else 0
         total = balance.total.as_decimal() - assessment_total
-        settled = min(balance.free.as_decimal() - assessment_total, total - sum(self._unsettled.values()))
-        target = total if self._ticket_cap is None else self._ticket_cap
-        if self._slots:
-            self._entry_seen = True
-        if settled < target:
+        reserved = sum(cost for _, cost in self._pending.values())
+        settled = min(balance.free.as_decimal() - assessment_total,
+                      total - sum(self._unsettled.values()) - reserved)
+        if settled < total:
             self._counts["fundingLimited"] += 1
-        # Reserve equal slices up front. No other decision enters until all orders and positions clear.
-        ticket = (min(settled, target) / len(ids)).quantize(Decimal("0.01"), ROUND_DOWN)
-        self._decision_ns = now
+        candidates = []
         for iid in ids:
             instrument = self.cache.instrument(iid)
             if str(iid) not in self._members or not isinstance(instrument, Equity) or instrument.quote_currency != USD:
@@ -177,39 +166,64 @@ class CashExecution(Strategy):
                 ) < self._min_entry_depth:
                     self._counts["entryDepthSkipped"] += 1
                     continue
-            if self._assessments:
-                low, high = 0, max(0, int(ticket // price))
+            if quote.ts_init <= self._used_through.get((iid, OrderSide.BUY), -1):
+                self._counts["entryQuoteAlreadyUsed"] += 1
+                continue
+            candidates.append((instrument, quote))
+        if not candidates:
+            return
+        quantities = self._allocate(candidates, settled)
+        if not any(quantities):
+            self._counts["unfunded"] += len(candidates)
+            return
+        if not self._slots:
+            self._batches[now] = defaultdict(int)
+        for (instrument, quote), qty in zip(candidates, quantities):
+            if not qty:
+                self._counts["unfunded"] += 1
+                continue
+            self._ioc(instrument, qty, quote)
+            if self._slots:
+                if instrument.id not in self._watched:
+                    self.subscribe_quote_ticks(instrument.id)
+                self._watched[instrument.id] = now
+        if not self._slots:
+            self.clock.set_time_alert_ns(f"liquidate-{now}", decision.exit_ns, self._liquidate, allow_past=False)
+
+    def _allocate(self, candidates, cash):
+        # Start equal, then reuse unspent cash in rank order before submitting orders.
+        quantities = [0] * len(candidates)
+        costs = [Decimal(0)] * len(candidates)
+        share = cash / len(candidates)
+        for equal in (True, False):
+            for i, (instrument, quote) in enumerate(candidates):
+                budget = share if equal else cash + costs[i]
+                price = quote.ask_price.as_decimal()
+                low, high = quantities[i], max(0, int(budget // price))
                 while low < high:
                     mid = (low + high + 1) // 2
                     notional = instrument.notional_value(instrument.make_qty(mid), quote.ask_price).as_decimal()
-                    if self._buy_cost(mid, notional) <= ticket:
+                    if self._buy_cost(mid, notional) <= budget:
                         low = mid
                     else:
                         high = mid - 1
-                affordable = low
-            elif self._fee_rule:
-                def notional_for(qty):
-                    return instrument.notional_value(instrument.make_qty(qty), quote.ask_price).as_decimal()
-                affordable = self._fee_rule.affordable(ticket, price, notional_for)
-            else:
-                affordable = int((ticket - self._fee) // price)
-            if affordable < 1:
-                self._counts["unfunded"] += 1
-                continue
-            self._ioc(instrument, affordable, quote)
-            if self._slots and (self._pending or self.cache.positions_open(strategy_id=self.id)):
-                self._watched = iid
-                self.subscribe_quote_ticks(iid)
-        if not self._slots and (self._pending or self.cache.positions_open(strategy_id=self.id)):
-            self._exit_timer = f"liquidate-{now}"
-            self.clock.set_time_alert_ns(self._exit_timer, decision.exit_ns, self._liquidate, allow_past=False)
+                depth = int(quote.ask_size)
+                if equal and low > depth:
+                    self._counts["entryDepthLimited"] += 1
+                qty = min(low, depth)
+                if qty > quantities[i]:
+                    notional = instrument.notional_value(instrument.make_qty(qty), quote.ask_price).as_decimal()
+                    cost = self._buy_cost(qty, notional)
+                    cash -= cost - costs[i]
+                    quantities[i], costs[i] = qty, cost
+        return quantities
 
     def _buy_cost(self, shares, notional):
         base = self._fee_rule.charge(shares, notional) if self._fee_rule else self._fee
         assessment = self._assessments.purchase_bound(shares) if self._assessments else 0
         return notional + base + assessment
 
-    def _ioc(self, instrument, requested, quote, position=None):
+    def _ioc(self, instrument, requested, quote, position=None, at=None):
         buy = position is None
         side = OrderSide.BUY if buy else OrderSide.SELL
         key = instrument.id, side
@@ -223,12 +237,13 @@ class CashExecution(Strategy):
             self._counts["entryDepthLimited" if buy else "exitDepthLimited"] += 1
         if not qty:
             return
-        if not buy and used > self._decision_ns:
+        if not buy and used > at:
             self._counts["exitRetries"] += 1
         self._used_through[key] = quote.ts_init
         order = self.order_factory.limit(
             instrument.id, side, instrument.make_qty(qty), price,
-            time_in_force=TimeInForce.IOC, reduce_only=not buy)
+            time_in_force=TimeInForce.IOC, reduce_only=not buy,
+            tags=None if buy or self._slots else [f"decision:{at}"])
         reserved = 0
         if buy:
             notional = instrument.notional_value(order.quantity, price).as_decimal()
@@ -238,50 +253,57 @@ class CashExecution(Strategy):
         self.submit_order(order, position_id=None if buy else position.id)
 
     def on_quote_tick(self, quote):
-        if self._watched != quote.instrument_id or self._terminal_invalid is not None:
+        iid = quote.instrument_id
+        at = self._watched.get(iid)
+        if at is None or self._terminal_invalid is not None:
             return
         now = self.clock.timestamp_ns()
-        if (quote.ts_init != now or quote.ts_init <= self._decision_ns
+        if (quote.ts_init != now or quote.ts_init <= at
                 or now + self._latency >= self._close or not self._fresh(quote, now, selling=True)):
             return
         slot = next((i for i, (start, end) in enumerate(self._slots)
                      if self._close - start <= now < self._close - end), None)
-        if slot is None or slot in self._used_slots or self._pending:
+        if slot is None or (iid, slot) in self._used_slots or self._selling(iid):
             return
-        positions = self.cache.positions_open(strategy_id=self.id)
-        if len(positions) != 1 or not positions[0].is_long or positions[0].instrument_id != self._watched:
+        positions = self.cache.positions_open(strategy_id=self.id, instrument_id=iid)
+        if not positions or not positions[0].is_long or quote.ts_init <= self._used_through.get((iid, OrderSide.SELL), -1):
             return
-        position = positions[0]
-        quantity = int(position.quantity)
-        if (int(quote.bid_size) < quantity or
-                quote.ts_init <= self._used_through.get((self._watched, OrderSide.SELL), -1)):
-            return
-        self._used_slots.add(slot)
+        self._used_slots.add((iid, slot))
         self._slot_attempts[slot] += 1
-        self._ioc(self.cache.instrument(self._watched), quantity, quote, position)
+        position = positions[0]
+        self._ioc(self.cache.instrument(iid), int(position.quantity), quote, position, at)
+
+    def _selling(self, iid):
+        return any(o.instrument_id == iid and o.side == OrderSide.SELL for o, _ in self._pending.values())
 
     def _liquidate(self, event):
         now = self.clock.timestamp_ns()
         last = self._close - self._latency - 1
-        # A previous batch's final retry may already be queued at this decision clock.
-        if event.name != self._exit_timer or now > last:
-            return
-        positions = self.cache.positions_open(strategy_id=self.id)
-        for position in sorted(positions, key=lambda p: str(p.instrument_id)):
+        at = int(event.name.split("-")[-1])
+        batch = self._batches[at]
+        for position in self.cache.positions_open(strategy_id=self.id):
             iid = position.instrument_id
-            if not position.is_long or any(order.instrument_id == iid for order, _ in self._pending.values()):
+            qty = batch.get(iid)
+            if not qty or not position.is_long or self._selling(iid):
                 continue
             quote = self.cache.quote_tick(iid)
-            if not self._fresh(quote, now, selling=True) or quote.ts_init <= self._decision_ns:
+            if not self._fresh(quote, now, selling=True) or quote.ts_init <= at:
                 self._counts["invalidExitQuote"] += 1
                 continue
-            self._ioc(self.cache.instrument(iid), int(position.quantity), quote, position)
-        if now < last and (positions or self._pending):
+            self._ioc(self.cache.instrument(iid), qty, quote, position, at)
+        if now < last and any(batch.values()):
             self.clock.set_time_alert_ns(event.name, min(now + self._retry, last),
                                          self._liquidate, allow_past=False)
+        else:
+            del self._batches[at]
 
     def on_order_filled(self, event):
-        # A fill may consume a newer quote received while the order was in flight.
+        if not self._slots:
+            order = self.cache.order(event.client_order_id)
+            buy = event.order_side == OrderSide.BUY
+            at = order.ts_init if buy else int(order.tags[0].split(":")[1])
+            if at in self._batches:
+                self._batches[at][event.instrument_id] += int(event.last_qty) * (1 if buy else -1)
         self._used_through[event.instrument_id, event.order_side] = event.ts_event
         instrument = self.cache.instrument(event.instrument_id)
         assessment = self._assessments.fill(event, instrument) if self._assessments else 0
@@ -311,7 +333,6 @@ class CashExecution(Strategy):
                 **({"maxEntrySpreadBp": str(self._max_entry_spread)} if self._max_entry_spread is not None else {}),
                 **({"minEntryDepthUsd": str(self._min_entry_depth)} if self._min_entry_depth is not None else {}),
                 "retryNs": str(self._retry),
-                **({"ticketCapUsd": str(self._ticket_cap)} if self._ticket_cap is not None else {}),
                 **({"closeSlotsNs": [[str(n) for n in slot] for slot in self._slots],
                     "closeSlotAttempts": self._slot_attempts, "terminalInvalidSession": self._terminal_invalid}
                    if self._slots else {}),

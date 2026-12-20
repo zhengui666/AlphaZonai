@@ -46,8 +46,8 @@ class Factor(Actor):
 
     _shared_feed = False
 
-    def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=2,
-                 interval_ns=0, end_buffer_ns=60_000_000_000, max_decisions_per_session=None,
+    def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=1,
+                 interval_ns=0, end_buffer_ns=0, max_decisions_per_session=None,
                  component_id=None, topic="factor.decision"):
         super().__init__(ActorConfig(component_id=component_id))
         if any(type(n) is not int for n in (offset_ns, horizon_ns, max_age_ns, top, min_names,
@@ -131,17 +131,20 @@ class Factor(Actor):
                     or isinstance(value, float) and isfinite(value)):
                 raise ValueError(f"Expected a finite numeric score for {iid}")
         ranked = sorted(scores, key=scores.get, reverse=True)
-        insufficient = len(ranked) < max(self.min_names, self.top)
-        tie = (not insufficient and len(ranked) > self.top
-               and scores[ranked[self.top - 1]] == scores[ranked[self.top]])
-        selected = () if insufficient or tie else tuple(ranked[:self.top])
+        insufficient = len(ranked) < self.min_names
+        count = 0 if insufficient else min(self.top, len(ranked))
+        while 0 < count < len(ranked) and scores[ranked[count - 1]] == scores[ranked[count]]:
+            count += 1
+        tie = count > self.top
+        selected = tuple(ranked[:count])
         decision = Decision(at_ns, at_ns + self.horizon_ns, selected,
                             MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)),
                             None if venue_quotes is None else MappingProxyType(dict(venue_quotes)))
         report = self._report
         # Keep the common daily single-name path compact even for a decade of sessions.
         if self.interval_ns == 0 and self.top == 1:
-            report.setdefault("picks", {})[str(at_ns)] = str(selected[0]) if selected else None
+            report.setdefault("picks", {})[str(at_ns)] = (sorted(map(str, selected)) if tie else
+                                                         str(selected[0]) if selected else None)
         report["decisions"] += 1
         report["selected"] += bool(selected)
         report["insufficient"] += insufficient

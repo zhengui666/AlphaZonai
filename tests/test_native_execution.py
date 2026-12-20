@@ -107,11 +107,12 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(report["invalidEntryQuote"], 0)
 
     def test_entry_quote_limits_use_selected_venue_quotes_and_leave_exit_unchanged(self):
-        ticks = [tick(S), tick(S, B, bid=9.90), tick(3*S, bid=9.90, bid_size=8)]
+        ticks = [tick(S), tick(S, B, bid=9.90), tick(3*S, bid=9.90, bid_size=10)]
         orders, report = self.replay(ticks, [(S, 3*S, (A.id, B.id))],
                                      max_entry_spread_bp=12, min_entry_depth_usd="900")
         self.assertEqual([(o.instrument_id, o.side) for o in orders],
                          [(A.id, OrderSide.BUY), (A.id, OrderSide.SELL)])
+        self.assertEqual([int(o.filled_qty) for o in orders], [10, 10])
         self.assertEqual(report["entrySpreadSkipped"], 1)
         self.assertEqual(report["entryDepthSkipped"], 0)
 
@@ -140,11 +141,12 @@ class CashExecutionTest(unittest.TestCase):
         assessments = DailyEquityAssessment(rates)
         ticks = []
         for d in (0, DAY):
-            ticks.extend([tick(d+S), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
+            ticks.extend([tick(d+S, ask_size=3), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
                           tick(d+5*S, bid_size=4)])
         signals = [(d+S, d+2*S, (A.id,)) for d in (0, DAY)]
-        orders, report = self.replay(ticks, signals, days=2, release="open", ticket_cap_usd="40",
+        orders, report = self.replay(ticks, signals, days=2, release="open",
                                      close_slots_ns=[[3*S, 2*S], [S, S//2]], observe=True,
+                                     opening_snapshot=True, max_age_ns=S,
                                      fee_model=PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0", minimum="0", cap_fraction="1")),
                                      fee_usd="0", assessments=assessments)
         self.assertEqual([int(o.filled_qty) for o in orders], [3, 1, 2]*2)
@@ -162,11 +164,12 @@ class CashExecutionTest(unittest.TestCase):
         model = AlpacaRetailNmsFeeModel(AlpacaRetailNmsFeeConfig())
         ticks = []
         for d in (0, DAY):
-            ticks.extend([tick(d+S), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
+            ticks.extend([tick(d+S, ask_size=3), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
                           tick(d+5*S, bid_size=4)])
         signals = [(d+S, d+2*S, (A.id,)) for d in (0, DAY)]
-        orders, report = self.replay(ticks, signals, days=2, release="open", ticket_cap_usd="40",
+        orders, report = self.replay(ticks, signals, days=2, release="open",
                                      close_slots_ns=[[3*S, 2*S], [S, S//2]], observe=True,
+                                     opening_snapshot=True, max_age_ns=S,
                                      fee_model=model, fee_rule=model.rule)
         self.assertEqual([int(o.filled_qty) for o in orders], [3, 1, 2]*2)
         self.assertEqual(report["sessionReport"]["invalidSessions"], [])
@@ -208,14 +211,13 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual([o.ts_init for o in orders if o.side == OrderSide.BUY], [T + S, T + DAY + S])
         self.assertEqual(report["unsettledUsd"], "0")
 
-    def test_basket_reserves_fees_blocks_overlap_and_does_not_replace_a_miss(self):
+    def test_basket_reserves_fees_and_does_not_replace_a_miss(self):
         ticks = [tick(S), tick(S, B), tick(S + 5_000_000, B, ask=11), tick(3*S)]
         orders, report = self.replay(ticks, [(S, 3*S, (A.id, B.id)), (S+1, 3*S, (A.id,))])
-        self.assertEqual([int(o.quantity) for o in orders], [4, 4, 4])
+        self.assertEqual([int(o.quantity) for o in orders], [5, 4, 5])
         self.assertTrue(all(o.time_in_force == TimeInForce.IOC for o in orders))
         self.assertEqual(report["buyMissed"], 1)
-        self.assertEqual(report["overlapping"], 1)
-        self.assertEqual(report["unsettledUsd"], "38.96")
+        self.assertEqual(report["unsettledUsd"], "48.95")
         self.assertEqual(report["openPositions"], 0)
 
     def test_partial_entry_missed_sale_and_depth_limited_retries_before_short_close(self):
@@ -240,7 +242,7 @@ class CashExecutionTest(unittest.TestCase):
     def test_close_slots_use_only_actual_residual_or_stop_on_unflat_close(self):
         for has_second_slot in (True, False):
             with self.subTest(has_second_slot=has_second_slot):
-                quotes = [tick(S), tick(3*S, bid_size=4), tick(3*S+5_000_000, bid_size=1),
+                quotes = [tick(S, ask_size=4), tick(3*S, bid_size=4), tick(3*S+5_000_000, bid_size=1),
                           tick(3*S+S//2), tick(4*S+S//2)]
                 if has_second_slot:
                     quotes.append(tick(5*S, bid_size=3))
@@ -250,7 +252,7 @@ class CashExecutionTest(unittest.TestCase):
                 if not has_second_slot:
                     signals.append((DAY+S, DAY+2*S, (A.id,)))
                 orders, report = self.replay(
-                    quotes, signals, days=2, ticket_cap_usd="41",
+                    quotes, signals, days=2,
                     close_slots_ns=[[3*S, 2*S], [S, S//2]],
                 )
                 expected = [(S, 4, 4), (3*S, 4, 1)]
@@ -330,4 +332,35 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual([o.ts_init for o in orders], [T+S, T+2*S, T+4*S, T+5*S])
         self.assertEqual([int(o.filled_qty) for o in orders], [3, 3, 3, 3])
         self.assertEqual(report["entryQuoteAlreadyUsed"], 1)
+        self.assertEqual(report["openPositions"], 0)
+
+    def test_overlapping_entries_exit_by_deadline_even_when_netted(self):
+        for other in (A, B):
+            with self.subTest(other=other):
+                ticks = [tick(S, ask_size=2), tick(2*S, other), tick(3*S, other), tick(4*S)]
+                orders, report = self.replay(ticks, [(S, 4*S, (A.id,)), (2*S, 3*S, (other.id,))])
+                self.assertEqual([(o.ts_init-T, o.instrument_id, int(o.filled_qty)) for o in orders],
+                                 [(S, A.id, 2), (2*S, other.id, 7), (3*S, other.id, 7), (4*S, A.id, 2)])
+                self.assertEqual(report["openPositions"], 0)
+
+    def test_pending_entry_reserves_only_its_own_budget(self):
+        ticks = [tick(S, ask_size=2), tick(S, B), tick(3*S, B), tick(4*S)]
+        orders, report = self.replay(ticks, [(S, 4*S, (A.id,)), (S+1, 3*S, (B.id,))])
+        self.assertEqual([int(o.filled_qty) for o in orders], [2, 7, 7, 2])
+        self.assertEqual(report["reservedUsd"], "0")
+
+    def test_shallow_book_leaves_budget_for_other_pick(self):
+        ticks = [tick(S, ask_size=2), tick(S, B), tick(3*S), tick(3*S, B)]
+        orders, _ = self.replay(ticks, [(S, 3*S, (B.id, A.id))])
+        self.assertEqual([int(o.filled_qty) for o in orders], [2, 7, 2, 7])
+
+    def test_close_windows_allow_multiple_entries_and_partial_sales_per_name(self):
+        ticks = [tick(S, ask_size=2), tick(S, B, ask_size=3), tick(2*S, ask_size=1)]
+        for second in (3, 4, 5):
+            ticks.extend([tick(second*S, name, bid_size=1) for name in (A, B)])
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id, B.id)), (2*S, 3*S, (A.id,))],
+                                     close_slots_ns=[[3*S, 2*S], [2*S, S], [S, S//2]],
+                                     liquidity_consumption=False)
+        self.assertEqual([int(o.filled_qty) for o in orders], [2, 3, 1] + [1]*6)
+        self.assertEqual(report["closeSlotAttempts"], [2, 2, 2])
         self.assertEqual(report["openPositions"], 0)

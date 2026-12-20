@@ -147,6 +147,7 @@ def register(engine, study, venues, latency, calendar):
         else:
             raise ValueError("Expected fixed-order, supported per-share, or Alpaca retail NMS USD fees")
         execution = dict(study.get("execution", {}))
+        execution.pop("ticket_cap_usd", None)
         rates = execution.pop("daily_equity_assessments", None)
         assessments = None
         if rates is not None:

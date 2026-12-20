@@ -62,6 +62,12 @@ class NativeCostTest(unittest.TestCase):
         engine.run(start=T, end=end)
         return json.loads(json.dumps(actor.report(), allow_nan=False))
 
+    def test_combined_close_attributes_overlapping_entries(self):
+        out = self.replay([(100, 9, 10), (150, 9, 10), (200, 11, 12)],
+                          {100: (2, 10), 150: (3, 10), 200: (-5, 11)})
+        group = out["bySelection"]["unmatched"]
+        self.assertEqual((group["decisions"], group["shares"], Decimal(group["net"])), (2, "5", 2))
+
     def test_crossing_and_price_drift_use_submission_quote(self):
         out = self.replay([(100, 9.99, 10), (105, 10, 10.02), (200, 10.10, 10.11), (205, 10.07, 10.08)],
                           {100: (3, 11), 200: (-3, 9)})

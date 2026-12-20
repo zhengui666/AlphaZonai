@@ -1,5 +1,6 @@
 """Attribute native USD equity fills to the book visible at order submission."""
-from collections import Counter
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from decimal import Decimal
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
@@ -15,6 +16,14 @@ from .factor import fresh_quote
 def _book(q):
     if q is not None:
         return dict(eventNs=str(q.ts_event), receiptNs=str(q.ts_init), bid=str(q.bid_price), ask=str(q.ask_price))
+
+
+@dataclass
+class Basket:
+    totals: Counter = field(default_factory=Counter)
+    bought: Counter = field(default_factory=Counter)
+    group: str = "unmatched"
+    missing: dict | None = None
 
 
 class ExecutionCosts(Actor):
@@ -44,13 +53,10 @@ class ExecutionCosts(Actor):
                                     Decimal(0))
         self._effect = Decimal(0)
         self._groups = {k: Counter() for k in ("fullyPriced", "missingMarks", "unmatched")}
-        self._batch = Counter()
-        self._bought = Counter()
-        self._submitted = None
-        self._group = "unmatched"
+        self._baskets = defaultdict(Basket)
+        self._lots = defaultdict(dict)
         self._examples = []
         self._missing_examples = []
-        self._missing = None
         self.msgbus.subscribe("events.order.*", self._order)
 
     def on_stop(self):
@@ -58,29 +64,20 @@ class ExecutionCosts(Actor):
 
     def selected_marks(self, at_ns, marks):
         """Match only funded names, but require the whole original selection for a paid mark."""
-        if at_ns != self._submitted or not self._bought.keys() <= marks.keys():
+        basket = self._baskets.get(at_ns)
+        if not basket or not basket.bought.keys() <= marks.keys():
             return
         if None in marks.values():
-            self._group = "missingMarks"
+            basket.group = "missingMarks"
             if len(self._missing_examples) < 4:
                 missing = [i for i, mark in marks.items() if mark is None]
-                self._missing = dict(decisionNs=str(at_ns), plannedExitNs=str(self.clock.timestamp_ns()),
-                                     missing=[dict(instrument=str(i), bought=str(self._bought[i]),
+                basket.missing = dict(decisionNs=str(at_ns), plannedExitNs=str(self.clock.timestamp_ns()),
+                                     missing=[dict(instrument=str(i), bought=str(basket.bought[i]),
                                                    latestQuote=_book(self.cache.quote_tick(i))) for i in missing[:4]])
+                self._missing_examples.append(basket.missing)
         else:
-            self._group = "fullyPriced"
-            self._batch["paidMarkUsd"] = sum(qty * marks[i] for i, qty in self._bought.items())
-
-    def _finish_batch(self):
-        if self._missing is not None:
-            self._missing["basket"] = self._summary(self._batch)
-            self._missing_examples.append(self._missing)
-            self._missing = None
-        self._groups[self._group].update(self._batch)
-        self._batch.clear()
-        self._bought.clear()
-        self._submitted = None
-        self._group = "unmatched"
+            basket.group = "fullyPriced"
+            basket.totals["paidMarkUsd"] = sum(qty * marks[i] for i, qty in basket.bought.items())
 
     @staticmethod
     def _summary(g):
@@ -90,7 +87,11 @@ class ExecutionCosts(Actor):
                     paidMarkUsd=str(g["paidMarkUsd"]) if "paidMarkUsd" in g else None)
 
     def _by_selection(self):
-        self._finish_batch()
+        for basket in self._baskets.values():
+            if basket.missing:
+                basket.missing["basket"] = self._summary(basket.totals)
+            self._groups[basket.group].update(basket.totals)
+        self._baskets.clear()
         if sum(g["beforeFees"] - g["commission"] for g in self._groups.values()) != self._effect:
             raise ValueError("Selection groups do not reconcile to fill cash")
         return {key: self._summary(g) for key, g in self._groups.items()}
@@ -147,23 +148,48 @@ class ExecutionCosts(Actor):
         amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
         self._effect += (amount if sell else -amount) - fee
         self._totals["commission"] += fee
-        # CashExecution cannot start another basket until the last sale, including retries.
         iid = event.instrument_id
+        lots = self._lots[iid]
         if not sell:
-            if submitted != self._submitted:
-                self._finish_batch()
-                self._submitted = submitted
-            self._bought[iid] += qty
-            self._batch["decisions"] = 1
-            self._batch["purchases"] = len(self._bought)
-            self._batch["shares"] += qty
-        group = self._batch if iid in self._bought else self._groups["unmatched"]
-        group["fills"] += 1
-        group["beforeFees"] += amount if sell else -amount
-        group["commission"] += fee
-        if sell and self._missing is not None and iid in self._bought:
-            self._missing["lastSale"] = dict(instrument=str(iid), fillNs=str(now), price=str(price),
-                                             quantity=str(qty), submissionQuote=_book(reference))
+            basket = self._baskets[submitted]
+            lots[submitted] = lots.get(submitted, 0) + qty
+            basket.bought[iid] += qty
+            group = basket.totals
+            group["decisions"] = 1
+            group["purchases"] = len(basket.bought)
+            group["shares"] += qty
+            group["fills"] += 1
+            group["beforeFees"] -= amount
+            group["commission"] += fee
+        else:
+            # Timed exits identify a decision. A combined close consumes lots FIFO.
+            tags = self.cache.order(event.client_order_id).tags or ()
+            decision = next((int(t[9:]) for t in tags if t.startswith("decision:")), None)
+            remaining, proceeds, charges = qty, amount, fee
+            while remaining:
+                at = decision if decision is not None else next(iter(lots), None)
+                if at not in lots:
+                    group = self._groups["unmatched"]
+                    group["fills"] += 1
+                    group["beforeFees"] += proceeds
+                    group["commission"] += charges
+                    break
+                basket = self._baskets[at]
+                part = min(remaining, lots[at])
+                cash = proceeds if part == remaining else (proceeds * part / remaining).quantize(Decimal(".01"))
+                cost = charges if part == remaining else (charges * part / remaining).quantize(Decimal(".01"))
+                basket.totals["fills"] += 1
+                basket.totals["beforeFees"] += cash
+                basket.totals["commission"] += cost
+                if basket.missing:
+                    basket.missing["lastSale"] = dict(instrument=str(iid), fillNs=str(now), price=str(price),
+                                                      quantity=str(part), submissionQuote=_book(reference))
+                remaining -= part
+                proceeds -= cash
+                charges -= cost
+                lots[at] -= part
+                if not lots[at]:
+                    del lots[at]
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
                                        side=event.order_side.name, quantity=str(qty), price=str(price),

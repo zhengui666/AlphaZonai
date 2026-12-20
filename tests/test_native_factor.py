@@ -60,12 +60,12 @@ class FactorTest(unittest.TestCase):
                         end_buffer_ns=68)
         first, second = self.replay(signal, [tick(A, 9, ask=10.03), tick(A, 10, 1, 1.01, lag=2),
                                              tick(B, 10, 100, 100.01), tick(A, 11, ask=10.02)])
-        self.assertEqual((first.at_ns, first.exit_ns, first.selected), (T+10, T+22, ()))
+        self.assertEqual((first.at_ns, first.exit_ns, first.selected), (T+10, T+22, (A.id, B.id)))
         self.assertEqual(first.scores[A.id], first.scores[B.id])
         self.assertEqual(first.quotes[A.id].ts_event, T+8)
         self.assertEqual((second.at_ns, second.selected), (T+20, (B.id,)))
         self.assertEqual(signal.report()["ties"], 1)
-        self.assertEqual(signal.report()["selected"], 1)
+        self.assertEqual(signal.report()["selected"], 2)
         with self.assertRaises(TypeError):
             first.scores[A.id] = 1
         with self.assertRaises(TypeError):
@@ -74,7 +74,7 @@ class FactorTest(unittest.TestCase):
             first.at_ns = T
 
     def test_close_relative_selection_and_roster_change(self):
-        signal = Signal(offset_ns=-20, horizon_ns=15, max_age_ns=DAY*2, end_buffer_ns=5)
+        signal = Signal(offset_ns=-20, horizon_ns=15, max_age_ns=DAY*2, end_buffer_ns=5, min_names=2)
         first, second = self.replay(signal, [tick(A, 80), tick(B, 80, ask=10.02), tick(C, 80),
                                              tick(A, DAY+30), tick(B, DAY+30)],
                                     ((100, (A, B)), (50, (B, C))))
@@ -99,14 +99,15 @@ class FactorTest(unittest.TestCase):
 
         signal = Mixed(offset_ns=0, horizon_ns=1, max_age_ns=0, top=2, end_buffer_ns=0)
         row, = self.replay(signal, [tick(i, 0) for i in (A, B, C)], ((50, (A, B, C)),))
-        self.assertEqual(row.selected, ())
+        self.assertEqual(row.selected, (A.id, B.id, C.id))
         self.assertEqual(signal.report()["ties"], 1)
 
     def test_latest_invalid_book_and_receipt_clock(self):
         locked = tick(A, 10, ask=10)
-        signal = Signal(offset_ns=10, horizon_ns=10, max_age_ns=10, end_buffer_ns=0)
+        signal = Signal(offset_ns=10, horizon_ns=10, max_age_ns=10)
         row, = self.replay(signal, [tick(A, 8), locked, tick(B, 10, lag=5)])
         self.assertEqual(list(row.quotes), [B.id])
+        self.assertEqual(row.selected, (B.id,))
         self.assertTrue(fresh_quote(locked, T+10, 0, allow_locked=True))
         self.assertFalse(fresh_quote(tick(A, 10, lag=-1), T+11, 10))
         self.assertFalse(fresh_quote(tick(A, 11, lag=2), T+10, 10))

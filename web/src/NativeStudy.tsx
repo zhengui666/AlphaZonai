@@ -181,7 +181,7 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
   ]
   const stats: Stat[] = [
     [t('检查次数', 'Checks'), fmt(factor.decisions)],
-    [t('并列跳过', 'Skipped ties'), fmt(factor.ties)],
+    [t('入选边界并列', 'Cutoff ties'), fmt(factor.ties)],
     [t('样本不足', 'Too few stocks'), fmt(factor.insufficient)],
   ]
   return <>

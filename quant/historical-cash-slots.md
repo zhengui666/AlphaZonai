@@ -1,12 +1,8 @@
-# Historical cash tickets and quote-driven close slots
+# Historical cash execution
 
-A trusted local historical target can set the optional execution fields below. The usual CLI replay requires --execute as before; no new CLI options are needed. No default behavior changes.
+Ordinary decisions can overlap. Each exits its own filled quantity at its scheduled time. Eligible names initially share settled cash equally. Before submission, remaining cash is distributed in rank order subject to fees, whole shares and displayed depth. Cash reserved for pending buys is unavailable.
 
-- ticket_cap_usd caps the combined all-in buy allocation per decision, split among selected instruments in ordinary timer mode. Sizing uses protected limit, whole shares, configured fees and available settled cash; the setting is a maximum, not a promise to allocate that amount.
-- close_slots_ns enables a one-instrument, one-entry-opportunity-per-session mode and requires a ticket cap. Supply one or two windows as pairs of positive offsets from actual session close, in chronological order. Each window is half-open [close − first offset, close − second offset), disjoint from the next, and must allow modeled arrival before close. The signal must publish before the first slot, with time for the entry to arrive.
-- In each slot, the first fresh qualifying quote with a displayed bid sufficient for the actual remaining whole-share position triggers one protected reduce-only IOC. A rejected, missed or partially filled order consumes that slot. The next slot uses only the actual residual. No timer retries or forced closing marks in slot mode. A residual or still-pending order at scheduled close stays in the record and prevents later entries; the existing session auditor treats the account as invalid.
-
-Use only with a data source and profile for which quote ordering and historical orderability are independently justified. This mode does not supply halt history, exchange receipt times, queue position or a guarantee of fills.
+Optional `close_slots_ns` replaces scheduled exits with quote-driven windows for all entered instruments. Supply disjoint pairs of offsets in chronological order. Each window is half-open [close − first offset, close − second offset) and must allow arrival before close. Entries must arrive before the first window. In each window each instrument can submit one reduce-only IOC up to displayed bid size. Later windows use the actual remaining position. An unresolved close invalidates the session.
 
 ### Dated daily equity assessments (optional)
 

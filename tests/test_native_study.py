@@ -118,9 +118,9 @@ class NativeStudyTest(unittest.TestCase):
             combined = replay()
             self.assertEqual(combined["sessions"]["daily"][0]["regime"], "unclassified")
             self.assertEqual(combined["factor"]["ties"], 1)
-            self.assertEqual(combined["sessions"]["zeroTradeDays"], 1)
-            self.assertIsNone(combined["costs"]["bySelection"]["fullyPriced"]["paidMarkUsd"])
-            self.assertEqual(combined["sessions"]["daily"][0]["return"], 0)
+            self.assertEqual(combined["sessions"]["zeroTradeDays"], 0)
+            self.assertIsNotNone(combined["costs"]["bySelection"]["fullyPriced"]["paidMarkUsd"])
+            self.assertEqual(combined["sessions"]["fills"], 4)
             self.assertIsNone(combined["sessions"]["annualizedSharpe"])
             profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model.data:Bar",
                                                bar_spec="1-MINUTE-LAST"))

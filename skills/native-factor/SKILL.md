@@ -43,8 +43,8 @@ a dict keyed by those exact IDs, with larger scores more favorable. Use finite
 numbers, preferably int, Decimal or Fraction. Use .as_decimal() for prices and quantities
 unless the formula explicitly requests raw price or size units (.raw).
 Raw ticks are unsampled events. The units stay the same. Omit ineligible names.
-Nautilus ranks, selects, measures and reports. A tie across the selection
-boundary skips the selection. Nautilus schedules the first decision at
+Nautilus ranks, selects, measures and reports. Include all names tied at the selection
+boundary. By default one score suffices and there is no extra pre-close buffer. Nautilus schedules the first decision at
 offset_ns from open (negative from close) and repeats every interval_ns
 when positive. Use the supplied quotes directly at every call. If needed,
 self.clock.timestamp_ns() gives the current decision time. Never filter
