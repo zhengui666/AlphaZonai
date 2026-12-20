@@ -24,10 +24,14 @@ export function useTranslation<T>(render: TranslationRender<T>) {
     const cache = new Map(current?.cache)
     setPending(controller)
     try {
-      for (const texts of batches) {
-        const response = await request<{texts:string[]}>('/api/translate', {language:lang,texts}, controller.signal)
-        controller.signal.throwIfAborted()
-        texts.forEach((source,i) => cache.set(source,response.texts[i]))
+      for (let i = 0; i < batches.length; i += 3) {
+        const results = await Promise.allSettled(batches.slice(i, i + 3).map(async texts => {
+          const response = await request<{texts:string[]}>('/api/translate', {language:lang,texts}, controller.signal)
+          controller.signal.throwIfAborted()
+          texts.forEach((source,j) => cache.set(source,response.texts[j]))
+        }))
+        const failed = results.find(result => result.status === 'rejected')
+        if (failed?.status === 'rejected') throw failed.reason
       }
       setResult({lang,cache,shown:true})
     } catch (error) {

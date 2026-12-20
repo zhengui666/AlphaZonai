@@ -22,7 +22,7 @@ test('translation skips local text, preserves order, reuses matching turns and n
       await onTurn('turn');
       if(model==='expired')throw Error('login required');
       const suffix=prompt.includes('⟨percent0⟩')?' ⟨percent0⟩':'';
-      const texts=model==='short'?[]:['价差扩大'+suffix,'成交量下降'+suffix];
+      const texts=model==='short'?[]:JSON.parse(prompt).texts.map((text:string)=>(text.startsWith('Spread')?'价差扩大':'成交量下降')+suffix);
       return {text:JSON.stringify({texts}),turnId:'turn',retryCount:0};
     },
   })));
@@ -39,7 +39,7 @@ test('translation skips local text, preserves order, reuses matching turns and n
   const result={texts:['价差扩大',...local,'成交量下降','价差扩大']};
   assert.deepEqual(await Promise.all([run(texts),run(texts)]),[result,result]);
   assert.deepEqual(await run(texts),result);
-  assert.deepEqual(prompts,[{language:'zh-CN',texts:['Spread widened','Volume fell']}]);
+  assert.deepEqual(prompts,[{language:'zh-CN',texts:['Spread widened']},{language:'zh-CN',texts:['Volume fell']}]);
   // A reply saved before number masking must not keep serving a fabricated percentage.
   await root.commit(tx=>tx.db.prepare("UPDATE jobs SET state=json_set(state,'$.outcome.result[0]','价差扩大 15%') WHERE kind=?").run(job.name));
   assert.deepEqual(await run(texts),result);
@@ -47,12 +47,35 @@ test('translation skips local text, preserves order, reuses matching turns and n
     const result=await run(['Spread widened '+amount,'Volume fell '+amount]);
     assert.deepEqual(result.texts,['价差扩大 '+amount,'成交量下降 '+amount]);
   }
-  assert.equal(prompts.length,3);
+  assert.equal(prompts.length,6);
   await assert.rejects(run(texts,'short'),/MODEL_FORMAT/);
   await assert.rejects(run(texts,'expired'),/MODEL_AUTH_REQUIRED/);
   const calls=await root.commit(listCalls);
-  assert.equal(calls.length,5);
+  assert.ok(calls.length>=8);
   assert.ok(calls.every(row=>row.ownerType==='translation'&&row.status!=='blocked'));
+});
+
+test('a malformed row retries and successful rows are cached',async t=>{
+  const attempts=new Map<string,number>();
+  const {job,translate}=createTranslation(createAgent(async()=>({
+    createThread:async()=>'translator',unsubscribe:async()=>{},
+    async execute({prompt,onTurn}){
+      const text=JSON.parse(prompt).texts[0] as string;
+      const n=(attempts.get(text)??0)+1;
+      attempts.set(text,n);
+      await onTurn('turn');
+      return {text:JSON.stringify({texts:[text==='Volume fell'&&n===1?'成交量下降 12':'已翻译']}),turnId:'turn',retryCount:0};
+    },
+  })));
+  const root=new Store(':memory:',[job]);
+  t.after(()=>root.close());
+  const run=()=>translate(root,{language:'zh-CN',texts:['Spread widened','Volume fell']},async()=>({
+    model:'translate',connection:'chatgpt',effort:'low',serviceTier:null,
+  }));
+  assert.deepEqual(await run(),{texts:['已翻译','已翻译']});
+  assert.deepEqual(await run(),{texts:['已翻译','已翻译']});
+  assert.equal(attempts.get('Spread widened'),1);
+  assert.equal(attempts.get('Volume fell'),2);
 });
 
 test('only prose reaches the translator and immutable values stay in their original slots',()=>{

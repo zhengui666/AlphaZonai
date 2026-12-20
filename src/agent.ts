@@ -36,7 +36,8 @@ const translationInstructions=`Translate each text into fluent financial researc
 Keep each placeholder such as ⟨value0⟩ exactly once with its meaning, even if
 clauses change order. Money and percent placeholders already include units.
 Preserve line breaks and passages already in the target
-language. Return one string per input in the same order.`;
+language. Never introduce Arabic digits; translate spelled-out numbers as words.
+Return exactly one separate string for each input, in the same order; never merge entries.`;
 
 export function createAgent(connect:Connect):Ask{
   return async(api,ctx,id,prompt,{ownerId,model,skill,generation,continuation})=>{

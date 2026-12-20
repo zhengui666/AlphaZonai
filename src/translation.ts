@@ -33,21 +33,36 @@ export function createTranslation(ask:Ask){
     if(!data)throw Error('BAD_REQUEST');
     const {prompt,restore}=translationPlan(data);
     if(!prompt.texts.length)return {texts:data.texts};
-    const input={...prompt,model:await select()};
-    const task=await root.commit(tx=>{
-      // The saved input includes the selected account, model and target language.
-      const prior=tx.db.prepare(`SELECT id,state FROM jobs WHERE kind=? AND cancel=0 AND
-        (finished_at IS NULL OR status='completed') AND input=? ORDER BY rowid DESC LIMIT 1`).get(job.name,JSON.stringify(input));
-      if(prior){
-        const {outcome}=JSON.parse(String(prior.state));
-        if(!outcome||validTranslation(outcome.result,prompt.texts))return String(prior.id) as JobId<string[]>;
+    const model=await select();
+    const results=new Array<string>(prompt.texts.length);
+    let next=0;
+    async function worker(){
+      while(next<prompt.texts.length){
+        const index=next++;
+        const input={language:prompt.language,texts:[prompt.texts[index]],model};
+        for(let attempt=0;;attempt++){
+          const task=await root.commit(tx=>{
+            const prior=tx.db.prepare(`SELECT id,state FROM jobs WHERE kind=? AND cancel=0 AND
+              (finished_at IS NULL OR status='completed') AND input=? ORDER BY rowid DESC LIMIT 1`).get(job.name,JSON.stringify(input));
+            if(prior){
+              const {outcome}=JSON.parse(String(prior.state));
+              if(!outcome||validTranslation(outcome.result,input.texts))return String(prior.id) as JobId<string[]>;
+            }
+            return tx.enqueue(job,input);
+          });
+          root.resume();
+          const {outcome}=(await root.waitForJob(task)).state;
+          if(outcome?.status==='completed'){
+            results[index]=outcome.result[0];
+            break;
+          }
+          const code=outcome?.status==='failed'?outcome.error.message:'MODEL_UNANSWERED';
+          if(code!=='MODEL_FORMAT'||attempt>=1)throw new WorkflowError(code);
+        }
       }
-      return tx.enqueue(job,input);
-    });
-    root.resume();
-    const {outcome}=(await root.waitForJob(task)).state;
-    if(outcome?.status!=='completed')throw new WorkflowError(outcome?.status==='failed'?outcome.error.message:'MODEL_UNANSWERED');
-    return restore({texts:outcome.result});
+    }
+    await Promise.all(Array.from({length:Math.min(4,prompt.texts.length)},worker));
+    return restore({texts:results});
   }
   return {job,translate};
 }
