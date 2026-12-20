@@ -17,7 +17,7 @@ class CashExecution(Strategy):
 
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
-                 close_slots_ns=None, assessments=None,
+                 close_slots_ns=None, assessments=None, exit_on_deselection=False,
                  max_entry_spread_bp=None, min_entry_depth_usd=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
@@ -53,6 +53,9 @@ class CashExecution(Strategy):
                     raise ValueError("Close slots must be sorted, disjoint and allow arrival before close")
                 prior = end
             self._slots = tuple(tuple(pair) for pair in close_slots_ns)
+        if exit_on_deselection and not self._slots:
+            raise ValueError("Signal exits require intraday close windows")
+        self._signal_exits = exit_on_deselection
         self._watched = {}
         self._batches = {}
         self._used_slots = set()
@@ -119,9 +122,22 @@ class CashExecution(Strategy):
         ids = tuple(dict.fromkeys(decision.selected))
         self._counts["decisions"] += 1
         self._counts["selected"] += len(ids)
+        now = self.clock.timestamp_ns()
+        if (self._signal_exits and self._terminal_invalid is None and now == decision.at_ns
+                and self._open <= now < self._close - self._slots[0][0]):
+            held = set()
+            for position in self.cache.positions_open(strategy_id=self.id):
+                iid = position.instrument_id
+                held.add(iid)
+                if iid in ids or self._selling(iid) or not position.is_long:
+                    continue
+                quote = self.cache.quote_tick(iid)
+                at = self._watched[iid]
+                if self._fresh(quote, now, selling=True) and quote.ts_init > at:
+                    self._ioc(self.cache.instrument(iid), int(position.quantity), quote, position, at)
+            ids = tuple(iid for iid in ids if iid not in held)
         if not ids:
             return
-        now = self.clock.timestamp_ns()
         outside = now != decision.at_ns or now < self._open
         if self._slots:
             if self._terminal_invalid is not None:

@@ -135,6 +135,14 @@ class CashExecutionTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 DailyEquityAssessment({"2024-01-02": bad})
 
+    def test_signal_exit_ignores_mark_horizon_and_retries_partial_sale(self):
+        orders, _ = self.replay(
+            [tick(S), tick(2*S), tick(3*S, bid_size=4), tick(4*S), tick(5*S)],
+            [(S, 2*S, (A.id,)), (2*S, 3*S, (A.id,)), (3*S, 4*S, ()), (4*S, 5*S, ())],
+            exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+        self.assertEqual([(o.ts_init - T, int(o.filled_qty)) for o in orders],
+                         [(S, 10), (3*S, 4), (4*S, 6)])
+
     def test_daily_assessments_partial_sales_reconcile_and_reset(self):
         rates = {f"2024-01-0{d}": dict(sale_notional_rate="0.00001", share_rate="0.000001")
                  for d in (2, 3)}
