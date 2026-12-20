@@ -55,6 +55,14 @@ class FactorTest(unittest.TestCase):
         engine.run(start=T-10, end=end)
         return emitted
 
+    def test_signal_exit_clock_includes_last_second(self):
+        second = 1_000_000_000
+        signal = Signal(offset_ns=0, horizon_ns=second, max_age_ns=second, interval_ns=second)
+        signal.mark_at_close = True
+        events = self.replay(signal, [tick(A, 1), tick(A, 4*second)], ((4*second, (A,)),))
+        self.assertEqual([event.at_ns - T for event in events], [0, second, 2*second, 3*second])
+        self.assertEqual(events[-1].exit_ns, T + 4*second)
+
     def test_equal_receipts_at_cutoff_and_exact_spread_tie(self):
         signal = Signal(offset_ns=10, horizon_ns=12, max_age_ns=10, interval_ns=10,
                         end_buffer_ns=68)

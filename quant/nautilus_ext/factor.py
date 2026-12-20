@@ -45,6 +45,7 @@ class Factor(Actor):
     """Subclass score() to return signed scores. Omit names to abstain."""
 
     _shared_feed = False
+    mark_at_close = False
 
     def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=1,
                  interval_ns=0, end_buffer_ns=0, max_decisions_per_session=None,
@@ -99,7 +100,7 @@ class Factor(Actor):
         self._members = members
         opened, closed = int(row["open_ns"]), int(row["close_ns"])
         first = (opened if self.offset_ns >= 0 else closed) + self.offset_ns
-        last = closed - max(1, self.end_buffer_ns) - self.horizon_ns
+        last = closed - max(0 if self.mark_at_close else 1, self.end_buffer_ns) - self.horizon_ns
         if not opened <= first <= last:
             return
         name = f"factor-{first}"

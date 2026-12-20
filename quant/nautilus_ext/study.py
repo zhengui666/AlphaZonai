@@ -104,6 +104,8 @@ def register(engine, study, venues, latency, calendar):
         if sampling is not None and cls.on_quote_tick is not SampledQuoteFactor.on_quote_tick:
             raise ValueError("Sampled factors must use the on_sampled_quote hook")
         signal = cls(component_id=module, **config)
+        # Signal exits use the horizon only for marks, which may land at the close.
+        signal.mark_at_close = bool(study.get("execution", {}).get("exit_on_deselection"))
         if len(modules) > 1:
             signal.topic = f"factor.component.{module}"
             # One subscription keeps the native cache current for snapshot-only components.
