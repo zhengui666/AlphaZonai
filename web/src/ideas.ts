@@ -15,7 +15,6 @@ export function signalFields(lang: Language) {
     {key:'top', label:t('选取数量','Top picks'), scale:1, min:1},
     {key:'min_names', label:t('最少标的数','Minimum instruments'), scale:1, min:1},
     {key:'interval_ns', label:t('决策间隔','Decision interval'), scale:minute, min:0},
-    {key:'max_decisions_per_session', label:t('单日决策上限','Decisions per session'), scale:1, min:1},
     {key:'end_buffer_ns', label:t('收盘前预留时间','Buffer before close'), scale:second, min:0},
   ].map(field=>({...field, unit:field.scale===minute ? t('分钟','min') : field.scale===second ? t('秒','s') : ''}))
 }
@@ -23,7 +22,7 @@ export function signalFields(lang: Language) {
 export function jsonOnlyField(config:Record<string,unknown>, fields:ReturnType<typeof signalFields>) {
   return fields.find(({key,min})=>{
     const value = config[key]
-    if (value===undefined || (key==='max_decisions_per_session' && value===null)) return false
+    if (value===undefined) return false
     return typeof value!=='number' || !Number.isSafeInteger(value) || (min!==undefined && value<min)
   })?.key
 }

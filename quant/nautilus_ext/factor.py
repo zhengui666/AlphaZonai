@@ -55,9 +55,6 @@ class Factor(Actor):
             raise ValueError("Expected integer nanoseconds and counts")
         if min(horizon_ns, top, min_names) < 1 or min(max_age_ns, interval_ns, end_buffer_ns) < 0:
             raise ValueError("Expected positive horizon and counts, nonnegative age, interval and buffer")
-        if max_decisions_per_session is not None and (
-                type(max_decisions_per_session) is not int or max_decisions_per_session < 1):
-            raise ValueError("Expected positive integer max_decisions_per_session")
         self.offset_ns = offset_ns
         self.horizon_ns = horizon_ns
         self.max_age_ns = max_age_ns
@@ -65,7 +62,6 @@ class Factor(Actor):
         self.min_names = min_names
         self.interval_ns = interval_ns
         self.end_buffer_ns = end_buffer_ns
-        self.max_decisions_per_session = max_decisions_per_session
         self.topic = topic
         self.session = None
         self._members = {}
@@ -106,8 +102,6 @@ class Factor(Actor):
         last = closed - max(1, self.end_buffer_ns) - self.horizon_ns
         if not opened <= first <= last:
             return
-        if self.max_decisions_per_session is not None:
-            last = min(last, first + (self.max_decisions_per_session - 1) * self.interval_ns)
         name = f"factor-{first}"
         if self.interval_ns and first + self.interval_ns <= last:
             self.clock.set_timer_ns(name, self.interval_ns, first, last, self._decide,

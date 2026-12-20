@@ -85,7 +85,7 @@ class CashExecutionTest(unittest.TestCase):
         engine.add_actor(calendar)
         engine.add_actor(VenueClock({A.id.venue.value: delay}, end))
         engine.add_actor(Publisher(selections, venue_scope))
-        strategy = CashExecution(allocation_divisor=1, retry_ns=S, **execution)
+        strategy = CashExecution(allocation_divisor=3, retry_ns=S, **execution)
         if observe:
             assessments = execution.get("assessments")
             sessions, costs = TradingSessions(assessments), ExecutionCosts(60*S, assessments)
@@ -297,8 +297,8 @@ class CashExecutionTest(unittest.TestCase):
                                              days=2, liquidity_consumption=False, max_age_ns=S)
                 self.assertEqual([int(o.filled_qty) for o in orders], [4, 4, 4, 4])
                 self.assertEqual(report["openPositions"], 0)
-                self.assertEqual((report["allocationDivisor"], report["retryNs"], report["orderLatencyNs"],
-                                  report["maxAgeNs"]), (1, str(S), "10000000", str(S)))
+                self.assertEqual((report["retryNs"], report["orderLatencyNs"],
+                                  report["maxAgeNs"]), (str(S), "10000000", str(S)))
 
     def test_opening_snapshot_resets_consumption_only_across_sessions(self):
         quotes = [tick(S, ask_size=4), tick(3*S, bid_size=4), tick(4*S, bid=11, ask=12),

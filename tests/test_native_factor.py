@@ -57,7 +57,7 @@ class FactorTest(unittest.TestCase):
 
     def test_equal_receipts_at_cutoff_and_exact_spread_tie(self):
         signal = Signal(offset_ns=10, horizon_ns=12, max_age_ns=10, interval_ns=10,
-                        end_buffer_ns=1, max_decisions_per_session=2)
+                        end_buffer_ns=68)
         first, second = self.replay(signal, [tick(A, 9, ask=10.03), tick(A, 10, 1, 1.01, lag=2),
                                              tick(B, 10, 100, 100.01), tick(A, 11, ask=10.02)])
         self.assertEqual((first.at_ns, first.exit_ns, first.selected), (T+10, T+22, ()))
@@ -85,7 +85,8 @@ class FactorTest(unittest.TestCase):
         self.assertEqual(signal.report()["insufficient"], 1)
 
     def test_repeat_stops_before_close_and_skips_unusable_early_session(self):
-        signal = Signal(offset_ns=10, horizon_ns=20, max_age_ns=10, interval_ns=10, end_buffer_ns=0)
+        signal = Signal(offset_ns=10, horizon_ns=20, max_age_ns=10, interval_ns=10, end_buffer_ns=0,
+                        max_decisions_per_session=1)
         rows = self.replay(signal, [tick(A, -1), tick(A, 10, lag=11), tick(B, 10), tick(B, DAY+10)],
                            ((50, (A, B)), (30, (A, B))))
         self.assertEqual([d.at_ns for d in rows], [T+10, T+20])
@@ -125,7 +126,7 @@ class FactorTest(unittest.TestCase):
 
     def test_reject_invalid_counts_and_scores(self):
         params = dict(offset_ns=10, horizon_ns=5, max_age_ns=0)
-        for options in (dict(max_decisions_per_session=0), dict(interval_ns=-1), dict(top=True)):
+        for options in (dict(interval_ns=-1), dict(top=True)):
             with self.assertRaises(ValueError):
                 Signal(**params, **options)
         signal = Signal(**params)

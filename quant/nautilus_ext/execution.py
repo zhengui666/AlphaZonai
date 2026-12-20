@@ -15,7 +15,7 @@ from .factor import fresh_quote, quote_key
 class CashExecution(Strategy):
     """Whole-share IOC orders with the venue's USD commission."""
 
-    def __init__(self, *, fee_usd="1", allocation_divisor=3, max_age_ns=60_000_000_000,
+    def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  ticket_cap_usd=None, close_slots_ns=None, assessments=None,
                  max_entry_spread_bp=None, min_entry_depth_usd=None):
@@ -23,12 +23,11 @@ class CashExecution(Strategy):
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
         self._assessments = assessments
-        if (any(type(n) is not int for n in (allocation_divisor, max_age_ns, retry_ns, order_latency_ns))
-                or not self._fee.is_finite() or self._fee < 0 or allocation_divisor < 1
+        if (any(type(n) is not int for n in (max_age_ns, retry_ns, order_latency_ns))
+                or not self._fee.is_finite() or self._fee < 0
                 or max_age_ns < 0 or retry_ns <= 0 or order_latency_ns < 0
                 or release not in ("after", "open")):
             raise ValueError("Invalid cash execution settings")
-        self._divisor = allocation_divisor
         self._age = max_age_ns
         self._retry = retry_ns
         self._latency = order_latency_ns
@@ -149,7 +148,7 @@ class CashExecution(Strategy):
         assessment_total = self._assessments.total if self._assessments else 0
         total = balance.total.as_decimal() - assessment_total
         settled = min(balance.free.as_decimal() - assessment_total, total - sum(self._unsettled.values()))
-        target = total / self._divisor if self._ticket_cap is None else self._ticket_cap
+        target = total if self._ticket_cap is None else self._ticket_cap
         if self._slots:
             self._entry_seen = True
         if settled < target:
@@ -311,7 +310,7 @@ class CashExecution(Strategy):
                 **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
                 **({"maxEntrySpreadBp": str(self._max_entry_spread)} if self._max_entry_spread is not None else {}),
                 **({"minEntryDepthUsd": str(self._min_entry_depth)} if self._min_entry_depth is not None else {}),
-                "allocationDivisor": self._divisor, "retryNs": str(self._retry),
+                "retryNs": str(self._retry),
                 **({"ticketCapUsd": str(self._ticket_cap)} if self._ticket_cap is not None else {}),
                 **({"closeSlotsNs": [[str(n) for n in slot] for slot in self._slots],
                     "closeSlotAttempts": self._slot_attempts, "terminalInvalidSession": self._terminal_invalid}

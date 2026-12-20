@@ -75,7 +75,6 @@ function Parameters({config}: {config: StudyRecord['config']}) {
   for (const {key,label} of signalFields(lang)) {
     const value = config[key]
     if (typeof value==='number') stats.push([label,signalValue(key,value,lang)])
-    else if (key==='max_decisions_per_session' && value===null) stats.push([label,t('不限','Unlimited')])
     else continue
     delete extra[key]
   }
