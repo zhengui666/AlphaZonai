@@ -1,5 +1,6 @@
 """Execute dated selections on a single native USD cash account."""
 from collections import defaultdict
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
@@ -13,12 +14,12 @@ from .factor import fresh_quote, quote_key
 
 
 class CashExecution(Strategy):
-    """Whole-share IOC orders with the venue's USD commission."""
+    """Whole-share IOC exits and optional resting bid entries with the venue's USD commission."""
 
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
-                 max_entry_spread_bp=None, min_entry_depth_usd=None):
+                 max_entry_spread_bp=None, min_entry_depth_usd=None, post_only_entry=False):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -55,6 +56,9 @@ class CashExecution(Strategy):
             self._slots = tuple(tuple(pair) for pair in close_slots_ns)
         if exit_on_deselection and not self._slots:
             raise ValueError("Signal exits require intraday close windows")
+        if post_only_entry and not exit_on_deselection:
+            raise ValueError("Resting bids require intraday signal exits")
+        self._post_bid = post_only_entry
         self._signal_exits = exit_on_deselection
         self._watched = {}
         self._batches = {}
@@ -123,6 +127,14 @@ class CashExecution(Strategy):
         self._counts["decisions"] += 1
         self._counts["selected"] += len(ids)
         now = self.clock.timestamp_ns()
+        resting = set()
+        if self._post_bid and now == decision.at_ns:
+            for order, _ in tuple(self._pending.values()):
+                if not order.is_post_only:
+                    continue
+                if order.instrument_id not in ids and order.is_open and not order.is_pending_cancel:
+                    self.cancel_order(order)
+                resting.add(order.instrument_id)
         if (self._signal_exits and self._terminal_invalid is None and now == decision.at_ns
                 and self._open <= now < self._close - self._slots[0][0]):
             held = set()
@@ -134,8 +146,8 @@ class CashExecution(Strategy):
                 quote = self.cache.quote_tick(iid)
                 at = self._watched[iid]
                 if self._fresh(quote, now, selling=True) and quote.ts_init > at:
-                    self._ioc(self.cache.instrument(iid), int(position.quantity), quote, position, at)
-            ids = tuple(iid for iid in ids if iid not in held)
+                    self._send_limit(self.cache.instrument(iid), int(position.quantity), quote, position, at)
+            ids = tuple(iid for iid in ids if iid not in held and iid not in resting)
         if not ids:
             return
         outside = now != decision.at_ns or now < self._open
@@ -182,6 +194,9 @@ class CashExecution(Strategy):
                 ) < self._min_entry_depth:
                     self._counts["entryDepthSkipped"] += 1
                     continue
+            if self._post_bid and self._expiry(quote) <= now + self._latency:
+                self._counts["invalidEntryQuote"] += 1
+                continue
             if quote.ts_init <= self._used_through.get((iid, OrderSide.BUY), -1):
                 self._counts["entryQuoteAlreadyUsed"] += 1
                 continue
@@ -198,7 +213,7 @@ class CashExecution(Strategy):
             if not qty:
                 self._counts["unfunded"] += 1
                 continue
-            self._ioc(instrument, qty, quote)
+            self._send_limit(instrument, qty, quote)
             if self._slots:
                 if instrument.id not in self._watched:
                     self.subscribe_quote_ticks(instrument.id)
@@ -214,21 +229,22 @@ class CashExecution(Strategy):
         for equal in (True, False):
             for i, (instrument, quote) in enumerate(candidates):
                 budget = share if equal else cash + costs[i]
-                price = quote.ask_price.as_decimal()
+                limit, size = self._entry_book(quote)
+                price = limit.as_decimal()
                 low, high = quantities[i], max(0, int(budget // price))
                 while low < high:
                     mid = (low + high + 1) // 2
-                    notional = instrument.notional_value(instrument.make_qty(mid), quote.ask_price).as_decimal()
+                    notional = instrument.notional_value(instrument.make_qty(mid), limit).as_decimal()
                     if self._buy_cost(mid, notional) <= budget:
                         low = mid
                     else:
                         high = mid - 1
-                depth = int(quote.ask_size)
+                depth = int(size)
                 if equal and low > depth:
                     self._counts["entryDepthLimited"] += 1
                 qty = min(low, depth)
                 if qty > quantities[i]:
-                    notional = instrument.notional_value(instrument.make_qty(qty), quote.ask_price).as_decimal()
+                    notional = instrument.notional_value(instrument.make_qty(qty), limit).as_decimal()
                     cost = self._buy_cost(qty, notional)
                     cash -= cost - costs[i]
                     quantities[i], costs[i] = qty, cost
@@ -239,7 +255,16 @@ class CashExecution(Strategy):
         assessment = self._assessments.purchase_bound(shares) if self._assessments else 0
         return notional + base + assessment
 
-    def _ioc(self, instrument, requested, quote, position=None, at=None):
+    def _expiry(self, quote):
+        # End the bid before liquidation and while the submission reference is fresh.
+        return min(self._close - self._slots[0][0], quote.ts_event + self._age) // 1000 * 1000
+
+    def _entry_book(self, quote):
+        if self._post_bid:
+            return quote.bid_price, quote.bid_size
+        return quote.ask_price, quote.ask_size
+
+    def _send_limit(self, instrument, requested, quote, position=None, at=None):
         buy = position is None
         side = OrderSide.BUY if buy else OrderSide.SELL
         key = instrument.id, side
@@ -247,7 +272,7 @@ class CashExecution(Strategy):
         if quote.ts_init <= used:
             self._counts["entryQuoteAlreadyUsed" if buy else "exitQuoteAlreadyUsed"] += 1
             return
-        price, depth = (quote.ask_price, quote.ask_size) if buy else (quote.bid_price, quote.bid_size)
+        price, depth = self._entry_book(quote) if buy else (quote.bid_price, quote.bid_size)
         qty = min(requested, int(depth))
         if qty < requested:
             self._counts["entryDepthLimited" if buy else "exitDepthLimited"] += 1
@@ -256,9 +281,15 @@ class CashExecution(Strategy):
         if not buy and used > at:
             self._counts["exitRetries"] += 1
         self._used_through[key] = quote.ts_init
+        passive = buy and self._post_bid
+        expiry = None
+        if passive:
+            seconds, ns = divmod(self._expiry(quote), 1_000_000_000)
+            expiry = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=ns // 1000)
         order = self.order_factory.limit(
             instrument.id, side, instrument.make_qty(qty), price,
-            time_in_force=TimeInForce.IOC, reduce_only=not buy,
+            time_in_force=TimeInForce.GTD if passive else TimeInForce.IOC,
+            expire_time=expiry, post_only=passive, reduce_only=not buy,
             tags=None if buy or self._slots else [f"decision:{at}"])
         reserved = 0
         if buy:
@@ -287,7 +318,7 @@ class CashExecution(Strategy):
         self._used_slots.add((iid, slot))
         self._slot_attempts[slot] += 1
         position = positions[0]
-        self._ioc(self.cache.instrument(iid), int(position.quantity), quote, position, at)
+        self._send_limit(self.cache.instrument(iid), int(position.quantity), quote, position, at)
 
     def _selling(self, iid):
         return any(o.instrument_id == iid and o.side == OrderSide.SELL for o, _ in self._pending.values())
@@ -306,7 +337,7 @@ class CashExecution(Strategy):
             if not self._fresh(quote, now, selling=True) or quote.ts_init <= at:
                 self._counts["invalidExitQuote"] += 1
                 continue
-            self._ioc(self.cache.instrument(iid), qty, quote, position, at)
+            self._send_limit(self.cache.instrument(iid), qty, quote, position, at)
         if now < last and any(batch.values()):
             self.clock.set_time_alert_ns(event.name, min(now + self._retry, last),
                                          self._liquidate, allow_past=False)
@@ -344,6 +375,7 @@ class CashExecution(Strategy):
 
     def report(self):
         return {**self._counts, "release": self._release,
+                **({"postOnlyEntry": True} if self._post_bid else {}),
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
                 **({"maxEntrySpreadBp": str(self._max_entry_spread)} if self._max_entry_spread is not None else {}),

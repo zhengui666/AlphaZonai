@@ -200,8 +200,11 @@ class ExecutionCosts(Actor):
             bid, ask = reference.bid_price.as_decimal(), reference.ask_price.as_decimal()
             signed = -qty if sell else qty
             self._totals["midpoint"] -= signed * (bid + ask) / 2
-            self._totals["spreadCost"] += qty * (ask - bid) / 2
-            self._totals["fillVsQuoteCost"] += signed * (price - (bid if sell else ask))
+            # A resting post-only fill earns its own side of the submission spread.
+            passive = self.cache.order(event.client_order_id).is_post_only
+            side = bid if sell != passive else ask
+            self._totals["spreadCost"] += signed * (side - (bid + ask) / 2)
+            self._totals["fillVsQuoteCost"] += signed * (price - side)
             self._totals["roundingCost"] += (amount - qty * price) * (-1 if sell else 1)
 
     def report(self):

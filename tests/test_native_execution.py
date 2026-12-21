@@ -135,6 +135,50 @@ class CashExecutionTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 DailyEquityAssessment({"2024-01-02": bad})
 
+    def test_resting_bid_requires_market_move_and_exits_on_signal_loss(self):
+        orders, report = self.replay(
+            [tick(S), tick(2*S), tick(3*S, bid=9.97, ask=9.98), tick(4*S), tick(5*S)],
+            [(S, 2*S, (A.id,)), (2*S, 3*S, (A.id,)), (4*S, 5*S, ())],
+            post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]], observe=True)
+        self.assertEqual(len(orders), 2)
+        self.assertTrue(orders[0].is_post_only)
+        self.assertEqual(orders[0].avg_px, 9.99)
+        self.assertEqual(orders[0].ts_last, T + 3*S)
+        self.assertEqual(report["openPositions"], 0)
+        self.assertEqual(report["costReport"]["status"], "reconciled")
+
+        self.assertEqual(float(report["costReport"]["pnl"]["spreadCost"]), 0)
+        self.assertEqual(float(report["costReport"]["pnl"]["fillVsQuoteCost"]), 0)
+
+    def test_partial_resting_bid_keeps_signal_and_closes_filled_shares(self):
+        orders, report = self.replay(
+            [tick(S), tick(2*S, bid=9.97, ask=9.98, ask_size=3), tick(3*S), tick(4*S), tick(5*S)],
+            [(S, 2*S, (A.id,)), (3*S, 4*S, (A.id,))],
+            post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+        self.assertEqual([(o.ts_init - T, int(o.filled_qty)) for o in orders], [(S, 3), (5*S, 3)])
+        self.assertEqual(report["pendingOrders"], 0)
+        self.assertIsNone(report["terminalInvalidSession"])
+
+    def test_bid_expires_before_stale_quote_can_fill(self):
+        orders, report = self.replay(
+            [tick(S), tick(2*S), tick(3*S, bid=9.97, ask=9.98), tick(5*S)],
+            [(S, 2*S, (A.id,))], max_age_ns=S,
+            post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+        self.assertEqual(report["buyMissed"], 1)
+        self.assertEqual(report["openPositions"], 0)
+
+    def test_resting_bid_cancel_and_expiry(self):
+        for selected in [(), (A.id,)]:
+            orders, report = self.replay(
+                [tick(S), tick(2*S), tick(3*S), tick(5*S), tick(5*S+S//4, bid=9.97, ask=9.98)],
+                [(S, 2*S, (A.id,)), (2*S, 3*S, selected)],
+                post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+            self.assertEqual(len(orders), 1)
+            self.assertEqual(int(orders[0].filled_qty), 0)
+            self.assertEqual(orders[0].is_canceled, not selected)
+            self.assertEqual(report["pendingOrders"], 0)
+            self.assertIsNone(report["terminalInvalidSession"])
+
     def test_signal_exit_ignores_mark_horizon_and_retries_partial_sale(self):
         orders, _ = self.replay(
             [tick(S), tick(2*S), tick(3*S, bid_size=4), tick(4*S), tick(5*S)],
