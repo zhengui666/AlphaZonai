@@ -19,7 +19,7 @@ class CashExecution(Strategy):
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
-                 max_entry_spread_bp=None, min_entry_depth_usd=None, post_only_entry=False):
+                 max_entry_spread_bp=None, min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -59,6 +59,7 @@ class CashExecution(Strategy):
         if post_only_entry and not exit_on_deselection:
             raise ValueError("Resting bids require intraday signal exits")
         self._post_bid = post_only_entry
+        self._cancel_delay = self._latency if cancel_latency_ns is None else cancel_latency_ns
         self._signal_exits = exit_on_deselection
         self._watched = {}
         self._batches = {}
@@ -132,8 +133,8 @@ class CashExecution(Strategy):
             for order, _ in tuple(self._pending.values()):
                 if not order.is_post_only:
                     continue
-                if order.instrument_id not in ids and order.is_open and not order.is_pending_cancel:
-                    self.cancel_order(order)
+                if order.instrument_id not in ids:
+                    self._cancel_bid(order)
                 resting.add(order.instrument_id)
         if (self._signal_exits and self._terminal_invalid is None and now == decision.at_ns
                 and self._open <= now < self._close - self._slots[0][0]):
@@ -194,7 +195,7 @@ class CashExecution(Strategy):
                 ) < self._min_entry_depth:
                     self._counts["entryDepthSkipped"] += 1
                     continue
-            if self._post_bid and self._expiry(quote) <= now + self._latency:
+            if self._post_bid and self._expiry(quote) <= now + self._latency + self._cancel_delay + 1:
                 self._counts["invalidEntryQuote"] += 1
                 continue
             if quote.ts_init <= self._used_through.get((iid, OrderSide.BUY), -1):
@@ -298,6 +299,16 @@ class CashExecution(Strategy):
         self._pending[order.client_order_id] = (order, reserved)
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if buy else position.id)
+
+        if passive:
+            # A sparse L1 feed may match the next tick before checking native GTD expiry.
+            at_ns = order.expire_time_ns - self._cancel_delay - 1
+            self.clock.set_time_alert_ns(str(order.client_order_id), at_ns,
+                                         lambda _: self._cancel_bid(order), allow_past=False)
+
+    def _cancel_bid(self, order):
+        if order.is_open and not order.is_pending_cancel:
+            self.cancel_order(order)
 
     def on_quote_tick(self, quote):
         iid = quote.instrument_id

@@ -160,7 +160,8 @@ def register(engine, study, venues, latency, calendar):
             assessments = DailyEquityAssessment(rates)
             if {row["date"] for row in calendar.values()} - assessments.rates.keys():
                 raise ValueError("Missing regulatory fee schedule for a replay session")
-        strategy = CashExecution(max_age_ns=age, order_latency_ns=delay, **settings,
+        cancel_delay = latency[venue.name].cancel_latency_nanos if venue.name in latency else 0
+        strategy = CashExecution(max_age_ns=age, order_latency_ns=delay, cancel_latency_ns=cancel_delay, **settings,
                                  assessments=assessments, **execution)
         sessions, costs = TradingSessions(assessments), ExecutionCosts(age, assessments)
         observer.selected_marks = costs.selected_marks

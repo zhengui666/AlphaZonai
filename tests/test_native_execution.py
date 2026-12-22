@@ -161,7 +161,7 @@ class CashExecutionTest(unittest.TestCase):
 
     def test_bid_expires_before_stale_quote_can_fill(self):
         orders, report = self.replay(
-            [tick(S), tick(2*S), tick(3*S, bid=9.97, ask=9.98), tick(5*S)],
+            [tick(S), tick(3*S, bid=9.97, ask=9.98), tick(5*S)],
             [(S, 2*S, (A.id,))], max_age_ns=S,
             post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
         self.assertEqual(report["buyMissed"], 1)
@@ -175,7 +175,8 @@ class CashExecutionTest(unittest.TestCase):
                 post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
             self.assertEqual(len(orders), 1)
             self.assertEqual(int(orders[0].filled_qty), 0)
-            self.assertEqual(orders[0].is_canceled, not selected)
+            self.assertTrue(orders[0].is_canceled)
+            self.assertLess(orders[0].ts_last, orders[0].expire_time_ns)
             self.assertEqual(report["pendingOrders"], 0)
             self.assertIsNone(report["terminalInvalidSession"])
 
