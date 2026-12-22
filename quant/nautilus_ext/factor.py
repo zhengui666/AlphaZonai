@@ -90,6 +90,7 @@ class Factor(Actor):
                 self.subscribe_quote_ticks(iid)
 
     def _session(self, row):
+        self._option_prints = None
         self.session = row
         members = dict.fromkeys(map(InstrumentId.from_str, row["instrument_ids"]))
         if not self._shared_feed:
@@ -109,6 +110,16 @@ class Factor(Actor):
                                     allow_past=False, fire_immediately=True)
         else:
             self.clock.set_time_alert_ns(name, first, self._decide, allow_past=False)
+
+    def option_prints(self):
+        """Consume this session's new prints strictly before the native clock."""
+        if self._option_prints is None:
+            from .option_prints import OptionPrints
+            self._option_prints = OptionPrints(self.session)
+            self._report.setdefault("optionPrintsConsumed", 0)
+        rows = self._option_prints.before(self.clock.timestamp_ns())
+        self._report["optionPrintsConsumed"] += len(rows)
+        return rows
 
     def _decide(self, event):
         # Nautilus runs the cutoff timer after the aligned group of equal ts_init events.

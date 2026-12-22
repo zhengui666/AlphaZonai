@@ -34,6 +34,19 @@ particular nesting or key order. A release cannot establish publication time.
 Scope history by session. Reset on date change before updating and check again
 at decision time in case there were no ticks.
 
+### Intraday option prints
+
+When the brief specifies a daily option_trades tape, use self.option_prints()
+inside score instead of opening files. This native Factor method consumes each
+new regular-session print once, in chronological order strictly before the
+current decision. It returns tuples (event_ns, OCC_symbol, price, contracts).
+Call once per decision even when quotes are empty. The underlying is
+OCC_symbol[:-15], side is OCC_symbol[-9] (C/P). For standard US contracts
+premium is price * contracts * 100. Prints are unsigned. Event time is a
+proxy for availability when receipt time is absent. The base report counts
+optionPrintsConsumed. An empty tuple means no new prints. Keep the requested
+option mechanism even if the target also has a preopen aggregate.
+
 ### Quote decisions
 
 Inherit subscriptions and lifecycle. Leave base attributes such as _members
