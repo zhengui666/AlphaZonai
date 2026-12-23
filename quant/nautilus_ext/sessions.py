@@ -1,4 +1,4 @@
-"""Native close-to-close returns for a flat, long-only USD equity account."""
+"""Native close-to-close returns for a flat, long-only USD cash account."""
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -11,7 +11,7 @@ from nautilus_trader.indicators import RateOfChange
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.events import OrderFilled
-from nautilus_trader.model.instruments import Equity
+from nautilus_trader.model.instruments import Equity, OptionContract
 
 
 def _statistics(returns):
@@ -97,9 +97,9 @@ class TradingSessions(Actor):
             self._rows[-1]["fills"] += 1
 
         instrument = self.cache.instrument(event.instrument_id)
-        if (event.account_id != self._account.id or not isinstance(instrument, Equity)
+        if (event.account_id != self._account.id or not isinstance(instrument, (Equity, OptionContract))
                 or event.currency != USD or event.commission.currency != USD):
-            raise ValueError("Expected equity fills and fees in the observed USD account")
+            raise ValueError("Expected equity or option fills and fees in the observed USD account")
         amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
         self._ledger += (amount if event.order_side == OrderSide.SELL else -amount) - event.commission.as_decimal()
         if self._assessments:

@@ -303,6 +303,8 @@ def describe(path):
         fee = config.get("commission", "")
         if model.get("fee_model_path") == "nautilus_ext.fees:AlpacaRetailNmsFeeModel":
             fee = "Alpaca retail NMS (2026-12-11): zero base, daily SEC and CAT"
+        elif model.get("fee_model_path") == "nautilus_ext.fees:AlpacaRetailOptionsFeeModel":
+            fee = "Alpaca retail US options: per-contract regulatory and clearing fees"
         elif "rate" in config:
             fee = f'{config["rate"]} USD/share, min {config["minimum"]}, cap {config["cap_fraction"]}'
         delay = (venue.get("latency_model") or {}).get("config", {})

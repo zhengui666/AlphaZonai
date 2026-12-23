@@ -1,4 +1,4 @@
-"""Attribute native USD equity fills to the book visible at order submission."""
+"""Attribute native USD fills to the book visible at order submission."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -8,7 +8,7 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.events import OrderFilled, OrderSubmitted
-from nautilus_trader.model.instruments import Equity
+from nautilus_trader.model.instruments import Equity, OptionContract
 
 from .factor import fresh_quote
 
@@ -77,12 +77,16 @@ class ExecutionCosts(Actor):
                 self._missing_examples.append(basket.missing)
         else:
             basket.group = "fullyPriced"
-            basket.totals["paidMarkUsd"] = sum(qty * marks[i] for i, qty in basket.bought.items())
+            basket.totals["paidMarkUsd"] = sum(
+                qty * self.cache.instrument(i).multiplier.as_decimal() * marks[i]
+                for i, qty in basket.bought.items()
+            )
 
     @staticmethod
     def _summary(g):
         return dict(decisions=g["decisions"], purchases=g["purchases"], fills=g["fills"],
                     shares=str(g["shares"]), beforeFees=str(g["beforeFees"]),
+                    **({"contracts": str(g["contracts"])} if "contracts" in g else {}),
                     commission=str(g["commission"]), net=str(g["beforeFees"] - g["commission"]),
                     paidMarkUsd=str(g["paidMarkUsd"]) if "paidMarkUsd" in g else None)
 
@@ -128,9 +132,9 @@ class ExecutionCosts(Actor):
 
     def _fill(self, event, submitted, reference, status):
         instrument = self.cache.instrument(event.instrument_id)
-        if (event.account_id != self._account.id or not isinstance(instrument, Equity)
+        if (event.account_id != self._account.id or not isinstance(instrument, (Equity, OptionContract))
                 or event.currency != USD or event.commission.currency != USD):
-            raise ValueError("Expected USD equity fills and commissions in the observed account")
+            raise ValueError("Expected USD equity or option fills and commissions in the observed account")
         sell = event.order_side == OrderSide.SELL
         current, quality = self._quote(event, sell, "fillQuotes")
         now = event.ts_event
@@ -157,7 +161,7 @@ class ExecutionCosts(Actor):
             group = basket.totals
             group["decisions"] = 1
             group["purchases"] = len(basket.bought)
-            group["shares"] += qty
+            group["contracts" if isinstance(instrument, OptionContract) else "shares"] += qty
             group["fills"] += 1
             group["beforeFees"] -= amount
             group["commission"] += fee
@@ -198,14 +202,15 @@ class ExecutionCosts(Actor):
                                        submissionStatus=status, fillStatus=quality, expired=expired, matched=matched))
         if matched:
             bid, ask = reference.bid_price.as_decimal(), reference.ask_price.as_decimal()
-            signed = -qty if sell else qty
+            units = qty * instrument.multiplier.as_decimal()
+            signed = -units if sell else units
             self._totals["midpoint"] -= signed * (bid + ask) / 2
             # A resting post-only fill earns its own side of the submission spread.
             passive = self.cache.order(event.client_order_id).is_post_only
             side = bid if sell != passive else ask
             self._totals["spreadCost"] += signed * (side - (bid + ask) / 2)
             self._totals["fillVsQuoteCost"] += signed * (price - side)
-            self._totals["roundingCost"] += (amount - qty * price) * (-1 if sell else 1)
+            self._totals["roundingCost"] += (amount - units * price) * (-1 if sell else 1)
 
     def report(self):
         closing = self._account.balance(USD).total.as_decimal()

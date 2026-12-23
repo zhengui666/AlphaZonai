@@ -1,4 +1,4 @@
-"""Explicit USD-equity per-share base commissions for historical replay."""
+"""USD equity and option fees for historical replay."""
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
@@ -8,7 +8,7 @@ from nautilus_trader.backtest.config import FeeModelConfig
 from nautilus_trader.backtest.models.fee import FeeModel
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.instruments import Equity
+from nautilus_trader.model.instruments import Equity, OptionContract
 from nautilus_trader.model.objects import Money
 
 
@@ -175,3 +175,51 @@ class AlpacaRetailNmsFeeModel(FeeModel):
             self._sec += shares * fill_px.as_decimal() * self.rule.sec
         self._cat += shares * self.rule.cat
         return Money(round_cents(self._sec) + round_cents(self._cat) - prior, USD)
+
+
+class AlpacaRetailOptionsRule:
+    sec = Decimal("0.0000206")
+    cat = Decimal("0.000003")
+    orf = Decimal("0.015")
+    occ = Decimal("0.025")
+
+    def charge(self, quantity, notional, multiplier):
+        cents = DailyEquityAssessment.cents
+        return sum(cents(quantity * rate) for rate in (
+            self.orf, self.occ, self.cat * multiplier))
+
+    def report(self):
+        return dict(kind="alpaca_retail_options", scheduleDate="2026-12-11",
+                    secSellNotionalRate=str(self.sec), catPerEquivalentShare=str(self.cat),
+                    orfPerContract=str(self.orf), occPerContract=str(self.occ),
+                    aggregation="account_day_ceiling_per_component")
+
+
+class AlpacaRetailOptionsFeeConfig(FeeModelConfig, frozen=True):
+    """Alpaca retail equity-option schedule revised December 11, 2026."""
+
+
+class AlpacaRetailOptionsFeeModel(FeeModel):
+    _ny = ZoneInfo("America/New_York")
+
+    def __init__(self, config):
+        self.rule = AlpacaRetailOptionsRule()
+        self._day = None
+
+    def get_commission(self, order, fill_qty, fill_px, instrument):
+        if not isinstance(instrument, OptionContract) or instrument.quote_currency != USD:
+            raise ValueError("Alpaca retail option fees require a USD option")
+        day = datetime.fromtimestamp(order.ts_last // 10**9, timezone.utc).astimezone(self._ny).date()
+        if day != self._day:
+            self._day = day
+            self._sec = self._cat = self._orf = self._occ = Decimal(0)
+        cents = DailyEquityAssessment.cents
+        prior = sum(map(cents, (self._sec, self._cat, self._orf, self._occ)))
+        quantity = fill_qty.as_decimal()
+        if order.side == OrderSide.SELL:
+            self._sec += instrument.notional_value(fill_qty, fill_px).as_decimal() * self.rule.sec
+        self._cat += quantity * instrument.multiplier.as_decimal() * self.rule.cat
+        self._orf += quantity * self.rule.orf
+        self._occ += quantity * self.rule.occ
+        total = sum(map(cents, (self._sec, self._cat, self._orf, self._occ)))
+        return Money(total - prior, USD)

@@ -141,20 +141,25 @@ def register(engine, study, venues, latency, calendar):
             from .fees import AlpacaRetailNmsRule
 
             settings = {"fee_rule": AlpacaRetailNmsRule()}
+        elif (fee.fee_model_path == "nautilus_ext.fees:AlpacaRetailOptionsFeeModel"
+              and fee.config_path == "nautilus_ext.fees:AlpacaRetailOptionsFeeConfig"):
+            from .fees import AlpacaRetailOptionsRule
+
+            settings = {"fee_rule": AlpacaRetailOptionsRule()}
         elif fee.fee_model_path.endswith(":FixedFeeModel") and fee.config.get("charge_commission_once", True):
             amount = Money.from_str(fee.config["commission"])
             if amount.currency != USD:
                 raise ValueError("Expected USD fees")
             settings = {"fee_usd": amount.as_decimal()}
         else:
-            raise ValueError("Expected fixed-order, supported per-share, or Alpaca retail NMS USD fees")
+            raise ValueError("Expected fixed-order, supported per-share, or Alpaca retail USD fees")
         execution = dict(study.get("execution", {}))
         execution.pop("ticket_cap_usd", None)
         rates = execution.pop("daily_equity_assessments", None)
         assessments = None
         if rates is not None:
-            if fee.fee_model_path == "nautilus_ext.fees:AlpacaRetailNmsFeeModel":
-                raise ValueError("Alpaca retail NMS commissions already include daily regulatory fees")
+            if fee.fee_model_path in ("nautilus_ext.fees:AlpacaRetailNmsFeeModel", "nautilus_ext.fees:AlpacaRetailOptionsFeeModel"):
+                raise ValueError("Alpaca retail native fee models include regulatory fees")
             from .fees import DailyEquityAssessment
 
             assessments = DailyEquityAssessment(rates)

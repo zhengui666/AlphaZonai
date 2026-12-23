@@ -60,30 +60,31 @@ class Publisher(Actor):
 
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
-               opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, **execution):
+               opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, instruments=(A, B), cash="101 USD", **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
-        engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("101 USD")],
+        first = instruments[0]
+        engine.add_venue(first.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str(cash)],
                          fee_model=fee_model or FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
                          liquidity_consumption=liquidity_consumption, latency_model=delay)
-        for instrument in (A, B):
+        for instrument in instruments:
             engine.add_instrument(instrument)
         start, end = T - S, T + (days - 1) * DAY + close + S
         rows = [dict(date=f"2024-01-0{d+2}", settlement_date=f"2024-01-0{d+3}",
                      at_ns=str(T + d * DAY - S//2), open_ns=str(T + d * DAY),
                      close_ns=str(T + d * DAY + close)) for d in range(days)]
-        data = SimpleNamespace(data_type=QuoteTick, instrument_id=None, instrument_ids=[A.id, B.id],
+        data = SimpleNamespace(data_type=QuoteTick, instrument_id=None, instrument_ids=[i.id for i in instruments],
                                start_time_nanos=start, end_time_nanos=end)
         calendar = SessionSchedule(rows, [data], start, end)
-        events = [tick(-S), *ticks, tick(end - T)]
+        events = [tick(-S, first), *ticks, tick(end - T, first)]
         if opening_snapshot:
             books = OpeningBooks(calendar, execution["max_age_ns"])
             events = books.apply(events[:2]) + books.apply(events[2:])
             self.assertEqual(books.count, days)
         engine.add_data(events, validate=False)
         engine.add_actor(calendar)
-        engine.add_actor(VenueClock({A.id.venue.value: delay}, end))
+        engine.add_actor(VenueClock({first.id.venue.value: delay}, end))
         engine.add_actor(Publisher(selections, venue_scope))
         strategy = CashExecution(allocation_divisor=3, retry_ns=S, **execution)
         if observe:
@@ -98,6 +99,28 @@ class CashExecutionTest(unittest.TestCase):
         if observe:
             report.update(sessionReport=sessions.report(), costReport=costs.report())
         return orders, json.loads(json.dumps(report))
+
+    def test_option_orders_and_costs_use_contract_multiplier(self):
+        from nautilus_trader.model.instruments import OptionContract
+        from nautilus_ext.fees import AlpacaRetailOptionsFeeConfig, AlpacaRetailOptionsFeeModel, AlpacaRetailOptionsRule
+
+        template = TestInstrumentProvider.aapl_option()
+        option = OptionContract.from_dict({
+            **OptionContract.to_dict(template), "activation_ns": T - DAY, "expiration_ns": T + DAY,
+        })
+        orders, report = self.replay(
+            [tick(S, option, bid=1.99, ask=2), tick(3*S, option, bid=2.10, ask=2.11)],
+            [(S, 3*S, (option.id,))], instruments=(option,), cash="6000 USD",
+            min_entry_depth_usd="10000", observe=True,
+            fee_model=AlpacaRetailOptionsFeeModel(AlpacaRetailOptionsFeeConfig()),
+            fee_rule=AlpacaRetailOptionsRule(),
+        )
+        self.assertEqual([int(o.filled_qty) for o in orders], [29, 29])
+        self.assertEqual(Decimal(report["unsettledUsd"]), Decimal("6088.71"))
+        costs = report["costReport"]
+        self.assertEqual(costs["status"], "reconciled")
+        self.assertEqual(Decimal(costs["pnl"]["net"]), Decimal("287.53"))
+        self.assertEqual(Decimal(costs["bySelection"]["unmatched"]["contracts"]), Decimal("29"))
 
     def test_separate_quote_uses_venue_price_for_actual_order(self):
         orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))],

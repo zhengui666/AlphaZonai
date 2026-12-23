@@ -34,6 +34,15 @@ particular nesting or key order. A release cannot establish publication time.
 Scope history by session. Reset on date change before updating and check again
 at decision time in case there were no ticks.
 
+### Direct option replay
+
+For an option quote target, score the quoted OptionContract IDs themselves.
+Use the instrument multiplier for dollar premium and depth. A call and put
+are independent contracts, with no guarantee of joint execution. Separate
+quote changes from repeated snapshots. Indicative quotes are modified and
+cannot establish executable returns. Do not infer an underlying price, IV
+or an option trade tape from a quote alone.
+
 ### Intraday option prints
 
 When the brief specifies a daily option_trades tape, use self.option_prints()

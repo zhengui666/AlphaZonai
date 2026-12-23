@@ -7,14 +7,15 @@ from nautilus_trader.accounting.accounts.cash import CashAccount
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.events import OrderDenied, OrderRejected
-from nautilus_trader.model.instruments import Equity
+from nautilus_trader.model.instruments import Equity, OptionContract
 from nautilus_trader.trading.strategy import Strategy
 
 from .factor import fresh_quote, quote_key
+from .fees import AlpacaRetailOptionsRule
 
 
 class CashExecution(Strategy):
-    """Whole-share IOC exits and optional resting bid entries with the venue's USD commission."""
+    """Whole-unit IOC exits and optional resting bid entries with the venue's USD commission."""
 
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
@@ -176,7 +177,8 @@ class CashExecution(Strategy):
         candidates = []
         for iid in ids:
             instrument = self.cache.instrument(iid)
-            if str(iid) not in self._members or not isinstance(instrument, Equity) or instrument.quote_currency != USD:
+            if (str(iid) not in self._members or not isinstance(instrument, (Equity, OptionContract))
+                    or instrument.quote_currency != USD):
                 self._counts["ineligible"] += 1
                 continue
             quote = decision.pricing_quotes.get(iid)
@@ -192,7 +194,7 @@ class CashExecution(Strategy):
                     continue
                 if self._min_entry_depth is not None and min(
                         bid * quote.bid_size.as_decimal(), price * quote.ask_size.as_decimal()
-                ) < self._min_entry_depth:
+                ) * instrument.multiplier.as_decimal() < self._min_entry_depth:
                     self._counts["entryDepthSkipped"] += 1
                     continue
             if self._post_bid and self._expiry(quote) <= now + self._latency + self._cancel_delay + 1:
@@ -231,12 +233,12 @@ class CashExecution(Strategy):
             for i, (instrument, quote) in enumerate(candidates):
                 budget = share if equal else cash + costs[i]
                 limit, size = self._entry_book(quote)
-                price = limit.as_decimal()
+                price = limit.as_decimal() * instrument.multiplier.as_decimal()
                 low, high = quantities[i], max(0, int(budget // price))
                 while low < high:
                     mid = (low + high + 1) // 2
                     notional = instrument.notional_value(instrument.make_qty(mid), limit).as_decimal()
-                    if self._buy_cost(mid, notional) <= budget:
+                    if self._buy_cost(instrument, mid, notional) <= budget:
                         low = mid
                     else:
                         high = mid - 1
@@ -246,14 +248,17 @@ class CashExecution(Strategy):
                 qty = min(low, depth)
                 if qty > quantities[i]:
                     notional = instrument.notional_value(instrument.make_qty(qty), limit).as_decimal()
-                    cost = self._buy_cost(qty, notional)
+                    cost = self._buy_cost(instrument, qty, notional)
                     cash -= cost - costs[i]
                     quantities[i], costs[i] = qty, cost
         return quantities
 
-    def _buy_cost(self, shares, notional):
-        base = self._fee_rule.charge(shares, notional) if self._fee_rule else self._fee
-        assessment = self._assessments.purchase_bound(shares) if self._assessments else 0
+    def _buy_cost(self, instrument, quantity, notional):
+        if isinstance(self._fee_rule, AlpacaRetailOptionsRule):
+            base = self._fee_rule.charge(quantity, notional, instrument.multiplier.as_decimal())
+        else:
+            base = self._fee_rule.charge(quantity, notional) if self._fee_rule else self._fee
+        assessment = self._assessments.purchase_bound(quantity) if self._assessments else 0
         return notional + base + assessment
 
     def _expiry(self, quote):
@@ -295,7 +300,7 @@ class CashExecution(Strategy):
         reserved = 0
         if buy:
             notional = instrument.notional_value(order.quantity, price).as_decimal()
-            reserved = self._buy_cost(qty, notional)
+            reserved = self._buy_cost(instrument, qty, notional)
         self._pending[order.client_order_id] = (order, reserved)
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if buy else position.id)
