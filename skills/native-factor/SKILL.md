@@ -141,3 +141,8 @@ Trace a valid input through warm-up to its first possible signal. For each
 history counter retain initialization, increment on a qualifying observation,
 and reset together when revising the parent. Repeated snapshots must not
 advance a distinct-event counter. Preserve updates outside the intended change.
+
+The research cutoff limits the literature and training information supplied
+to you. It is not a trading deadline. The receiver runs later sessions.
+Use each session's open_ns and close_ns for signal availability and labels.
+Never embed the research cutoff in runtime checks or stop scoring after it.
