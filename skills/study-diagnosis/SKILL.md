@@ -32,3 +32,14 @@ headline and its matched or adjusted result. For the follow-up, name
 one plausible competing explanation, a control that isolates it, and
 what outcome would distinguish the two. Repeating on new dates alone
 cannot separate explanations. Choose the topic closest to that control.
+
+For a weak account or portfolio replay, identify the dominant failure:
+missing opportunity, signal direction, duplicated exposure, position sizing,
+unfunded orders, adverse selection, or spread and fees. Cite the available
+account fields. Separate a change in trading activity from improved edge.
+For a basket, compare the same dates against components when supplied;
+otherwise name the missing comparison. Do not infer individual contributions
+from portfolio totals. Report which mechanism to discard, one competing
+explanation, and one change whose failure on later data would reject it.
+If feedback repeats an earlier failure, change the economic hypothesis
+instead of tuning the same thresholds. Never equate lower losses with profit.
