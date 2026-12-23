@@ -43,3 +43,8 @@ from portfolio totals. Report which mechanism to discard, one competing
 explanation, and one change whose failure on later data would reject it.
 If feedback repeats an earlier failure, change the economic hypothesis
 instead of tuning the same thresholds. Never equate lower losses with profit.
+
+When nothing was selected, trace the first exclusion that consumed all
+observations against the supplied source. A counter that never advances or
+an unreachable entry is an implementation failure. Repair that defect alone
+before drawing economic conclusions or changing the mechanism.

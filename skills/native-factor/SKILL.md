@@ -136,3 +136,8 @@ In the English module docstring cite titles and mechanisms, distinguish
 published formulas from adaptations, and flag market, venue, sample and cost
 limitations. Identify abstracts, repository versions and arXiv preprints.
 Avoid claims of validation.
+
+Trace a valid input through warm-up to its first possible signal. For each
+history counter retain initialization, increment on a qualifying observation,
+and reset together when revising the parent. Repeated snapshots must not
+advance a distinct-event counter. Preserve updates outside the intended change.
