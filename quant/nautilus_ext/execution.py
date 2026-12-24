@@ -143,6 +143,9 @@ class CashExecution(Strategy):
             for position in self.cache.positions_open(strategy_id=self.id):
                 iid = position.instrument_id
                 held.add(iid)
+                # An excluded quote (e.g. a locked book) conveys no deselection signal.
+                if iid not in decision.quotes:
+                    continue
                 if iid in ids or self._selling(iid) or not position.is_long:
                     continue
                 quote = self.cache.quote_tick(iid)

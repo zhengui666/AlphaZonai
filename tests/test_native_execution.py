@@ -20,7 +20,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.execution import CashExecution
-from nautilus_ext.factor import Decision
+from nautilus_ext.factor import Decision, fresh_quote
 from nautilus_ext.costs import ExecutionCosts
 from nautilus_ext.sessions import TradingSessions
 from nautilus_ext.fees import (AlpacaRetailNmsFeeConfig, AlpacaRetailNmsFeeModel, DailyEquityAssessment,
@@ -52,6 +52,8 @@ class Publisher(Actor):
     def publish(self, event):
         offset, exit_offset, ids = self.selections[int(event.name)]
         quotes = {iid: self.cache.quote_tick(iid) for iid in ids}
+        if not ids and fresh_quote(q := self.cache.quote_tick(A.id), T + offset, S):
+            quotes[A.id] = q
         venue = None if self.venue_scope is None else {i: q for i, q in quotes.items() if i in self.venue_scope}
         if venue is not None:
             quotes = {i: tick(offset, A if i == A.id else B, bid=4, ask=5) for i in ids}
@@ -205,8 +207,8 @@ class CashExecutionTest(unittest.TestCase):
 
     def test_signal_exit_ignores_mark_horizon_and_retries_partial_sale(self):
         orders, _ = self.replay(
-            [tick(S), tick(2*S), tick(3*S, bid_size=4), tick(4*S), tick(5*S)],
-            [(S, 2*S, (A.id,)), (2*S, 3*S, (A.id,)), (3*S, 4*S, ()), (4*S, 5*S, ())],
+            [tick(S), tick(2*S, bid=10), tick(3*S, bid_size=4), tick(4*S), tick(5*S)],
+            [(S, 2*S, (A.id,)), (2*S, 3*S, ()), (3*S, 4*S, ()), (4*S, 5*S, ())],
             exit_on_deselection=True, close_slots_ns=[[S, S//2]])
         self.assertEqual([(o.ts_init - T, int(o.filled_qty)) for o in orders],
                          [(S, 10), (3*S, 4), (4*S, 6)])
