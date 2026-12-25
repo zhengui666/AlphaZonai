@@ -204,7 +204,9 @@ def register(engine, study, venues, latency, calendar):
         engine.add_strategy(strategy)
         for component in components:
             component.entry_cash_available_usd = strategy.entry_cash_available_usd
-            if not vertical and not short_put:
+            if short_put:
+                component.entry_put_collateral_usd = strategy.entry_put_collateral_usd
+            elif not vertical:
                 component.entry_buy_cost_usd = strategy.entry_buy_cost_usd
         reporters.update(sessions=sessions, execution=strategy, costs=costs)
     return reporters

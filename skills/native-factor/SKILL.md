@@ -84,6 +84,11 @@ Include those fees inside the allocated weight. Allow for Decimal rounding
 when dividing by available cash. For a long straddle sum both leg costs.
 Keep exit costs in the net edge estimate. This helper excludes short puts and
 credit verticals, which require collateral.
+For cash-secured puts, self.entry_put_collateral_usd(quotes[iid], quantity)
+returns the executor's Decimal USD reserve for that whole contract count at
+the current bid, including strike collateral and fees. Size from decision
+quality, cash and depth. Do not impose a fixed one-contract cap or use
+quality only to prioritize names. A weak signal may warrant zero contracts.
 Sum at most one. Missing IDs receive zero. Unallocated cash stays available.
 For a straddle or vertical split its combined weight over its two legs.
 Use net edge after spread, uncertainty and executable depth. Ranking scores alone

@@ -49,6 +49,10 @@ class CashSecuredPutExecution(CashExecution):
             sale_fee += DailyEquityAssessment.cents(proceeds * self._fee_rule.sec)
         return cover + sale_fee
 
+    def entry_put_collateral_usd(self, quote, quantity):
+        """Reserve strike and fees for a cash-secured sale at the bid."""
+        return self._collateral(self.cache.instrument(quote.instrument_id), quantity, quote.bid_price)
+
     def _held_collateral(self):
         total = Decimal(0)
         for position in self.cache.positions_open(strategy_id=self.id):
@@ -71,12 +75,12 @@ class CashSecuredPutExecution(CashExecution):
             strike = instrument.strike_price.as_decimal() * 100
             budget = cash if weights is None else min(cash, initial * weights.get(instrument.id, 0))
             qty = min(int(quote.bid_size), max(0, int(budget // strike)))
-            while qty and self._collateral(instrument, qty, quote.bid_price) > budget:
+            while qty and self.entry_put_collateral_usd(quote, qty) > budget:
                 qty -= 1
             if qty:
-                cash -= self._collateral(instrument, qty, quote.bid_price)
+                cash -= self.entry_put_collateral_usd(quote, qty)
             elif weights is not None and self._sizing_skip(
-                    weights.get(instrument.id, 0), initial, self._collateral(instrument, 1, quote.bid_price)):
+                    weights.get(instrument.id, 0), initial, self.entry_put_collateral_usd(quote, 1)):
                 qty = None
             quantities.append(qty)
         return quantities
