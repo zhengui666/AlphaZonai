@@ -106,6 +106,7 @@ def register(engine, study, venues, latency, calendar):
         age = sampling["execution_max_age_ns"]
     modules = study["modules"]
     has_feed = False
+    components = []
     for module in modules:
         cls = import_module(module).Signal
         if not issubclass(cls, Factor):
@@ -115,6 +116,7 @@ def register(engine, study, venues, latency, calendar):
         if sampling is not None and cls.on_quote_tick is not SampledQuoteFactor.on_quote_tick:
             raise ValueError("Sampled factors must use the on_sampled_quote hook")
         signal = cls(component_id=module, **config)
+        components.append(signal)
         # Signal exits use the horizon only for marks, which may land at the close.
         signal.mark_at_close = bool(execution.get("exit_on_deselection"))
         if len(modules) > 1:
@@ -200,6 +202,8 @@ def register(engine, study, venues, latency, calendar):
         engine.add_actor(sessions)
         engine.add_actor(costs)
         engine.add_strategy(strategy)
+        for component in components:
+            component.entry_cash_available_usd = strategy.entry_cash_available_usd
         reporters.update(sessions=sessions, execution=strategy, costs=costs)
     return reporters
 

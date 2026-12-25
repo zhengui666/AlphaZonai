@@ -57,8 +57,10 @@ class CashSecuredPutExecution(CashExecution):
                                       instrument.make_price(position.avg_px_open))
         return total
 
+    def _entry_budget(self, settled):
+        return max(Decimal(0), super()._entry_budget(settled) - self._held_collateral())
+
     def _allocate(self, candidates, cash, weights=None):
-        cash -= self._held_collateral()
         initial = cash
         quantities = []
         for instrument, quote in candidates:

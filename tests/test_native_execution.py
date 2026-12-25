@@ -61,6 +61,7 @@ class Publisher(Actor):
         venue = None if self.venue_scope is None else {i: q for i, q in quotes.items() if i in self.venue_scope}
         if venue is not None:
             quotes = {i: tick(offset, A if i == A.id else B, bid=4, ask=5) for i in ids}
+        self.budgets.append(self.entry_cash_available_usd())
         self.msgbus.publish("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}, venue, weights))
 
 
@@ -92,8 +93,11 @@ class CashExecutionTest(unittest.TestCase):
         engine.add_data(events, validate=False)
         engine.add_actor(calendar)
         engine.add_actor(VenueClock({first.id.venue.value: delay}, end))
-        engine.add_actor(Publisher(selections, venue_scope))
+        publisher = Publisher(selections, venue_scope)
+        engine.add_actor(publisher)
         strategy = executor(allocation_divisor=3, retry_ns=S, **execution)
+        publisher.entry_cash_available_usd = strategy.entry_cash_available_usd
+        publisher.budgets = self.budgets = []
         if observe:
             assessments = execution.get("assessments")
             short = executor is CashSecuredPutExecution
@@ -113,6 +117,13 @@ class CashExecutionTest(unittest.TestCase):
         orders, _ = self.replay([tick(S), tick(S, B), tick(3*S), tick(3*S, B)],
                                 [(S, 3*S, {A.id: Decimal("0.25"), B.id: Decimal("0.5")})])
         self.assertEqual([int(o.filled_qty) for o in orders], [2, 4, 2, 4])
+
+    def test_factor_budget_excludes_unsettled_sales(self):
+        orders, _ = self.replay([tick(S), tick(2*S), tick(3*S), tick(4*S)],
+                                [(S, 2*S, (A.id,)), (3*S, 4*S, (A.id,))],
+                                entry_cash_fraction="0.5")
+        self.assertEqual(self.budgets, [Decimal("50.5"), Decimal("30")])
+        self.assertEqual([int(o.filled_qty) for o in orders], [4, 4, 2, 2])
 
     def test_sizing_skips_are_distinct_from_insufficient_funds(self):
         orders, report = self.replay([tick(S), tick(S, B)], [(S, 3*S, {A.id: Decimal("0.05"), B.id: 0})])

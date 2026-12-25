@@ -130,6 +130,23 @@ class CashExecution(Strategy):
         return (fresh_quote(quote, now, self._age, open_ns=self._open, allow_locked=selling)
                 and now + self._latency - quote.ts_event <= self._age)
 
+    def _cash_state(self):
+        if self.clock.timestamp_ns() == self._open:
+            self._settle(None)  # An open decision may fire before the open alert.
+        balance = self._account.balance(USD)
+        assessment_total = self._assessments.total if self._assessments else 0
+        total = balance.total.as_decimal() - assessment_total
+        reserved = sum(cost for _, cost in self._pending.values())
+        settled = min(balance.free.as_decimal() - assessment_total,
+                      total - sum(self._unsettled.values()) - reserved)
+        return total, settled
+
+    def _entry_budget(self, settled):
+        return max(Decimal(0), settled * self._entry_fraction)
+
+    def entry_cash_available_usd(self):
+        return self._entry_budget(self._cash_state()[1])
+
     def _decision(self, decision):
         ids = tuple(dict.fromkeys(decision.selected))
         self._counts["decisions"] += 1
@@ -173,14 +190,7 @@ class CashExecution(Strategy):
         if outside:
             self._counts["outsideWindow"] += len(ids)
             return
-        if now == self._open:
-            self._settle(None)  # An open decision may fire before the open alert.
-        balance = self._account.balance(USD)
-        assessment_total = self._assessments.total if self._assessments else 0
-        total = balance.total.as_decimal() - assessment_total
-        reserved = sum(cost for _, cost in self._pending.values())
-        settled = min(balance.free.as_decimal() - assessment_total,
-                      total - sum(self._unsettled.values()) - reserved)
+        total, settled = self._cash_state()
         if settled < total:
             self._counts["fundingLimited"] += 1
         candidates = []
@@ -215,7 +225,7 @@ class CashExecution(Strategy):
             candidates.append((instrument, quote))
         if not candidates:
             return
-        quantities = self._allocate(candidates, settled * self._entry_fraction, decision.entry_weights)
+        quantities = self._allocate(candidates, self._entry_budget(settled), decision.entry_weights)
         self._counts["unfunded"] += quantities.count(0)
         if not any(quantities):
             return

@@ -21,6 +21,11 @@ class VerticalCreditExecution(CashExecution):
         self._counts.update(pairSubmissions=0, pairedContractsRequested=0, imbalancedPairs=0,
                             incompleteSelections=0, nonCreditSelections=0)
 
+    def entry_cash_available_usd(self):
+        if self._legs and (self._pending or self.cache.positions_open(strategy_id=self.id)):
+            return Decimal(0)
+        return super().entry_cash_available_usd()
+
     def _decision(self, decision):
         ids = tuple(dict.fromkeys(decision.selected))
         self._counts["decisions"] += 1
@@ -62,11 +67,7 @@ class VerticalCreditExecution(CashExecution):
         if hedge_quote.ts_init <= self._used_through.get((hedge.id, OrderSide.BUY), -1):
             self._counts["entryQuoteAlreadyUsed"] += 1
             return
-        if now == self._open:
-            self._settle(None)
-        balance = self._account.balance(USD)
-        cash = min(balance.free.as_decimal(),
-                   balance.total.as_decimal() - sum(self._unsettled.values())) * self._entry_fraction
+        cash = self.entry_cash_available_usd()
         available = cash
         if decision.entry_weights is not None:
             weight = sum(decision.entry_weights.get(i, 0) for i in ids)
