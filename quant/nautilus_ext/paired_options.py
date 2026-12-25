@@ -59,8 +59,7 @@ class LongStraddleExecution(CashExecution):
         for key, indexes in pairs:
             legs = [candidates[i] for i in indexes]
             def premium(qty):
-                return sum(self._buy_cost(inst, qty, inst.notional_value(
-                    inst.make_qty(qty), q.ask_price).as_decimal()) for inst, q in legs)
+                return sum(self.entry_buy_cost_usd(q, qty) for _, q in legs)
             if weights is not None:
                 weight = sum(weights.get(inst.id, 0) for inst, _ in legs)
                 if self._sizing_skip(weight, cash, premium(1), 2):

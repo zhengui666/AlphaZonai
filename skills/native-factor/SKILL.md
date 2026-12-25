@@ -78,6 +78,12 @@ decimal or float fractions of remaining settled entry cash after entry_cash_frac
 Inside entry_weights use self.entry_cash_available_usd() for the current Decimal
 USD budget before applying weights. This method is provided only in account
 replays. In measurement-only runs return None if cash would be needed.
+For long entries, self.entry_buy_cost_usd(quotes[iid], quantity) returns the
+Decimal USD needed for that positive whole quantity including entry fees.
+Include those fees inside the allocated weight. Allow for Decimal rounding
+when dividing by available cash. For a long straddle sum both leg costs.
+Keep exit costs in the net edge estimate. This helper excludes short puts and
+credit verticals, which require collateral.
 Sum at most one. Missing IDs receive zero. Unallocated cash stays available.
 For a straddle or vertical split its combined weight over its two legs.
 Use net edge after spread, uncertainty and executable depth. Ranking scores alone

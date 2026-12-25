@@ -197,7 +197,7 @@ class CashExecutionTest(unittest.TestCase):
 
     def test_straddle_budget_uses_one_combined_weight(self):
         call, put = self.option("CALL"), self.option("PUT")
-        for weight, size in (("0.02", 0), ("0.03", 1)):
+        for weight, size in (("0.02", 0), ("0.02925", 0), ("0.03", 1)):
             orders, report = self.replay(
                 [tick(S, call, bid=1.99, ask=2), tick(S, put, bid=1.49, ask=1.50),
                  tick(5*S, call, bid=2.50, ask=2.51), tick(5*S, put, bid=1.25, ask=1.26)],

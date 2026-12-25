@@ -147,6 +147,13 @@ class CashExecution(Strategy):
     def entry_cash_available_usd(self):
         return self._entry_budget(self._cash_state()[1])
 
+    def entry_buy_cost_usd(self, quote, quantity):
+        """Cash required for a long entry at the current execution price."""
+        instrument = self.cache.instrument(quote.instrument_id)
+        price, _ = self._entry_book(quote)
+        notional = instrument.notional_value(instrument.make_qty(quantity), price).as_decimal()
+        return self._buy_cost(instrument, quantity, notional)
+
     def _decision(self, decision):
         ids = tuple(dict.fromkeys(decision.selected))
         self._counts["decisions"] += 1
