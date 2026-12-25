@@ -200,6 +200,8 @@ class ExecutionCosts(Actor):
                     del lots[at]
         if isinstance(instrument, OptionContract):
             self._option_fill_times.append(dict(instrument=str(event.instrument_id),
+                                                side=event.order_side.name, quantity=str(qty), price=str(price),
+                                                commission=str(fee), submissionQuote=_book(reference),
                                                 submitNs=str(submitted) if submitted is not None else None,
                                                 fillNs=str(now)))
         if len(self._examples) < 4:
