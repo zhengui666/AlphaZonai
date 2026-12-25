@@ -92,7 +92,11 @@ class QuoteCoverage(Actor):
 def register(engine, study, venues, latency, calendar):
     config = study["config"]
     sampling = study.get("sampled_quotes")
-    age = config["max_age_ns"] if sampling is None else sampling["execution_max_age_ns"]
+    execution = dict(study.get("execution", {}))
+    # A signal may observe a quote longer than the venue can use it for pricing.
+    age = execution.pop("max_age_ns", config["max_age_ns"])
+    if sampling is not None:
+        age = sampling["execution_max_age_ns"]
     modules = study["modules"]
     has_feed = False
     for module in modules:
@@ -105,7 +109,7 @@ def register(engine, study, venues, latency, calendar):
             raise ValueError("Sampled factors must use the on_sampled_quote hook")
         signal = cls(component_id=module, **config)
         # Signal exits use the horizon only for marks, which may land at the close.
-        signal.mark_at_close = bool(study.get("execution", {}).get("exit_on_deselection"))
+        signal.mark_at_close = bool(execution.get("exit_on_deselection"))
         if len(modules) > 1:
             signal.topic = f"factor.component.{module}"
             # One subscription keeps the native cache current for snapshot-only components.
@@ -118,7 +122,7 @@ def register(engine, study, venues, latency, calendar):
     if len(modules) > 1:
         signal = EqualRanks(len(modules), **config)
         engine.add_actor(signal)
-    structure = study.get("execution", {}).get("option_structure")
+    structure = execution.pop("option_structure", None)
     short_put = structure == "secured_put"
     observer = RankIC(age, short_put=short_put)
     engine.add_actor(observer)
@@ -155,7 +159,6 @@ def register(engine, study, venues, latency, calendar):
             settings = {"fee_usd": amount.as_decimal()}
         else:
             raise ValueError("Expected fixed-order, supported per-share, or Alpaca retail USD fees")
-        execution = dict(study.get("execution", {}))
         execution.pop("ticket_cap_usd", None)
         rates = execution.pop("daily_equity_assessments", None)
         assessments = None
@@ -168,7 +171,6 @@ def register(engine, study, venues, latency, calendar):
             if {row["date"] for row in calendar.values()} - assessments.rates.keys():
                 raise ValueError("Missing regulatory fee schedule for a replay session")
         cancel_delay = latency[venue.name].cancel_latency_nanos if venue.name in latency else 0
-        execution.pop("option_structure", None)
         strategy_type = CashExecution
         if structure == "straddle":
             from .paired_options import LongStraddleExecution
