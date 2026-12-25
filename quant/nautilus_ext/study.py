@@ -124,6 +124,7 @@ def register(engine, study, venues, latency, calendar):
         engine.add_actor(signal)
     structure = execution.pop("option_structure", None)
     short_put = structure == "secured_put"
+    vertical = structure == "vertical_credit"
     observer = RankIC(age, short_put=short_put)
     engine.add_actor(observer)
     coverage = QuoteCoverage(calendar)
@@ -175,6 +176,9 @@ def register(engine, study, venues, latency, calendar):
         if structure == "straddle":
             from .paired_options import LongStraddleExecution
             strategy_type = LongStraddleExecution
+        elif vertical:
+            from .vertical import VerticalCreditExecution
+            strategy_type = VerticalCreditExecution
         elif short_put:
             from .secured_put import CashSecuredPutExecution
             strategy_type = CashSecuredPutExecution
@@ -182,9 +186,10 @@ def register(engine, study, venues, latency, calendar):
             raise ValueError("Unknown option structure")
         strategy = strategy_type(max_age_ns=age, order_latency_ns=delay, cancel_latency_ns=cancel_delay,
                                  **settings, assessments=assessments, **execution)
-        sessions = TradingSessions(assessments, short_put=short_put)
-        costs = ExecutionCosts(age, assessments, short_put=short_put)
-        observer.selected_marks = costs.selected_marks
+        sessions = TradingSessions(assessments, short_put=short_put, vertical_credit=vertical)
+        costs = ExecutionCosts(age, assessments, short_put=short_put, vertical_credit=vertical)
+        if not vertical:
+            observer.selected_marks = costs.selected_marks
         engine.add_actor(sessions)
         engine.add_actor(costs)
         engine.add_strategy(strategy)
@@ -197,6 +202,9 @@ def results(observers, study, config, sessions):
     report = {key: actor.report() for key, actor in observers.items() if key != "sessions"}
     venue, = config.venues
     report["icSamples"] = observers["rank"].ic_samples()
+    if report.get("execution", {}).get("direction") == "vertical_credit":
+        report["rank"]["scope"] = "individual_long_leg_marks_only"
+        report["icSamples"] = {}
     report["retrospective"] = study.get("retrospective", False)
     report["market"] = dict(venue=venue.name, selectors=len(config.data),
                             liquidityConsumption=venue.liquidity_consumption,

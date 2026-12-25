@@ -29,13 +29,14 @@ class Basket:
 class ExecutionCosts(Actor):
     """Positive costs reduce P&L. Only fully attributed flat accounts report a decomposition."""
 
-    def __init__(self, max_age_ns, assessments=None, *, short_put=False):
+    def __init__(self, max_age_ns, assessments=None, *, short_put=False, vertical_credit=False):
         super().__init__()
         if type(max_age_ns) is not int or max_age_ns < 0:
             raise ValueError("Expected nonnegative integer max_age_ns")
         self.max_age_ns = max_age_ns
         self._assessments = assessments
         self._short_put = short_put
+        self._vertical_credit = vertical_credit
 
     def on_start(self):
         accounts = self.cache.accounts()
@@ -85,7 +86,7 @@ class ExecutionCosts(Actor):
             )
 
     def _summary(self, g):
-        entries = "sales" if self._short_put else "purchases"
+        entries = "legEntries" if self._vertical_credit else "sales" if self._short_put else "purchases"
         return dict(decisions=g["decisions"], fills=g["fills"], **{entries: g["entries"]},
                     shares=str(g["shares"]), beforeFees=str(g["beforeFees"]),
                     **({"contracts": str(g["contracts"])} if "contracts" in g else {}),
@@ -107,7 +108,8 @@ class ExecutionCosts(Actor):
         now = event.ts_event
         if q is None:
             status = "missing"
-        elif fresh_quote(q, now, self.max_age_ns, allow_locked=selling != self._short_put):
+        elif fresh_quote(q, now, self.max_age_ns, allow_locked=(self.cache.order(event.client_order_id).is_reduce_only
+                                                               if self._vertical_credit else selling != self._short_put)):
             status = "fresh"
         elif q.ts_event <= q.ts_init <= now and now - q.ts_event > self.max_age_ns:
             status = "stale"
@@ -157,7 +159,10 @@ class ExecutionCosts(Actor):
         self._totals["commission"] += fee
         iid = event.instrument_id
         lots = self._lots[iid]
-        if sell == self._short_put:
+        entry = sell == self._short_put
+        if self._vertical_credit:
+            entry = not self.cache.order(event.client_order_id).is_reduce_only
+        if entry:
             basket = self._baskets[submitted]
             lots[submitted] = lots.get(submitted, 0) + qty
             basket.opened[iid] += qty

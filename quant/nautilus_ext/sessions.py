@@ -1,4 +1,4 @@
-"""Native close-to-close returns for a flat, long-only USD cash account."""
+"""Native close-to-close returns for a day-flat USD cash account."""
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -9,7 +9,7 @@ from nautilus_trader.analysis import ReturnsAverage, ReturnsVolatility, SharpeRa
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.indicators import RateOfChange
 from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OrderSide
+from nautilus_trader.model.enums import OptionKind, OrderSide
 from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.instruments import Equity, OptionContract
 
@@ -43,13 +43,15 @@ def _monthly(daily, opening):
 class TradingSessions(Actor):
     """Observe session messages, native fills and cash without changing order flow."""
 
-    def __init__(self, assessments=None, *, short_put=False):
+    def __init__(self, assessments=None, *, short_put=False, vertical_credit=False):
         super().__init__()
         self._assessments = assessments
         self._short_put = short_put
+        self._vertical_credit = vertical_credit
 
     def on_start(self):
         self._rows = []
+        self._hedges = defaultdict(lambda: defaultdict(int))
         self._errors = defaultdict(set)
         self._outside = 0
         self._peak = Decimal(0)
@@ -108,7 +110,18 @@ class TradingSessions(Actor):
         if self._ledger < 0:
             self._invalid("negative_cash")
         positions = self.cache.positions_open()
-        if not self._short_put and any(position.is_short for position in positions):
+        if self._vertical_credit:
+            chain = (instrument.underlying, instrument.expiration_ns, instrument.option_kind, instrument.multiplier)
+            legs = self._hedges[chain]
+            strike = instrument.strike_price.as_decimal()
+            legs[strike] += int(event.last_qty) * (1 if event.order_side == OrderSide.BUY else -1)
+            # Lower puts and higher calls must already cover each short fill.
+            cover = 0
+            for k in sorted(legs, reverse=instrument.option_kind == OptionKind.CALL):
+                cover += legs[k]
+                if cover < 0:
+                    self._invalid("uncovered_short_leg")
+        elif not self._short_put and any(position.is_short for position in positions):
             self._invalid("short_position")
         if positions and self._peak is not None:
             # Exposure at fills only. A missing market price cannot establish zero exposure.
