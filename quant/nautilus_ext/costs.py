@@ -58,7 +58,7 @@ class ExecutionCosts(Actor):
         self._baskets = defaultdict(Basket)
         self._lots = defaultdict(dict)
         self._examples = []
-        self._option_fill_times = []
+        self._fill_times = defaultdict(list)
         self._missing_examples = []
         self.msgbus.subscribe("events.order.*", self._order)
 
@@ -203,12 +203,12 @@ class ExecutionCosts(Actor):
                 lots[at] -= part
                 if not lots[at]:
                     del lots[at]
-        if isinstance(instrument, OptionContract):
-            self._option_fill_times.append(dict(instrument=str(event.instrument_id),
-                                                side=event.order_side.name, quantity=str(qty), price=str(price),
-                                                commission=str(fee), submissionQuote=_book(reference),
-                                                submitNs=str(submitted) if submitted is not None else None,
-                                                fillNs=str(now)))
+        series = "optionFillTimes" if isinstance(instrument, OptionContract) else "equityFillTimes"
+        self._fill_times[series].append(dict(
+            instrument=str(event.instrument_id), side=event.order_side.name,
+            quantity=str(qty), price=str(price), commission=str(fee),
+            submissionQuote=_book(reference), submitNs=str(submitted) if submitted is not None else None,
+            fillNs=str(now)))
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
                                        side=event.order_side.name, quantity=str(qty), price=str(price),
@@ -258,5 +258,5 @@ class ExecutionCosts(Actor):
                     **({"dailyEquityAssessmentsUsd": str(self._assessments.total),
                         "baseCommissionUsd": str(self._totals["commission"] - self._assessments.total)}
                        if self._assessments else {}),
-                    **(dict(optionFillTimes=self._option_fill_times) if self._option_fill_times else {}),
+                    **self._fill_times,
                     cashReconciled=reconciled, pnl=pnl, examples=self._examples)
