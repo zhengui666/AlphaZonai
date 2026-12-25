@@ -75,6 +75,9 @@ the day at the first decision. Keep history callbacks active all session.
 For account research implement entry_weights(self, selected, quotes, scores) to size
 each new trade by causal decision quality. Return a dict of selected InstrumentId to
 decimal or float fractions of remaining settled entry cash after entry_cash_fraction.
+Reset per-decision sizing inputs at the start of every score call, outside
+one-time initialization and before early returns. Keep rolling history separate.
+For a sizing-only comparison preserve the parent's scoring and exit logic.
 Inside entry_weights use self.entry_cash_available_usd() for the current Decimal
 USD budget before applying weights. This method is provided only in account
 replays. In measurement-only runs return None if cash would be needed.
