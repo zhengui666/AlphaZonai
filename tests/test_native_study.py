@@ -1,5 +1,6 @@
 """An isolated Nautilus study reuses one set of factors with and without a cash account."""
 from datetime import datetime, timezone
+from decimal import Decimal
 import os
 from pathlib import Path
 import sys
@@ -13,6 +14,8 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from strategy_receiver import ReceiverError, receive
+from nautilus_ext.factor import Decision
+from nautilus_ext.study import EqualRanks
 
 BASE = datetime(2024, 1, 2, tzinfo=timezone.utc)
 SECOND = 1_000_000_000
@@ -28,6 +31,16 @@ class Signal(Factor):
 
 
 class NativeStudyTest(unittest.TestCase):
+    def test_ensemble_preserves_unallocated_cash(self):
+        signal = EqualRanks(3, offset_ns=0, horizon_ns=SECOND, max_age_ns=SECOND)
+        a, b = [TestInstrumentProvider.equity(symbol=x, venue="XSIM").id for x in ("AAA", "BBB")]
+        for weights in ({a: Decimal("0.2"), b: Decimal("0.3")}, {a: Decimal("0.4")}, None):
+            signal.pending.append(Decision(OPEN, OPEN + SECOND, (a, b), {}, {}, entry_weights=weights))
+        self.assertEqual(signal.entry_weights((a, b), {}, {}), {a: Decimal("0.3"), b: Decimal("0.15")})
+        self.assertEqual(signal.entry_weights((a,), {}, {}), {a: Decimal("0.3")})
+        signal.pending = signal.pending[-1:]
+        self.assertIsNone(signal.entry_weights((a,), {}, {}))
+
     def test_receiver_requires_a_scheduled_study(self):
         profile = dict(allow=["backtest"])
         request = dict(schema=3, kind="backtest", id="2b26314a-cbc9-412c-8fc0-c5099214eadb",

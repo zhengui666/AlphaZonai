@@ -1,4 +1,5 @@
 """Register a set of native signals and their observers on one BacktestEngine."""
+from decimal import Decimal
 from importlib import import_module
 
 from nautilus_trader.common.actor import Actor
@@ -27,6 +28,12 @@ class EqualRanks(Factor):
     def on_stop(self):
         self.msgbus.unsubscribe("factor.component.*", self.collect)
 
+    def entry_weights(self, selected, quotes, scores):
+        sized = [d.entry_weights for d in self.pending if d.entry_weights is not None]
+        if not sized:
+            return None
+        return {i: sum(w.get(i, Decimal(0)) for w in sized) / len(sized) for i in selected}
+
     def collect(self, decision):
         if self.pending:
             first = self.pending[0]
@@ -42,8 +49,8 @@ class EqualRanks(Factor):
             ids = [i for i in decision.quotes if i in common]
             columns = [ranks(d.scores[i] for i in ids) for d in self.pending]
             scores = {i: sum(row) / self.count for i, row in zip(ids, zip(*columns))}
-            self.pending.clear()
             self.emit(decision.at_ns, decision.quotes, scores, venue_quotes=decision.venue_quotes)
+            self.pending.clear()
 
 
 class QuoteCoverage(Actor):

@@ -79,7 +79,9 @@ Sum at most one. Missing IDs receive zero. Unallocated cash stays available.
 For a straddle or vertical split its combined weight over its two legs.
 Use net edge after spread, uncertainty and executable depth. Ranking scores alone
 are not confidence. No future labels. Existing positions still exit by deselection.
-Returning None retains the fixed allocation control.
+EqualRanks averages explicit weights over sizing components, treating omitted IDs
+as zero and leaving unused cash unallocated. Components returning None contribute
+only to ranking. All components returning None retains the fixed allocation control.
 
 Update running totals, extrema and rolling windows incrementally.
 score and on_sampled_quote receive filtered quotes. In contrast,
