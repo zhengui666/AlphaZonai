@@ -97,6 +97,8 @@ class VerticalCreditExecution(CashExecution):
         if credit - debit >= width or qty * credit <= buy + sell_fee:
             self._counts["nonCreditSelections"] += 1
             return
+        self._entry_at = now
+        self._weights = decision.entry_weights
         self._legs = hedge, short
         self._phase = "hedge"
         self._width = width
@@ -152,8 +154,13 @@ class VerticalCreditExecution(CashExecution):
         if not qty:
             return False
         self._used_through[key] = quote.ts_init
+        tags = None
+        if entry:
+            tags = [f"entryDecisionNs:{self._entry_at}"]
+            if self._weights is not None:
+                tags.append(f"entryWeight:{self._weights.get(leg.id, 0)}")
         order = self.order_factory.limit(leg.id, side, leg.make_qty(qty), price,
-                                         time_in_force=TimeInForce.IOC, reduce_only=not entry)
+                                         time_in_force=TimeInForce.IOC, reduce_only=not entry, tags=tags)
         self._pending[order.client_order_id] = order, 0
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if entry else position.id)

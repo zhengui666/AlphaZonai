@@ -20,6 +20,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.execution import CashExecution
+from nautilus_ext.vertical import VerticalCreditExecution
 from nautilus_ext.paired_options import LongStraddleExecution
 from nautilus_ext.secured_put import CashSecuredPutExecution
 from nautilus_ext.factor import Decision, fresh_quote
@@ -101,8 +102,9 @@ class CashExecutionTest(unittest.TestCase):
         if observe:
             assessments = execution.get("assessments")
             short = executor is CashSecuredPutExecution
-            sessions = TradingSessions(assessments, short_put=short)
-            costs = ExecutionCosts(60*S, assessments, short_put=short)
+            vertical = executor is VerticalCreditExecution
+            sessions = TradingSessions(assessments, short_put=short, vertical_credit=vertical)
+            costs = ExecutionCosts(60*S, assessments, short_put=short, vertical_credit=vertical)
             engine.add_actor(sessions)
             engine.add_actor(costs)
         engine.add_strategy(strategy)
@@ -176,6 +178,22 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(Decimal(report["peakCollateralUsd"]), Decimal("5002"))
         self.assertEqual(Decimal(report["costReport"]["pnl"]["net"]), Decimal("48"))
         self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+
+    def test_vertical_shares_entry_decision_across_legs(self):
+        from nautilus_trader.model.instruments import OptionContract
+        short = self.option("CALL")
+        symbol = "AAPL240103C00051000"
+        hedge = OptionContract.from_dict({**OptionContract.to_dict(short), "id": symbol + ".OPRA",
+                                          "raw_symbol": symbol, "strike_price": "51.00"})
+        _, report = self.replay(
+            [tick(t*S, leg, bid=b, ask=b+0.01) for t in range(1, 6)
+             for leg, b in [(short, 2.0), (hedge, 1.5)]],
+            [(S, 3*S, {hedge.id: Decimal("0.03"), short.id: Decimal("0.02")})],
+            instruments=(short, hedge), cash="6000 USD", observe=True,
+            executor=VerticalCreditExecution, exit_on_deselection=True, close_slots_ns=[[2*S, S], [S, S//2]])
+        fills = report["costReport"]["optionFillTimes"]
+        self.assertEqual([f.get("entryWeight") for f in fills], ["0.03", "0.02", None, None])
+        self.assertEqual([f["entryDecisionNs"] for f in fills[:2]], [str(T+S)] * 2)
 
     def test_straddle_budget_uses_one_combined_weight(self):
         call, put = self.option("CALL"), self.option("PUT")

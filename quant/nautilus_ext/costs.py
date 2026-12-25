@@ -210,8 +210,9 @@ class ExecutionCosts(Actor):
             submissionQuote=_book(reference), submitNs=str(submitted) if submitted is not None else None,
             fillNs=str(now)))
         for tag in tags:
-            if tag.startswith("entryWeight:"):
-                self._fill_times[series][-1]["entryWeight"] = tag.split(":", 1)[1]
+            key, _, value = tag.partition(":")
+            if key in ("entryWeight", "entryDecisionNs"):
+                self._fill_times[series][-1][key] = value
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
                                        side=event.order_side.name, quantity=str(qty), price=str(price),
