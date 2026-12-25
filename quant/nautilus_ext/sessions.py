@@ -43,9 +43,10 @@ def _monthly(daily, opening):
 class TradingSessions(Actor):
     """Observe session messages, native fills and cash without changing order flow."""
 
-    def __init__(self, assessments=None):
+    def __init__(self, assessments=None, *, short_put=False):
         super().__init__()
         self._assessments = assessments
+        self._short_put = short_put
 
     def on_start(self):
         self._rows = []
@@ -107,12 +108,12 @@ class TradingSessions(Actor):
         if self._ledger < 0:
             self._invalid("negative_cash")
         positions = self.cache.positions_open()
-        if any(position.is_short for position in positions):
+        if not self._short_put and any(position.is_short for position in positions):
             self._invalid("short_position")
         if positions and self._peak is not None:
             # Exposure at fills only. A missing market price cannot establish zero exposure.
             marks = self.portfolio.net_exposures(account_id=self._account.id)
-            self._peak = max(self._peak, marks[USD].as_decimal()) if marks and USD in marks else None
+            self._peak = max(self._peak, abs(marks[USD].as_decimal())) if marks and USD in marks else None
 
     def _close(self, event):
         balance = self._account.balance(USD)

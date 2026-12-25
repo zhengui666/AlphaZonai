@@ -118,7 +118,9 @@ def register(engine, study, venues, latency, calendar):
     if len(modules) > 1:
         signal = EqualRanks(len(modules), **config)
         engine.add_actor(signal)
-    observer = RankIC(age)
+    structure = study.get("execution", {}).get("option_structure")
+    short_put = structure == "secured_put"
+    observer = RankIC(age, short_put=short_put)
     engine.add_actor(observer)
     coverage = QuoteCoverage(calendar)
     engine.add_actor(coverage)
@@ -166,9 +168,20 @@ def register(engine, study, venues, latency, calendar):
             if {row["date"] for row in calendar.values()} - assessments.rates.keys():
                 raise ValueError("Missing regulatory fee schedule for a replay session")
         cancel_delay = latency[venue.name].cancel_latency_nanos if venue.name in latency else 0
-        strategy = CashExecution(max_age_ns=age, order_latency_ns=delay, cancel_latency_ns=cancel_delay, **settings,
-                                 assessments=assessments, **execution)
-        sessions, costs = TradingSessions(assessments), ExecutionCosts(age, assessments)
+        execution.pop("option_structure", None)
+        strategy_type = CashExecution
+        if structure == "straddle":
+            from .paired_options import LongStraddleExecution
+            strategy_type = LongStraddleExecution
+        elif short_put:
+            from .secured_put import CashSecuredPutExecution
+            strategy_type = CashSecuredPutExecution
+        elif structure is not None:
+            raise ValueError("Unknown option structure")
+        strategy = strategy_type(max_age_ns=age, order_latency_ns=delay, cancel_latency_ns=cancel_delay,
+                                 **settings, assessments=assessments, **execution)
+        sessions = TradingSessions(assessments, short_put=short_put)
+        costs = ExecutionCosts(age, assessments, short_put=short_put)
         observer.selected_marks = costs.selected_marks
         engine.add_actor(sessions)
         engine.add_actor(costs)

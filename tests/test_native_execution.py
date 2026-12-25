@@ -20,6 +20,8 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.execution import CashExecution
+from nautilus_ext.paired_options import LongStraddleExecution
+from nautilus_ext.secured_put import CashSecuredPutExecution
 from nautilus_ext.factor import Decision, fresh_quote
 from nautilus_ext.costs import ExecutionCosts
 from nautilus_ext.sessions import TradingSessions
@@ -62,7 +64,8 @@ class Publisher(Actor):
 
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
-               opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, instruments=(A, B), cash="101 USD", **execution):
+               opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, instruments=(A, B), cash="101 USD",
+               executor=CashExecution, **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
@@ -88,10 +91,12 @@ class CashExecutionTest(unittest.TestCase):
         engine.add_actor(calendar)
         engine.add_actor(VenueClock({first.id.venue.value: delay}, end))
         engine.add_actor(Publisher(selections, venue_scope))
-        strategy = CashExecution(allocation_divisor=3, retry_ns=S, **execution)
+        strategy = executor(allocation_divisor=3, retry_ns=S, **execution)
         if observe:
             assessments = execution.get("assessments")
-            sessions, costs = TradingSessions(assessments), ExecutionCosts(60*S, assessments)
+            short = executor is CashSecuredPutExecution
+            sessions = TradingSessions(assessments, short_put=short)
+            costs = ExecutionCosts(60*S, assessments, short_put=short)
             engine.add_actor(sessions)
             engine.add_actor(costs)
         engine.add_strategy(strategy)
@@ -123,6 +128,40 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(costs["status"], "reconciled")
         self.assertEqual(Decimal(costs["pnl"]["net"]), Decimal("287.53"))
         self.assertEqual(Decimal(costs["bySelection"]["unmatched"]["contracts"]), Decimal("29"))
+
+    @staticmethod
+    def option(kind):
+        from nautilus_trader.model.instruments import OptionContract
+        symbol = f"AAPL240103{kind[0]}00050000"
+        return OptionContract.from_dict({
+            **OptionContract.to_dict(TestInstrumentProvider.aapl_option()),
+            "id": symbol + ".OPRA", "raw_symbol": symbol, "strike_price": "50.00",
+            "option_kind": kind, "activation_ns": T - DAY, "expiration_ns": T + DAY,
+        })
+
+    def test_put_sale_reserves_strike_and_closes_with_purchase(self):
+        put = self.option("PUT")
+        orders, report = self.replay(
+            [tick(S, put, bid=2, ask=2.01), tick(5*S, put, bid=1.49, ask=1.50)],
+            [(S, 2*S, (put.id,))], instruments=(put,), cash="6000 USD", observe=True,
+            executor=CashSecuredPutExecution, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+        self.assertEqual([o.side for o in orders], [OrderSide.SELL, OrderSide.BUY])
+        self.assertEqual([int(o.filled_qty) for o in orders], [1, 1])
+        self.assertEqual(Decimal(report["peakCollateralUsd"]), Decimal("5002"))
+        self.assertEqual(Decimal(report["costReport"]["pnl"]["net"]), Decimal("48"))
+        self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+
+    def test_straddle_sizes_both_legs_to_thinner_ask_and_closes(self):
+        call, put = self.option("CALL"), self.option("PUT")
+        orders, report = self.replay(
+            [tick(S, call, bid=1.99, ask=2, ask_size=3), tick(S, put, bid=1.49, ask=1.50),
+             tick(5*S, call, bid=2.50, ask=2.51), tick(5*S, put, bid=1.25, ask=1.26)],
+            [(S, 2*S, (call.id, put.id))], instruments=(call, put), cash="6000 USD", observe=True,
+            executor=LongStraddleExecution, exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+        self.assertEqual([int(o.filled_qty) for o in orders], [3, 3, 3, 3])
+        self.assertEqual(report["pairSubmissions"], 1)
+        self.assertEqual(Decimal(report["costReport"]["pnl"]["net"]), Decimal("71"))
+        self.assertEqual(report["sessionReport"]["invalidSessions"], [])
 
     def test_separate_quote_uses_venue_price_for_actual_order(self):
         orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))],

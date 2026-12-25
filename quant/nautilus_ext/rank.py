@@ -33,11 +33,12 @@ def _return_key(value):
 class RankIC(Actor):
     """Equal-weight clocks. Selected means require marks for the entire selection."""
 
-    def __init__(self, max_age_ns=60_000_000_000):
+    def __init__(self, max_age_ns=60_000_000_000, *, short_put=False):
         super().__init__()
         if type(max_age_ns) is not int or max_age_ns < 0:
             raise ValueError("Expected nonnegative integer max_age_ns")
         self.max_age_ns = max_age_ns
+        self.short_put = short_put
         self.selected_marks = None
         self.on_reset()
 
@@ -50,6 +51,8 @@ class RankIC(Actor):
                                       "missingExit", "selectedDecisions", "selected",
                                       "selectedPriced", "selectedUnpriced", "selectedMeasured"), 0)
         self._totals = {k: Counter() for k in ("askToBid", "midpoint")}
+        if self.short_put:
+            self._totals["bidToAsk"] = Counter()
         self._ic_days = {key: set() for key in self._totals}
 
     def on_start(self):
@@ -102,6 +105,8 @@ class RankIC(Actor):
             ask, bid = entry.ask_price.raw, end.bid_price.raw
             start_sum = entry.bid_price.raw + ask
             marks[iid] = (Fraction(bid - ask, ask), Fraction(bid + end.ask_price.raw - start_sum, start_sum))
+            if self.short_put:
+                marks[iid] += (Fraction(entry.bid_price.raw - end.ask_price.raw, entry.bid_price.raw),)
         selected = [marks[i] for i in d.selected if i in marks]
         complete = bool(selected) and len(selected) == len(d.selected)
         c["priced"] += len(marks)
@@ -110,7 +115,8 @@ class RankIC(Actor):
         c["selectedMeasured"] += complete
         if self.selected_marks and d.selected:
             self.selected_marks(d.at_ns, {
-                i: self.cache.quote_tick(i).bid_price.as_decimal() - entry_quotes[i].ask_price.as_decimal()
+                i: (entry_quotes[i].bid_price.as_decimal() - self.cache.quote_tick(i).ask_price.as_decimal()
+                    if self.short_put else self.cache.quote_tick(i).bid_price.as_decimal() - entry_quotes[i].ask_price.as_decimal())
                 if i in marks else None for i in d.selected
             })
         if example is not None:
@@ -122,6 +128,9 @@ class RankIC(Actor):
                     item.update(entryAsk=str(entry_quotes[iid].ask_price), exitBid=str(end.bid_price),
                                 exitReceiptNs=str(end.ts_init), askToBid=float(marks[iid][0]),
                                 midpoint=float(marks[iid][1]))
+                    if self.short_put:
+                        item.update(entryBid=str(entry_quotes[iid].bid_price), exitAsk=str(end.ask_price),
+                                    bidToAsk=float(marks[iid][2]))
         scores = _double_ranks(d.scores[i] for i in marks)
         for j, (key, total) in enumerate(self._totals.items()):
             try:
