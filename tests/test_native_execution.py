@@ -328,6 +328,14 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual([o.ts_init for o in orders if o.side == OrderSide.BUY], [T + S, T + DAY + S])
         self.assertEqual(report["unsettledUsd"], "0")
 
+    def test_entry_fraction_uses_remaining_cash_once_per_decision(self):
+        ticks = [tick(S), tick(2*S, B), tick(3*S), tick(4*S, B)]
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (2*S, 4*S, (B.id,))],
+                                     entry_cash_fraction="0.5")
+        self.assertEqual([int(o.quantity) for o in orders if o.side == OrderSide.BUY], [4, 2])
+        self.assertEqual(report["entryCashFraction"], "0.5")
+        self.assertEqual(report["openPositions"], 0)
+
     def test_basket_reserves_fees_and_does_not_replace_a_miss(self):
         ticks = [tick(S), tick(S, B), tick(S + 5_000_000, B, ask=11), tick(3*S)]
         orders, report = self.replay(ticks, [(S, 3*S, (A.id, B.id)), (S+1, 3*S, (A.id,))])

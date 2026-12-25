@@ -20,7 +20,8 @@ class CashExecution(Strategy):
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
-                 max_entry_spread_bp=None, min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None):
+                 entry_cash_fraction="1", max_entry_spread_bp=None,
+                 min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -30,6 +31,9 @@ class CashExecution(Strategy):
                 or max_age_ns < 0 or retry_ns <= 0 or order_latency_ns < 0
                 or release not in ("after", "open")):
             raise ValueError("Invalid cash execution settings")
+        self._entry_fraction = Decimal(str(entry_cash_fraction))
+        if not self._entry_fraction.is_finite() or not 0 < self._entry_fraction <= 1:
+            raise ValueError("entry_cash_fraction must be in (0, 1]")
         self._age = max_age_ns
         self._retry = retry_ns
         self._latency = order_latency_ns
@@ -209,7 +213,7 @@ class CashExecution(Strategy):
             candidates.append((instrument, quote))
         if not candidates:
             return
-        quantities = self._allocate(candidates, settled)
+        quantities = self._allocate(candidates, settled * self._entry_fraction)
         if not any(quantities):
             self._counts["unfunded"] += len(candidates)
             return
@@ -394,6 +398,7 @@ class CashExecution(Strategy):
 
     def report(self):
         return {**self._counts, "release": self._release,
+                **({"entryCashFraction": str(self._entry_fraction)} if self._entry_fraction != 1 else {}),
                 **({"postOnlyEntry": True} if self._post_bid else {}),
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
