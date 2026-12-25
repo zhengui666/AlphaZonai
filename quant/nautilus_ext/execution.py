@@ -232,7 +232,8 @@ class CashExecution(Strategy):
             candidates.append((instrument, quote))
         if not candidates:
             return
-        quantities = self._allocate(candidates, self._entry_budget(settled), decision.entry_weights)
+        budget = self._entry_budget(settled)
+        quantities = self._allocate(candidates, budget, decision.entry_weights)
         self._counts["unfunded"] += quantities.count(0)
         if not any(quantities):
             return
@@ -243,7 +244,7 @@ class CashExecution(Strategy):
                 continue
             tags = None
             if decision.entry_weights is not None:
-                tags = [f"entryWeight:{decision.entry_weights.get(instrument.id, 0)}"]
+                tags = [f"entryWeight:{decision.entry_weights.get(instrument.id, 0)}", f"entryBudgetUsd:{budget}"]
             self._send_limit(instrument, qty, quote, tags=tags)
             if self._slots:
                 if instrument.id not in self._watched:

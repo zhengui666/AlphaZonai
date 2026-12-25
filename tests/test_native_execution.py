@@ -122,6 +122,7 @@ class CashExecutionTest(unittest.TestCase):
 
         fills = report["costReport"]["equityFillTimes"]
         self.assertCountEqual([f.get("entryWeight") for f in fills], ["0.25", "0.5", None, None])
+        self.assertEqual([Decimal(f["entryBudgetUsd"]) for f in fills if "entryBudgetUsd" in f], [101, 101])
 
     def test_factor_budget_excludes_unsettled_sales(self):
         orders, _ = self.replay([tick(S), tick(2*S), tick(3*S), tick(4*S)],

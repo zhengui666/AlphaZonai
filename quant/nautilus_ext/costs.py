@@ -211,7 +211,7 @@ class ExecutionCosts(Actor):
             fillNs=str(now)))
         for tag in tags:
             key, _, value = tag.partition(":")
-            if key in ("entryWeight", "entryDecisionNs"):
+            if key in ("entryWeight", "entryBudgetUsd", "entryDecisionNs"):
                 self._fill_times[series][-1][key] = value
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
