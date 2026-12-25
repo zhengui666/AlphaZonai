@@ -72,6 +72,10 @@ when positive. Use the supplied quotes directly at every call. If needed,
 self.clock.timestamp_ns() gives the current decision time. Never filter
 the day at the first decision. Keep history callbacks active all session.
 
+For historical trading experiments, give eligible signals a reachable path
+through scoring and sizing. Abstain when conditions fail and report why.
+Keep observation-only studies explicitly labeled and separate from trading results.
+
 For account research implement entry_weights(self, selected, quotes, scores) to size
 each new trade by causal decision quality. Return a dict of selected InstrumentId to
 decimal or float fractions of remaining settled entry cash after entry_cash_fraction.
