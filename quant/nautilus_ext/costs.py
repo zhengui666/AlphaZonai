@@ -130,7 +130,16 @@ class ExecutionCosts(Actor):
         if key in self._pending:
             order = self.cache.order(key)
             if order.is_closed:
-                self._pending.pop(key)
+                submitted, reference, status = self._pending.pop(key)
+                if order.filled_qty < order.quantity:
+                    price = getattr(order, "price", None)
+                    self._fill_times["incompleteOrders"].append(dict(
+                        orderId=str(key), instrument=str(order.instrument_id), side=order.side.name,
+                        quantity=str(order.quantity), filledQuantity=str(order.filled_qty),
+                        limitPrice=str(price) if price is not None else None, status=order.status.name,
+                        submitNs=str(submitted), closedNs=str(event.ts_event),
+                        submissionStatus=status, submissionQuote=_book(reference),
+                        closingQuote=_book(self.cache.quote_tick(order.instrument_id))))
                 self._counts["unfilledOrders"] += order.filled_qty == 0
                 self._counts["partialOrders"] += 0 < order.filled_qty < order.quantity
 

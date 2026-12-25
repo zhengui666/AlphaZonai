@@ -95,6 +95,7 @@ class NativeCostTest(unittest.TestCase):
         out = self.replay([(100, 9.99, 10), (200, 10.01, 10.03), (300, 10.01, 10.03)],
                           {100: (8, 10), 200: (-3, 10), 300: (5, 9)}, size=3)
         self.assertEqual((out["submissions"], out["unfilledOrders"], out["partialOrders"]), (3, 1, 1))
+        self.assertEqual(len(out["incompleteOrders"]), 2)
         self.assertEqual((out["matchedFills"], out["pendingOrders"]), (2, 0))
         self.assertEqual(out["examples"][0]["quantity"], "3")
         self.assertEqual(Decimal(out["pnl"]["spreadCost"]), Decimal(".045"))
@@ -137,6 +138,11 @@ class NativeCostTest(unittest.TestCase):
         missed = self.replay([(100, 9.99, 10)], {100: (3, 9)})
         self.assertEqual(missed["status"], "no_fills")
         self.assertEqual(missed["unfilledOrders"], 1)
+        order, = missed["incompleteOrders"]
+        self.assertEqual((order["side"], order["quantity"], order["filledQuantity"]), ("BUY", "3", "0"))
+        self.assertEqual(float(order["limitPrice"]), 9)
+        self.assertEqual(order["submitNs"], str(T + 100*MS))
+        self.assertEqual(float(order["closingQuote"]["ask"]), 10)
         self.assertIsNone(missed["pnl"])
 
     def test_paid_marks_on_funded_shares_and_missing_basket_retry_cash(self):
