@@ -215,7 +215,7 @@ class CashExecution(Strategy):
             candidates.append((instrument, quote))
         if not candidates:
             return
-        quantities = self._allocate(candidates, settled * self._entry_fraction)
+        quantities = self._allocate(candidates, settled * self._entry_fraction, decision.entry_weights)
         if not any(quantities):
             self._counts["unfunded"] += len(candidates)
             return
@@ -233,15 +233,18 @@ class CashExecution(Strategy):
         if not self._slots:
             self.clock.set_time_alert_ns(f"liquidate-{now}", decision.exit_ns, self._liquidate, allow_past=False)
 
-    def _allocate(self, candidates, cash):
+    def _allocate(self, candidates, cash, weights=None):
         # Start equal, then reuse unspent cash in rank order before submitting orders.
         quantities = [0] * len(candidates)
         costs = [Decimal(0)] * len(candidates)
+        initial = cash
         share = cash / len(candidates)
         bid_limited = set() if self._two_sided_entry_depth else None
-        for equal in (True, False):
+        for equal in ((True, False) if weights is None else (True,)):
             for i, (instrument, quote) in enumerate(candidates):
                 budget = share if equal else cash + costs[i]
+                if weights is not None:
+                    budget = min(cash, initial * weights.get(instrument.id, 0))
                 limit, size = self._entry_book(quote)
                 price = limit.as_decimal() * instrument.multiplier.as_decimal()
                 low, high = quantities[i], max(0, int(budget // price))

@@ -72,6 +72,15 @@ when positive. Use the supplied quotes directly at every call. If needed,
 self.clock.timestamp_ns() gives the current decision time. Never filter
 the day at the first decision. Keep history callbacks active all session.
 
+For account research implement entry_weights(self, selected, quotes, scores) to size
+each new trade by causal decision quality. Return a dict of selected InstrumentId to
+decimal or float fractions of remaining settled entry cash after entry_cash_fraction.
+Sum at most one. Missing IDs receive zero. Unallocated cash stays available.
+For a straddle or vertical split its combined weight over its two legs.
+Use net edge after spread, uncertainty and executable depth. Ranking scores alone
+are not confidence. No future labels. Existing positions still exit by deselection.
+Returning None retains the fixed allocation control.
+
 Update running totals, extrema and rolling windows incrementally.
 score and on_sampled_quote receive filtered quotes. In contrast,
 on_quote_tick(self, tick) sees the raw stream. Before updating history,

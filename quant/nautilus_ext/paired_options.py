@@ -42,7 +42,7 @@ class LongStraddleExecution(CashExecution):
         ids = tuple(i for i in dict.fromkeys((*decision.selected, *held)) if i in selected and i not in pending)
         super()._decision(replace(decision, selected=ids))
 
-    def _allocate(self, candidates, cash):
+    def _allocate(self, candidates, cash, weights=None):
         groups = {}
         quantities = [0] * len(candidates)
         for i, (inst, _) in enumerate(candidates):
@@ -58,6 +58,8 @@ class LongStraddleExecution(CashExecution):
         share = cash / len(pairs)
         for key, indexes in pairs:
             legs = [candidates[i] for i in indexes]
+            if weights is not None:
+                share = cash * sum(weights.get(inst.id, 0) for inst, _ in legs)
             def premium(qty):
                 return sum(self._buy_cost(inst, qty, inst.notional_value(
                     inst.make_qty(qty), q.ask_price).as_decimal()) for inst, q in legs)

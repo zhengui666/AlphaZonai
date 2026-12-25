@@ -67,6 +67,8 @@ class VerticalCreditExecution(CashExecution):
         balance = self._account.balance(USD)
         cash = min(balance.free.as_decimal(),
                    balance.total.as_decimal() - sum(self._unsettled.values())) * self._entry_fraction
+        if decision.entry_weights is not None:
+            cash *= sum(decision.entry_weights.get(i, 0) for i in ids)
         debit = hedge_quote.ask_price.as_decimal() * 100
         credit = short_quote.bid_price.as_decimal() * 100
         width = abs(a.strike_price.as_decimal() - b.strike_price.as_decimal()) * 100

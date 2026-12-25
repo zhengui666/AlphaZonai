@@ -53,13 +53,15 @@ class Publisher(Actor):
 
     def publish(self, event):
         offset, exit_offset, ids = self.selections[int(event.name)]
+        weights = ids if isinstance(ids, dict) else None
+        ids = tuple(ids)
         quotes = {iid: self.cache.quote_tick(iid) for iid in ids}
         if not ids and fresh_quote(q := self.cache.quote_tick(A.id), T + offset, S):
             quotes[A.id] = q
         venue = None if self.venue_scope is None else {i: q for i, q in quotes.items() if i in self.venue_scope}
         if venue is not None:
             quotes = {i: tick(offset, A if i == A.id else B, bid=4, ask=5) for i in ids}
-        self.msgbus.publish("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}, venue))
+        self.msgbus.publish("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}, venue, weights))
 
 
 class CashExecutionTest(unittest.TestCase):
@@ -106,6 +108,11 @@ class CashExecutionTest(unittest.TestCase):
         if observe:
             report.update(sessionReport=sessions.report(), costReport=costs.report())
         return orders, json.loads(json.dumps(report))
+
+    def test_entry_weights_reserve_cash_without_redistribution(self):
+        orders, _ = self.replay([tick(S), tick(S, B), tick(3*S), tick(3*S, B)],
+                                [(S, 3*S, {A.id: Decimal("0.25"), B.id: Decimal("0.5")})])
+        self.assertEqual([int(o.filled_qty) for o in orders], [2, 4, 2, 4])
 
     def test_option_orders_and_costs_use_contract_multiplier(self):
         from nautilus_trader.model.instruments import OptionContract

@@ -35,6 +35,8 @@ class Decision:
     scores: Mapping[InstrumentId, int | Decimal | Fraction | float]
     venue_quotes: Mapping[InstrumentId, QuoteTick] | None = None
 
+    entry_weights: Mapping[InstrumentId, Decimal] | None = None
+
     @property
     def pricing_quotes(self):
         # Only a legacy single stream may use the signal quote as an executable reference.
@@ -131,6 +133,10 @@ class Factor(Actor):
         })
         self.emit(at, quotes, self.score(quotes))
 
+    def entry_weights(self, selected, quotes, scores):
+        """Optional per-instrument fractions of available entry cash."""
+        return None
+
     def emit(self, at_ns, quotes, scores, *, venue_quotes=None):
         """Select and publish once, also for ensembles on this clock."""
         if not isinstance(scores, dict):
@@ -149,9 +155,17 @@ class Factor(Actor):
             count += 1
         tie = count > self.top
         selected = tuple(ranked[:count])
+        weights = self.entry_weights(selected, quotes, MappingProxyType(scores)) if selected else None
+        if weights is not None:
+            weights = {i: Decimal(str(w)) for i, w in weights.items()}
+            if (not weights.keys() <= set(selected) or
+                    any(not w.is_finite() or not 0 <= w <= 1 for w in weights.values()) or
+                    sum(weights.values()) > Decimal("1.000000000001")):
+                raise ValueError("Entry weights must allocate at most available cash across selected names")
+            weights = MappingProxyType(weights)
         decision = Decision(at_ns, at_ns + self.horizon_ns, selected,
                             MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)),
-                            None if venue_quotes is None else MappingProxyType(dict(venue_quotes)))
+                            None if venue_quotes is None else MappingProxyType(dict(venue_quotes)), weights)
         report = self._report
         # Keep the common daily single-name path compact even for a decade of sessions.
         if self.interval_ns == 0 and self.top == 1:
@@ -165,6 +179,11 @@ class Factor(Actor):
             report["examples"].append(dict(atNs=str(at_ns), exitNs=str(decision.exit_ns), tie=tie,
                                            selected=list(map(str, selected)), quoted=len(quotes),
                                            scored=len(ranked), scores={str(i): str(scores[i]) for i in ranked[:10]}))
+        if weights is not None:
+            report["sizedDecisions"] = report.get("sizedDecisions", 0) + 1
+            examples = report.setdefault("entryWeightExamples", [])
+            if len(examples) < 5:
+                examples.append(dict(atNs=str(at_ns), weights={str(i): str(w) for i, w in weights.items()}))
         self.msgbus.publish(topic=self.topic, msg=decision)
         return decision
 

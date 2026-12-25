@@ -57,8 +57,9 @@ class CashSecuredPutExecution(CashExecution):
                                       instrument.make_price(position.avg_px_open))
         return total
 
-    def _allocate(self, candidates, cash):
+    def _allocate(self, candidates, cash, weights=None):
         cash -= self._held_collateral()
+        initial = cash
         quantities = []
         for instrument, quote in candidates:
             if quote.ts_init <= self._used_through.get((instrument.id, OrderSide.SELL), -1):
@@ -66,8 +67,9 @@ class CashSecuredPutExecution(CashExecution):
                 quantities.append(0)
                 continue
             strike = instrument.strike_price.as_decimal() * 100
-            qty = min(int(quote.bid_size), max(0, int(cash // strike)))
-            while qty and self._collateral(instrument, qty, quote.bid_price) > cash:
+            budget = cash if weights is None else min(cash, initial * weights.get(instrument.id, 0))
+            qty = min(int(quote.bid_size), max(0, int(budget // strike)))
+            while qty and self._collateral(instrument, qty, quote.bid_price) > budget:
                 qty -= 1
             if qty:
                 cash -= self._collateral(instrument, qty, quote.bid_price)
