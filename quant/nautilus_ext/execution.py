@@ -234,7 +234,10 @@ class CashExecution(Strategy):
         for (instrument, quote), qty in zip(candidates, quantities):
             if not qty:
                 continue
-            self._send_limit(instrument, qty, quote)
+            tags = None
+            if decision.entry_weights is not None:
+                tags = [f"entryWeight:{decision.entry_weights.get(instrument.id, 0)}"]
+            self._send_limit(instrument, qty, quote, tags=tags)
             if self._slots:
                 if instrument.id not in self._watched:
                     self.subscribe_quote_ticks(instrument.id)
@@ -312,7 +315,7 @@ class CashExecution(Strategy):
             return quote.bid_price, quote.bid_size
         return quote.ask_price, quote.ask_size
 
-    def _send_limit(self, instrument, requested, quote, position=None, at=None):
+    def _send_limit(self, instrument, requested, quote, position=None, at=None, tags=None):
         buy = position is None
         side = OrderSide.BUY if buy else OrderSide.SELL
         key = instrument.id, side
@@ -338,7 +341,7 @@ class CashExecution(Strategy):
             instrument.id, side, instrument.make_qty(qty), price,
             time_in_force=TimeInForce.GTD if passive else TimeInForce.IOC,
             expire_time=expiry, post_only=passive, reduce_only=not buy,
-            tags=None if buy or self._slots else [f"decision:{at}"])
+            tags=tags if buy or self._slots else [f"decision:{at}"])
         reserved = 0
         if buy:
             notional = instrument.notional_value(order.quantity, price).as_decimal()

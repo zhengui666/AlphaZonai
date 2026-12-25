@@ -81,7 +81,7 @@ class CashSecuredPutExecution(CashExecution):
             quantities.append(qty)
         return quantities
 
-    def _send_limit(self, instrument, requested, quote, position=None, at=None):
+    def _send_limit(self, instrument, requested, quote, position=None, at=None, tags=None):
         entry = position is None
         side = OrderSide.SELL if entry else OrderSide.BUY
         key = instrument.id, side
@@ -99,7 +99,7 @@ class CashSecuredPutExecution(CashExecution):
             self._counts["exitRetries"] += 1
         self._used_through[key] = quote.ts_init
         order = self.order_factory.limit(instrument.id, side, instrument.make_qty(qty), price,
-                                         time_in_force=TimeInForce.IOC, reduce_only=not entry)
+                                         time_in_force=TimeInForce.IOC, reduce_only=not entry, tags=tags)
         reserved = self._collateral(instrument, qty, price) if entry else 0
         self._pending[order.client_order_id] = order, reserved
         self._peak_collateral = max(self._peak_collateral, self._reserved_collateral())

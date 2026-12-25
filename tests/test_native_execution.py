@@ -114,9 +114,12 @@ class CashExecutionTest(unittest.TestCase):
         return orders, json.loads(json.dumps(report))
 
     def test_entry_weights_reserve_cash_without_redistribution(self):
-        orders, _ = self.replay([tick(S), tick(S, B), tick(3*S), tick(3*S, B)],
-                                [(S, 3*S, {A.id: Decimal("0.25"), B.id: Decimal("0.5")})])
+        orders, report = self.replay([tick(S), tick(S, B), tick(3*S), tick(3*S, B)],
+                                [(S, 3*S, {A.id: Decimal("0.25"), B.id: Decimal("0.5")})], observe=True)
         self.assertEqual([int(o.filled_qty) for o in orders], [2, 4, 2, 4])
+
+        fills = report["costReport"]["equityFillTimes"]
+        self.assertCountEqual([f.get("entryWeight") for f in fills], ["0.25", "0.5", None, None])
 
     def test_factor_budget_excludes_unsettled_sales(self):
         orders, _ = self.replay([tick(S), tick(2*S), tick(3*S), tick(4*S)],

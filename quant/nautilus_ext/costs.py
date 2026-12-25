@@ -139,6 +139,7 @@ class ExecutionCosts(Actor):
         if (event.account_id != self._account.id or not isinstance(instrument, (Equity, OptionContract))
                 or event.currency != USD or event.commission.currency != USD):
             raise ValueError("Expected USD equity or option fills and commissions in the observed account")
+        tags = self.cache.order(event.client_order_id).tags or ()
         sell = event.order_side == OrderSide.SELL
         current, quality = self._quote(event, sell, "fillQuotes")
         now = event.ts_event
@@ -175,7 +176,6 @@ class ExecutionCosts(Actor):
             group["commission"] += fee
         else:
             # Timed exits identify a decision. A combined close consumes lots FIFO.
-            tags = self.cache.order(event.client_order_id).tags or ()
             decision = next((int(t[9:]) for t in tags if t.startswith("decision:")), None)
             remaining, close_cash, charges = qty, cash_effect, fee
             while remaining:
@@ -209,6 +209,9 @@ class ExecutionCosts(Actor):
             quantity=str(qty), price=str(price), commission=str(fee),
             submissionQuote=_book(reference), submitNs=str(submitted) if submitted is not None else None,
             fillNs=str(now)))
+        for tag in tags:
+            if tag.startswith("entryWeight:"):
+                self._fill_times[series][-1]["entryWeight"] = tag.split(":", 1)[1]
         if len(self._examples) < 4:
             self._examples.append(dict(instrument=str(event.instrument_id), orderId=str(event.client_order_id),
                                        side=event.order_side.name, quantity=str(qty), price=str(price),
