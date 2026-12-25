@@ -219,6 +219,17 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(report["pairSubmissions"], 1)
         self.assertEqual(Decimal(report["costReport"]["pnl"]["net"]), Decimal("71"))
         self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+        self.assertEqual(report["legExposure"]["intervals"], 0)
+
+    def test_straddle_exit_exposure_between_fills(self):
+        call, put = self.option("CALL"), self.option("PUT")
+        _, report = self.replay(
+            [tick(S, call, bid=1.99, ask=2, ask_size=3), tick(S, put, bid=1.49, ask=1.50),
+             tick(4*S, call, bid=2.50, ask=2.51), tick(5*S, put, bid=1.25, ask=1.26)],
+            [(S, 2*S, (call.id, put.id))], instruments=(call, put), cash="6000 USD",
+            executor=LongStraddleExecution, exit_on_deselection=True, close_slots_ns=[[2*S, S], [S, S//2]])
+        self.assertEqual(report["legExposure"], dict(entryContractSeconds=0, exitContractSeconds=3,
+                                                      longestSeconds=1, intervals=1, unresolvedPairs=0))
 
     def test_separate_quote_uses_venue_price_for_actual_order(self):
         orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))],

@@ -1,10 +1,37 @@
 """Intraday long straddles, with independent native IOC orders for both legs."""
+from collections import defaultdict
 from dataclasses import replace
 
-from nautilus_trader.model.enums import OptionKind
+from nautilus_trader.model.enums import OptionKind, OrderSide
 from nautilus_trader.model.instruments import OptionContract
 
 from .execution import CashExecution
+
+
+def _pair_key(inst):
+    return inst.underlying, inst.expiration_ns, inst.strike_price, inst.multiplier
+
+
+def leg_exposure(events):
+    """Integrate unequal quantities between native fill timestamps, grouped by pair."""
+    result = dict(entryContractSeconds=0.0, exitContractSeconds=0.0, longestSeconds=0.0,
+                  intervals=0, unresolvedPairs=0)
+    for changes in events.values():
+        balance = 0
+        since = last = None
+        for now, (delta, closing) in sorted(changes.items()):
+            if balance:
+                result[phase] += abs(balance) * (now - last) / 1e9
+            new = balance + delta
+            if balance and balance * new <= 0:
+                result["longestSeconds"] = max(result["longestSeconds"], (now - since) / 1e9)
+            if new and balance * new <= 0:
+                since = now
+                result["intervals"] += 1
+            phase = "exitContractSeconds" if closing else "entryContractSeconds"
+            balance, last = new, now
+        result["unresolvedPairs"] += bool(balance)
+    return result
 
 
 class LongStraddleExecution(CashExecution):
@@ -13,6 +40,7 @@ class LongStraddleExecution(CashExecution):
         if not self._signal_exits or self._post_bid:
             raise ValueError("Straddles require signal exits and marketable IOC legs")
         self._pairs = {}
+        self._leg_events = defaultdict(dict)
         self._unwinding = set()
         self._counts.update(pairSubmissions=0, pairedContractsRequested=0,
                             imbalancedPairs=0, incompleteSelections=0)
@@ -48,7 +76,7 @@ class LongStraddleExecution(CashExecution):
         for i, (inst, _) in enumerate(candidates):
             if not isinstance(inst, OptionContract):
                 raise ValueError("Straddle legs must be options")
-            key = (inst.underlying, inst.expiration_ns, inst.strike_price, inst.multiplier)
+            key = _pair_key(inst)
             if key not in self._pairs:
                 groups.setdefault(key, {})[inst.option_kind] = i
         pairs = [(key, (g[OptionKind.CALL], g[OptionKind.PUT])) for key, g in groups.items() if len(g) == 2]
@@ -80,5 +108,17 @@ class LongStraddleExecution(CashExecution):
                 self._counts["pairedContractsRequested"] += low
         return quantities
 
+    def on_order_filled(self, event):
+        super().on_order_filled(event)
+        inst = self.cache.instrument(event.instrument_id)
+        changes = self._leg_events[_pair_key(inst)]
+        closing = event.order_side == OrderSide.SELL
+        delta, sold = changes.get(event.ts_event, (0, False))
+        sign = 1 if inst.option_kind == OptionKind.CALL else -1
+        if closing:
+            sign = -sign
+        changes[event.ts_event] = delta + sign * int(event.last_qty), sold or closing
+
     def report(self):
-        return {**super().report(), "optionStructure": "straddle", "atomicFills": False}
+        return {**super().report(), "optionStructure": "straddle", "atomicFills": False,
+                "legExposure": leg_exposure(self._leg_events)}
