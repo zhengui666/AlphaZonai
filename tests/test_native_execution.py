@@ -114,6 +114,11 @@ class CashExecutionTest(unittest.TestCase):
                                 [(S, 3*S, {A.id: Decimal("0.25"), B.id: Decimal("0.5")})])
         self.assertEqual([int(o.filled_qty) for o in orders], [2, 4, 2, 4])
 
+    def test_sizing_skips_are_distinct_from_insufficient_funds(self):
+        orders, report = self.replay([tick(S), tick(S, B)], [(S, 3*S, {A.id: Decimal("0.05"), B.id: 0})])
+        self.assertEqual(orders, [])
+        self.assertEqual((report["zeroWeight"], report["weightBelowUnit"], report["unfunded"]), (1, 1, 0))
+
     def test_option_orders_and_costs_use_contract_multiplier(self):
         from nautilus_trader.model.instruments import OptionContract
         from nautilus_ext.fees import AlpacaRetailOptionsFeeConfig, AlpacaRetailOptionsFeeModel, AlpacaRetailOptionsRule
@@ -157,6 +162,19 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(Decimal(report["peakCollateralUsd"]), Decimal("5002"))
         self.assertEqual(Decimal(report["costReport"]["pnl"]["net"]), Decimal("48"))
         self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+
+    def test_straddle_budget_uses_one_combined_weight(self):
+        call, put = self.option("CALL"), self.option("PUT")
+        for weight, size in (("0.02", 0), ("0.03", 1)):
+            orders, report = self.replay(
+                [tick(S, call, bid=1.99, ask=2), tick(S, put, bid=1.49, ask=1.50),
+                 tick(5*S, call, bid=2.50, ask=2.51), tick(5*S, put, bid=1.25, ask=1.26)],
+                [(S, 2*S, {call.id: Decimal(weight), put.id: Decimal(weight)})],
+                instruments=(call, put), cash="6000 USD", executor=LongStraddleExecution,
+                exit_on_deselection=True, close_slots_ns=[[S, S//2]])
+            self.assertEqual([int(o.filled_qty) for o in orders], [1] * (4 * size))
+            self.assertEqual(report["weightBelowUnit"], 0 if size else 2)
+            self.assertEqual(report["unfunded"], 0)
 
     def test_straddle_sizes_both_legs_to_thinner_ask_and_closes(self):
         call, put = self.option("CALL"), self.option("PUT")

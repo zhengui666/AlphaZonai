@@ -67,22 +67,30 @@ class VerticalCreditExecution(CashExecution):
         balance = self._account.balance(USD)
         cash = min(balance.free.as_decimal(),
                    balance.total.as_decimal() - sum(self._unsettled.values())) * self._entry_fraction
+        available = cash
         if decision.entry_weights is not None:
-            cash *= sum(decision.entry_weights.get(i, 0) for i in ids)
+            weight = sum(decision.entry_weights.get(i, 0) for i in ids)
+            cash *= weight
         debit = hedge_quote.ask_price.as_decimal() * 100
         credit = short_quote.bid_price.as_decimal() * 100
         width = abs(a.strike_price.as_decimal() - b.strike_price.as_decimal()) * 100
         qty = min(int(hedge_quote.ask_size), int(short_quote.bid_size),
                   max(0, int(cash // (width + debit))))
-        while qty:
+        def required(qty):
             buy = self._buy_cost(hedge, qty, qty * debit)
             sell_fee = self._sale_fee(short, qty, qty * credit)
             close_fees = self._sale_fee(hedge, qty, qty * debit) + (
                 self._buy_cost(short, qty, qty * (credit + width)) - qty * (credit + width))
-            if buy + qty * width + sell_fee + close_fees <= cash:
+            return buy + qty * width + sell_fee + close_fees, buy, sell_fee
+
+        while qty:
+            cost, buy, sell_fee = required(qty)
+            if cost <= cash:
                 break
             qty -= 1
         if not qty:
+            if decision.entry_weights is not None and self._sizing_skip(weight, available, required(1)[0], 2):
+                return
             self._counts["unfunded"] += 2
             return
         if credit - debit >= width or qty * credit <= buy + sell_fee:

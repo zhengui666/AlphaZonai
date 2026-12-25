@@ -64,7 +64,7 @@ class CashSecuredPutExecution(CashExecution):
         for instrument, quote in candidates:
             if quote.ts_init <= self._used_through.get((instrument.id, OrderSide.SELL), -1):
                 self._counts["entryQuoteAlreadyUsed"] += 1
-                quantities.append(0)
+                quantities.append(None)
                 continue
             strike = instrument.strike_price.as_decimal() * 100
             budget = cash if weights is None else min(cash, initial * weights.get(instrument.id, 0))
@@ -73,6 +73,9 @@ class CashSecuredPutExecution(CashExecution):
                 qty -= 1
             if qty:
                 cash -= self._collateral(instrument, qty, quote.bid_price)
+            elif weights is not None and self._sizing_skip(
+                    weights.get(instrument.id, 0), initial, self._collateral(instrument, 1, quote.bid_price)):
+                qty = None
             quantities.append(qty)
         return quantities
 

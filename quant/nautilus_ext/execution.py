@@ -80,7 +80,7 @@ class CashExecution(Strategy):
         self._used_through = {}
         self._counts = dict.fromkeys((
             "decisions", "selected", "outsideWindow", "ineligible", "fundingLimited",
-            "unfunded", "invalidEntryQuote", "invalidExitQuote", "entryQuoteAlreadyUsed", "exitQuoteAlreadyUsed",
+            "unfunded", "zeroWeight", "weightBelowUnit", "invalidEntryQuote", "invalidExitQuote", "entryQuoteAlreadyUsed", "exitQuoteAlreadyUsed",
             "entryDepthLimited", "exitDepthLimited", "entrySpreadSkipped", "entryDepthSkipped",
             "buyOrders", "buyRejected", "buyMissed", "buyPartial", "sellOrders", "sellRejected",
             "sellMissed", "sellPartial", "exitRetries"), 0)
@@ -216,14 +216,13 @@ class CashExecution(Strategy):
         if not candidates:
             return
         quantities = self._allocate(candidates, settled * self._entry_fraction, decision.entry_weights)
+        self._counts["unfunded"] += quantities.count(0)
         if not any(quantities):
-            self._counts["unfunded"] += len(candidates)
             return
         if not self._slots:
             self._batches[now] = defaultdict(int)
         for (instrument, quote), qty in zip(candidates, quantities):
             if not qty:
-                self._counts["unfunded"] += 1
                 continue
             self._send_limit(instrument, qty, quote)
             if self._slots:
@@ -232,6 +231,15 @@ class CashExecution(Strategy):
                 self._watched[instrument.id] = now
         if not self._slots:
             self.clock.set_time_alert_ns(f"liquidate-{now}", decision.exit_ns, self._liquidate, allow_past=False)
+
+    def _sizing_skip(self, weight, available, unit_cost, legs=1):
+        if weight == 0:
+            self._counts["zeroWeight"] += legs
+        elif available * weight < unit_cost <= available:
+            self._counts["weightBelowUnit"] += legs
+        else:
+            return False
+        return True
 
     def _allocate(self, candidates, cash, weights=None):
         # Start equal, then reuse unspent cash in rank order before submitting orders.
@@ -255,6 +263,10 @@ class CashExecution(Strategy):
                         low = mid
                     else:
                         high = mid - 1
+                if not low and weights is not None and self._sizing_skip(
+                        weights.get(instrument.id, 0), initial, self._buy_cost(instrument, 1, price)):
+                    quantities[i] = None  # Intentional sizing skips are not funding failures.
+                    continue
                 depth = int(size)
                 if bid_limited is not None and min(low, depth) > int(quote.bid_size):
                     # Size against visible liquidity only. Exits still use the actual later bid.

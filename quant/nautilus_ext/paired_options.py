@@ -44,7 +44,7 @@ class LongStraddleExecution(CashExecution):
 
     def _allocate(self, candidates, cash, weights=None):
         groups = {}
-        quantities = [0] * len(candidates)
+        quantities = [None] * len(candidates)
         for i, (inst, _) in enumerate(candidates):
             if not isinstance(inst, OptionContract):
                 raise ValueError("Straddle legs must be options")
@@ -53,16 +53,19 @@ class LongStraddleExecution(CashExecution):
                 groups.setdefault(key, {})[inst.option_kind] = i
         pairs = [(key, (g[OptionKind.CALL], g[OptionKind.PUT])) for key, g in groups.items() if len(g) == 2]
         self._counts["incompleteSelections"] += len(candidates) - 2 * len(pairs)
-        if not pairs or cash <= 0:
+        if not pairs:
             return quantities
         share = cash / len(pairs)
         for key, indexes in pairs:
             legs = [candidates[i] for i in indexes]
-            if weights is not None:
-                share = cash * sum(weights.get(inst.id, 0) for inst, _ in legs)
             def premium(qty):
                 return sum(self._buy_cost(inst, qty, inst.notional_value(
                     inst.make_qty(qty), q.ask_price).as_decimal()) for inst, q in legs)
+            if weights is not None:
+                weight = sum(weights.get(inst.id, 0) for inst, _ in legs)
+                if self._sizing_skip(weight, cash, premium(1), 2):
+                    continue
+                share = cash * weight
             low, high = 0, min(int(q.ask_size) for _, q in legs)
             while low < high:
                 mid = (low + high + 1) // 2
@@ -70,9 +73,9 @@ class LongStraddleExecution(CashExecution):
                     low = mid
                 else:
                     high = mid - 1
+            for i in indexes:
+                quantities[i] = low
             if low:
-                for i in indexes:
-                    quantities[i] = low
                 self._pairs[key] = tuple(inst.id for inst, _ in legs)
                 self._counts["pairSubmissions"] += 1
                 self._counts["pairedContractsRequested"] += low
