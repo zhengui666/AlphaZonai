@@ -21,7 +21,8 @@ class CashExecution(Strategy):
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
                  entry_cash_fraction="1", max_entry_spread_bp=None,
-                 min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None):
+                 min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None,
+                 two_sided_entry_depth=False):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -64,6 +65,7 @@ class CashExecution(Strategy):
         if post_only_entry and not exit_on_deselection:
             raise ValueError("Resting bids require intraday signal exits")
         self._post_bid = post_only_entry
+        self._two_sided_entry_depth = two_sided_entry_depth
         self._cancel_delay = self._latency if cancel_latency_ns is None else cancel_latency_ns
         self._signal_exits = exit_on_deselection
         self._watched = {}
@@ -236,6 +238,7 @@ class CashExecution(Strategy):
         quantities = [0] * len(candidates)
         costs = [Decimal(0)] * len(candidates)
         share = cash / len(candidates)
+        bid_limited = set() if self._two_sided_entry_depth else None
         for equal in (True, False):
             for i, (instrument, quote) in enumerate(candidates):
                 budget = share if equal else cash + costs[i]
@@ -250,6 +253,10 @@ class CashExecution(Strategy):
                     else:
                         high = mid - 1
                 depth = int(size)
+                if bid_limited is not None and min(low, depth) > int(quote.bid_size):
+                    # Size against visible liquidity only. Exits still use the actual later bid.
+                    depth = int(quote.bid_size)
+                    bid_limited.add(i)
                 if equal and low > depth:
                     self._counts["entryDepthLimited"] += 1
                 qty = min(low, depth)
@@ -258,6 +265,9 @@ class CashExecution(Strategy):
                     cost = self._buy_cost(instrument, qty, notional)
                     cash -= cost - costs[i]
                     quantities[i], costs[i] = qty, cost
+        if bid_limited:
+            self._counts.setdefault("entryBidDepthLimited", 0)
+            self._counts["entryBidDepthLimited"] += len(bid_limited)
         return quantities
 
     def _buy_cost(self, instrument, quantity, notional):
@@ -399,6 +409,7 @@ class CashExecution(Strategy):
     def report(self):
         return {**self._counts, "release": self._release,
                 **({"entryCashFraction": str(self._entry_fraction)} if self._entry_fraction != 1 else {}),
+                **({"twoSidedEntryDepth": True} if self._two_sided_entry_depth else {}),
                 **({"postOnlyEntry": True} if self._post_bid else {}),
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
