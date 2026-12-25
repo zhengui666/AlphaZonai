@@ -344,7 +344,8 @@ def main():
         streaming_catalog = config.chunk_size and config.engine.catalogs
         schedule = request["session_schedule"]
         node.build()
-        fields = ("date", "at_ns", "open_ns", "close_ns", "settlement_date", "roster_value", "signal_inputs")
+        fields = ("date", "at_ns", "open_ns", "close_ns", "settlement_date",
+                  "previous_session_date", "roster_value", "signal_inputs")
         schedule = [{k: row[k] for k in fields if k in row} for row in schedule]
         calendar = SessionSchedule(schedule, config.data, ns(start), end_ns, study.get("ordered_history") is True)
         node.get_engine(config.id).add_actor(calendar)
