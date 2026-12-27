@@ -49,3 +49,41 @@ class PortfolioChecks(unittest.TestCase):
             self.assertEqual(len(b.before(3)), 2)
             self.assertEqual(len(a.before(3)), 1)
             load.assert_called_once()
+
+
+class OptionFeeChecks(unittest.TestCase):
+    def test_option_day_increment_matches_component_ceilings_across_dst(self):
+        from types import SimpleNamespace
+        from zoneinfo import ZoneInfo
+        from decimal import Decimal, ROUND_CEILING
+        from nautilus_trader.model.enums import OrderSide
+        from nautilus_trader.test_kit.providers import TestInstrumentProvider
+        from nautilus_ext.fees import AlpacaRetailOptionsFeeConfig, AlpacaRetailOptionsFeeModel
+
+        inst = TestInstrumentProvider.aapl_option()
+        model = AlpacaRetailOptionsFeeModel(AlpacaRetailOptionsFeeConfig())
+        zone = ZoneInfo('America/New_York')
+        for day in ('2025-03-09', '2025-03-10', '2025-11-02', '2025-11-03'):
+            totals = [Decimal(0)] * 4
+            billed = 0
+            for i, clock in enumerate(('00:00', '01:30', '03:30', '20:00', '23:59')):
+                ts = int(datetime.fromisoformat(day+'T'+clock).replace(tzinfo=zone).timestamp())*10**9
+                for n in (1, 2, 117):
+                    sell = (n+i)%2
+                    order = SimpleNamespace(ts_last=ts, side=OrderSide.SELL if sell else OrderSide.BUY)
+                    qty, price = inst.make_qty(n), inst.make_price('1.37')
+                    billed += model.get_commission(order, qty, price, inst).as_decimal()
+                    totals[0] += sell*inst.notional_value(qty, price).as_decimal()*model.rule.sec
+                    totals[1] += n*inst.multiplier.as_decimal()*model.rule.cat
+                    totals[2] += n*model.rule.orf
+                    totals[3] += n*model.rule.occ
+                    self.assertEqual(billed, sum(x.quantize(Decimal('0.01'), ROUND_CEILING) for x in totals))
+
+    def test_reservation_cache_keys_include_schedule_and_multiplier(self):
+        from decimal import Decimal
+        from nautilus_ext.fees import AlpacaRetailOptionsRule
+        rule = AlpacaRetailOptionsRule()
+        self.assertEqual(rule.charge(100, 0, 100), Decimal('4.03'))
+        self.assertEqual(rule.charge(100, 0, 10), Decimal('4.01'))
+        rule.cat = Decimal('0.001')
+        self.assertEqual(rule.charge(100, 0, 100), Decimal('14.00'))

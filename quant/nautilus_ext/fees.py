@@ -1,6 +1,7 @@
 """USD equity and option fees for historical replay."""
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from functools import lru_cache
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
@@ -91,6 +92,9 @@ class PerShareBaseFeeModel(FeeModel):
         return Money(total-charged, USD)
 
 
+_CENT = Decimal("0.01")
+
+
 class DailyEquityAssessment:
     """Dated wallet/day ceiling by component; distinct from venue base commissions."""
 
@@ -119,7 +123,7 @@ class DailyEquityAssessment:
 
     @staticmethod
     def cents(value):
-        return value.quantize(Decimal("0.01"), ROUND_CEILING)
+        return value.quantize(_CENT, ROUND_CEILING)
 
     def begin(self, day):
         if self.day == day:
@@ -191,6 +195,12 @@ class AlpacaRetailNmsFeeModel(FeeModel):
         return Money(round_cents(self._sec) + round_cents(self._cat) - prior, USD)
 
 
+@lru_cache(maxsize=4096)
+def _option_charge(quantity, multiplier, orf, occ, cat):
+    cents = DailyEquityAssessment.cents
+    return cents(quantity * orf) + cents(quantity * occ) + cents(quantity * (cat * multiplier))
+
+
 class AlpacaRetailOptionsRule:
     sec = Decimal("0.0000206")
     cat = Decimal("0.000003")
@@ -198,9 +208,7 @@ class AlpacaRetailOptionsRule:
     occ = Decimal("0.025")
 
     def charge(self, quantity, notional, multiplier):
-        cents = DailyEquityAssessment.cents
-        return sum(cents(quantity * rate) for rate in (
-            self.orf, self.occ, self.cat * multiplier))
+        return _option_charge(quantity, multiplier, self.orf, self.occ, self.cat)
 
     def report(self):
         return dict(kind="alpaca_retail_options", scheduleDate="2026-12-11",
@@ -218,22 +226,26 @@ class AlpacaRetailOptionsFeeModel(FeeModel):
 
     def __init__(self, config):
         self.rule = AlpacaRetailOptionsRule()
-        self._day = None
+        self._start = self._end = 0
 
     def get_commission(self, order, fill_qty, fill_px, instrument):
         if not isinstance(instrument, OptionContract) or instrument.quote_currency != USD:
             raise ValueError("Alpaca retail option fees require a USD option")
-        day = datetime.fromtimestamp(order.ts_last // 10**9, timezone.utc).astimezone(self._ny).date()
-        if day != self._day:
-            self._day = day
-            self._sec = self._cat = self._orf = self._occ = Decimal(0)
+        ts = order.ts_last
+        if not self._start <= ts < self._end:
+            # NY midnight to NY midnight may span 23 or 25 hours.
+            local = datetime.fromtimestamp(ts // 10**9, self._ny)
+            midnight = local.replace(hour=0, minute=0, second=0, fold=0)
+            self._start = int(midnight.timestamp()) * 10**9
+            self._end = int((midnight + timedelta(days=1)).timestamp()) * 10**9
+            self._sec = self._cat = self._orf = self._occ = self._billed = Decimal(0)
         cents = DailyEquityAssessment.cents
-        prior = sum(map(cents, (self._sec, self._cat, self._orf, self._occ)))
+        prior = self._billed
         quantity = fill_qty.as_decimal()
         if order.side == OrderSide.SELL:
             self._sec += instrument.notional_value(fill_qty, fill_px).as_decimal() * self.rule.sec
         self._cat += quantity * instrument.multiplier.as_decimal() * self.rule.cat
         self._orf += quantity * self.rule.orf
         self._occ += quantity * self.rule.occ
-        total = sum(map(cents, (self._sec, self._cat, self._orf, self._occ)))
+        total = self._billed = cents(self._sec) + cents(self._cat) + cents(self._orf) + cents(self._occ)
         return Money(total - prior, USD)

@@ -48,6 +48,7 @@ class CashExecution(Strategy):
                for x in (self._max_entry_spread, self._min_entry_depth)):
             raise ValueError("Entry quote limits must be finite nonnegative numbers")
         self._slots = ()
+        self._first_slot = 0
         if close_slots_ns is not None:
             if not isinstance(close_slots_ns, list) or not close_slots_ns:
                 raise ValueError("Expected close windows")
@@ -105,6 +106,7 @@ class CashExecution(Strategy):
         self._open, self._close = int(row["open_ns"]), int(row["close_ns"])
         self._members = set(row["instrument_ids"])
         if self._slots:
+            self._first_slot = self._close - self._slots[0][0]
             self._unwatch()
             self._used_slots.clear()
             self.clock.set_time_alert_ns("cash-close-" + self._day, self._close, self._check_close, allow_past=False)
@@ -369,6 +371,8 @@ class CashExecution(Strategy):
             self.cancel_order(order)
 
     def on_quote_tick(self, quote):
+        if quote.ts_init < self._first_slot:
+            return
         iid = quote.instrument_id
         at = self._watched.get(iid)
         if at is None or self._terminal_invalid is not None:

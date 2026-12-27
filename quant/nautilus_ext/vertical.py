@@ -84,13 +84,17 @@ class VerticalCreditExecution(CashExecution):
                 self._buy_cost(short, qty, qty * (credit + width)) - qty * (credit + width))
             return buy + qty * width + sell_fee + close_fees, buy, sell_fee
 
-        qty = affordable_contracts(qty, cash, lambda n: required(n)[0])
+        if qty:
+            cost, buy, sell_fee = required(qty)
+            if cost > cash:
+                qty = affordable_contracts(qty - 1, cash, lambda n: required(n)[0])
+                if qty:
+                    _, buy, sell_fee = required(qty)
         if not qty:
             if decision.entry_weights is not None and self._sizing_skip(weight, available, required(1)[0], 2):
                 return
             self._counts["unfunded"] += 2
             return
-        _, buy, sell_fee = required(qty)
         if credit - debit >= width or qty * credit <= buy + sell_fee:
             self._counts["nonCreditSelections"] += 1
             return
@@ -164,6 +168,9 @@ class VerticalCreditExecution(CashExecution):
         return True
 
     def on_quote_tick(self, quote):
+        # No action while both legs are held outside the liquidation windows.
+        if self._phase == "held" and quote.ts_init < self._first_slot:
+            return
         now = self.clock.timestamp_ns()
         if quote.ts_init == now and quote.instrument_id in self._watched:
             self._advance(now)

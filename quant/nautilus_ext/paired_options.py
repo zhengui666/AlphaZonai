@@ -6,6 +6,7 @@ from nautilus_trader.model.enums import OptionKind, OrderSide
 from nautilus_trader.model.instruments import OptionContract
 
 from .execution import CashExecution
+from .fees import affordable_contracts
 
 
 def _pair_key(inst):
@@ -93,13 +94,8 @@ class LongStraddleExecution(CashExecution):
                 if self._sizing_skip(weight, cash, premium(1), 2):
                     continue
                 share = cash * weight
-            low, high = 0, min(int(q.ask_size) for _, q in legs)
-            while low < high:
-                mid = (low + high + 1) // 2
-                if premium(mid) <= share:
-                    low = mid
-                else:
-                    high = mid - 1
+            depth = min(int(q.ask_size) for _, q in legs)
+            low = affordable_contracts(depth, share, premium)
             for i in indexes:
                 quantities[i] = low
             if low:

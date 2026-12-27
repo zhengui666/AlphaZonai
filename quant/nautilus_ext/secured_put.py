@@ -16,6 +16,7 @@ class CashSecuredPutExecution(CashExecution):
         super().__init__(exit_on_deselection=exit_on_deselection, **settings)
         self._peak_collateral = Decimal(0)
         self._held = {}
+        self._held_total = Decimal(0)
         self._dirty = set()
 
     def _decision(self, decision):
@@ -45,10 +46,14 @@ class CashSecuredPutExecution(CashExecution):
     def _collateral(self, instrument, quantity, premium):
         strike = instrument.strike_price.as_decimal() * 100 * quantity
         cover = self._buy_cost(instrument, quantity, strike)
+        if self._fee_rule is None:
+            return cover + self._fee
         proceeds = instrument.notional_value(instrument.make_qty(quantity), premium).as_decimal()
-        sale_fee = self._buy_cost(instrument, quantity, proceeds) - proceeds
         if isinstance(self._fee_rule, AlpacaRetailOptionsRule):
-            sale_fee += DailyEquityAssessment.cents(proceeds * self._fee_rule.sec)
+            # Same per-contract components on both legs. SEC applies only to the sale.
+            sale_fee = cover - strike + DailyEquityAssessment.cents(proceeds * self._fee_rule.sec)
+        else:
+            sale_fee = self._buy_cost(instrument, quantity, proceeds) - proceeds
         return cover + sale_fee
 
     def entry_put_collateral_usd(self, quote, quantity):
@@ -65,8 +70,10 @@ class CashSecuredPutExecution(CashExecution):
                                       instrument.make_price(p.avg_px_open)) for p in positions)
             else:
                 self._held.pop(iid, None)
-        self._dirty.clear()
-        return sum(self._held.values(), Decimal(0))
+        if self._dirty:
+            self._dirty.clear()
+            self._held_total = sum(self._held.values(), Decimal(0))
+        return self._held_total
 
     def _entry_budget(self, settled):
         return max(Decimal(0), super()._entry_budget(settled) - self._held_collateral())
@@ -82,9 +89,13 @@ class CashSecuredPutExecution(CashExecution):
             strike = instrument.strike_price.as_decimal() * 100
             budget = cash if weights is None else min(cash, initial * weights.get(instrument.id, 0))
             qty = min(int(quote.bid_size), max(0, int(budget // strike)))
-            qty = affordable_contracts(qty, budget, lambda n: self.entry_put_collateral_usd(quote, n))
+            reserve = self._collateral(instrument, qty, quote.bid_price) if qty else 0
+            if reserve > budget:
+                qty = affordable_contracts(qty - 1, budget, lambda n: self._collateral(instrument, n, quote.bid_price))
+                if qty:
+                    reserve = self._collateral(instrument, qty, quote.bid_price)
             if qty:
-                cash -= self.entry_put_collateral_usd(quote, qty)
+                cash -= reserve
             elif weights is not None and self._sizing_skip(
                     weights.get(instrument.id, 0), initial, self.entry_put_collateral_usd(quote, 1)):
                 qty = None
@@ -120,6 +131,8 @@ class CashSecuredPutExecution(CashExecution):
         return self._held_collateral() + sum(reserved for _, reserved in self._pending.values())
 
     def on_quote_tick(self, quote):
+        if quote.ts_init < self._first_slot:
+            return
         iid = quote.instrument_id
         at = self._watched.get(iid)
         now = self.clock.timestamp_ns()

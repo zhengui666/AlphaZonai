@@ -48,3 +48,10 @@ When nothing was selected, trace the first exclusion that consumed all
 observations against the supplied source. A counter that never advances or
 an unreachable entry is an implementation failure. Repair that defect alone
 before drawing economic conclusions or changing the mechanism.
+
+When brief contains branchHypothesis, this is a development control. A
+single-factor receipt cannot answer whether the frozen ensemble will meet a
+holdout hurdle. Evaluate component constraints at this stage and defer
+portfolio-only requirements to selection and verdict. Check sessions.fills,
+sessions.invalidSessions and costs.status before claiming absent trading or
+failed reconciliation. Distinguish scheduled sessions from days with fills.
