@@ -226,8 +226,13 @@ const server=createServer(async (req,res)=>{
       if(mode!==null&&mode!=='paper'&&mode!=='live')return send(res,400,{code:'BAD_REQUEST'});
       await root.commit(tx=>reconcileReviews(tx),ctx);
       const records=Object.values((await root.snapshot(Reviews,ctx))?.reviews??{});
-      const reviews=records.filter(r=>reportId?r.reportIds.includes(reportId):(!mode||r.mode===mode))
-        .map(({id,status,created,reportIds,objective,mode,trigger,period,kind})=>({id,status,created,reportIds,objective,mode,trigger:trigger??'manual',period,kind}))
+      const reports=(await root.snapshot(PerformanceIndex,ctx))?.reports??{};
+      const reviews=records.filter(r=>!reportId||r.reportIds.includes(reportId))
+        .map(({id,status,created,reportIds,objective,mode,trigger,period,kind})=>({
+          id,status,created,reportIds,objective,mode,trigger:trigger??'manual',period,kind,
+          modes:[...new Set(reportIds.map(key=>reports[key]?.mode??mode))],
+        }))
+        .filter(r=>!mode||r.modes.includes(mode))
         .sort((a,b)=>b.created.localeCompare(a.created));
       const schedule=await root.snapshot(DailyScheduleState,ctx);
       const daily=schedule&&{enabled:Boolean(schedule.task),time:schedule.settings?.time,

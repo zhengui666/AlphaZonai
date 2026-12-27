@@ -385,3 +385,14 @@ test('target discovery keeps calendars compact until a target is selected',async
     assert.deepEqual(JSON.parse(detail.out).data.targets,[targets[0]]);
   });
 });
+
+test('version alias, group help and offline validation respect output mode',async()=>{
+  assert.deepEqual(await invoke(['version']),await invoke(['--version']));
+  assert.match((await invoke(['studies','--help','--format','text'])).out,/studies replay/);
+  const result=await invoke(['studies','replay','--id',run,'--factors',strategy+','+strategy,'--target','native',...dates,'--dry-run']);
+  assert.equal(result.code,2);
+  assert.equal(JSON.parse(result.err).error.field,'factors');
+  await fixture((req,res)=>json(res,200,{studies:[{id:run,status:'blocked'}]}),async url=>{
+    assert.match((await invoke(['studies','list','--url',url,'--format=text'])).out,/blocked/);
+  });
+});

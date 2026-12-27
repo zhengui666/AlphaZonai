@@ -30,7 +30,7 @@
   background: color-mix(in srgb, currentColor 11%, transparent);
   width: 40px;
   height: 40px;
-  border-radius: 12px;
+  border-radius: 8px;
 }
 .paper-symbol.report { color: var(--green); }
 .paper-row-body { display: grid; gap: 6px; overflow-wrap: anywhere; }
@@ -56,6 +56,6 @@
 @media (max-width: 620px) {
   .paper-search { width: 100%; }
   .paper-row { gap: 10px; padding: 15px; }
-  .paper-symbol { width: 32px; height: 32px; border-radius: 9px; }
+  .paper-symbol { width: 32px; height: 32px; border-radius: 8px; }
   .paper-detail dl div { grid-template-columns: 1fr; gap: 3px; }
 }

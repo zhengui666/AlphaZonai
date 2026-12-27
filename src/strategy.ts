@@ -39,7 +39,8 @@ export async function targetViews({python,targets}:ReceiverSettings){
   const key=(profile:string)=>python+'\0'+profile;
   await Promise.all([...new Set(targets.map(t=>t.profile))].map(async profile=>{
     const file=await stat(profile,{bigint:true}).catch(()=>undefined);
-    const revision=file?.isFile()?[file.ino,file.mtimeNs,file.ctimeNs].join('-'):'';
+    // Python reports st_ino as unsigned even on overlay filesystems with the high bit set.
+    const revision=file?.isFile()?[BigInt.asUintN(64,file.ino),file.mtimeNs,file.ctimeNs].join('-'):'';
     const cached=summaries.get(key(profile));
     if(cached&&cached.revision===revision)return profiles.set(profile,cached);
     profiles.set(profile,{dates:[],inputs:[],fee:'',latencyNs:0,nameCount:0,revision,error:'STRATEGY_TARGET_CONFIG'});
@@ -123,6 +124,7 @@ const studyReceipt=z.object({
   metrics:z.looseObject({orders:count,filledOrders:count,positions:count,iterations:count,first:text,endExclusive:text,
     study:z.looseObject({
       factor:z.looseObject({decisions:count,selected:count,ties:count,insufficient:count}),
+      coverage:z.looseObject({scheduled:count,quotedDays:count,assigned:count,observed:count}).optional(),
       rank:z.looseObject({askToBid:mark,midpoint:mark}),
       execution:z.record(z.string(),z.json()).optional(),
       costs:z.looseObject({status:text,pnl:z.record(z.string(),text).nullable()}).optional(),

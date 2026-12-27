@@ -28,7 +28,7 @@
 .prefs-code { color: var(--accent); letter-spacing: .08em; user-select: all; }
 
 .prefs-target {
-  border-radius: 12px;
+  border-radius: 8px;
   background: var(--bg);
   padding: 18px;
 }

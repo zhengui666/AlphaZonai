@@ -1,4 +1,4 @@
-import {useId, useMemo, useState, type FormEvent, type ReactNode} from 'react'
+import {useMemo, useState, type FormEvent, type ReactNode} from 'react'
 import {ChartNoAxesCombined, ChevronLeft, ChevronRight, FileUp, Search} from 'lucide-react'
 import type {Report} from '../../src/performance.ts'
 import {fmt, link, pct, request, stamp, type PageProps} from './client'
@@ -132,7 +132,7 @@ function Results({report}: {report:Report}) {
 
 export function ProfitChart({curve,title,unit}: {title?:string; unit?:string; curve:Report['currencies'][number]['curve']}) {
   const {lang,t} = useLang()
-  const shade = useId()
+
   const graph = useMemo(() => curveGeometry(curve),[curve])
   const [hover,setHover] = useState<number>()
   if (!graph) return null
@@ -166,14 +166,8 @@ export function ProfitChart({curve,title,unit}: {title?:string; unit?:string; cu
           else return
           event.preventDefault()
         }}>
-        <defs>
-          <linearGradient id={shade} x1="0" y1="0" x2="0" y2="1">
-            <stop stopColor="currentColor" stopOpacity=".28"/>
-            <stop offset="1" stopColor="currentColor" stopOpacity=".02"/>
-          </linearGradient>
-        </defs>
         <path d="M0 0H1000M0 100H1000M0 200H1000" stroke="var(--line)" strokeDasharray="4 6"/>
-        {last > 0 && <path d={path+' L1000 200 L0 200 Z'} fill={'url(#'+shade+')'}/>}
+
         <path d={path} fill="none" stroke="currentColor" strokeWidth="2.5" vectorEffect="non-scaling-stroke"/>
         <path d={'M'+1000*x(at)+' 0V200'} stroke="currentColor" strokeDasharray="4 4"/>
         <circle cx={1000*x(at)} cy={200*y(at)} r="4" fill="var(--text)" stroke="currentColor" strokeWidth="2"/>

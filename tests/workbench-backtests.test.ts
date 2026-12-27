@@ -19,7 +19,7 @@ test('native replay search includes source factors and polling stops at terminal
   assert.equal(pollStudy(replay), false)
   assert.equal(pollStudy({status:'backtesting'}), true)
   assert.equal(pollStudy({status:'blocked'}), true)
-  assert.equal(hasRunning({studies:[{...studies[0],status:'blocked'}]}), false)
+  assert.equal(hasRunning({studies:[{...studies[0],status:'blocked'}]}), true)
 })
 
 test('native account performance requires a valid session report even when balances are present', () => {

@@ -93,5 +93,5 @@ export function replayLabel(study: StudySummary, t: ReturnType<typeof translate>
 }
 
 export function hasRunning({studies}:{studies:StudySummary[]}) {
-  return studies.some(running)
+  return studies.some(pollStudy)
 }

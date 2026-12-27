@@ -198,6 +198,8 @@ export function modelUsage(tx:Tx){
 export function studyUsage(tx:Tx,task:string){
   return tx.db.prepare(`
     SELECT purpose,model,count(*) attempts,
+      count(json_extract(usage_json,'$.totalTokens')) recorded,
+      count(json_extract(timing_json,'$.durationMs')) timed,
       sum(coalesce(json_extract(usage_json,'$.totalTokens'),0)) totalTokens,
       sum(coalesce(json_extract(usage_json,'$.inputTokens'),0)) inputTokens,
       sum(coalesce(json_extract(usage_json,'$.outputTokens'),0)) outputTokens,

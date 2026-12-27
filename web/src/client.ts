@@ -71,6 +71,7 @@ const errors: Record<string, [string,string]> = {
   STUDY_NOTES_INVALID:['笔记生成失败','Could not generate notes'],
   STUDY_REFERENCE_INVALID:['资料引用有误','Invalid sources'],
   STUDY_PAPER_NOT_FOUND:['未找到资料','Source not found'],
+  STUDY_BRIEF_REQUIRED:['写下要验证的假设','Enter a hypothesis to test'],
   STUDY_QUERY_REQUIRED:['请输入关键词','Enter keywords'],
   STUDY_IMPORT_DISABLED:['本地导入未开启','Local import disabled'],
   MODEL_REQUIRED:['请先选择默认模型','Choose a default model first'],

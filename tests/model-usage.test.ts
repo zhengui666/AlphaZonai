@@ -90,6 +90,8 @@ test('model settings report persisted per-connection usage across turns to autho
         const call=reserveCall(tx,{taskId:key,ownerType:'study',ownerId:key,requestKey:key,sessionKey:key,purpose:'factor',
           model,instructions:'private',prompt:'private',tools:[]});
         const attempt=beginDispatch(tx,call.id,key,0,Date.now());
+        const [pending]=studyUsage(tx,key);
+        assert.equal(pending.recorded,0);
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
         const [row]=studyUsage(tx,key);
         assert.equal(row.totalTokens,usage(units).totalTokens);
@@ -97,6 +99,7 @@ test('model settings report persisted per-connection usage across turns to autho
         assert.equal(row.outputTokens,usage(units).outputTokens);
         assert.equal(row.cachedInputTokens,usage(units).cachedInputTokens);
         assert.equal(row.attempts,1);
+        assert.equal(row.recorded,1);
       }
     });
   }finally{await db.close();}

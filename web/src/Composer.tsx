@@ -3,9 +3,9 @@ import {ArrowUpRight, ChevronDown, FileInput, FlaskConical, Play, Plus, SlidersH
 import type {StudySummary} from '../../src/studies'
 import {readyFactor} from '../../src/factor-library'
 import type {TargetSummary} from '../../src/strategy'
-import {researchWindow} from '../../src/windows'
+import {signalsOnly,windowError,researchWindow} from '../../src/windows'
 import {dayAfter, lastDay, differentSettings, replayLabel, parseSignalSettings, studyRequest} from './BacktestsData'
-import {link, newId, request, type PageProps} from './client'
+import {errorText, link, newId, request, type PageProps} from './client'
 import {Feedback, PageTitle, TokenField, useLang, useResource, useTranslation} from './shared'
 import {jsonOnlyField, signalFields, signalSettings, templates} from './ideas'
 
@@ -74,7 +74,7 @@ type FormProps = {
 }
 
 function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
-  const {t} = useLang()
+  const {t,lang} = useLang()
   const today = new Date().toISOString().slice(0,10)
   const previous = String(Number(today.slice(0,4))-1)
   const replay = action==='replay', auto = action==='research', importing = action==='import'
@@ -100,7 +100,9 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   const first = start ?? (!retrospective && cutoff && cutoff>baseline ? cutoff : baseline)
   const parentsIds = parents.map(s=>s.id)
   const feedback = studies.filter(s => s.action==='replay' && s.status==='completed' && s.factors?.some(id=>parentsIds.includes(id)))
-  const minDate = parents.map(s=>s.researchEnd).sort().at(-1)
+  const [references,setReferences] = useState(ids(query.get('feedback')))
+  const minDate = [...parents.map(s=>s.researchEnd),...feedback.filter(s=>references.includes(s.id))
+    .flatMap(s=>[s.researchEnd,s.end || ''])].sort().at(-1)
   const last = today.slice(0,4) + '-01-01'
   const until = end ?? (first >= last ? today : previous+'-12-31')
   const changed = source && [
@@ -118,7 +120,12 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
     options.reduce<typeof options[number]|undefined>((best,x)=>!x.summary.error && (!best || x.days.length>best.days.length) ? x : best,undefined)
   const summary = selectedTarget?.summary
   const days = selectedTarget?.days ?? []
-  const enough = !!first && !!until && !summary?.error && days.length>=rounds && rounds>0
+  const issue = !summary ? 'STRATEGY_TARGET_MISSING' : summary.error ||
+    (!first || !until || until>='9999-12-31' ? 'INVALID_DATES' :
+      windowError(summary,first,dayAfter(until),execute,auto?rounds:undefined))
+  const enough = !issue
+  const restricted = summary && signalsOnly(summary)
+  const [submitted,setSubmitted] = useState<string[]>([])
   const windows = auto && enough && Number.isInteger(rounds) && until<'9999-12-31' ?
     Array.from({length:rounds},(_,i)=>researchWindow(first,dayAfter(until),rounds,i,days)) : []
   const differences = differentSettings(replay ? chosen : parents)
@@ -134,7 +141,8 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy || setup || incompatible || (backtest && !enough)) return
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     setBusy(true)
     setError(undefined)
     try {
@@ -143,22 +151,44 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
         data.delete('factors')
         for (const id of selected) data.append('factors',id)
       }
+      if (data.has('brief') && !String(data.get('brief')).trim()) throw Error('STUDY_BRIEF_REQUIRED')
       const body = studyRequest(action,'',data,parentsIds)
       // Reuse a submission ID after a network error, without retaining the token.
       const requests = split ? selected.map(f=>({...body,factors:[f]})) : [body]
       const key = JSON.stringify(requests)
-      if (submission.current?.key !== key) submission.current = {key,ids:requests.map(()=>newId())}
+      if (submission.current?.key !== key) {
+        submission.current = {key,ids:requests.map(()=>newId())}
+        setSubmitted([])
+      }
       const ids = submission.current.ids
+      const accepted = new Set(submitted.filter(id=>ids.includes(id)))
       const path = importing ? '/api/studies/import' : '/api/studies'
       for (const [i,payload] of requests.entries()) {
+        if (accepted.has(ids[i])) continue
         await request(path, {...payload,id:ids[i]}, undefined, String(data.get('token')).trim())
+        accepted.add(ids[i])
+        if (split) setSubmitted([...accepted])
       }
-      location.hash = split ? link('backtests',ids[1])+'?compare='+ids[0] : link(replay ? 'backtests' : 'research',ids[0])
-    } catch (problem) { setError(problem) }
+      if (!split) location.hash = link(replay ? 'backtests' : 'research',ids[0])
+    } catch (problem) {
+      setError(problem)
+      if (problem instanceof Error && 'field' in problem && typeof problem.field==='string') {
+        const field = form.elements.namedItem(problem.field)
+        if (field instanceof HTMLElement) {
+          const group=field.closest('details')
+          if (group) group.open=true
+          field.focus()
+        }
+      }
+    }
     finally { setBusy(false) }
   }
 
+  if (submitted.length && submitted.length===submission.current?.ids.length) {
+    return <BatchResults ids={submitted} titles={selected.map(id=>signals.find(s=>s.id===id)?.title)}/>
+  }
   return <form className="stack panel" onSubmit={submit}>
+    {!!submitted.length && <BatchResults ids={submitted}/>}
     {source && <div className="small stack">
       {!!changed?.length && <span className="muted">{t('已更改','Changed')} · {changed.join(' / ')}</span>}
       <input type="hidden" name="fromReplay" value={source.id}/>
@@ -176,9 +206,9 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
             onChange={e => setSelected(e.target.checked ? [...selected,signal.id] : selected.filter(id=>id!==signal.id))}/>
           <span>{signal.title}</span><span className="muted small">{signal.researchEnd}</span>
         </label>)}</div>
-      {selected.length>1 && <div className="row">
-        <label><input type="radio" checked={split} onChange={()=>setSeparate(true)}/>{t('分开比较','Run separately')}</label>
-        <label><input type="radio" checked={!split} onChange={()=>setSeparate(false)} disabled={!!differences.length}/>{t('合成组合','Combine ranks')}</label>
+      {selected.length>1 && <div className="row segments">
+        <label><input type="radio" name="combination" checked={split} onChange={()=>setSeparate(true)}/>{t('分开比较','Run separately')}</label>
+        <label><input type="radio" name="combination" checked={!split} onChange={()=>setSeparate(false)} disabled={!!differences.length}/>{t('合成组合','Combine ranks')}</label>
         {split && <span className="small muted">{t('基线','Baseline')} · {signals.find(s=>s.id===selected[0])?.title}</span>}
       </div>}
     </fieldset> : importing ? <>
@@ -198,11 +228,11 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
 
     {backtest ? <>
       <div className="form-pair">
-        <label className="field">{t('开始日期','Start date')}
+        <label className="field">{t('开始日期 · UTC','Start date · UTC')}
           <input type="date" name="start" required min={retrospective ? undefined : cutoff}
             value={first} onChange={e=>setStart(e.target.value)}/>
         </label>
-        <label className="field">{t('结束日期','End date')}
+        <label className="field">{t('结束日期（含）· UTC','End date (inclusive) · UTC')}
           <input type="date" name="end" required min={first} max="9999-12-30"
             value={until} onChange={e=>setEnd(e.target.value)}/>
         </label>
@@ -211,15 +241,27 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
         <select name="target" required value={selectedTarget?.id ?? ''} onChange={e=>setTarget(e.target.value)}>
           {!selectedTarget && <option value="">{t('请选择可用环境','Select available environment')}</option>}
           {options.map(target=><option value={target.id} key={target.id} disabled={!!target.summary.error}>
-            {target.label} · {target.days.length} {t('天','days')}
+            {target.label} · {target.summary.error ? errorText(Error(target.summary.error),lang) : target.days.length+t(' 天',' days')}
           </option>)}
         </select>
       </label>}
       {summary && !summary.error && <div className="small muted">
         {summary.inputs.join(' / ')} · {summary.nameCount} {t('个标的','symbols')} · {summary.fee} · {summary.latencyNs/1e6} ms
-        {windows.length>0 && <div>{t('每轮计划交易日','Scheduled days per round')} · {windows.map(w=>days.filter(d=>d>=w.start && d<w.end).length).join(' / ')}</div>}
+        {windows.length>0 && <ol className="schedule">{windows.map((w,i)=>
+          <li key={w.start}><b>{t('第 '+(i+1)+' 轮','Round '+(i+1))}</b>
+            <span>{w.start} – {lastDay(w.end)}</span>
+            {days.filter(d=>d>=w.start && d<w.end).length}{t(' 个计划交易日',' scheduled sessions')}</li>)}</ol>}
       </div>}
-      {!needsTarget && !enough && <div role="alert">{t('所选期间交易日不足，请调整环境、日期或轮数','Insufficient scheduled sessions. Adjust target, dates or rounds.')}</div>}
+      {summary && <div className="row segments">
+        <label><input type="radio" name="mode" checked={!execute} onChange={()=>setExecute(false)}/>{t('仅信号','Signals only')}</label>
+        <label><input type="radio" name="mode" checked={execute} disabled={restricted} onChange={()=>setExecute(true)}/>{t('历史账户','Historical account')}</label>
+        {execute && <input type="hidden" name="execute"/>}
+        {restricted && <span className="small muted">{t('此环境仅支持信号观察','This target only supports observation')}</span>}
+      </div>}
+      {!needsTarget && issue && <div className="feedback" role="alert">
+        {issue==='STRATEGY_BACKTEST_DATES' && summary?.observationOnly ?
+          t('所选范围内每天都需要 UTC 日历记录','Every UTC date must be scheduled') : errorText(Error(issue),lang)}
+      </div>}
     </> : <label className="field">{t('资料早于','Sources before')}
       <input type="date" name="researchEnd" required defaultValue={minDate && minDate>today ? minDate : today} min={minDate}/>
     </label>}
@@ -228,7 +270,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
       <legend>{t('参考回测（可选）','Past backtests (optional)')}</legend>
       <div className="pick-list">{feedback.map(run=>
         <label className="row" key={run.id} title={run.id}>
-          <input type="checkbox" name="feedback" value={run.id} defaultChecked={ids(query.get('feedback')).includes(run.id)}/>
+          <input type="checkbox" name="feedback" value={run.id} checked={references.includes(run.id)} onChange={e=>setReferences(e.target.checked?[...references,run.id]:references.filter(id=>id!==run.id))}/>
           <span>{run.target}</span><span className="muted small">{replayLabel(run,t)}</span>
         </label>)}</div>
     </fieldset>}
@@ -242,9 +284,6 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
           <input name="generations" type="number" min="1" value={rounds || ''} onChange={e=>setRounds(Number(e.target.value))} required/>
         </label>}
         {auto && <label className="row"><input type="checkbox" name="fixedGenerations"/>{t('严格执行指定轮数','Run all requested rounds')}</label>}
-        {backtest && <label className="row">
-          <input type="checkbox" name="execute" checked={execute} onChange={e=>setExecute(e.target.checked)}/>{t('计算历史账户收益','Include historical account returns')}
-        </label>}
         {replay && <label className="row">
           <input type="checkbox" name="retrospective" checked={retrospective} onChange={e=>setRetrospective(e.target.checked)}/>
           {t('允许回看信号生成前的数据','Include dates before the signal cutoff')}
@@ -322,4 +361,15 @@ function SignalOptions({minutes}: {minutes?:number}) {
       {!!extra.length && <div className="small muted">{t('自定义参数','Custom settings')} · {extra.join(', ')}</div>}
     </>}
   </div>
+}
+
+function BatchResults({ids:submitted,titles}:{ids:string[];titles?:(string|undefined)[]}) {
+  const {t}=useLang()
+  return <section className="batch-results" aria-live="polite">
+      <h2>{t('已提交回测','Submitted backtests')}</h2>
+      {submitted.map((id,i)=><div key={id} className="split">
+        <a href={link('backtests',id)} target="_blank" rel="noopener">{i+1} · {titles?.[i] || id}{titles?.[i] && ' · '+id.slice(0,8)} ↗</a>
+        {i ? <a target="_blank" rel="noopener" href={link('backtests',id)+'?compare='+submitted[0]}>{t('对比基线','Compare to baseline')} ↗</a> : t('基线','Baseline')}
+      </div>)}
+    </section>
 }

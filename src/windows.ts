@@ -12,3 +12,20 @@ export function researchWindow(start:string,end:string,generations:number,index=
   };
   return {start:boundary(index),end:boundary(index+1)};
 }
+
+type Schedule = {dates:string[]; inputs?:string[]; observationOnly?:boolean}
+export function signalsOnly(target:Omit<Schedule,'dates'>){
+  return !!target.observationOnly || (target.inputs?.length===1 && target.inputs[0]==='TradeTick');
+}
+
+export function windowError(target:Schedule,start:string,end:string,execute:boolean,rounds?:number){
+  if(execute && signalsOnly(target))return 'STRATEGY_PLAN_INVALID';
+  const days=target.dates.filter(d=>start<=d && d<end);
+  if(target.observationOnly){
+    const count=(Date.parse(end)-Date.parse(start))/86400000;
+    if(count<=0 || new Set(days).size!==count)return 'STRATEGY_BACKTEST_DATES';
+  }
+  if(rounds!==undefined){
+    try{researchWindow(start,end,rounds,0,days);}catch{return 'STUDY_RESEARCH_DATES';}
+  }else if(!days.length)return 'STRATEGY_BACKTEST_DATES';
+}

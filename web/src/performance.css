@@ -26,9 +26,9 @@
   color: var(--text);
   transition: background-color .16s;
 }
-.pf-item:first-child { border-radius: 15px 15px 0 0; }
+.pf-item:first-child { border-radius: 8px 15px 0 0; }
 .pf-item:last-child { border-radius: 0 0 15px 15px; }
-.pf-item:only-child { border-radius: 15px; }
+.pf-item:only-child { border-radius: 8px; }
 .pf-item + .pf-item { border-top: 1px solid var(--line); }
 .pf-item:hover, .pf-item:has(:checked) { background-color: var(--raised); }
 .pf-item:has(:disabled) { cursor: default; opacity: .6; }

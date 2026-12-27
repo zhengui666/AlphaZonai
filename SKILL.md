@@ -9,6 +9,8 @@ Use Node.js 24+ and a CLI matching the service release. Check the CLI contract w
 
 `research` reads sources, `lead` plans, `coder` writes factors and `diagnostician` evaluates each round. `reviewer` interprets trading reports. The web `translator` translates selected research text into the current interface language on demand. Each inherits the default model unless overridden. Inspect one with `alphazonai settings get --profile translator`.
 
+The CLI defaults to contract v4 JSON. For readable command lists use `alphazonai studies --help --format text`. Use `--format text` with doctor, targets, study history, results and comparisons for a summary. Keep JSON for automation and complete receipts. Offline previews validate inputs only. Check server calendars and saved IDs separately.
+
 ## Automatic research
 
 1. Run `alphazonai id` and `alphazonai strategies targets --target TARGET` (omit `--target` to list). Check the summary for inputs, scheduled dates, fees, latency and errors. A schedule alone cannot confirm coverage.

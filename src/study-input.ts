@@ -1,0 +1,26 @@
+import {z} from 'zod';
+import {strategyId} from './strategy.ts';
+
+const id=z.string().regex(strategyId),date=z.iso.date();
+const ids=z.array(id).min(1).refine(values=>new Set(values).size===values.length);
+const generationInput={id,brief:z.string().max(8000).trim().min(1),query:z.string().max(300).trim().min(1),
+  config:z.record(z.string(),z.json())};
+export const validSource=(source:string)=>source.trim().length>0&&source.isWellFormed()&&Buffer.byteLength(source)<=256000;
+export const validTitle=(title:string)=>title.trim().length>0&&title.isWellFormed()&&[...title.trim()].length<=96;
+export const request=z.discriminatedUnion('action',[
+  z.strictObject({action:z.literal('import'),id,title:z.string().refine(validTitle).transform(value=>value.trim()),
+    source:z.string().refine(validSource),config:generationInput.config,researchEnd:date}),
+  z.strictObject({action:z.literal('generate'),...generationInput,
+    parents:ids.optional(),feedback:ids.optional(),researchEnd:date}),
+  z.strictObject({action:z.literal('research'),...generationInput,target:z.string().min(1),
+    start:date,end:date,fixedGenerations:z.boolean().optional(),generations:z.int().positive().default(3),execute:z.boolean()}),
+  z.strictObject({action:z.literal('replay'),id,factors:ids,fromReplay:id.optional(),
+    target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
+]);
+
+export function invalidInput(error:z.ZodError){
+  const issue=error.issues[0];
+  const field=issue.path[0];
+  return {code:'BAD_REQUEST',field:typeof field==='string'?field:undefined,
+    reason:issue.code.toUpperCase()};
+}

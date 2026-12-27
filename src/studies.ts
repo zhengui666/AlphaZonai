@@ -1,7 +1,8 @@
+import {validTitle,validSource,request,invalidInput} from './study-input.ts';
 import {factorOperator,readyFactor} from './factor-library.ts';
 import {randomUUID} from 'node:crypto';
 import {searchLiterature} from './literature.ts';
-import {researchWindow} from './windows.ts';
+import {researchWindow,windowError} from './windows.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType} from 'zod';
 import {json,type Ask} from './agent.ts';
@@ -11,25 +12,9 @@ import {type Factor,archivePapers,annotatedReading,paperId,readingList,checkRese
 import {nativeFactor,parentDiagnosis,studyDiagnosis,studyPlan,studyLiterature} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
 import {compareReceipts,type Comparison} from './comparison.ts';
-import {targetSummary,type TargetSummary,callTarget,strategyId,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
+import {targetSummary,type TargetSummary,callTarget,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
 
 export type Workers={nautilusSettings:()=>Promise<ReceiverSettings>};
-const id=z.string().regex(strategyId),date=z.iso.date();
-const ids=z.array(id).min(1).refine(values=>new Set(values).size===values.length);
-const generationInput={id,brief:z.string().max(8000).trim().min(1),query:z.string().max(300).trim().min(1),
-  config:z.record(z.string(),z.json())};
-const validSource=(source:string)=>source.trim().length>0&&source.isWellFormed()&&Buffer.byteLength(source)<=256000;
-const validTitle=(title:string)=>title.trim().length>0&&title.isWellFormed()&&[...title.trim()].length<=96;
-const request=z.discriminatedUnion('action',[
-  z.strictObject({action:z.literal('import'),id,title:z.string().refine(validTitle).transform(value=>value.trim()),
-    source:z.string().refine(validSource),config:generationInput.config,researchEnd:date}),
-  z.strictObject({action:z.literal('generate'),...generationInput,
-    parents:ids.optional(),feedback:ids.optional(),researchEnd:date}),
-  z.strictObject({action:z.literal('research'),...generationInput,target:z.string().min(1),
-    start:date,end:date,fixedGenerations:z.boolean().optional(),generations:z.int().positive().default(3),execute:z.boolean()}),
-  z.strictObject({action:z.literal('replay'),id,factors:ids,fromReplay:id.optional(),
-    target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
-]);
 export type FactorSkill=`factor-${ReturnType<typeof factorOperator>}`;
 function generationSkill({parents,feedback}:{parents?:string[];feedback?:string[]}){
   const operator=factorOperator(parents,feedback);
@@ -318,7 +303,7 @@ type Admission={describe?:typeof targetSummary;root:Pick<Store,'commit'>;ctx:Con
 const failure=(status:number,code:string)=>({status,body:{code}});
 export async function submitStudy({root,ctx,raw,settings,models,Study,describe=targetSummary}:Admission){
   const parsed=request.safeParse(raw);
-  if(!parsed.success)return failure(400,'BAD_REQUEST');
+  if(!parsed.success)return {status:400,body:invalidInput(parsed.error)};
   const data=parsed.data,{id}=data;
   function prior(tx:Tx){
     const item=getStudy(tx,id);
@@ -336,18 +321,12 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
     if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
     const summary=await describe(settings,data.target);
     if(summary?.error)return failure(400,summary.error);
-    if(summary?.observationOnly){
-      if(data.execute)return failure(400,'STRATEGY_PLAN_INVALID');
-      // The ordered tape and sidecar use the entire UTC request window.
-      const days=(Date.parse(data.end)-Date.parse(data.start))/86_400_000;
-      const admitted=new Set(summary.dates.filter(d=>data.start<=d&&d<data.end));
-      if(days<=0||admitted.size!==days)return failure(400,'STRATEGY_BACKTEST_DATES');
-    }
-    if(summary)({dates,...environment}=summary);
-    if(data.action==='replay'&&dates&&!dates.some(d=>d>=data.start&&d<data.end))
-      return failure(400,'STRATEGY_BACKTEST_DATES');
-    if(data.action==='research'){
-      try{researchWindow(data.start,data.end,data.generations,0,dates);}catch{return failure(400,'STUDY_RESEARCH_DATES');}
+    if(summary){
+      const issue=windowError(summary,data.start,data.end,data.execute,data.action==='research'?data.generations:undefined);
+      if(issue)return failure(400,issue);
+      ({dates,...environment}=summary);
+    }else if(data.action==='research'){
+      try{researchWindow(data.start,data.end,data.generations);}catch{return failure(400,'STUDY_RESEARCH_DATES');}
     }
   }
   const selected=data.action==='generate'||data.action==='research'

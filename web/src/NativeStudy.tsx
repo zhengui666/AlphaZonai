@@ -3,6 +3,7 @@ import {ArrowUpRight, ChartNoAxesCombined, ChevronDown, Copy, Download, GitBranc
 import type {StudyRecord, StudySummary} from '../../src/studies'
 import type {Comparison} from '../../src/comparison'
 import type {StudyReceipt} from '../../src/strategy'
+import {signalsOnly} from '../../src/windows'
 import {ProfitChart} from './Performance'
 import {accountCurve, pollStudy, hasRunning, dates, replayLabel, validAccount} from './BacktestsData'
 import {signalFields, signalValue} from './ideas'
@@ -163,15 +164,16 @@ function Monthly({items}: {items: NonNullable<Sessions['monthly']>}) {
   </section>
 }
 
-function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean}) {
+function Results({receipt, execute, environment}: {receipt: StudyReceipt; execute?: boolean; environment?:StudyRecord['environment']}) {
   const {t} = useLang()
   const {metrics} = receipt
-  const {factor, rank, costs, sessions} = metrics.study
+  const {factor, rank, costs, sessions, coverage} = metrics.study
   const valid = validAccount(sessions)
   const opening = Number(sessions?.openingBalance)
   const gain = Number(sessions?.latestBalance) - opening
   const average = rank.askToBid.selectedMean
-  const quotes: Stat[] = [
+  const observation = environment && signalsOnly(environment)
+  const quotes: Stat[] = observation ? [[t('发出信号','Signals'),fmt(factor.selected)]] : [
     [t('买卖价 Rank IC','Bid/ask Rank IC'), fmt(rank.askToBid.rankIC)],
     [t('中间价 Rank IC','Midpoint Rank IC'), fmt(rank.midpoint.rankIC)],
     [t('评分样本','Scored observations'), fmt(rank.scored)],
@@ -184,6 +186,10 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
     [t('入选边界并列', 'Cutoff ties'), fmt(factor.ties)],
     [t('样本不足', 'Too few stocks'), fmt(factor.insufficient)],
   ]
+  if (coverage && !observation) {
+    stats.push([t('有报价日 / 计划日','Quoted / scheduled days'),fmt(coverage.quotedDays)+' / '+fmt(coverage.scheduled)],
+      [t('有报价 / 分配标的日','Observed / assigned instrument-days'),fmt(coverage.observed)+' / '+fmt(coverage.assigned)])
+  }
   return <>
     {sessions && valid ? <>
       <section className="panel stack">
@@ -194,6 +200,7 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
           [t('期末余额', 'Final balance') + ' · USD', fmt(sessions.latestBalance, 2)],
         ]}/>
       </section>
+      <AccountChart sessions={sessions}/>
       {costs?.pnl && <section className="panel stack">
         <h2>{t('损益归因','P&L attribution')} · USD</h2>
         <Stats items={[
@@ -205,7 +212,6 @@ function Results({receipt, execute}: {receipt: StudyReceipt; execute?: boolean})
           [t('佣金','Commission'),fmt(costs.pnl.commission)],
         ]}/>
       </section>}
-      <AccountChart sessions={sessions}/>
       {!!sessions.monthly?.length && <Monthly items={sessions.monthly}/>}
       <Fold title={t('账户明细', 'Account details')}>
         <Stats items={[
@@ -294,18 +300,20 @@ function Compare({study,index,initial}:{study:StudyRecord;index:Index;initial?:s
   </section>
 }
 
-type Usage={purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;inputTokens:number;cachedInputTokens:number;missing:number;pending:number}
+type Usage={recorded?:number;timed?:number;purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;inputTokens:number;cachedInputTokens:number;missing:number;pending:number}
 function UsageRows({rows}:{rows:Usage[]}) {
   const {t}=useLang()
   return <Fold title={t('整个任务的模型用量','Whole-task model usage')}>
     {rows.map(r=><div key={r.purpose+'/'+r.model} className="split">
       <div>{r.purpose} · {r.model}<div className="small muted">
-        {t('尝试','Attempts')} {r.attempts} · {fmt(r.durationMs/1000,1)} s
+        {t('尝试','Attempts')} {r.attempts} · {r.timed===0 ? '—' : fmt(r.durationMs/1000,1)+' s'}
+        {r.timed!=null && r.timed<r.attempts && ' ('+r.timed+'/'+r.attempts+')'}
         {r.missing>0 && ' · '+t('缺失','Missing')+' '+r.missing}
         {r.pending>0 && ' · '+t('运行中','Pending')+' '+r.pending}
       </div></div>
-      <div>{fmt(r.totalTokens)} tokens
-        <div className="small muted">{t('缓存输入','Cached input')} · {fmt(r.cachedInputTokens)} / {fmt(r.inputTokens)}
+      <div>{r.recorded===0 ? '—' : fmt(r.totalTokens)} tokens
+        {r.recorded!=null && r.recorded<r.attempts && ' ('+r.recorded+'/'+r.attempts+')'}
+        <div className="small muted">{t('缓存输入','Cached input')} · {r.recorded===0 ? '—' : fmt(r.cachedInputTokens)+' / '+fmt(r.inputTokens)}
           {r.inputTokens>0 && ' · '+pct(r.cachedInputTokens/r.inputTokens)}
         </div>
       </div>
@@ -321,6 +329,10 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
       <h2>{t('研究进度', 'Progress')}</h2>
       <span className="muted">{t('轮次', 'Round')} {rows.length} / {study.generations}</span>
     </div>
+    {study.status==='completed' && rows.at(-1)?.selectedFactor && <p className="retained">
+      {t('最终保留','Retained signal')} · <a href={link('research',rows.at(-1)!.selectedFactor!)}>
+        {index.get(rows.at(-1)!.selectedFactor!)?.title || short(rows.at(-1)!.selectedFactor!)}</a>
+    </p>}
     <ol className="study-rounds">
       {rows.map(({factor,replay,baselineReplay,comparison,decision,diagnosis,selectedFactor}, i) => {
         const signal = index.get(factor)
@@ -465,6 +477,7 @@ export function NativeStudy({parts, query}: PageProps) {
       {study.fromReplay && <a href={link('backtests',study.fromReplay)}>{t('来源回测','Original backtest')} · {short(study.fromReplay)} ↗</a>}
       {study.repairOf && <a href={link('research',study.repairOf)}>{t('修订自','Repaired from')} · {short(study.repairOf)} ↗</a>}
       {study.blockedCallId && <BlockedCall id={study.blockedCallId} onResolved={() => { reload(); list.reload() }}/>}
+      {study.action==='research' && <Rounds study={study} index={index}/>}
       {study.brief && !study.hypothesis && <section className="panel stack">
         <h3 className="row"><Sparkles aria-hidden size={16}/>{t('研究想法', 'Research idea')}</h3>
         <div className="study-text">{study.brief}</div>
@@ -472,9 +485,9 @@ export function NativeStudy({parts, query}: PageProps) {
       {study.plan && <Fold title={t('研究规划','Research plan')}><div className="study-text">{study.plan}</div></Fold>}
       {study.synthesis && <Fold title={t('文献综述','Literature synthesis')}><div className="study-text">{study.synthesis}</div></Fold>}
       {list.error ? <Feedback loading={false} error={list.error} retry={list.reload}/> : null}
-      {study.action === 'research' ? <Rounds study={study} index={index}/>
+      {study.action === 'research' ? null
         : study.action === 'replay' ? <>
-          {study.receipt && <Results receipt={study.receipt} execute={study.execute}/>}
+          {study.receipt && <Results receipt={study.receipt} execute={study.execute} environment={study.environment}/>}
           {study.status==='completed' && <Compare study={study} index={index} initial={query.get('compare')}/>}
           <div className="panel"><Related title={t('所用信号', 'Signals used')} ids={study.factors} index={index}/></div>
         </> : <Signal study={study} index={index}/>}

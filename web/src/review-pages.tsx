@@ -13,7 +13,7 @@ type Summary = ReturnType<typeof PerformanceIndex.initial>['reports'][string]
 export type ReportIndex = {reports:Summary[]}
 type Mode = Report['mode']
 type Review = ReturnType<typeof ReviewTable.initial>['reviews'][string]
-type Entry = Pick<Review,'id'|'created'|'mode'|'status'|'kind'|'period'|'objective'|'reportIds'> & {trigger:'manual'|'daily'}
+type Entry = Pick<Review,'id'|'created'|'mode'|'status'|'kind'|'period'|'objective'|'reportIds'> & {trigger:'manual'|'daily';modes?:Mode[]}
 type Daily = Pick<ReturnType<typeof DailyScheduleState.initial>,'nextAt'|'nextCheckAt'|'lastDate'|'modes'> & {enabled:boolean;time?:string}
 type ReviewIndex = {reviews:Entry[];writable:boolean;daily?:Daily}
 type Detail = Review & {context:ReviewContext|null}
@@ -95,7 +95,7 @@ function History() {
   const list = useReviews()
   const [mode,setMode] = useState<Mode|'all'>('all')
   const data = list.data
-  const [rows,translation] = useReviewTitles((data?.reviews ?? []).filter(review => mode==='all'||review.mode===mode))
+  const [rows,translation] = useReviewTitles((data?.reviews ?? []).filter(review => mode==='all'||(review.modes??[review.mode]).includes(mode)))
   const create = data?.writable && <a className="btn primary" href={link('reviews','new')}>
     <Plus size={17}/>{t('新建复盘','New review')}
   </a>
@@ -149,7 +149,7 @@ export function ReviewLinks({reviews}:{reviews:Entry[]}) {
       <span className="pf-description">
         <strong>{entry.objective || [kindTitle(t,entry),entry.period?.date].filter(Boolean).join(' · ')}</strong>
         <span className="muted small">
-          {entry.objective && kindTitle(t,entry)+' · '}{modeName(t,entry.mode)} · {stamp(entry.created)}
+          {entry.objective && kindTitle(t,entry)+' · '}{(entry.modes??[entry.mode]).map(m=>modeName(t,m)).join(' / ')} · {stamp(entry.created)}
         </span>
       </span>
       <Status status={entry.status}/>

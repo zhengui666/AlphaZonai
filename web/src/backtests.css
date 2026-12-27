@@ -95,7 +95,7 @@
   aspect-ratio: 1;
   background: var(--raised);
   color: var(--accent);
-  border-radius: 12px;
+  border-radius: 8px;
   font-weight: 600;
 }
 .study-link {
@@ -138,7 +138,7 @@
 @media (max-width: 700px) {
   .study-rounds li { grid-template-columns: auto 1fr; align-items: start; gap: 8px 12px; }
   .study-rounds li > .row { grid-column: 2; }
-  .study-number { width: 30px; border-radius: 9px; font-size: 13px; }
+  .study-number { width: 30px; border-radius: 8px; font-size: 13px; }
   .study-stats { grid-template-columns: 1fr; gap: 12px; }
   .study-stats > div {
     display: flex;
@@ -160,3 +160,4 @@
   .study-bar svg { display: none; }
 }
 .round-review {grid-column: 2 / -1; padding-bottom: 10px}
+.retained { margin-block:16px; padding-inline-start:12px; border-left:3px solid var(--accent); font-size:17px }

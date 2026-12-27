@@ -93,6 +93,7 @@ const globalOptions={
   'token-file':arg('file','Cloudflare Access JWT for remote settings, strategy token for literature, study and performance requests. Use - for stdin.'),
   'timeout-ms':integer('Per-request timeout in milliseconds (default 60000 for literature, otherwise 10000).',1,2147483647),
   'dry-run':arg('boolean','Preview a POST without making a request or sending credentials.'),
+  format:pick('Output format (default json).',['json','text']),
   pretty:arg('boolean','Indent the JSON response.'),
 };
 class CliError extends Error {
@@ -103,6 +104,8 @@ class CliError extends Error {
 const usage=(message,field,reason)=>new CliError('USAGE',message,2,{field,reason});
 const report=(json,pretty)=>JSON.stringify(json,null,pretty?2:0)+'\n';
 function discovery(name){
+  const group=Object.fromEntries(Object.entries(commands).filter(([key])=>key.startsWith(name+' ')));
+  if(name&&Object.keys(group).length)return {contract,globalOptions,commands:group};
   if(name&&!Object.hasOwn(commands,name))throw usage('Unknown command; run alphazonai schema.');
   return {contract,globalOptions,
     output:{success:'One JSON object on stdout. Exit 0.',error:'One JSON object on stderr and a nonzero exit code. Stdout stays empty.',admission:'HTTP 202 acknowledges submission. Use meta.reconcile to check status.'},
@@ -128,12 +131,14 @@ function parse(argv){
   }
   const selected=params.join(' ');
   const schema=params[0]==='schema'||raw.help||params[0]==='help'||!params.length;
-  if(raw.version){
-    if(params.length||Object.keys(raw).some(k=>!['version','pretty'].includes(k)))throw usage('--version only accepts --pretty.');
+  if(raw.format!==undefined && !globalOptions.format.enum.includes(raw.format))throw usage('Choose json or text.','format');
+  if(raw.format==='text'&&raw.pretty)throw usage('--pretty requires JSON output.');
+  if(raw.version||selected==='version'){
+    if((raw.version&&params.length)||Object.keys(raw).some(k=>!['version','pretty','format'].includes(k)))throw usage('--version accepts --pretty or --format.');
     return {name:'version',raw};
   }
   if(schema){
-    if(Object.keys(raw).some(x=>!['help','pretty'].includes(x)))throw usage('Schema only accepts --pretty.');
+    if(Object.keys(raw).some(x=>!['help','pretty','format'].includes(x)))throw usage('Schema accepts --pretty or --format.');
     return {name:'schema',raw,selected:(params[0]==='schema'||params[0]==='help')?params.slice(1).join(' '):selected};
   }
   const spec=Object.hasOwn(commands,selected)&&commands[selected];
@@ -246,6 +251,17 @@ async function requestPlan(name,spec,raw){
     body={id:raw.review,reportIds:[raw.id,...others],kind:raw.kind??'question',date:raw.date};
     for(const key of ['objective','language'])if(raw[key]!==undefined)body[key]=raw[key];
   }
+  if(body && name.startsWith('studies ')){
+    const {request:input,invalidInput}=await import('../src/study-input.ts');
+    const check=input.safeParse(body);
+    if(!check.success){
+      const {field,reason}=invalidInput(check.error);
+      const option={brief:'brief-file',source:'source-file',config:'config-file',researchEnd:'research-end'}[field]??field;
+      const message={config:'Provide a JSON object.',brief:'Provide 1–8000 characters of nonblank text.',
+        factors:'List each factor once.',parents:'List each parent once.',feedback:'List each replay once.'}[field];
+      throw usage('--'+option+': '+(message??'Invalid value.'),option,reason);
+    }
+  }
   return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??(name.startsWith('literature ')?60000:defaults.timeout)};
 }
 function recovery(name,raw,body,lastStatus){
@@ -267,13 +283,17 @@ function apiFailure(data,status){
   const available=data?.params?.available;
   const params=Array.isArray(available)&&available.length<=16&&available.every(v=>typeof v==='string'&&/^[\w-]{1,32}$/.test(v))?{available}:undefined;
   const messages={
-    MODEL_CONNECTION_REQUIRED:'This model is available from multiple connections. Specify --connection.',
+    MODEL_CONNECTION_REQUIRED:'This model is available from multiple connections. Set connection in the JSON file for settings set --section model --file FILE.',
     MODEL_LIST_FORBIDDEN:'The credential cannot list models. Check its permissions.',
     MODEL_REQUIRED:'Choose a model or save a default in Settings.',
     MODEL_KEY_INVALID:'The service rejected the API key.',
     MODEL_CONNECTION_FAILED:'Could not reach Codex.',
     SANDBOX_UNAVAILABLE:'Could not start the sandbox. Check Bubblewrap and user namespace permissions.',
     STUDY_COMPARISON_MISMATCH:'Choose completed replays with the same window, environment and execution mode.',
+    STRATEGY_BACKTEST_DATES:'Check scheduled sessions. Ordered history requires every UTC date.',
+    STUDY_LINEAGE_DATES:'Move --research-end beyond the parent and feedback dates.',
+    STUDY_REPLAY_DATES:'Check the factor cutoff and exclusive --end date.',
+    STUDY_CONFIG_MISMATCH:'Choose signals with matching settings or replay each separately.',
     STUDY_RESEARCH_DATES:'Choose a window with at least one scheduled session per generation.',
     STRATEGY_PLAN_INVALID:'Check the target schedule and input streams with strategies targets.',
     TARGETS_CHANGED:'The target list changed. Read settings again and merge your edits before saving.',
@@ -379,6 +399,7 @@ async function execute({name,raw,spec,selected}){
     return {data:{origin,models:models.data.models,targets:targetList(targets.data.targets),strategyWritesEnabled:targets.data.enabled},meta:{}};
   }
   const req=await requestPlan(name,spec,raw);
+  if(name==='studies list'&&raw.format==='text')req.url+='?compact=1';
   if(raw['dry-run']){
     const preview=name==='settings set'?{fields:Object.keys(req.body)}:{body:req.body};
     return {data:{method:req.method,url:req.url,...preview,auth:req.auth},meta:{dryRun:true}};
@@ -400,14 +421,69 @@ async function execute({name,raw,spec,selected}){
   }
   return {data:result,meta:{httpStatus:status,...(status===202?{accepted:true,reconcile:recovery(name,raw,req.body,result?.status)}:{})}};
 }
+function nextRead(r){
+  if(!r)return '';
+  return '\nCheck: alphazonai '+r.command+(r.id?' --id '+r.id:r.review?' --review '+r.review:'')+
+    ' --url '+r.origin+(r.auth?' --token-file FILE':'');
+}
+
+function renderText(name,{data:d,meta}){
+  const lines=[];
+  if(name==='schema'){
+    if(d.commands){
+      lines.push('alphazonai <command> [options]');
+      for(const [key,c] of Object.entries(d.commands))lines.push(key.padEnd(26)+c.description);
+      lines.push('Use alphazonai <command> --help --format text for options.');
+    }else{
+      lines.push('alphazonai '+d.command,d.description);
+      for(const [k,v] of Object.entries(d.options))lines.push('--'+k+(v.required?' * ':'   ')+v.description);
+    }
+    lines.push('Global options: '+Object.keys(globalOptions).map(k=>'--'+k).join(' '));
+  }else if(meta.dryRun){
+    lines.push('Offline preview · environment and saved IDs unchecked',d.method+' '+d.url,JSON.stringify(d.fields??d.body,null,2));
+  }else if(d?.path)lines.push(d.path);
+  else if(name==='id')lines.push(d.id);
+  else if(name==='version')lines.push('Contract '+d.contract);
+  else if(name==='doctor'||name==='strategies targets'){
+    if(name==='doctor')lines.push(d.origin,'Strategy writes: '+d.strategyWritesEnabled,'Models: '+d.models.length);
+    for(const {id,label,summary:s} of d.targets)lines.push([id,label,s?.error??[
+      s?.inputs?.join('/'),s?.first??s?.dates?.[0],s?.last??s?.dates?.at(-1),
+      (s?.sessions??s?.dates?.length??'—')+' scheduled',s?.fee].filter(Boolean).join(' · ')].join('  '));
+    if(!d.targets.length)lines.push('No targets found.');
+  }else if(name==='studies compare'){
+    const c=d.comparison;
+    if(!d.environmentKnown)lines.push('Environment revision unknown');
+    if(!d.sameConfig)lines.push('Signal settings differ');
+    for(const [k,v] of Object.entries(c))if(k!=='daily')lines.push(k+'  '+(v==null?'—':typeof v==='object'?JSON.stringify(v):v));
+  }else if(name.startsWith('studies ')){
+    for(const row of d.studies??[d]){
+      lines.push([row.id,row.status,row.action,row.title??row.query,row.target,
+        row.start&&'['+row.start+', '+row.end+') UTC',row.retrospective&&'retrospective',row.error].filter(Boolean).join('  '));
+      if(row.rounds)lines.push('Rounds '+row.rounds.length+'/'+row.generations);
+      if(row.diagnosis&&!d.studies)lines.push(row.diagnosis);
+      const m=row.receipt?.metrics?.study;
+      if(m){
+        lines.push('Selected '+(m.factor?.selected??'—')+' · Rank IC '+(m.rank?.askToBid?.rankIC??'—'));
+        if(m.sessions)lines.push('Closing balance USD '+(m.sessions.sessions&&!m.sessions.invalidSessions?.length?m.sessions.latestBalance??'—':'—'));
+      }
+    }
+    if(!lines.length)lines.push('No studies found.');
+  }else if(meta.accepted)lines.push(d.id);
+  else lines.push(JSON.stringify(d,null,2));
+  if(meta.accepted)lines.push('Accepted'+nextRead(meta.reconcile));
+  return lines.join('\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g,'')+'\n';
+}
+
+const textOutput=process.argv.slice(2).some((a,i)=>a==='--format=text'||(a==='--format'&&process.argv[i+3]==='text'));
 let pretty=process.argv.includes('--pretty');
 try{
   const parsed=parse(process.argv.slice(2));
   pretty=parsed.raw.pretty??false;
   const result=await execute(parsed);
-  process.stdout.write(report({ok:true,contract,...result},pretty));
+  process.stdout.write(textOutput?renderText(parsed.name,result):report({ok:true,contract,...result},pretty));
 }catch(error){
   const fail=error instanceof CliError?error:new CliError('CLI_ERROR','The command could not be completed.',1);
-  process.stderr.write(report({ok:false,contract,error:{code:fail.code,message:fail.message,...fail.extra}},pretty));
+  process.stderr.write(textOutput?[fail.code,fail.message,fail.extra.hint,fail.extra.callId,nextRead(fail.extra.reconcile)]
+    .filter(Boolean).join(' ').replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g,'')+'\n':report({ok:false,contract,error:{code:fail.code,message:fail.message,...fail.extra}},pretty));
   process.exitCode=fail.exit;
 }
