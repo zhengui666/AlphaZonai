@@ -1,5 +1,6 @@
 """Run a scheduled Nautilus study in an isolated worker."""
 import argparse
+from hashlib import sha256
 from importlib.metadata import version
 import json
 import os
@@ -155,7 +156,7 @@ def run_backtest(profile, request):
     if end <= start or (start < research_end and not retrospective):
         raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
     sources = {f"signal_{i}": item["source"] for i, item in enumerate(study["factors"])}
-    native = {"modules": list(sources), "config": study["config"], "execute": study["execute"],
+    native = {"modules": list(sources), "rank_weights": study.get("rankWeights"), "config": study["config"], "execute": study["execute"],
               "execution": profile.get("execution", {}), "retrospective": retrospective,
               "benchmark": profile.get("benchmark"),
               "ordered_history": profile.get("ordered_history") is True,
@@ -166,6 +167,13 @@ def run_backtest(profile, request):
         raise ValueError("Invalid native backtest profile")
     with tempfile.TemporaryDirectory(prefix="alpha-backtest-") as tmp:
         temp = Path(tmp)
+        if study.get("windowed"):
+            from nautilus_ext.catalog_window import visible_catalog
+
+            if profile.get("ordered_history"):
+                raise ReceiverError("STRATEGY_PLAN_INVALID", "Portfolio research requires quote data")
+            catalog = visible_catalog(catalog, temp / "visible", end)
+            schedule = [row for row in schedule if release_date(row) < end]
         source_binds = []
         for module, text in sources.items():
             source = temp / (module + ".py")
@@ -308,7 +316,18 @@ def describe(path):
         elif "rate" in config:
             fee = f'{config["rate"]} USD/share, min {config["minimum"]}, cap {config["cap_fraction"]}'
         delay = (venue.get("latency_model") or {}).get("config", {})
-        return dict(revision=rev, dates=dates, inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),
+        cache = {}
+        digest = profile.get("immutable_catalog_sha256")
+        if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
+            # Only an operator-pinned immutable catalog permits cross-task reuse.
+            code = sha256()
+            for file in [Path(__file__), WORKER, *sorted(WORKER.with_name("nautilus_ext").glob("*.py"))]:
+                code.update(file.name.encode())
+                code.update(file.read_bytes())
+            cache.update(catalogDigest=digest, engineDigest=code.hexdigest())
+        return dict(revision=rev, dates=dates, **cache,
+                    **({"optionStructure": profile["execution"]["option_structure"]}
+                       if profile.get("execution", {}).get("option_structure") else {}), inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),
                     fee=fee, latencyNs=delay.get("base_latency_nanos", 0) + delay.get("insert_latency_nanos", 0),
                     nameCount=len(names), nautilus=NAUTILUS,
                     **({"observationOnly": True} if ordered else {}),

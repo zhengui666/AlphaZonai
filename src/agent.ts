@@ -24,8 +24,11 @@ async function skillInstructions(name:'native-factor'|FactorSkill|StudySkill){
 type Owner={ownerId:string;model:ModelChoice;skill?:FactorSkill;generation?:number;continuation?:object};
 export type Ask=(api:AgentApi,ctx:Context,id:string,prompt:string,owner:Owner)=>Promise<string>;
 
-type StudySkill='study-plan'|'study-literature'|'study-diagnosis';
+type StudySkill='study-verdict'|'study-selection'|'study-branches'|'study-plan'|'study-literature'|'study-diagnosis';
 const studySkills:Partial<Record<string,StudySkill>>={
+  'study:verdict':'study-verdict',
+  'study:selection':'study-selection',
+  'study:branches':'study-branches',
   'study:plan':'study-plan',
   'study:literature':'study-literature',
   'study:diagnosis':'study-diagnosis',
@@ -39,6 +42,15 @@ Preserve line breaks and passages already in the target
 language. Never introduce Arabic digits; translate spelled-out numbers as words.
 Return exactly one separate string for each input, in the same order; never merge entries.`;
 
+// Preserve ordered arrays and semantic source text. Canonicalize only config
+// dictionaries, whose insertion order varies across CLI and browser submissions.
+function stableConfig(value:unknown):unknown{
+  if(Array.isArray(value))return value.map(stableConfig);
+  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value)
+    .sort(([a],[b])=>a<b?-1:a>b?1:0).map(([k,v])=>[k,stableConfig(v)]));
+  return value;
+}
+
 export function createAgent(connect:Connect):Ask{
   return async(api,ctx,id,prompt,{ownerId,model,skill,generation,continuation})=>{
     const [scope,step]=id.split(':');
@@ -51,10 +63,20 @@ export function createAgent(connect:Connect):Ask{
     const instructions=purpose==='factor'?
       await skillInstructions('native-factor')+(skill?'\n\n'+await skillInstructions(skill):''):
       stage?await skillInstructions(stage):purpose==='translation'?translationInstructions:reviewInstructions;
-    // Keep at most three generations of history per operator. Each reading has a separate source set.
+    if(study){
+      const data=JSON.parse(prompt);
+      if(data.config){data.config=stableConfig(data.config);prompt=JSON.stringify(data);}
+    }
+    // Never resume a different model's thread. Keep reading assignments separate.
     const scopeId=purpose==='study-literature'?ownerId:api.taskId;
     const scopeKey=scopeId+':'+(skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'');
-    const sessionKey=continuation?scopeKey+':'+hash('sha1',instructions,'base64url'):scopeKey;
+    // Hash the parts omitted from subsequent turns, so changing a contract
+    // restores the full prompt. Repair prompts intentionally inherit their original thread.
+    const fixed=continuation?Object.entries(JSON.parse(prompt))
+      .filter(([key])=>['target','marketContext','environment','execute','initialCutoff','brief','config','query','plan'].includes(key))
+      .sort(([a],[b])=>a.localeCompare(b)):undefined;
+    const identity=hash('sha256',JSON.stringify([instructions,model.connection,model.model,model.effort,model.serviceTier,fixed]),'base64url');
+    const sessionKey=continuation?scopeKey+':'+identity:scopeKey;
     const request:Request={taskId:api.taskId,ownerType:study?'study':purpose==='translation'?'translation':'review',ownerId,
       requestKey:id,sessionKey,purpose,model,instructions,prompt,...(study&&{continuation:Object.keys(continuation??{})}),tools:[]};
     const call=await api.transaction(tx=>reserveCall(tx,request,true),ctx);

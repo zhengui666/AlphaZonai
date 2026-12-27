@@ -1,21 +1,31 @@
 """Dated, newest-first option trades in the receiver's read-only catalog."""
 from datetime import date
+from functools import lru_cache
 from pathlib import Path
 
 import pyarrow.parquet as pq
 
 
+@lru_cache(maxsize=1)
+def _daily(day):
+    # Lifetime is one isolated replay. Only share immutable buffers.
+    table = pq.read_table(Path("/input/catalog/option_trades") / f"{day}.parquet",
+                          columns=["timestamp", "symbol", "price", "size"], use_threads=False)
+    times = table["timestamp"].cast("int64").to_numpy()[::-1]
+    if (times[1:] < times[:-1]).any():
+        raise ValueError("Expected newest-first option prints")
+    symbols = table["symbol"].combine_chunks()
+    prices = table["price"].to_numpy()[::-1]
+    sizes = table["size"].to_numpy()[::-1]
+    for values in times, prices, sizes:
+        values.setflags(write=False)
+    return times, symbols, prices, sizes
+
+
 class OptionPrints:
     def __init__(self, session):
         day = date.fromisoformat(session["date"]).isoformat()
-        table = pq.read_table(Path("/input/catalog/option_trades") / f"{day}.parquet",
-                              columns=["timestamp", "symbol", "price", "size"], use_threads=False)
-        self.times = table["timestamp"].cast("int64").to_numpy()[::-1]
-        if (self.times[1:] < self.times[:-1]).any():
-            raise ValueError("Expected newest-first option prints")
-        self.symbols = table["symbol"].combine_chunks()
-        self.prices = table["price"].to_numpy()[::-1]
-        self.sizes = table["size"].to_numpy()[::-1]
+        self.times, self.symbols, self.prices, self.sizes = _daily(day)
         self.close = int(session["close_ns"])
         self.cursor = int(self.times.searchsorted(int(session["open_ns"])))
 

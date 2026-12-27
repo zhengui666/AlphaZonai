@@ -23,7 +23,13 @@ export const nativeFactor=z.strictObject({
   title:text,source:text,hypothesis:text,
   references:z.array(reference.extend({paperId:text})),
 });
+export const verdict=z.strictObject({outcome:z.enum(['pass','fail','insufficient']),reason:text.trim().min(1)});
+export const selection=z.strictObject({selected:z.int().min(-1),reason:text.trim().min(1)});
+export const branches=z.strictObject({hypotheses:z.array(text.trim().min(1))});
 const contracts={
+  'study-verdict':verdict,
+  'study-selection':selection,
+  'study-branches':branches,
   factor:nativeFactor,
   translation:z.strictObject({texts:strings}),
   'study-plan':studyPlan,

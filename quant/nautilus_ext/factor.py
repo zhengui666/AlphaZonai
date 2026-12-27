@@ -37,6 +37,9 @@ class Decision:
 
     entry_weights: Mapping[InstrumentId, Decimal] | None = None
 
+    rank_weight: int = 1
+    component: int = 0
+
     @property
     def pricing_quotes(self):
         # Only a legacy single stream may use the signal quote as an executable reference.
@@ -48,6 +51,8 @@ class Factor(Actor):
 
     _shared_feed = False
     mark_at_close = False
+    rank_weight = 1
+    rank_component = 0
 
     def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=1,
                  interval_ns=0, end_buffer_ns=0, max_decisions_per_session=None,
@@ -93,6 +98,7 @@ class Factor(Actor):
 
     def _session(self, row):
         self._option_prints = None
+        self._chains = None
         self.session = row
         members = dict.fromkeys(map(InstrumentId.from_str, row["instrument_ids"]))
         if not self._shared_feed:
@@ -112,6 +118,20 @@ class Factor(Actor):
                                     allow_past=False, fire_immediately=True)
         else:
             self.clock.set_time_alert_ns(name, first, self._decide, allow_past=False)
+
+    def option_chains(self):
+        """Immutable current roster by underlying, expiry, multiplier and kind."""
+        if self._chains is None:
+            from nautilus_trader.model.instruments import OptionContract
+            chains = {}
+            for iid in self._members:
+                leg = self.cache.instrument(iid)
+                if isinstance(leg, OptionContract):
+                    key = leg.underlying, leg.expiration_ns, leg.multiplier, leg.option_kind
+                    chains.setdefault(key, []).append((leg.strike_price, iid))
+            self._chains = MappingProxyType({
+                k: tuple(sorted(v, key=lambda pair: pair[0])) for k, v in chains.items()})
+        return self._chains
 
     def option_prints(self):
         """Consume this session's new prints strictly before the native clock."""
@@ -165,7 +185,7 @@ class Factor(Actor):
             weights = MappingProxyType(weights)
         decision = Decision(at_ns, at_ns + self.horizon_ns, selected,
                             MappingProxyType(dict(quotes)), MappingProxyType(dict(scores)),
-                            None if venue_quotes is None else MappingProxyType(dict(venue_quotes)), weights)
+                            None if venue_quotes is None else MappingProxyType(dict(venue_quotes)), weights, self.rank_weight, self.rank_component)
         report = self._report
         # Keep the common daily single-name path compact even for a decade of sessions.
         if self.interval_ns == 0 and self.top == 1:

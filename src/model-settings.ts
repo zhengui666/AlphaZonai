@@ -16,7 +16,7 @@ export function bindAccount(choice:ModelChoice,state:ModelState){
 
 export function concurrency(_connection:Connection){
   const limit=Number(process.env.ALPHA_MODEL_CONCURRENCY);
-  return Number.isSafeInteger(limit)&&limit>0?limit:8;
+  return Number.isSafeInteger(limit)&&limit>0?limit:4;
 }
 
 export type CatalogModel={

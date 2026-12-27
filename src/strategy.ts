@@ -29,7 +29,7 @@ export function authorizedStrategyWrite(header:string|undefined,token:string){
 }
 
 export type TargetSummary={dates:string[];inputs:string[];fee:string;latencyNs:number;nameCount:number;
-  revision:string;nautilus?:string;error?:string;observationOnly?:true;
+  revision:string;catalogDigest?:string;engineDigest?:string;optionStructure?:string;nautilus?:string;error?:string;observationOnly?:true;
   quoteSampling?:{seconds:number;executionMaxAgeNs:number}};
 const summaries=new Map<string,TargetSummary>();
 const inspect=promisify(execFile);
@@ -128,10 +128,10 @@ const studyReceipt=z.object({
       rank:z.looseObject({askToBid:mark,midpoint:mark}),
       execution:z.record(z.string(),z.json()).optional(),
       costs:z.looseObject({status:text,pnl:z.record(z.string(),text).nullable()}).optional(),
-      sessions:z.looseObject({sessions:count,openingBalance:text,latestBalance:money,zeroTradeDays:count,
+      sessions:z.looseObject({totalReturn:z.number().optional(),netPnl:text.optional(),maxDrawdown:z.number().nullable().optional(),sessions:count,openingBalance:text,latestBalance:money,zeroTradeDays:count,
         mean:z.number().nullable(),stdDev:z.number().nullable(),annualizedSharpe:z.number().nullable(),
         invalidSessions:z.array(z.object({date:money,reasons:z.array(text)})),
-        daily:z.array(z.looseObject({date:text,balance:money})).optional(),
+        daily:z.array(z.looseObject({date:text,balance:money,cumulativeReturn:z.number().optional(),drawdown:z.number().optional()})).optional(),
         monthly:z.array(z.object({month:z.string().regex(/^\d{4}-\d{2}$/),sessions:count,zeroTradeDays:count,
           netPnl:text,returnPct:z.number()})).optional()}).optional(),
     }),

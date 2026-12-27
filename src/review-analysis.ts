@@ -1,6 +1,6 @@
 import {z} from 'zod';
 import type {Report} from './performance.ts';
-import {utc,money,feeTotals,observed as available} from './review-money.ts';
+import {utc,money,snapshotGroups,observed as available} from './review-money.ts';
 import {dailySources,type DailySource,type ReviewPeriod} from './review-day.ts';
 export {hasDailyActivity,type ReviewPeriod} from './review-day.ts';
 
@@ -106,8 +106,8 @@ function reportSummary(objective:string,report:Report,observed:Window|null,share
   };
 }
 
-export function reviewContext(input:Report[],objective:string,language='zh-CN',period?:ReviewPeriod){
-  const daily=period?dailySources(input,period):undefined;
+export function reviewContext(input:Report[],objective:string,language='zh-CN',period?:ReviewPeriod,groups=snapshotGroups(input,period)){
+  const daily=period?dailySources(input,period,groups):undefined;
   const reports=daily?daily.map(source=>source.report):input.map(r=>({...r,
     fills:r.fills.filter(f=>available(r,f.time)),positions:r.positions.filter(p=>p.closed?available(r,p.closed):utc(p.opened)<=utc(r.asOf))}));
   const observed=reports.map(r=>observedWindow(r,period));
@@ -120,7 +120,7 @@ export function reviewContext(input:Report[],objective:string,language='zh-CN',p
     if(!heldBy.has(key))heldBy.set(key,new Set());
     heldBy.get(key)!.add(report.strategyId);
   }
-  return {objective,language,commonWindow,feeTotals:feeTotals(input,period),...(period?{period}:{}),reports:reports.map((r,i)=>reportSummary(objective,r,observed[i],commonWindow,heldBy,daily?.[i]))};
+  return {objective,language,commonWindow,feeTotals:groups.map(g=>g.fees),...(period?{period}:{}),reports:reports.map((r,i)=>reportSummary(objective,r,observed[i],commonWindow,heldBy,daily?.[i]))};
 }
 export type ReviewContext=ReturnType<typeof reviewContext>;
 

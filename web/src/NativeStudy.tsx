@@ -118,14 +118,14 @@ function AccountChart({sessions}: {sessions: Sessions}) {
   const [metric,setMetric] = useState<keyof typeof labels>('balance')
   const daily = sessions.daily
   if (!daily || daily.length !== sessions.sessions) return null
-  const curve = accountCurve(daily,Number(sessions.openingBalance),metric)
+  const curve = accountCurve(daily,metric)
   if (!curve.length) return null
   const unit = metric === 'balance' ? 'USD' : '%'
   return <section className="panel stack">
     <div className="split">
       <h2>{t('账户走势','Account history')} · {unit}</h2>
       <div className="row">{(['balance','return','drawdown'] as const).map(key =>
-        <button key={key} className={'btn compact'+(metric===key?' primary':'')} aria-pressed={metric===key}
+        <button disabled={key!=='balance'&&daily[0]?.cumulativeReturn==null} key={key} className={'btn compact'+(metric===key?' primary':'')} aria-pressed={metric===key}
           onClick={() => setMetric(key)}>{labels[key]}</button>)}</div>
     </div>
     <ProfitChart key={metric} curve={curve} title={labels[metric]} unit={unit}/>
@@ -169,8 +169,7 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
   const {metrics} = receipt
   const {factor, rank, costs, sessions, coverage} = metrics.study
   const valid = validAccount(sessions)
-  const opening = Number(sessions?.openingBalance)
-  const gain = Number(sessions?.latestBalance) - opening
+  const gain = sessions?.netPnl == null ? null : Number(sessions.netPnl)
   const average = rank.askToBid.selectedMean
   const observation = environment && signalsOnly(environment)
   const quotes: Stat[] = observation ? [[t('发出信号','Signals'),fmt(factor.selected)]] : [
@@ -195,7 +194,7 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
       <section className="panel stack">
         <h2>{t('账户回测', 'Account backtest')}</h2>
         <Stats items={[
-          [t('总收益率', 'Total return'), signed(opening > 0 ? gain / opening : null, 'percent'), tone(gain)],
+          [t('总收益率', 'Total return'), signed(sessions?.totalReturn ?? null, 'percent'), tone(gain)],
           [t('净收益', 'Net gain') + ' · USD', signed(gain, 'amount'), tone(gain)],
           [t('期末余额', 'Final balance') + ' · USD', fmt(sessions.latestBalance, 2)],
         ]}/>
@@ -300,11 +299,13 @@ function Compare({study,index,initial}:{study:StudyRecord;index:Index;initial?:s
   </section>
 }
 
-type Usage={recorded?:number;timed?:number;purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;inputTokens:number;cachedInputTokens:number;missing:number;pending:number}
+type Usage={connection?:string;hits?:number;measured?:number;recorded?:number;timed?:number;purpose:string;model:string;attempts:number;durationMs:number;totalTokens:number;inputTokens:number;cachedInputTokens:number;missing:number;pending:number}
 function UsageRows({rows}:{rows:Usage[]}) {
   const {t}=useLang()
+  const inputs=rows.reduce((s,r)=>s+r.inputTokens,0), cached=rows.reduce((s,r)=>s+r.cachedInputTokens,0)
   return <Fold title={t('整个任务的模型用量','Whole-task model usage')}>
-    {rows.map(r=><div key={r.purpose+'/'+r.model} className="split">
+    {inputs>0&&<p>{t('已记录输入的缓存命中率','Measured cache share')} {pct(cached/inputs)} · {t('未缓存','Uncached')} {fmt(inputs-cached)} tokens</p>}
+    {rows.map(r=><div key={r.connection+'/'+r.purpose+'/'+r.model} className="split">
       <div>{r.purpose} · {r.model}<div className="small muted">
         {t('尝试','Attempts')} {r.attempts} · {r.timed===0 ? '—' : fmt(r.durationMs/1000,1)+' s'}
         {r.timed!=null && r.timed<r.attempts && ' ('+r.timed+'/'+r.attempts+')'}
@@ -315,6 +316,7 @@ function UsageRows({rows}:{rows:Usage[]}) {
         {r.recorded!=null && r.recorded<r.attempts && ' ('+r.recorded+'/'+r.attempts+')'}
         <div className="small muted">{t('缓存输入','Cached input')} · {r.recorded===0 ? '—' : fmt(r.cachedInputTokens)+' / '+fmt(r.inputTokens)}
           {r.inputTokens>0 && ' · '+pct(r.cachedInputTokens/r.inputTokens)}
+          {!!r.measured && <span> · {t('请求命中','Request hits')} {r.hits}/{r.measured}</span>}
         </div>
       </div>
     </div>)}
@@ -323,6 +325,18 @@ function UsageRows({rows}:{rows:Usage[]}) {
 
 function Rounds({study, index}: {study: StudyRecord; index: Index}) {
   const {t} = useLang()
+  if(study.search)return <section className="panel stack">
+    <h2>{t('组合实验','Portfolio experiment')}</h2>
+    <p>{study.search.objective}</p>
+    {study.search.constraints.map((rule,i)=><div key={i}>{rule}</div>)}
+    <div className="row">{study.branchIds?.map((id,i)=><a key={id} className="btn compact" href={link('research',id)}>{t('分支','Branch')} {i+1}</a>)}</div>
+    {study.split && <div>{t('验证开始','Validation from')} {study.split.validationStart} · {t('留出开始','Holdout from')} {study.split.holdoutStart}</div>}
+    {study.validationIds?.map((id,i)=><a key={id} href={link('backtests',id)}>
+      {study.selectedReplay===id?'✓ ':''}{i===0?t('完整组合','Full portfolio'):t('对照或消融','Control or ablation')} · {index.get(id)?.factors?.map(f=>index.get(f)?.title||short(f)).join(' + ')||short(id)}</a>)}
+    {study.diagnosis&&<p>{study.diagnosis}</p>}
+    {study.verdict&&<p><strong>{t('留出结论','Holdout verdict')} · {study.verdict.outcome}</strong> {study.verdict.reason}</p>}
+    {study.holdoutReplay&&<a className="btn primary" href={link('backtests',study.holdoutReplay)}>{t('留出验证','Holdout replay')}</a>}
+  </section>
   const rows = study.rounds ?? []
   return <section className="panel">
     <div className="split">
@@ -472,6 +486,8 @@ export function NativeStudy({parts, query}: PageProps) {
         <span>{t('创建于', 'Created')} {stamp(study.createdAt)}</span>
       </div>
       {study.error && <div className="study-negative" role="alert">{errorText(Error(study.error), lang)}</div>}
+      {study.rankWeights&&<div>{t('因子排名权重','Signal rank weights')} · {study.rankWeights.join(' / ')}</div>}
+      {study.reusedReplay&&<a href={link('backtests',study.reusedReplay)}>{t('复用回执','Reused receipt')} · {short(study.reusedReplay)} ↗</a>}
       {study.failedReplay && <a href={link('backtests',study.failedReplay)}>{t('触发修订的回测','Replay prompting the repair')} ↗</a>}
       {study.detail && <div className={study.repairOf?'muted':'study-negative'}>{study.detail.type} · {t('信号','Signal')} {study.detail.index+1} · {t('行','Line')} {study.detail.line} {study.detail.field}</div>}
       {study.fromReplay && <a href={link('backtests',study.fromReplay)}>{t('来源回测','Original backtest')} · {short(study.fromReplay)} ↗</a>}
@@ -480,7 +496,7 @@ export function NativeStudy({parts, query}: PageProps) {
       {study.action==='research' && <Rounds study={study} index={index}/>}
       {study.brief && !study.hypothesis && <section className="panel stack">
         <h3 className="row"><Sparkles aria-hidden size={16}/>{t('研究想法', 'Research idea')}</h3>
-        <div className="study-text">{study.brief}</div>
+        <div className="study-text">{study.branchHypothesis??study.brief}</div>
       </section>}
       {study.plan && <Fold title={t('研究规划','Research plan')}><div className="study-text">{study.plan}</div></Fold>}
       {study.synthesis && <Fold title={t('文献综述','Literature synthesis')}><div className="study-text">{study.synthesis}</div></Fold>}
@@ -493,7 +509,7 @@ export function NativeStudy({parts, query}: PageProps) {
         </> : <Signal study={study} index={index}/>}
       {!!study.usage?.length && <UsageRows rows={study.usage}/>}
       <Fold title={study.action === 'replay' ? t('回测设置', 'Backtest settings') : t('研究设置', 'Study settings')}>
-        {study.brief && study.hypothesis && <div className="study-text">{study.brief}</div>}
+        {study.brief && study.hypothesis && <div className="study-text">{study.branchHypothesis??study.brief}</div>}
         <dl className="study-info">
           {study.target && <><dt>{t('回测环境', 'Backtest target')}</dt><dd>{study.target}</dd></>}
           {study.environment && <><dt>{t('行情与成本','Market & fees')}</dt><dd>{study.environment.inputs.join(' / ')} · {study.environment.fee} · {study.environment.latencyNs/1e6} ms · <code>{study.environment.revision}</code></dd></>}

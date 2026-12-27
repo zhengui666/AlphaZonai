@@ -7,7 +7,7 @@ from nautilus_trader.model.instruments import OptionContract
 
 from .execution import CashExecution
 from .factor import quote_key
-from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment
+from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment, affordable_contracts
 
 
 class VerticalCreditExecution(CashExecution):
@@ -84,16 +84,13 @@ class VerticalCreditExecution(CashExecution):
                 self._buy_cost(short, qty, qty * (credit + width)) - qty * (credit + width))
             return buy + qty * width + sell_fee + close_fees, buy, sell_fee
 
-        while qty:
-            cost, buy, sell_fee = required(qty)
-            if cost <= cash:
-                break
-            qty -= 1
+        qty = affordable_contracts(qty, cash, lambda n: required(n)[0])
         if not qty:
             if decision.entry_weights is not None and self._sizing_skip(weight, available, required(1)[0], 2):
                 return
             self._counts["unfunded"] += 2
             return
+        _, buy, sell_fee = required(qty)
         if credit - debit >= width or qty * credit <= buy + sell_fee:
             self._counts["nonCreditSelections"] += 1
             return

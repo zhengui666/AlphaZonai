@@ -70,7 +70,7 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
     const related = s.factors?.map(id=>titles.get(id)).filter(Boolean).join(' + ')
     const latest = s.rounds?.at(-1)?.factor
     const topic = ideas.find(i => s.query === i.query)?.title
-    const title = s.title || related || topic || (latest && titles.get(latest)) ||
+    const title = s.title || s.search?.objective || related || topic || (latest && titles.get(latest)) ||
       (s.query === 'intraday stock returns' ? t('自定义研究','Custom research') : s.query) || types[s.action]
     return {...s,title}
   })
@@ -85,6 +85,7 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
   }
   const [results,translation] = useTranslation((text,cache) => filterStudies(items,search,cache)
     .filter(s=>matches(s,filter)).map(s=>({...s,title:text(s.title)})))
+  const [visible,setVisible]=useState(80)
   const filtered = search || filter!=='all'
   return <section>
     {!!studies.length && <div className="split section-title">
@@ -101,12 +102,13 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
     </div>}
     {loaded ? feedback : <div className="empty">{feedback}</div>}
     {loaded && <div className="record-list panel">
-      {results.length ? results.map(item => {
+      {results.length ? results.slice(0,visible).map(item => {
         const Icon = {research:FlaskConical,generate:Sparkles,import:FileInput,replay:Play}[item.action]
         return <a className="record" key={item.id} href={link(backtests ? 'backtests' : 'research',item.id)}>
           <span className="record-symbol"><Icon size={18}/></span>
           <span className="record-name">{item.title}
-            {item.rounds && <small className="muted">{t('轮次','Round')} {item.rounds.length} / {item.generations} · {item.target}</small>}
+            {item.search&&<small className="muted">{t('多因子组合','Portfolio')} · {item.search.branches} {t('分支','branches')} · {item.target}</small>}
+            {!item.search && item.rounds && <small className="muted">{t('轮次','Round')} {item.rounds.length} / {item.generations} · {item.target}</small>}
             {backtests && <small className="muted">{item.retrospective && <span className="badge warn">{t('回顾性','Retrospective')}</span>} {dates(item)} · {item.execute ? t('账户','Account') : t('信号','Signals')}</small>}
           </span>
           <span className="record-type small muted">{backtests ? item.target : types[item.action]}</span>
@@ -119,6 +121,7 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
         <span>{filtered ? t('没有匹配的记录','No matches') : backtests ? t('暂无回测记录','No backtests yet') : t('写下研究想法，或从下方示例开始','Start with your own idea or pick an example below')}</span>
         {filtered && <button className="btn compact" onClick={()=>{setSearch('');setFilter('all')}}>{t('清除筛选','Clear filters')}</button>}
       </div>}
+      {results.length>visible&&<button className="btn" onClick={()=>setVisible(v=>v+80)}>{t('加载更多','Load more')}</button>}
     </div>}
   </section>
 }

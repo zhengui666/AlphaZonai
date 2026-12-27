@@ -1,3 +1,5 @@
+import {execFile,execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import type {Report} from './performance.ts';
 
 export function utc(time:string){
@@ -12,49 +14,11 @@ export function money(value:string|null){
   return {status:'invalid' as const};
 }
 
-type Fill=Report['fills'][number];
+
 export const scopeKey=(report:Report)=>JSON.stringify([report.mode,report.accountId,report.strategyId]);
 export function observed(report:Report,time:string){
   const t=utc(time);
   return t<=utc(report.asOf)&&(!report.coverageStart||t>=utc(report.coverageStart));
-}
-
-// An order/trade ID can be reused after a session reset. A repeated capture of
-// the same execution keeps its exchange time even when the session changes.
-export function executions(reports:Report[],period?:{start:string;end:string}){
-  const rows=new Map<string,{fill:Fill;owner:string;conflict:boolean;amount:string}>();
-  let duplicateCount=0;
-  const start=period&&utc(period.start),end=period&&utc(period.end);
-  for(const capture of reports)for(const fill of capture.fills){
-    const time=utc(fill.time);
-    if(!observed(capture,fill.time)||start&&time<start||end&&time>=end)continue;
-    const key=JSON.stringify([fill.instrument,fill.orderId,fill.tradeId,time]);
-    const m=money(fill.commission);
-    const amount=m.status==='known'?m.amount.toString()+' '+m.currency:m.status;
-    const previous=rows.get(key);
-    if(!previous)rows.set(key,{fill,owner:capture.id,conflict:false,amount});
-    else{
-      duplicateCount++;
-      if(previous.amount!==amount||previous.fill.quantity!==fill.quantity||previous.fill.price!==fill.price)previous.conflict=true;
-    }
-  }
-  return {duplicateCount,unique:[...rows.values()]};
-}
-
-export function feeTotals(reports:Report[],period?:{start:string;end:string}){
-  return [...Map.groupBy(reports,scopeKey).values()].map(group=>{
-    const {mode,accountId,strategyId}=group[0];
-    const {unique,duplicateCount}=executions(group,period);
-    const native=group.length===1?nativeCurrencies(group[0],period):[];
-    const currencies=native.map(({currency,fees})=>({currency,total:fees,
-      count:unique.filter(({fill})=>money(fill.commission).currency===currency).length}));
-    const conflicts=unique.filter(row=>row.conflict).length;
-    const statuses=unique.filter(row=>!row.conflict).map(({fill})=>money(fill.commission).status);
-    const count=(status:string)=>statuses.filter(value=>value===status).length;
-    return {ref:group[0].id+'/fee-total',mode,accountId,strategyId,sourceReportIds:group.map(r=>r.id),
-      fillCount:unique.length,duplicateCount,known:count('known'),missing:count('missing'),invalid:count('invalid'),
-      conflicts,completeCoverage:Boolean(currencies.length&&group[0].coverageStart),currencies};
-  });
 }
 
 // Daily review ends exclusively. A broader snapshot cannot supply a daily total.
@@ -64,4 +28,42 @@ export function nativeCurrencies(report:Report,period?:{start:string;end:string}
   const end=utc(period.end);
   if(report.fills.some(f=>utc(f.time)>=end)||report.positions.some(p=>p.closed&&utc(p.closed)>=end))return [];
   return report.currencies;
+}
+
+type Period={start:string;end:string};
+type Row={owner:string;index:number};
+export type SnapshotGroup={
+  fills:(Row&{conflict:boolean})[];positions:(Row&{closed:boolean})[];
+  fees:Pick<Report,'mode'|'accountId'|'strategyId'>&{
+    ref:string;sourceReportIds:string[];fillCount:number;duplicateCount:number;known:number;missing:number;
+    invalid:number;conflicts:number;completeCoverage:boolean;currencies:{currency:string;total:string;count:number}[];
+  };
+};
+const args=['-I',fileURLToPath(new URL('../quant/nautilus_ext/review.py',import.meta.url))];
+const maxBuffer=32*1024*1024;
+function payload(input:Report[],period?:Period){
+  return JSON.stringify({period:period&&[utc(period.start),utc(period.end)],reports:input.map(r=>({
+    id:r.id,mode:r.mode,accountId:r.accountId,strategyId:r.strategyId,coverage:r.coverageStart?utc(r.coverageStart):'',asOf:utc(r.asOf),
+    currencies:nativeCurrencies(r,period).map(c=>[c.currency,c.fees]),
+    positions:period?r.positions.map(p=>[p.instrument,utc(p.opened),p.side,p.openingTradeId??p.tradeIds[0]??p.id,p.closed&&utc(p.closed)]):[],
+    fills:r.fills.map(f=>{
+      const m=money(f.commission);
+      return [utc(f.time),f.instrument,f.orderId,f.tradeId,f.price,f.quantity,m.status,m.amount,m.currency];
+    }),
+  }))});
+}
+
+// Synchronous entry for offline prompt fixtures. Service jobs always use readSnapshots.
+export function snapshotGroups(input:Report[],period?:Period):SnapshotGroup[]{
+  return JSON.parse(execFileSync('python3',args,{input:payload(input,period),encoding:'utf8',maxBuffer}));
+}
+export function readSnapshots(python:string,input:Report[],period:Period|undefined,signal:AbortSignal){
+  return new Promise<SnapshotGroup[]>((resolve,reject)=>{
+    const child=execFile(python,args,{maxBuffer,signal,timeout:60000},(error,out)=>{
+      if(error)return reject(error);
+      try{resolve(JSON.parse(out));}catch(e){reject(e);}
+    });
+    child.stdin!.on('error',reject);
+    child.stdin!.end(payload(input,period));
+  });
 }

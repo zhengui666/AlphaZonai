@@ -52,7 +52,7 @@ const commands={
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{...inputs,target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
+    options:{...inputs,'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional validationStart and holdoutStart.'),target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
       'fixed-generations':arg('boolean','Run the requested number of generations even if the diagnosis recommends stopping.')}},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),
@@ -63,7 +63,7 @@ const commands={
       'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
-      execute:cashExecution,'from-replay':fromReplay,
+      execute:cashExecution,'from-replay':fromReplay,'rank-weights':arg('string','Comma-separated positive integer signal weights.'),
       retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
   'studies rerun':{description:'Read an existing replay and resubmit its factors, target, dates and modes under a new ID.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,'from-replay':{...fromReplay,required:true}}},
@@ -207,6 +207,10 @@ async function requestPlan(name,spec,raw){
     body=name==='studies research'?
       {...common,action:'research',target:raw.target,start:raw.start,end:raw.end,generations:raw.generations??3,execute:!!raw.execute}:
       {...common,action:'generate',researchEnd:raw['research-end']};
+    if(raw['search-file']){
+      try{body.search=JSON.parse(await readText(raw,'search-file'));}
+      catch{throw usage('--search-file must contain valid JSON.');}
+    }
     if(raw['fixed-generations'])body.fixedGenerations=true;
     if(raw.parents!==undefined)body.parents=ids('parents');
     if(raw.feedback!==undefined)body.feedback=ids('feedback');
@@ -220,6 +224,7 @@ async function requestPlan(name,spec,raw){
   }else if(name==='studies replay'){
     const factors=ids('factors');
     body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};
+    if(raw['rank-weights'])body.rankWeights=raw['rank-weights'].split(',').map(Number);
     if(raw.retrospective)body.retrospective=true;
     if(raw['from-replay'])body.fromReplay=raw['from-replay'];
   }else if(name==='studies rerun'){
@@ -228,7 +233,7 @@ async function requestPlan(name,spec,raw){
     const {data}=await request({url:url+'/api/studies/'+fromReplay,method:'GET',timeout:raw['timeout-ms']??defaults.timeout},name,raw);
     if(data?.action!=='replay'||data.id!==fromReplay)throw usage('Choose an existing replay.','from-replay');
     const {factors,target,start,end,execute,retrospective}=data;
-    body={action:'replay',id:raw.id,fromReplay,factors,target,start,end,execute,retrospective};
+    body={action:'replay',id:raw.id,fromReplay,factors,target,start,end,execute,retrospective,...(data.rankWeights&&{rankWeights:data.rankWeights})};
   }else if(name==='performance import'||name==='settings set'){
     const flag=name==='performance import'?'report-file':'file';
     const contents=await readText(raw,flag);

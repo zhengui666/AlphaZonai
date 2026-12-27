@@ -81,7 +81,7 @@ class NativeStudyTest(unittest.TestCase):
                            open_ns=str(OPEN), close_ns=str(OPEN+6*SECOND))
             profile = dict(allow=["backtest"], catalog=root, stream_by_day=True, session_schedule=[session],
                            run=dict(venues=[venue], data=[data], chunk_size=1))
-            study = dict(config=dict(offset_ns=SECOND, horizon_ns=3*SECOND, max_age_ns=SECOND,
+            study = dict(windowed=True, config=dict(offset_ns=SECOND, horizon_ns=3*SECOND, max_age_ns=SECOND,
                                      end_buffer_ns=SECOND), execute=False, factors=[])
             request = dict(schema=3, kind="backtest", id="2b26314a-cbc9-412c-8fc0-c5099214eadb",
                            start=BASE.isoformat(), end="2024-01-03T00:00:00Z", research_end=BASE.isoformat(),
@@ -131,10 +131,16 @@ class NativeStudyTest(unittest.TestCase):
             combined = replay()
             self.assertEqual(combined["sessions"]["daily"][0]["regime"], "unclassified")
             self.assertEqual(combined["factor"]["ties"], 1)
+            self.assertAlmostEqual(combined["factor"]["rankCorrelations"][0]["mean"], -1)
             self.assertEqual(combined["sessions"]["zeroTradeDays"], 0)
             self.assertIsNotNone(combined["costs"]["bySelection"]["fullyPriced"]["paidMarkUsd"])
             self.assertEqual(combined["sessions"]["fills"], 4)
             self.assertIsNone(combined["sessions"]["annualizedSharpe"])
+            study["rankWeights"] = [2, 1]
+            weighted = replay()
+            self.assertEqual(weighted["factor"]["examples"][0]["selected"], ["AAA.XSIM"])
+            self.assertEqual(weighted["sessions"]["netPnl"], account["sessions"]["netPnl"])
+            del study["rankWeights"]
             profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model.data:Bar",
                                                bar_spec="1-MINUTE-LAST"))
             with self.assertRaises(ReceiverError):

@@ -5,7 +5,7 @@ from decimal import Decimal
 from math import isfinite
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
-from nautilus_trader.analysis import ReturnsAverage, ReturnsVolatility, SharpeRatio
+from nautilus_trader.analysis import MaxDrawdown, ReturnsAverage, ReturnsVolatility, SharpeRatio
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.indicators import RateOfChange
 from nautilus_trader.model.currencies import USD
@@ -172,6 +172,14 @@ class TradingSessions(Actor):
         errors = [dict(date=day, reasons=sorted(reasons)) for day, reasons in self._errors.items()]
         summary = _statistics({} if errors else samples)
         if daily and not errors:
+            peak = self._opening
+            for row in daily:
+                closing = Decimal(row["balance"])
+                peak = max(peak, closing)
+                row.update(cumulativeReturn=float(closing / self._opening - 1),
+                           drawdown=float(closing / peak - 1))
+            summary.update(netPnl=str(closing - self._opening), totalReturn=daily[-1]["cumulativeReturn"],
+                           maxDrawdown=MaxDrawdown().calculate_from_returns(samples) if samples else None)
             summary["monthly"] = _monthly(daily, self._opening)
         if groups and not errors:
             summary["regimes"] = {k: dict(sessions=len(v), **_statistics(v)) for k, v in groups.items()}

@@ -144,3 +144,30 @@ Read success JSON from stdout and error JSON from stderr. HTTP 202 acknowledges 
 When a campaign can identify an implementation error in the candidate replay, the coder can attempt one correction on the same window. Inspect the revised definition’s `repairOf` and `failedReplay` links. If a study fails, inspect `studies get --id UUID` and the affected round’s replay. Resolve environment and calendar problems before replaying. For code corrections preserve the original factor and record the change. A factor’s `self.session` is a mapping, for example `int(self.session["close_ns"])`.
 
 If a study or review wait reports `blocked`, read `error.reconcile` and inspect the call with `calls list` and `calls show --id "$CALL_ID"`. For a study or performance review use the strategy token. A second unknown result stops automatic resends. Only resolve a call with the user's chosen action. `retry` authorizes another attempt and may incur duplicate charges.
+
+## Portfolio research in 0.11
+
+Use `studies research` with `--search-file search.json` for automated combinations on a QuoteTick target. The Web form enables this mode when its objective is filled in. The API accepts the same object under `search`. For example
+
+```json
+{
+  "objective": "Maximize daily mean net return over the validation interval",
+  "constraints": ["Require a reconciled cash account", "Require positive net P&L"],
+  "branches": 4,
+  "rankWeights": [2, 1, 1, 1]
+}
+```
+
+Use `--execute` for cash objectives. Supply the execution structure and fees in the trusted receiver profile. Choose a primary outcome appropriate to each task. Keep the quoted market, clocks, liquidity, expiry, fill and collateral assumptions identical across controls. For observation-only profiles use the original single workflow.
+
+The default is four hypotheses (two through eight supported). The first reading is shared. Each branch has its own history, rolling development rounds and retained definition. The last two windows are validation and holdout. Defaults split scheduled sessions at 60% and 80%. Override with the scheduled UTC dates `validationStart` and `holdoutStart`. Each development round and each other window needs at least one session. The system never feeds final results back into development. A separate study reusing those dates is retrospective.
+
+The first validation ID is the full portfolio. The next IDs are standalone factors, followed by one omission per component for three or more factors. With two factors the standalone controls already implement both omissions. Rank weights are positive integers up to 10000 in branch order. The default is equal. Weights affect signed midranks, independently of available-cash sizing. The remaining weights follow the surviving factors through exclusions. On `studies replay` use `--rank-weights 2,1` in factor order. Rerun preserves the weights. Correlation indexes refer to this order and use the common scored universe at each clock.
+
+Read `branchIds`, `validationIds`, `selectedReplay`, `holdoutReplay`, `diagnosis` and `verdict` from the root. A completed experiment may have no winner. Constraints are evaluated by the diagnostic model using receipts. Independently inspect the evidence for important decisions. No model-call or token quota is imposed by the study. Concurrency limits control simultaneous work.
+
+Each portfolio replay mounts a read-only view through the exclusive end, including earlier history for warmup. Keep the source catalog outside runtime mounts, with dated option prints filed under their actual session. Calendar splits cannot certify the publication time of source data or prevent arbitrary Python from reading later ticks inside its own allowed window. Use trusted sources and causal factors.
+
+Only set `immutable_catalog_sha256` in a receiver profile for immutable data with an operator-verified SHA-256 manifest covering all inputs. Change the digest and profile whenever inputs change. This opts automatic studies into cross-task replay reuse for identical source, target, computation code, time, configuration and weights. The receiver trusts this declaration. Omit it for mutable inputs. Explicit manual replays always run.
+
+List studies with optional `limit` (1–500), `before` (the previous page's `next`) and `q` (title, query or ID). Unpaged clients remain supported. Use ETags to revalidate list and detail responses.

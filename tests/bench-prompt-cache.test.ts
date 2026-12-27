@@ -25,6 +25,10 @@ test('the cache benchmark isolates tasks and splits new threads from later turns
     const report=measurePromptCache(db,'a');
     assert.deepEqual(report.groups.map(row=>[row.turn,row.attempts]),[['first',2],['later',1]]);
     assert.equal(report.overall.cache.inputTokens,30);
+    assert.equal(report.cost.estimatedUsd,null);
+    const priced=measurePromptCache(db,'a',{'api-key/test':{input:2,cached:1,output:5}});
+    assert.equal(priced.cost.pricedAttempts,3);
+    assert.ok(Math.abs(priced.cost.estimatedUsd-90/1e6)<1e-12);
     assert.equal(report.overall.cache.cachedInputTokens,15);
     assert.equal(JSON.stringify(report).includes('private'),false);
   }finally{await store.close();}

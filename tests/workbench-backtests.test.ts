@@ -52,12 +52,12 @@ test('papers can be found by factor, DOI, excerpt or note',()=>{
 })
 
 test('account chart uses opening cash for returns and the running peak for drawdown', () => {
-  const days = ['50','200','150'].map((balance,i)=>({date:'2025-01-0'+(i+1),balance}))
-  const values = (metric:string) => accountCurve(days,100,metric).map(p=>Number(p.pnl))
+  const days = ['50','200','150'].map((balance,i)=>({date:'2025-01-0'+(i+1),balance,cumulativeReturn:[-.5,1,.5][i],drawdown:[-.5,0,-.25][i]}))
+  const values = (metric:string) => accountCurve(days,metric).map(p=>Number(p.pnl))
   assert.deepEqual(values('balance'),[50,200,150])
   assert.deepEqual(values('return'),[-50,100,50])
   assert.deepEqual(values('drawdown'),[-50,0,-25])
-  assert.deepEqual(accountCurve([{date:'2025-01-01',balance:null}],100,'balance'),[])
+  assert.deepEqual(accountCurve([{date:'2025-01-01',balance:null}],'balance'),[])
 })
 
 test('repeat preserves provenance, account, inclusive dates and factor order',()=>{

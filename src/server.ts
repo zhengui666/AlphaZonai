@@ -61,7 +61,15 @@ await syncDailySchedule();
 const site=fileURLToPath(new URL('../web/dist/',import.meta.url));
 const mime:Record<string,string>={html:'text/html;charset=utf-8',css:'text/css;charset=utf-8',js:'text/javascript;charset=utf-8',
   svg:'image/svg+xml',webp:'image/webp',woff2:'font/woff2'};
-const send=(res:ServerResponse,status:number,result:unknown)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(result));};
+const send=(res:ServerResponse,status:number,result:unknown)=>{
+  const data=JSON.stringify(result);
+  if(status===200&&res.req.method==='GET'&&res.req.url?.startsWith('/api/studies')){
+    if(!res.hasHeader('ETag'))res.setHeader('ETag','"'+hash('sha256',data,'base64url')+'"');
+    res.setHeader('Cache-Control','private, no-cache');
+    if(res.req.headers['if-none-match']===res.getHeader('ETag')){res.writeHead(304);res.end();return;}
+  }else res.setHeader('Cache-Control','no-store');
+  res.writeHead(status,{'Content-Type':'application/json'});res.end(data);
+};
 async function body(req:IncomingMessage,kind?:'report'|'settings'|'factor-import'){
   const limit=kind==='report'?32*1024*1024:kind==='factor-import'?2*1024*1024:kind==='settings'?1024*1024:16000;
   let data='',size=0;
@@ -161,9 +169,22 @@ const server=createServer(async (req,res)=>{
     if(path==='/api/papers'&&method==='GET')return send(res,200,{papers:await root.commit(listPapers,ctx)});
     if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx))});
     if(path==='/api/studies'&&method==='GET'){
-      const studies=await root.commit(listStudies,ctx);
-      if(url.searchParams.get('compact')!=='1')return send(res,200,{studies});
-      return send(res,200,{studies:studies.map(({config,references,diagnosis,hypothesis,newPaperIds,followupPaperIds,environment,rounds,...s})=>({
+      const limit=Number(url.searchParams.get('limit')??-1),before=Number(url.searchParams.get('before')??Number.MAX_SAFE_INTEGER);
+      if(!Number.isSafeInteger(limit)||(limit!==-1&&(limit<1||limit>500))||!Number.isSafeInteger(before))throw Error('BAD_REQUEST');
+      const query=url.searchParams.get('q')??'';
+      const page=await root.commit(tx=>{
+        const tag=tx.db.prepare('SELECT count(*) n,max(seq) last,sum(revision) rev FROM study_index').get();
+        const etag='"'+hash('sha256',JSON.stringify([url.search,tag]),'base64url')+'"';
+        res.setHeader('ETag',etag);
+        if(req.headers['if-none-match']===etag)return;
+        const studies=listStudies(tx,limit,before,query);
+        const next=studies.length===limit?tx.db.prepare('SELECT seq FROM study_index WHERE id=?').get(studies.at(-1)!.id)?.seq:undefined;
+        return {studies,next};
+      },ctx);
+      if(!page){res.writeHead(304);res.end();return;}
+      const {studies,next}=page;
+      if(url.searchParams.get('compact')!=='1')return send(res,200,{studies,next});
+      return send(res,200,{next,studies:studies.map(({config,references,diagnosis,hypothesis,newPaperIds,followupPaperIds,environment,rounds,...s})=>({
         ...s,rounds:rounds?.map(({factor,replay,baselineReplay,decision,selectedFactor})=>({factor,replay,baselineReplay,decision,selectedFactor})),
       }))});
     }

@@ -1,6 +1,9 @@
 """Register a set of native signals and their observers on one BacktestEngine."""
 from decimal import Decimal
+from fractions import Fraction
 from importlib import import_module
+from itertools import combinations
+from statistics import StatisticsError, correlation
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.currencies import USD
@@ -9,7 +12,7 @@ from nautilus_trader.model.objects import Money
 
 from .execution import CashExecution
 from .factor import Factor, quote_key
-from .rank import RankIC, ranks
+from .rank import RankIC, _double_ranks
 from .sampled_quotes import SampledQuoteFactor
 from .sessions import TradingSessions
 
@@ -21,6 +24,8 @@ class EqualRanks(Factor):
         super().__init__(**config)
         self.count = count
         self.pending = []
+        self._pairs = {}
+        self._common = 0
 
     def on_start(self):
         self.msgbus.subscribe("factor.component.*", self.collect)
@@ -45,12 +50,33 @@ class EqualRanks(Factor):
                 raise ValueError("Components have different execution quote inputs")
         self.pending.append(decision)
         if len(self.pending) == self.count:
+            self.pending.sort(key=lambda d: d.component)
             common = set.intersection(*(set(d.scores) for d in self.pending))
             ids = [i for i in decision.quotes if i in common]
-            columns = [ranks(d.scores[i] for i in ids) for d in self.pending]
-            scores = {i: sum(row) / self.count for i, row in zip(ids, zip(*columns))}
+            columns = [_double_ranks(d.scores[i] for i in ids) for d in self.pending]
+            self._common += len(ids)
+            # Measure redundancy on the exact universe used to construct the ensemble.
+            if len(ids) > 1 and self.count <= 8:
+                for a, b in combinations(range(self.count), 2):
+                    try:
+                        rho = correlation(columns[a], columns[b])
+                    except StatisticsError:
+                        continue
+                    pair = self._pairs.setdefault((a, b), [0.0, 0])
+                    pair[0] += rho
+                    pair[1] += 1
+            weights = [d.rank_weight for d in self.pending]
+            divisor = 2 * sum(weights)
+            scores = {i: Fraction(sum(x * w for x, w in zip(row, weights)), divisor)
+                      for i, row in zip(ids, zip(*columns))}
             self.emit(decision.at_ns, decision.quotes, scores, venue_quotes=decision.venue_quotes)
             self.pending.clear()
+
+
+    def report(self):
+        return {**super().report(), "commonScores": self._common,
+                "rankCorrelations": [dict(left=a, right=b, clocks=count, mean=total/count)
+                                     for (a, b), (total, count) in self._pairs.items()]}
 
 
 class QuoteCoverage(Actor):
@@ -96,6 +122,12 @@ class QuoteCoverage(Actor):
         return self.stats
 
 
+def snapshot_only(cls):
+    return all(getattr(cls, name) is getattr(Factor, name) for name in (
+        "__init__", "on_start", "_session", "on_stop", "on_quote_tick", "handle_quote_tick",
+        "subscribe_quote_ticks", "unsubscribe_quote_ticks", "register_indicator_for_quote_ticks"))
+
+
 def register(engine, study, venues, latency, calendar):
     config = study["config"]
     sampling = study.get("sampled_quotes")
@@ -105,9 +137,11 @@ def register(engine, study, venues, latency, calendar):
     if sampling is not None:
         age = sampling["execution_max_age_ns"]
     modules = study["modules"]
-    has_feed = False
     components = []
-    for module in modules:
+    weights = study.get("rank_weights") or [1] * len(modules)
+    if len(weights) != len(modules) or any(type(w) is not int or not 1 <= w <= 10000 for w in weights):
+        raise ValueError("Expected positive integer rank weights")
+    for module, weight in zip(modules, weights):
         cls = import_module(module).Signal
         if not issubclass(cls, Factor):
             raise TypeError("Expected a native signal actor")
@@ -116,17 +150,16 @@ def register(engine, study, venues, latency, calendar):
         if sampling is not None and cls.on_quote_tick is not SampledQuoteFactor.on_quote_tick:
             raise ValueError("Sampled factors must use the on_sampled_quote hook")
         signal = cls(component_id=module, **config)
+        signal.rank_component = len(components)
+        signal.rank_weight = weight
         components.append(signal)
         # Signal exits use the horizon only for marks, which may land at the close.
         signal.mark_at_close = bool(execution.get("exit_on_deselection"))
         if len(modules) > 1:
             signal.topic = f"factor.component.{module}"
-            # One subscription keeps the native cache current for snapshot-only components.
-            if not study["execute"] and all(getattr(cls, method) is getattr(Factor, method) for method in (
-                    "__init__", "on_start", "_session", "on_stop", "on_quote_tick", "handle_quote_tick",
-                    "subscribe_quote_ticks", "unsubscribe_quote_ticks", "register_indicator_for_quote_ticks")):
-                signal._shared_feed = has_feed
-                has_feed = True
+        # BacktestEngine ingests the configured QuoteTick stream independently
+        # of actor subscriptions. Only register callbacks if the actor needs them.
+        signal._shared_feed = snapshot_only(cls)
         engine.add_actor(signal)
     if len(modules) > 1:
         signal = EqualRanks(len(modules), **config)

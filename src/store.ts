@@ -160,6 +160,23 @@ export class Store{
         UPDATE jobs SET status='ready' WHERE status='running';`);
       for(const table of tables)
         this.db.exec('CREATE TABLE IF NOT EXISTS '+table+'(id TEXT PRIMARY KEY,data TEXT NOT NULL,revision INTEGER NOT NULL DEFAULT 0)');
+      // Keep large receipts out of the listing path. Atomic with each study write.
+      const projection=(row:string)=>'json_remove('+row+".data,'$.brief','$.source','$.receipt','$.literature','$.plan','$.synthesis')";
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS study_index(seq INTEGER PRIMARY KEY,id TEXT UNIQUE,data TEXT,revision INTEGER);
+        CREATE INDEX IF NOT EXISTS study_replays ON study_index(json_extract(data,'$.fingerprint'))
+          WHERE json_extract(data,'$.fingerprint') IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS study_added AFTER INSERT ON studies BEGIN
+          INSERT OR REPLACE INTO study_index VALUES(new.rowid,new.id,${projection('new')},new.revision);
+        END;
+        CREATE TRIGGER IF NOT EXISTS study_updated AFTER UPDATE ON studies BEGIN
+          UPDATE study_index SET data=${projection('new')},revision=new.revision WHERE id=new.id;
+        END;
+        CREATE TRIGGER IF NOT EXISTS study_removed AFTER DELETE ON studies BEGIN
+          DELETE FROM study_index WHERE id=old.id;
+        END;
+        INSERT OR REPLACE INTO study_index SELECT s.rowid,s.id,${projection('s')},s.revision
+          FROM studies s LEFT JOIN study_index i ON s.id=i.id WHERE i.revision IS NOT s.revision;`);
       initializeModelLog(this.db);
       for(const definition of definitions)this.register(definition);
     }catch(error){this.db.close();this.#lock.close();throw error;}

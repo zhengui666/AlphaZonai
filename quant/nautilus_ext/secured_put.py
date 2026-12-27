@@ -6,7 +6,7 @@ from nautilus_trader.model.enums import OptionKind, OrderSide, TimeInForce
 from nautilus_trader.model.instruments import OptionContract
 
 from .execution import CashExecution
-from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment
+from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment, affordable_contracts
 
 
 class CashSecuredPutExecution(CashExecution):
@@ -15,6 +15,8 @@ class CashSecuredPutExecution(CashExecution):
             raise ValueError("Cash-secured puts require IOC entries, intraday signal exits and option fees")
         super().__init__(exit_on_deselection=exit_on_deselection, **settings)
         self._peak_collateral = Decimal(0)
+        self._held = {}
+        self._dirty = set()
 
     def _decision(self, decision):
         ids = []
@@ -54,12 +56,17 @@ class CashSecuredPutExecution(CashExecution):
         return self._collateral(self.cache.instrument(quote.instrument_id), quantity, quote.bid_price)
 
     def _held_collateral(self):
-        total = Decimal(0)
-        for position in self.cache.positions_open(strategy_id=self.id):
-            instrument = self.cache.instrument(position.instrument_id)
-            total += self._collateral(instrument, int(position.quantity),
-                                      instrument.make_price(position.avg_px_open))
-        return total
+        # A fill can change both the remaining size and average opening price.
+        for iid in self._dirty:
+            instrument = self.cache.instrument(iid)
+            positions = self.cache.positions_open(strategy_id=self.id, instrument_id=iid)
+            if positions:
+                self._held[iid] = sum(self._collateral(instrument, int(p.quantity),
+                                      instrument.make_price(p.avg_px_open)) for p in positions)
+            else:
+                self._held.pop(iid, None)
+        self._dirty.clear()
+        return sum(self._held.values(), Decimal(0))
 
     def _entry_budget(self, settled):
         return max(Decimal(0), super()._entry_budget(settled) - self._held_collateral())
@@ -75,8 +82,7 @@ class CashSecuredPutExecution(CashExecution):
             strike = instrument.strike_price.as_decimal() * 100
             budget = cash if weights is None else min(cash, initial * weights.get(instrument.id, 0))
             qty = min(int(quote.bid_size), max(0, int(budget // strike)))
-            while qty and self.entry_put_collateral_usd(quote, qty) > budget:
-                qty -= 1
+            qty = affordable_contracts(qty, budget, lambda n: self.entry_put_collateral_usd(quote, n))
             if qty:
                 cash -= self.entry_put_collateral_usd(quote, qty)
             elif weights is not None and self._sizing_skip(
@@ -132,6 +138,7 @@ class CashSecuredPutExecution(CashExecution):
                 return
 
     def on_order_filled(self, event):
+        self._dirty.add(event.instrument_id)
         entry = event.order_side == OrderSide.SELL
         self._used_through[event.instrument_id, event.order_side] = event.ts_event
         if entry:

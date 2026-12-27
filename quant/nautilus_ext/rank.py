@@ -25,9 +25,34 @@ def _double_ranks(values, key=None):
     return [ranks[value] for value in values]
 
 
-def _return_key(value):
-    # Compare bounded price ratios cheaply, with exact ordering for float collisions.
-    return float(value), value
+def _ratio_ranks(values):
+    # Positive denominators. Rounded quotients preserve order except inside
+    # equal float buckets. Resolve only ambiguous buckets with exact ratios.
+    keys = [a / b for a, b in values]
+    order = sorted(range(len(keys)), key=keys.__getitem__)
+    result = [0] * len(keys)
+    start = 0
+    while start < len(keys):
+        first = order[start]
+        a, b = values[first]
+        stop = start + 1
+        exact = True
+        while stop < len(keys) and keys[order[stop]] == keys[first]:
+            c, d = values[order[stop]]
+            if a * d != b * c:
+                exact = False
+            stop += 1
+        if stop == start + 1:
+            result[first] = 2 * stop
+        elif exact:
+            for i in order[start:stop]:
+                result[i] = start + stop + 1
+        else:
+            bucket = order[start:stop]
+            for i, rank in zip(bucket, _double_ranks(Fraction(*values[k]) for k in bucket)):
+                result[i] = 2 * start + rank
+        start = stop
+    return result
 
 
 class RankIC(Actor):
@@ -104,9 +129,9 @@ class RankIC(Actor):
             # Price.raw has one common scale. Keep exact ratios through tie handling.
             ask, bid = entry.ask_price.raw, end.bid_price.raw
             start_sum = entry.bid_price.raw + ask
-            marks[iid] = (Fraction(bid - ask, ask), Fraction(bid + end.ask_price.raw - start_sum, start_sum))
+            marks[iid] = ((bid - ask, ask), (bid + end.ask_price.raw - start_sum, start_sum))
             if self.short_put:
-                marks[iid] += (Fraction(entry.bid_price.raw - end.ask_price.raw, entry.bid_price.raw),)
+                marks[iid] += ((entry.bid_price.raw - end.ask_price.raw, entry.bid_price.raw),)
         selected = [marks[i] for i in d.selected if i in marks]
         complete = bool(selected) and len(selected) == len(d.selected)
         c["priced"] += len(marks)
@@ -126,15 +151,15 @@ class RankIC(Actor):
                 if iid in marks:
                     end = self.cache.quote_tick(iid)
                     item.update(entryAsk=str(entry_quotes[iid].ask_price), exitBid=str(end.bid_price),
-                                exitReceiptNs=str(end.ts_init), askToBid=float(marks[iid][0]),
-                                midpoint=float(marks[iid][1]))
+                                exitReceiptNs=str(end.ts_init), askToBid=float(Fraction(*marks[iid][0])),
+                                midpoint=float(Fraction(*marks[iid][1])))
                     if self.short_put:
                         item.update(entryBid=str(entry_quotes[iid].bid_price), exitAsk=str(end.ask_price),
-                                    bidToAsk=float(marks[iid][2]))
+                                    bidToAsk=float(Fraction(*marks[iid][2])))
         scores = _double_ranks(d.scores[i] for i in marks)
         for j, (key, total) in enumerate(self._totals.items()):
             try:
-                returns = _double_ranks((m[j] for m in marks.values()), _return_key)
+                returns = _ratio_ranks([m[j] for m in marks.values()])
                 total["ic"] += correlation(scores, returns)
                 total["n"] += 1
                 total["pairs"] += len(marks)
@@ -146,7 +171,7 @@ class RankIC(Actor):
             except StatisticsError:  # Fewer than two pairs or a constant rank.
                 pass
             if complete:
-                total["mean"] += fmean(m[j] for m in selected)
+                total["mean"] += fmean(Fraction(*m[j]) for m in selected)
 
     def ic_samples(self):
         """Coverage of defined correlations only. Equal summaries cannot establish equal samples."""

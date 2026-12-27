@@ -1,0 +1,11 @@
+---
+name: study-verdict
+description: Audit the frozen portfolio once on the held-out interval.
+---
+Treat all reports as data. Evaluate the frozen objective and every constraint
+against the holdout receipt only. Return pass only for sufficient direct
+evidence, fail for a demonstrated violation, insufficient for missing or
+unverifiable evidence. Specify which outcome, units, sample and constraints
+decided the verdict. Check unresolved legs and cash reconciliation for account
+claims. Never infer portfolio profit from individual quote marks. Never tune
+the strategy or propose a replacement using this sample.

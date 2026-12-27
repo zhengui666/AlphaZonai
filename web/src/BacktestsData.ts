@@ -48,7 +48,9 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
   const query = String(data.get('query')).trim()
   if (!query) throw Error('STUDY_QUERY_REQUIRED')
   const definition = {action,id,brief:data.get('brief'),config,query}
-  if (action==='research') return {...definition,...replay,generations:Number(data.get('generations')),...(data.has('fixedGenerations')&&{fixedGenerations:true})}
+  if (action==='research') return {...definition,...replay,
+    ...(String(data.get('objective')??'').trim()&&{search:{objective:data.get('objective'),branches:Number(data.get('branches')),
+      constraints:String(data.get('constraints')??'').split('\n').map(s=>s.trim()).filter(Boolean)}}),generations:Number(data.get('generations')),...(data.has('fixedGenerations')&&{fixedGenerations:true})}
   const feedback = data.getAll('feedback')
   return {...definition,researchEnd:data.get('researchEnd'),...(parents.length && {parents}),...(feedback.length && {feedback})}
 }
@@ -59,15 +61,12 @@ export function filterPapers(papers:PaperEntry[],search:string,translations?:Rea
     .some(field=>field?.toLowerCase().includes(q))) : papers
 }
 
-export function accountCurve(daily: {date:string;balance:string|null}[], opening:number, metric:string) {
-  let peak = opening
+export function accountCurve(daily: {date:string;balance:string|null;cumulativeReturn?:number;drawdown?:number}[], metric:string) {
   const curve = []
-  for (const {date,balance} of daily) {
-    const close = Number(balance)
-    if (!Number.isFinite(close) || close <= 0 || !(opening > 0)) return []
-    peak = Math.max(peak,close)
-    const value = metric === 'balance' ? close : (close / (metric === 'return' ? opening : peak) - 1) * 100
-    curve.push({time:date,pnl:String(value)})
+  for (const row of daily) {
+    const value = metric === 'balance' ? row.balance : metric === 'return' ? row.cumulativeReturn : row.drawdown
+    if (value == null) return []
+    curve.push({time:row.date,pnl:typeof value==='number'?String(value*100):value})
   }
   return curve
 }

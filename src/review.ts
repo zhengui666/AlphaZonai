@@ -2,6 +2,7 @@ import {tableRecord,workflowJob,type JobId,type JobRuntime,type Tx} from './stor
 import type {Context} from './store.ts';
 import {z} from 'zod';
 import {isDeepStrictEqual} from 'node:util';
+import {readSnapshots} from './review-money.ts';
 import {PerformanceReport} from './performance.ts';
 import {strategyId} from './strategy.ts';
 import {defaultReview,type ReviewSettings} from './settings.ts';
@@ -75,7 +76,7 @@ function failed(id:string,error:unknown,api:Runtime,ctx:Context){
   return api.commit(tx=>finish(tx,id,{},code),ctx);
 }
 
-export function createPerformanceReview(ask:Ask,parse:(answer:string)=>unknown){
+export function createPerformanceReview(ask:Ask,parse:(answer:string)=>unknown,python=async()=>'python3'){
   return workflowJob<Input,State,null>({
     name:'alphazonai.performance_review',initial:()=>({phase:'prepare'}),
     abort:(task,api,ctx)=>api.commit(async tx=>{
@@ -93,7 +94,7 @@ export function createPerformanceReview(ask:Ask,parse:(answer:string)=>unknown){
             if(!report)throw Error('PERFORMANCE_REPORT_MISSING');
             reports.push(report);
           }
-          context=reviewContext(reports,objective,language,period);
+          context=reviewContext(reports,objective,language,period,await readSnapshots(await python(),reports,period,api.signal));
         }catch(e){return failed(id,e,api,ctx);}
         return api.commit(async tx=>{
           await tx.edit(ReviewInputs,id,context);

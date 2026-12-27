@@ -178,7 +178,17 @@ export async function updateOwner(tx:Tx,request:Request,reason?:string){
   const progress={status:reason?'blocked' as const:'generating' as const,
     blockedCallId:blocked?String(blocked.id):undefined,error:reason};
   Object.assign(factor,progress);
-  if(factor.researchId)Object.assign(await tx.edit(StudyRecord,factor.researchId,null),progress);
+  if(factor.researchId){
+    const branch=await tx.edit(StudyRecord,factor.researchId,null);
+    Object.assign(branch,progress);
+    if(branch.search||branch.researchId){
+      const parent=branch.search?branch:await tx.edit(StudyRecord,branch.researchId!,null);
+      const other=tx.db.prepare(`SELECT c.id,c.error_code FROM model_calls c JOIN jobs j ON c.task_id=j.id
+        WHERE j.root_id=? AND c.status='blocked' ORDER BY c.created_at LIMIT 1`).get(parent.task!);
+      Object.assign(parent,other?{status:'blocked',error:other.error_code,blockedCallId:other.id}:
+        {status:'generating',error:undefined,blockedCallId:undefined});
+    }
+  }
 }
 export function modelUsage(tx:Tx){
   const models:Record<string,Partial<Usage>&{incomplete:boolean;recorded:number;missing:number;pending:number}>={};
@@ -197,7 +207,9 @@ export function modelUsage(tx:Tx){
 // A research task owns its generations and replays. Count actual attempts, including retries.
 export function studyUsage(tx:Tx,task:string){
   return tx.db.prepare(`
-    SELECT purpose,model,count(*) attempts,
+    SELECT purpose,model,connection,count(*) attempts,
+      count(json_extract(usage_json,'$.cachedInputTokens')) measured,
+      sum(coalesce(json_extract(usage_json,'$.cachedInputTokens'),0)>0) hits,
       count(json_extract(usage_json,'$.totalTokens')) recorded,
       count(json_extract(timing_json,'$.durationMs')) timed,
       sum(coalesce(json_extract(usage_json,'$.totalTokens'),0)) totalTokens,
@@ -207,6 +219,6 @@ export function studyUsage(tx:Tx,task:string){
       sum(coalesce(json_extract(timing_json,'$.durationMs'),0)) durationMs,
       sum(a.status='running') pending,sum(a.status!='running' AND usage_json IS NULL) missing
     FROM model_calls c JOIN model_attempts a ON a.call_id=c.id
-    WHERE task_id=? AND owner_type='study' GROUP BY purpose,model ORDER BY min(c.rowid)
-  `).all(task);
+    WHERE (task_id=? OR task_id IN (SELECT id FROM jobs WHERE root_id=?)) AND owner_type='study' GROUP BY purpose,model,connection ORDER BY min(c.rowid)
+  `).all(task,task);
 }

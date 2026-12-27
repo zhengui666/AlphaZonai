@@ -13,6 +13,16 @@ export function researchWindow(start:string,end:string,generations:number,index=
   return {start:boundary(index),end:boundary(index+1)};
 }
 
+export function portfolioDates(start:string,end:string,dates:string[],rounds:number,
+  search:{validationStart?:string;holdoutStart?:string}){
+  const days=dates.filter(d=>start<=d&&d<end);
+  const validationStart=search.validationStart??days[Math.floor(days.length*.6)];
+  const holdoutStart=search.holdoutStart??days[Math.floor(days.length*.8)];
+  if(!days.includes(validationStart)||!days.includes(holdoutStart)||validationStart>=holdoutStart||
+    days.indexOf(validationStart)<rounds)throw Error('STUDY_RESEARCH_DATES');
+  return {validationStart,holdoutStart};
+}
+
 type Schedule = {dates:string[]; inputs?:string[]; observationOnly?:boolean}
 export function signalsOnly(target:Omit<Schedule,'dates'>){
   return !!target.observationOnly || (target.inputs?.length===1 && target.inputs[0]==='TradeTick');

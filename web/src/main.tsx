@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react'
+import {lazy,Suspense,useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
 import {BookOpen, ChartNoAxesCombined, Globe2, History, LineChart, Layers3, LayoutGrid, Settings as Gear} from 'lucide-react'
 import {language, link, route, translate, type Language, type PageProps} from './client'
@@ -6,11 +6,11 @@ import {LanguageContext} from './shared'
 import logo from './logo.svg'
 import './app.css'
 import {Research} from './Research'
-import {NativeStudy} from './NativeStudy'
-import {Papers} from './Papers'
-import {Performance} from './Performance'
-import {Reviews} from './review-pages'
-import {Settings} from './Settings'
+const NativeStudy=lazy(()=>import('./NativeStudy').then(m=>({default:m.NativeStudy})))
+const Papers=lazy(()=>import('./Papers').then(m=>({default:m.Papers})))
+const Performance=lazy(()=>import('./Performance').then(m=>({default:m.Performance})))
+const Reviews=lazy(()=>import('./review-pages').then(m=>({default:m.Reviews})))
+const Settings=lazy(()=>import('./Settings').then(m=>({default:m.Settings})))
 
 const languageKey = 'alphazonai.language'
 function initialLanguage() {
@@ -87,7 +87,7 @@ function App() {
         </div>
       </div>
     </header>
-    <main><Screen {...page} key={section==='signals' ? section : page.parts.join('/')}/></main>
+    <main><Suspense fallback={<div role="status">…</div>}><Screen {...page} key={section==='signals' ? section : page.parts.join('/')}/></Suspense></main>
   </LanguageContext.Provider>
 }
 

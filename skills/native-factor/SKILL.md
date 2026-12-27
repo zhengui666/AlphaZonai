@@ -178,3 +178,13 @@ The research cutoff limits the literature and training information supplied
 to you. It is not a trading deadline. The receiver runs later sessions.
 Use each session's open_ns and close_ns for signal availability and labels.
 Never embed the research cutoff in runtime checks or stop scoring after it.
+
+### Portfolio research on historical option chains
+
+For standard option rosters call self.option_chains() inside score. The immutable
+mapping groups contracts by (underlying, expiration_ns, multiplier, option_kind).
+Each value is a tuple of (strike_price, instrument_id) sorted by strike. Intersect
+with quotes before using a contract. Check environment.optionStructure. Keep
+straddles paired by expiry and strike, and credit verticals paired by expiry,
+kind and underlying. A signal rank weight and a cash allocation are distinct.
+Use an input-independent snapshot score when history is unnecessary.

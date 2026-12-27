@@ -1,4 +1,4 @@
-import {utc,observed,executions,nativeCurrencies,scopeKey} from './review-money.ts';
+import {utc,observed,type SnapshotGroup,nativeCurrencies,scopeKey} from './review-money.ts';
 import type {Report} from './performance.ts';
 
 export type ReviewPeriod={start:string;end:string;date?:string};
@@ -19,27 +19,21 @@ export function hasDailyActivity(report:Report,period:ReviewPeriod){
     (p.closed&&inside(p.closed))||carried(p)||(!p.closed&&inside(report.asOf)&&Date.parse(p.opened)<=Date.parse(report.asOf)));
 }
 
-export function dailySources(reports:Report[],period:ReviewPeriod){
+export function dailySources(reports:Report[],period:ReviewPeriod,groups:SnapshotGroup[]){
   const start=Date.parse(period.start),end=Date.parse(period.end);
   const scopes=Map.groupBy(reports,scopeKey);
-  return [...scopes.values()].map(captures=>{
+  return [...scopes.values()].map((captures,i)=>{
     captures.sort((a,b)=>utc(b.asOf).localeCompare(utc(a.asOf))||a.id.localeCompare(b.id));
     const primary=captures[0],owners=new Map<Fill|Position,string>();
-    const {unique}=executions(captures,period),cycles=new Set<string>(),closed:Position[]=[],atEnd:Position[]=[];
-    const contributors=new Set<string>();
-    for(const capture of captures){
-      const {inside,carried}=dayBounds(period,capture);
-      for(const p of capture.positions){
-        const closedToday=p.closed&&inside(p.closed);
-        if(!closedToday&&!carried(p))continue;
-        // The first native fill survives a NETTING cycle's snapshot ID change.
-        const key=JSON.stringify([p.instrument,utc(p.opened),p.side,p.openingTradeId??p.tradeIds[0]??p.id]);
-        if(cycles.has(key))continue;
-        cycles.add(key);owners.set(p,capture.id);contributors.add(capture.id);
-        (closedToday?closed:atEnd).push(p);
-      }
+    const byId=new Map(captures.map(r=>[r.id,r]));
+    const closed:Position[]=[],atEnd:Position[]=[],contributors=new Set<string>();
+    for(const {owner,index,closed:done} of groups[i].positions){
+      const position=byId.get(owner)!.positions[index];
+      owners.set(position,owner);contributors.add(owner);
+      (done?closed:atEnd).push(position);
     }
-    const fills=unique.map(({fill,owner,conflict})=>{
+    const fills=groups[i].fills.map(({owner,index,conflict})=>{
+      const fill=byId.get(owner)!.fills[index];
       const row=conflict?{...fill,commission:null}:fill;
       owners.set(row,owner);contributors.add(owner);
       return row;

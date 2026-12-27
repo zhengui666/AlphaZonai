@@ -12,6 +12,20 @@ from nautilus_trader.model.instruments import Equity, OptionContract
 from nautilus_trader.model.objects import Money
 
 
+def affordable_contracts(limit, budget, required):
+    """Largest whole quantity for a nondecreasing fee-inclusive cash bound."""
+    if not limit or required(limit) <= budget:
+        return limit
+    low, high = 0, limit - 1
+    while low < high:
+        mid = (low + high + 1) // 2
+        if required(mid) <= budget:
+            low = mid
+        else:
+            high = mid - 1
+    return low
+
+
 class PurchaseFeeRule:
     def affordable(self, budget, price, notional_for=None):
         low, high = 0, max(0, int(budget // price))

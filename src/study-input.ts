@@ -7,14 +7,23 @@ const generationInput={id,brief:z.string().max(8000).trim().min(1),query:z.strin
   config:z.record(z.string(),z.json())};
 export const validSource=(source:string)=>source.trim().length>0&&source.isWellFormed()&&Buffer.byteLength(source)<=256000;
 export const validTitle=(title:string)=>title.trim().length>0&&title.isWellFormed()&&[...title.trim()].length<=96;
+const weights=z.array(z.int().min(1).max(10000)).min(1);
+export const portfolioSearch=z.strictObject({
+  objective:z.string().trim().min(1).max(1000),
+  constraints:z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+  rankWeights:weights.optional(),
+  branches:z.int().min(2).max(8).default(4),
+  validationStart:date.optional(),holdoutStart:date.optional(),
+});
+export type Search=z.infer<typeof portfolioSearch>;
 export const request=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('import'),id,title:z.string().refine(validTitle).transform(value=>value.trim()),
     source:z.string().refine(validSource),config:generationInput.config,researchEnd:date}),
   z.strictObject({action:z.literal('generate'),...generationInput,
     parents:ids.optional(),feedback:ids.optional(),researchEnd:date}),
-  z.strictObject({action:z.literal('research'),...generationInput,target:z.string().min(1),
+  z.strictObject({action:z.literal('research'),search:portfolioSearch.optional(),...generationInput,target:z.string().min(1),
     start:date,end:date,fixedGenerations:z.boolean().optional(),generations:z.int().positive().default(3),execute:z.boolean()}),
-  z.strictObject({action:z.literal('replay'),id,factors:ids,fromReplay:id.optional(),
+  z.strictObject({action:z.literal('replay'),id,factors:ids,rankWeights:weights.optional(),fromReplay:id.optional(),
     target:z.string().min(1),start:date,end:date,execute:z.boolean(),retrospective:z.boolean().optional()}),
 ]);
 

@@ -280,6 +280,13 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
         {!replay && !importing && <label className="field">{t('资料关键词（英文）','Search keywords')}
           <input name="query" defaultValue={keywords} maxLength={300} required/>
         </label>}
+        {auto && <fieldset className="stack">
+          <legend>{t('多因子组合研究（可选）','Portfolio search (optional)')}</legend>
+          <label className="field">{t('填写主指标和方向以启用','Enter metric and direction to enable')}<input name="objective" maxLength={1000}/></label>
+          <label className="field">{t('约束，每行一条','Constraints, one per line')}<textarea name="constraints"/></label>
+          <label className="field">{t('并行分支','Branches')}<input type="number" name="branches" min="2" max="8" defaultValue="4"/></label>
+          <small>{t('按交易日分为开发 60%、验证 20%、留出 20%。','Scheduled days split into 60% development, 20% validation and 20% holdout.')}</small>
+        </fieldset>}
         {auto && <label className="field">{t('研究轮数','Rounds')}
           <input name="generations" type="number" min="1" value={rounds || ''} onChange={e=>setRounds(Number(e.target.value))} required/>
         </label>}

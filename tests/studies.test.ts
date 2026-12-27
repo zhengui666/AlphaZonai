@@ -24,6 +24,9 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
       const turnId=randomUUID();
       await request.onTurn(turnId);
       const reply=value=>({turnId,retryCount:0,text:JSON.stringify(value)});
+      if(fields.includes("hypotheses"))return reply({hypotheses:Array.from({length:input.count},(_,i)=>"test "+i)});
+      if(fields.includes("outcome"))return reply({outcome:'insufficient',reason:'small sample'});
+      if(fields.includes("selected"))return reply({selected:0,reason:"full basket"});
       if(fields.includes('plan')){plans.push(input);return reply({plan:'Compare spreads'});}
       if(fields.includes('topic')){
         diagnoses.push(input);
@@ -494,4 +497,35 @@ test('retrying a saved reading keeps its original paper ID schema',async t=>{
   await ask(api,ctx,'study:literature',prompt,{ownerId,model});
   assert.ok(schema.properties.notes.items.required.includes('paperId'));
   assert.ok(!schema.required.includes('relevance'));
+});
+
+test('portfolio shares first reading, compares singles and exclusions, then freezes one holdout', async t=>{
+  const runs=[];
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
+    return {turnId,retryCount:0,text:JSON.stringify({title,source:'code '+title})};
+  },async(_settings,_target,input)=>{
+    runs.push(input);
+    return {metrics:{study:{rank:{askToBid:{rankIC:.1}}}}};
+  });
+  const request={action:'research',id:randomUUID(),brief:'spreads',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-11',execute:false,generations:1,
+    search:{objective:'Higher IC',branches:3,rankWeights:[1,2,3]}};
+  const dates=Array.from({length:10},(_,i)=>'2016-12-'+String(i+1).padStart(2,'0'));
+  const plan=await app.finish(request,async()=>({dates,inputs:['QuoteTick']}));
+  assert.equal(plan.status,'completed',plan.error);
+  assert.equal(app.readings.length,1);
+  assert.equal(plan.validationIds.length,7);
+  assert.equal(plan.selectedReplay,plan.validationIds[0]);
+  assert.equal(runs.length,11);
+  assert.equal(runs.at(-1).study.factors.length,3);
+  assert.deepEqual(runs.at(-1).study.rankWeights,[1,2,3]);
+  assert.ok(runs.every(r=>r.study.windowed));
+  assert.equal(plan.verdict.outcome,'insufficient');
+  assert.equal(measurePromptCache(app.root.db,plan.id).overall.requests,13);
+  assert.equal(runs.filter(r=>r.start.startsWith('2016-12-09')).length,1);
+  assert.equal((await app.submit(request)).status,200);
+  assert.equal((await app.submit({...request,search:undefined})).status,409);
 });
