@@ -54,3 +54,13 @@ test('native recovery releases only its own estimated delay and preserves Retry-
   (await first)();
   (await second)();
 });
+
+test('replay slots start at configured capacity without model warmup',async()=>{
+  const queue=new TurnQueue(3),signal=new AbortController().signal;
+  const take=()=>queue.acquire('replay',3,signal);
+  const pending=[take(),take(),take(),take()];
+  assert.equal(queue.active,3);
+  (await pending[0])();
+  for(const release of await Promise.all(pending.slice(1)))release();
+  assert.equal(queue.active,0);
+});

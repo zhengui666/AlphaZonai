@@ -10,7 +10,8 @@ export class TurnQueue {
   active=0;
   pending=new Map<string,Set<Waiter>>();
   private ceiling=2;
-  private limit=2;
+  private limit:number;
+  constructor(initial=2){this.limit=initial;}
   private clean=0;
   private pauses=new Map<string,number>();
   private timer?:NodeJS.Timeout;

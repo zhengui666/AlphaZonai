@@ -145,9 +145,11 @@ export function holdoutIssue(sessions:StudyReceipt['metrics']['study']['sessions
 }
 
 export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,search=searchLiterature){
-  const queue=new TurnQueue();
+  const configured=Number(process.env.ALPHA_BACKTEST_CONCURRENCY);
+  const concurrency=Number.isSafeInteger(configured)&&configured>0?configured:2;
+  const queue=new TurnQueue(concurrency);
   const limited:typeof receive=async(settings,target,request,signal)=>{
-    const release=await queue.acquire(target,2,signal);
+    const release=await queue.acquire(target,concurrency,signal);
     try{return await receive(settings,target,request,signal);}finally{release();}
   };
   const task:ReturnType<typeof workflowJob<Input,{phase:'run';diagnose?:boolean},null>>=workflowJob<Input,{phase:'run';diagnose?:boolean},null>({
