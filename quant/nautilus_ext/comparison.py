@@ -83,8 +83,34 @@ def compare(base, candidate):
     return report
 
 
+def control_mask(metric, rows):
+    """Strictly outperform every standalone control on identical validation dates."""
+    if metric not in ("netPnl", "worstBlockNet", "netExBestDay"):
+        raise ValueError("Unsupported control metric")
+
+    def read(row):
+        sessions = row.get("sessions") or {}
+        evidence = sessions.get("stability") or {}
+        dates = tuple((b["first"], b["last"]) for b in evidence.get("blocks", []))
+        if (len(dates) != 3 or sessions.get("invalidSessions") != 0 or not sessions.get("fills")
+                or row.get("status") != "reconciled" or row.get("ineligible")):
+            return None
+        amount = (sessions if metric == "netPnl" else evidence).get(metric)
+        if not isinstance(amount, str):
+            return None
+        value = Decimal(amount)
+        return (dates, value) if value.is_finite() else None
+
+    values = [read(row) for row in rows]
+    controls = [value for row, value in zip(rows, values) if row["count"] == 1]
+    return [bool(row["count"] > 1 and candidate and len(controls) >= 2 and
+                 all(c and c[0] == candidate[0] and candidate[1] > c[1] for c in controls))
+            for row, candidate in zip(rows, values)]
+
+
 if __name__ == "__main__":
     try:
-        print(json.dumps(compare(*json.load(sys.stdin)), allow_nan=False))
+        operation = control_mask if sys.argv[1:] == ["--controls"] else compare
+        print(json.dumps(operation(*json.load(sys.stdin)), allow_nan=False))
     except (KeyError, ValueError, ArithmeticError, TypeError):
         sys.exit(2)

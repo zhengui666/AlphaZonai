@@ -12,7 +12,7 @@ import type {ModelChoice} from './model-settings.ts';
 import {type Factor,archivePapers,annotatedReading,paperId,readingList,checkResearch,linkResearch} from './papers.ts';
 import {verdict,selection,branches,nativeFactor,parentDiagnosis,studyDiagnosis,studyPlan,studyLiterature} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
-import {compareReceipts,type Comparison} from './comparison.ts';
+import {compareReceipts,controlMask,type Comparison} from './comparison.ts';
 import {targetSummary,type TargetSummary,callTarget,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
 
 export type Workers={nautilusSettings:()=>Promise<ReceiverSettings>};
@@ -118,6 +118,32 @@ async function addReplay(tx:Tx,plan:StudyRecord,factorId:string,dates?:string[])
 
 const iso=(date:string)=>new Date(date).toISOString();
 
+const tooFewPositive='Too few profitable blocks.';
+const blockEvidence=z.object({
+  blocks:z.array(z.object({activeDays:z.int().nonnegative()})).length(3),
+  positiveBlocks:z.int().min(0).max(3),
+});
+
+// Apply only the task's explicit constraints to the native receipt.
+function stabilityIssue(sessions:unknown,rule:Search['stability']){
+  if(!rule)return;
+  const result=z.object({stability:blockEvidence}).safeParse(sessions);
+  if(!result.success)return 'Missing chronological block evidence.';
+  const {blocks,positiveBlocks}=result.data.stability;
+  if(blocks.some(b=>b.activeDays<rule.minActiveDaysPerBlock))return 'Insufficient active dates per block.';
+  if(positiveBlocks<rule.minPositiveBlocks)return tooFewPositive;
+}
+
+export function holdoutIssue(sessions:StudyReceipt['metrics']['study']['sessions'],rule:Search['stability']){
+  const reason=stabilityIssue(sessions,rule);
+  if(reason)return {outcome:reason===tooFewPositive?'fail' as const:'insufficient' as const,reason};
+  if(!rule?.holdoutProfit)return;
+  const evidence=sessions?.stability?.[rule.holdoutProfit];
+  if(evidence===undefined)return {outcome:'insufficient' as const,reason:'Missing native holdout profit evidence.'};
+  if(!evidence)return {outcome:'fail' as const,reason:rule.holdoutProfit==='positiveNet'
+    ?'Nonpositive holdout net P&L.':'Nonpositive holdout net P&L after removing the best day.'};
+}
+
 export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,search=searchLiterature){
   const queue=new TurnQueue();
   const limited:typeof receive=async(settings,target,request,signal)=>{
@@ -137,7 +163,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
       const root=(await api.snapshot(StudyRecord,input.id,ctx))!;
       if(root.search){
         const {search:spec,split}=root;
-        const contract={brief:root.brief,objective:spec.objective,constraints:spec.constraints,
+        const contract={brief:root.brief,objective:spec.objective,stability:spec.stability,constraints:spec.constraints,
           config:root.config,environment:root.environment,execute:root.execute,marketContext:input.destination?.target.marketContext};
         const wait=(on:string[])=>({status:'waiting',checkpoint:{phase:'run'},on,policy:'allSettled'} as const);
         const finish={status:'terminal',outcome:{status:'completed',result:null}} as const;
@@ -225,11 +251,25 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             const reports=await api.transaction(tx=>root.validationIds!.map(key=>{
               const r=getStudy(tx,key)!;
               const titles=r.factors!.map(k=>getStudy(tx,k)!.title);
-              if(!r.receipt)return {titles,error:r.error??'failed'};
+              if(!r.receipt)return {titles,error:r.error??'failed',ineligible:'Missing receipt.',costs:undefined,sessions:undefined};
               const f=feedback(r);
-              return {titles,rankWeights:r.rankWeights,...f,factor:diagnosticTable(f.factor)};
+              // A losing single is still a valid control if coverage is adequate.
+              const rule=spec.stability;
+              const issue=stabilityIssue(f.sessions,rule&&titles.length===1?{...rule,minPositiveBlocks:0}:rule);
+              return {titles,rankWeights:r.rankWeights,...f,factor:diagnosticTable(f.factor),
+                ...(issue?{ineligible:issue}:{})};
             }));
-            const decision=selection.parse(json(await ask(api,ctx,'study:selection',JSON.stringify({...contract,reports}),
+            if(spec.stability?.beatSinglesBy){
+              const mask=await controlMask(input.destination!.python,spec.stability.beatSinglesBy,reports.map(r=>({
+                count:r.titles.length,sessions:r.sessions,status:r.costs?.status,ineligible:r.ineligible,
+              })),api.signal);
+              for(const [i,r] of reports.entries()){
+                if(r.titles.length>1&&!mask[i]&&!r.ineligible)r.ineligible='Did not establish superiority to all single controls.';
+              }
+            }
+            const abstain=spec.stability&&!reports.some(r=>r.titles.length>1&&!('error' in r)&&
+              !r.ineligible&&r.sessions?.invalidSessions===0&&r.costs?.status==='reconciled');
+            const decision=abstain?{selected:-1,reason:'No reconciled combination satisfied the block and control constraints.'}:selection.parse(json(await ask(api,ctx,'study:selection',JSON.stringify({...contract,reports}),
               {ownerId:root.id,model:input.models!.diagnostician!})));
             return await api.commit(async tx=>{
               const parent=await tx.edit(StudyRecord,root.id,null);
@@ -237,7 +277,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               if(decision.selected===-1){parent.status='completed';return finish;}
               const selected=getStudy(tx,root.validationIds![decision.selected]??'');
               const study=selected?.receipt?.metrics.study;
-              if(!study||!selected?.factors||selected.factors.length<2||
+              if(!study||reports[decision.selected]?.ineligible||!selected?.factors||selected.factors.length<2||
                 (root.execute&&(!study.sessions||study.sessions.invalidSessions.length||study.costs?.status!=='reconciled')))
                 throw Error('STUDY_SELECTION_INVALID');
               parent.selectedReplay=selected.id;
@@ -250,7 +290,9 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           if(!result?.receipt)throw Error('STUDY_HOLDOUT_FAILED');
           const metrics=result.receipt.metrics.study;
           const invalid=root.execute&&(!metrics.sessions||metrics.sessions.invalidSessions.length||metrics.costs?.status!=='reconciled');
+          const issue=holdoutIssue(metrics.sessions,spec.stability);
           const assessment=invalid?{outcome:'insufficient' as const,reason:'Unreconciled or invalid holdout account.'}:
+            issue??
             verdict.parse(json(await ask(api,ctx,'study:verdict',JSON.stringify({...contract,holdout:feedback(result)}),
               {ownerId:root.id,model:input.models!.diagnostician!})));
           return await api.commit(async tx=>{
@@ -495,6 +537,13 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
     if(environment?.observationOnly||!environment?.inputs.includes('QuoteTick'))return failure(400,'STRATEGY_PLAN_INVALID');
     try{split=portfolioDates(data.start,data.end,dates??[],data.generations,data.search);}
     catch{return failure(400,'STUDY_RESEARCH_DATES');}
+    if(data.search.stability){
+      if(!data.execute)return failure(400,'STRATEGY_PLAN_INVALID');
+      const required=data.search.stability.minActiveDaysPerBlock*3;
+      const {validationStart,holdoutStart}=split;
+      if([[validationStart,holdoutStart],[holdoutStart,data.end]].some(([a,b])=>
+        dates!.filter(day=>a<=day&&day<b).length<required))return failure(400,'STUDY_RESEARCH_DATES');
+    }
   }
   const selected=data.action==='generate'||data.action==='research'
     ?await models(data.action==='research'||!!data.feedback?.length):undefined;

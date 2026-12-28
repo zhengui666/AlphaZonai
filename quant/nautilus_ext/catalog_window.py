@@ -4,9 +4,37 @@ import os
 from pathlib import Path
 import shutil
 
-import pyarrow as pa
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
+import fcntl
+from hashlib import sha256
+import re
+import tempfile
+
+
+def replay_catalog(root, target, end, profile):
+    """Only reuse windows for operator-pinned immutable catalogs in private storage."""
+    cache = profile.get("window_cache")
+    digest = profile.get("immutable_catalog_sha256")
+    if not cache:
+        return visible_catalog(root, target, end)
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise ValueError("Window cache requires immutable_catalog_sha256")
+    directory = Path(cache)
+    if not directory.is_absolute():
+        raise ValueError("Expected absolute window cache path")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.stat()
+    if info.st_uid != os.getuid() or info.st_mode & 0o077 or directory.is_symlink():
+        raise ValueError("Window cache must be private to receiver")
+    key = sha256(repr((str(root), digest, end.isoformat(), sha256(Path(__file__).read_bytes()).hexdigest())).encode()).hexdigest()
+    view = directory / key
+    # A reader only ever observes a completed directory. Workers mount just
+    # this one window read-only. Evict old windows only while jobs are idle.
+    with (directory / (key + ".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not view.exists():
+            with tempfile.TemporaryDirectory(dir=directory) as tmp:
+                visible_catalog(root, Path(tmp) / "new", end).rename(view)
+    return view
 
 
 def _copy(source, dest):
@@ -18,15 +46,23 @@ def _copy(source, dest):
 
 
 def visible_catalog(root: Path, target: Path, end: datetime):
+    target.mkdir()
+    return populate_catalog(root, target, end)
+
+
+def populate_catalog(root, target, end):
+    """Populate a fresh directory before releasing the worker's request."""
+    import pyarrow as pa
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
     # Keep earlier bars for historical requests. Only dated time series and
     # native instrument definitions are visible in portfolio research.
     cutoff = int(end.timestamp()) * 1_000_000_000
-    target.mkdir()
     for source in (root / 'data').rglob('*.parquet'):
         dest = target / source.relative_to(root)
         reader = pq.ParquetFile(source)
-        schema = reader.schema_arrow
-        if 'ts_init' not in schema.names:
+        if 'ts_init' not in reader.schema.names:
             raise ValueError("Unknown catalog time schema")
         index = reader.schema.names.index('ts_init')
         groups = [reader.metadata.row_group(i).column(index).statistics for i in range(reader.num_row_groups)]
@@ -44,7 +80,7 @@ def visible_catalog(root: Path, target: Path, end: datetime):
                 if filtered.num_rows:
                     if writer is None:
                         dest.parent.mkdir(parents=True, exist_ok=True)
-                        writer = pq.ParquetWriter(dest, schema)
+                        writer = pq.ParquetWriter(dest, reader.schema_arrow)
                     writer.write_batch(filtered)
         finally:
             if writer:

@@ -171,3 +171,34 @@ Each portfolio replay mounts a read-only view through the exclusive end, includi
 Only set `immutable_catalog_sha256` in a receiver profile for immutable data with an operator-verified SHA-256 manifest covering all inputs. Change the digest and profile whenever inputs change. This opts automatic studies into cross-task replay reuse for identical source, target, computation code, time, configuration and weights. The receiver trusts this declaration. Omit it for mutable inputs. Explicit manual replays always run.
 
 List studies with optional `limit` (1–500), `before` (the previous page's `next`) and `q` (title, query or ID). Unpaged clients remain supported. Use ETags to revalidate list and detail responses.
+
+For cash portfolio studies, optionally add `"stability":{"minActiveDaysPerBlock":2,"minPositiveBlocks":2}`
+to the search JSON. Each of validation and holdout is divided into three
+contiguous blocks of scheduled sessions. This example requires trades on
+at least two days in each block and strictly positive net P&L in at least
+two blocks of each window. The two thresholds default to 1 and 0 when the
+object is present. Omit the object for no gate. The receiver reports USD
+net per block and total net excluding the largest daily change. Cash and
+settlement carry across blocks. No model-call or token ceiling is added.
+
+To reuse filtered history across factors, set `window_cache` in the receiver
+profile to a dedicated absolute directory owned by the receiver (0700).
+It requires an operator-verified `immutable_catalog_sha256`. Keep both paths
+outside runtime mounts and outside the input catalog. Use a local filesystem
+with locking and atomic rename. Complete views can hard-link source files.
+Never modify the input in place. Replace the digest for new data and clear
+old views while jobs are stopped. Without this option each study constructs
+a fresh private view as Nautilus imports in its isolated process.
+
+The optional `stability.beatSinglesBy` requires a combination to strictly
+beat every standalone validation control by `netPnl`, `worstBlockNet`, or
+`netExBestDay`. Missing, misaligned, unreconciled or under-sampled controls
+prevent selection. A losing single still counts as a control. This comparison
+never opens a second holdout. No portfolio is selected if all combinations
+fail the validation rules.
+
+Use `stability.holdoutProfit` only when the task explicitly requires positive
+net P&L (`positiveNet`) or positive net after removing the best day
+(`positiveExBestDay`). A failed native condition forces failure. Missing
+evidence forces an insufficient verdict. Passing the numeric check still
+requires the independent model to review the remaining constraints.

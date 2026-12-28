@@ -52,7 +52,7 @@ const commands={
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{...inputs,'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional validationStart and holdoutStart.'),target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
+    options:{...inputs,'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional stability, validationStart and holdoutStart.'),target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
       'fixed-generations':arg('boolean','Run the requested number of generations even if the diagnosis recommends stopping.')}},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),

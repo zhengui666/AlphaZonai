@@ -40,13 +40,18 @@ def normalize_time(text):
     return value.astimezone(timezone.utc)
 
 
-def isolated_result(command, payload, seconds):
+def isolated_result(command, payload, seconds, prepare=None):
     # Use a bounded stdio protocol. The sandbox need not have any writable host mount.
     output = bytearray()
     payload = memoryview(payload)
     deadline = time.monotonic() + seconds
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p, selectors.DefaultSelector() as sel:
         try:
+            # Worker imports Nautilus concurrently. Its main() blocks on JSON
+            # before loading user modules or querying any catalog.
+            if prepare:
+                prepare()
+                deadline = time.monotonic() + seconds
             sel.register(p.stdin, selectors.EVENT_WRITE)
             sel.register(p.stdout, selectors.EVENT_READ)
             while sel.get_map():
@@ -167,12 +172,19 @@ def run_backtest(profile, request):
         raise ValueError("Invalid native backtest profile")
     with tempfile.TemporaryDirectory(prefix="alpha-backtest-") as tmp:
         temp = Path(tmp)
+        prepare = None
         if study.get("windowed"):
-            from nautilus_ext.catalog_window import visible_catalog
+            from nautilus_ext.catalog_window import populate_catalog, replay_catalog
 
             if profile.get("ordered_history"):
                 raise ReceiverError("STRATEGY_PLAN_INVALID", "Portfolio research requires quote data")
-            catalog = visible_catalog(catalog, temp / "visible", end)
+            if profile.get("window_cache"):
+                catalog = replay_catalog(catalog, temp / "visible", end, profile)
+            else:
+                from functools import partial
+                source_root, catalog = catalog, temp / "visible"
+                catalog.mkdir()
+                prepare = partial(populate_catalog, source_root, catalog, end)
             schedule = [row for row in schedule if release_date(row) < end]
         source_binds = []
         for module, text in sources.items():
@@ -210,7 +222,7 @@ def run_backtest(profile, request):
             seconds = int(os.environ.get("ALPHA_BACKTEST_TIMEOUT_SECONDS", "900"))
             if not 0 < seconds <= 2_147_478:
                 raise ValueError("Invalid receiver time limit")
-            metrics = isolated_result(sandbox, json.dumps(payload).encode(), seconds=seconds)
+            metrics = isolated_result(sandbox, json.dumps(payload).encode(), seconds=seconds, prepare=prepare)
         except subprocess.TimeoutExpired:
             raise ReceiverError("STRATEGY_RECEIVER_TIMEOUT", "Backtest timed out") from None
         except OSError:

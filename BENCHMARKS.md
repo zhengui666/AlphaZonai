@@ -163,3 +163,139 @@ includes inference, queueing, profile inspection and replay, excluding data
 conversion, model loading and offline retrospective checks. One trial per
 condition demonstrates reuse and does not establish a production latency
 distribution. No OpenAI provider cache or billing data was available.
+
+## 0.12 experiment on sparse historical options
+
+### Data and replay protocol
+
+The new [SPY archive](https://github.com/ishmael07/spy0dte-bots/tree/8c76c1c2a757f96a5db63f04a24f09c473d3a5e3/alpaca/runtime/data/live)
+contains Alpaca indicative snapshots and some delayed trade closes recorded as
+equal bids and asks. Download only historical quote JSON, never bot code or
+orders. The loader verifies an aggregate SHA-256 over filenames and bytes.
+Use a dedicated path outside the account state and sandbox runtime.
+
+```sh
+rev=8c76c1c2a757f96a5db63f04a24f09c473d3a5e3
+repo=ishmael07/spy0dte-bots
+mkdir -p state/quotes
+gh api "repos/$repo/git/trees/$rev?recursive=1" --jq '.tree[].path' |
+  grep '^alpaca/runtime/data/live/quotes_2026-.*\.json$' |
+  while read -r path; do
+    curl -fsSL "https://raw.githubusercontent.com/$repo/$rev/$path" -o "state/quotes/${path##*/}"
+  done
+python tests/bench_spy.py state/quotes state/spy26 --indicative
+```
+
+After excluding October 8 (only the last 47 minutes), missing sides, locks,
+crossed markets and out-of-hours rows, 402,892 quotes remain. The clock uses
+New York hours including the November DST transition and both early closes.
+The source labels a snapshot by the preceding minute. The loader advances
+that label by two minutes as a conservative availability assumption. There
+are no exact exchange timestamps or displayed sizes. Each L1 side has
+one assumed contract. Selection ties can admit more than one pair. Do not
+interpret this as evidence of executable prices, capacity or actual returns.
+
+The development period covers 32 sessions from October 9 through November 23.
+Validation covers 11 sessions from November 24 through December 9. The final
+11 sessions from December 10 through December 24 are held out. Each account
+starts independently. Each third within a window shares the same continuous
+cash path. No refitting occurs between thirds.
+
+The pilot used the earlier half-hour schedule. Both models abstained because
+two controls had unresolved positions during development. On November 20 the
+722 strike stopped quoting before the next decision. The revised experiment
+uses one entry decision 30 minutes after opening, maximum ask imbalance of
+35% of combined ask and exit checks every ten minutes. The predeclared
+independent comparison ranks lower relative spread, lower skew and lower
+premium equally. Neither pilot saw holdout feedback.
+
+### Reproduction
+
+Use the same local single-slot server settings for each model, starting
+a new process per study. The larger [Qwen3.5 4B Q4_K_M](https://github.com/runawrs/qwen35-4b-gguf/releases/tag/v1)
+GGUF digest is 00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4.
+Use the 0.8B artifact above for the smaller run. No call or token budget
+is configured. Prewarm date windows to compare inference on the same
+catalog preparation basis. Use a fresh in-memory study database each run.
+
+```sh
+PYTHONPATH=quant python - <<'PY'
+import json
+from pathlib import Path
+from datetime import datetime, timezone
+from nautilus_ext.catalog_window import replay_catalog
+profile = json.loads(Path('state/spy26/profile.json').read_text())
+for date in ('2026-11-24','2026-12-10','2026-12-25'):
+    end = datetime.fromisoformat(date).replace(tzinfo=timezone.utc)
+    replay_catalog(Path(profile['catalog']), None, end, profile)
+PY
+llama-server -m q4.gguf -np 1 -t 4 --port 18764 --reasoning off --jinja
+# In a separate shell
+SPY_EXTENDED=1 SPY_MODEL=Qwen3.5-4B node tests/bench-spy.mjs state/spy26/profile.json > state/four.json
+PYTHONPATH=quant python tests/bench_spy.py replay state/spy26/profile.json blind
+PYTHONPATH=quant python tests/bench_spy.py replay state/spy26/profile.json state/four.json --max-net
+PYTHONPATH=quant python tests/bench_spy.py replay state/spy26/profile.json state/four.json --max-worst
+```
+
+The local adapter uses restricted JSON choices, the real study scheduler and
+isolated native execution. It permits four features (combined spread, relative
+spread, widest leg spread and total premium) plus skew. The model selects
+signed terms from three families. The maximum-net and maximum-worst-third
+rules use validation receipts only. Their replays are independent audits
+after the model verdict. Do not tune on any of the final dates.
+
+To use production Codex roles, supply a configured state directory instead
+of the local adapter. The benchmark verifies the requested ID in the live
+catalog on every configured connection and leaves saved roles unchanged.
+A missing ID fails the run without silently substituting another model.
+
+```sh
+for id in astra6.3 sol6.2; do
+  SPY_EXTENDED=1 SPY_CODEX_MODEL="$id" node tests/bench-spy.mjs state/spy26/profile.json "$STATE_DIR" > "state/$id.json"
+done
+```
+
+### 0.12 measurements
+
+Fresh isolated worker, same sparse IBKR SPY 8–9 April 2025 replay, measured
+from receiver invocation through report, excluding benchmark module import
+and catalog preparation. The 12 execution, session and P&L digests matched.
+Wall times cover the combined changes, including direct instrument lookup.
+
+| Mode | Runs | Median seconds |
+| --- | ---: | ---: |
+| 8d9b1f3 | 3 | 3.208 |
+| Overlapped loading, cache disabled | 3 | 2.326 |
+| First materialization | 1 | 3.072 |
+| Reusing immutable window | 5 | 2.210 |
+
+The expanded indicative SPY sample contained 402,892 quotes over 54 sessions
+(32 development, 11 validation, 11 final). An earlier pilot stopped in
+development for both models when a leg lost quotes on November 20. The
+revised entry and exit protocol was frozen before evaluating final dates.
+The target was maximum worst-third validation net with activity in each
+third. Final acceptance required two positive thirds and positive net
+excluding the best day. Dollar figures include modeled fees.
+
+| Qwen3.5 | Seconds | Cached / input | Output | Validation worst third | Final net | Ex best day | Fills | Fees |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4B | 233.56 | 2688 / 7132 | 600 | -134.89 | -43.18 | -131.99 | 48 | 2.18 |
+| 0.8B | 101.39 | 2688 / 7520 | 701 | -173.07 | -95.36 | -184.17 | 52 | 2.36 |
+
+Each run used 13 calls (12 with prefix reuse) and 11 replays, excluding
+model load and shared prewarming. External inference charges were zero.
+Local compute cost was unmetered. These are single runs with restricted
+choices. Neither requested hosted model was available for measurement.
+Neither local model selected its highest eligible worst third. Both failed
+the final criterion despite the smaller model reporting a pass.
+
+Independent validation-only selection by total net yielded -27.01 on final
+dates for both candidate sets. Selection by worst third yielded -27.01
+and -69.20 respectively. The preselected equal-weight low relative spread,
+low skew and low premium control made 54.99 but lost 112.82 excluding its
+best day. No tested policy cleared the robustness requirement. A subsequent
+audit of stored receipts with beatSinglesBy=worstBlockNet rejected all
+seven combinations per run. The optional holdoutProfit=positiveExBestDay
+check rejected both model picks. These additional checks were exercised
+on saved receipts separately from inference. The final dates are now
+consumed and should be replaced for future out-of-sample claims.

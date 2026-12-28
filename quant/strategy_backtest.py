@@ -261,7 +261,14 @@ class DailyCatalogNode(AlignedCatalogNode):
                     instrument_ids = [i for i in instrument_ids if cache.instrument(i) is None]
                     if not instrument_ids:
                         return []
-                return load(config).instruments(instrument_ids=instrument_ids)
+                # BacktestNode 1.231 builds the complete cached ID set for
+                # every definition. Preserve native insertion order and
+                # first-definition wins with a single cache lookup per ID.
+                engine = self.get_engine(run_config_id)
+                for instrument in load(config).instruments(instrument_ids=instrument_ids) or []:
+                    if engine.cache.instrument(instrument.id) is None:
+                        engine.add_instrument(instrument)
+                return []
 
             return SimpleNamespace(instruments=instruments)
 

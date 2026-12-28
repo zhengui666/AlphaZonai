@@ -3,8 +3,11 @@ from nautilus_ext.factor import Factor
 
 
 class Signal(Factor):
+    entry_end_seconds = 7200
+    max_skew = 0.65
+
     def score(self, quotes):
-        if self.clock.timestamp_ns() >= int(self.session["open_ns"]) + 7200 * 10**9:
+        if self.clock.timestamp_ns() >= int(self.session["open_ns"]) + self.entry_end_seconds * 10**9:
             return {}
         pairs = {}
         for iid, q in quotes.items():
@@ -21,9 +24,9 @@ class Signal(Factor):
             support = min(int(q.bid_size) for q in qs)
             imbalance = (support - depth) / (support + depth)
             skew = abs(qs[0].ask_price.raw - qs[1].ask_price.raw) / premium
-            if skew > 0.65:
+            if skew > self.max_skew:
                 continue
-            features = dict(premium=premium, spread=spread, relative=spread / premium,
+            features = dict(widest=max(q.ask_price.raw - q.bid_price.raw for q in qs), premium=premium, spread=spread, relative=spread / premium,
                             depth=depth, support=support, imbalance=imbalance, skew=skew)
             value = features['relative'] * -1
             for iid, _ in legs:

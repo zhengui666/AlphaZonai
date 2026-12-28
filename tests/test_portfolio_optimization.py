@@ -87,3 +87,48 @@ class OptionFeeChecks(unittest.TestCase):
         self.assertEqual(rule.charge(100, 0, 10), Decimal('4.01'))
         rule.cat = Decimal('0.001')
         self.assertEqual(rule.charge(100, 0, 100), Decimal('14.00'))
+
+
+class WindowChecks(unittest.TestCase):
+    def test_window_is_atomic_private_and_bound_to_data_and_cutoff(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from nautilus_ext.catalog_window import replay_catalog
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'data').mkdir()
+            pq.write_table(pa.table({'ts_init': [1, 10**9]}), root/'data'/'ticks.parquet')
+            profile = dict(window_cache=str(root/'cache'), immutable_catalog_sha256='1'*64)
+
+            def view(sec):
+                return replay_catalog(root, None, datetime.fromtimestamp(sec, timezone.utc), profile)
+
+            with ThreadPoolExecutor(2) as workers:
+                a, b = workers.map(view, [1, 1])
+            self.assertEqual(a, b)
+            self.assertEqual(pq.read_table(a/'data'/'ticks.parquet').num_rows, 1)
+            self.assertEqual(pq.read_table(view(2)/'data'/'ticks.parquet').num_rows, 2)
+            with patch('nautilus_ext.catalog_window.visible_catalog', side_effect=AssertionError):
+                self.assertEqual(view(1), a)
+            profile['immutable_catalog_sha256'] = '2'*64
+            self.assertNotEqual(view(1), a)
+            (root/'cache').chmod(0o755)
+            with self.assertRaises(ValueError):
+                view(1)
+            del profile['immutable_catalog_sha256']
+            with self.assertRaises(ValueError):
+                view(1)
+
+    def test_stability_preserves_idle_days_and_exact_pennies(self):
+        from decimal import Decimal
+        from nautilus_ext.sessions import stability
+        rows = [dict(date=str(i), balance=v, fills=int(i != 2)) for i, v in enumerate(
+            ['100.01', '110.00', '110.00', '109.98', '109.99', '110.01', '110.02'])]
+        self.assertIsNone(stability(rows[:2], Decimal('100')))
+        report = stability(rows, Decimal('100'))
+        self.assertEqual(report['worstBlockNet'], '-0.02')
+        self.assertEqual(report['netExBestDay'], '0.03')
+        self.assertTrue(report['positiveExBestDay'])
+        rows[-1]['balance'] = '109.98'
+        self.assertFalse(stability(rows, Decimal('100'))['positiveExBestDay'])
+        self.assertEqual(report['positiveBlocks'], 2)
+        self.assertEqual([b['activeDays'] for b in report['blocks']], [2, 1, 3])

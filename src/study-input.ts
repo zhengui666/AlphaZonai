@@ -11,6 +11,12 @@ const weights=z.array(z.int().min(1).max(10000)).min(1);
 export const portfolioSearch=z.strictObject({
   objective:z.string().trim().min(1).max(1000),
   constraints:z.array(z.string().trim().min(1).max(500)).max(20).default([]),
+  stability:z.strictObject({
+    minActiveDaysPerBlock:z.int().positive().default(1),
+    holdoutProfit:z.enum(['positiveNet','positiveExBestDay']).optional(),
+    beatSinglesBy:z.enum(['netPnl','worstBlockNet','netExBestDay']).optional(),
+    minPositiveBlocks:z.int().min(0).max(3).default(0),
+  }).optional(),
   rankWeights:weights.optional(),
   branches:z.int().min(2).max(8).default(4),
   validationStart:date.optional(),holdoutStart:date.optional(),

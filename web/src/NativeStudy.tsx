@@ -200,6 +200,11 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
         ]}/>
       </section>
       <AccountChart sessions={sessions}/>
+      {sessions.stability&&<section className="panel stack">
+        <h3>{t('分段表现','Chronological blocks')} · USD</h3>
+        {sessions.stability.blocks.map(b=><div key={b.first}>{b.first} – {b.last} · {t('成交天数','Active days')} {b.activeDays} · {t('净损益','Net P&L')} {fmt(b.netPnl,2)}</div>)}
+        <div>{t('剔除最佳单日后的净损益','Net P&L excluding best day')} {fmt(sessions.stability.netExBestDay,2)}</div>
+      </section>}
       {costs?.pnl && <section className="panel stack">
         <h2>{t('损益归因','P&L attribution')} · USD</h2>
         <Stats items={[
@@ -328,6 +333,9 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
   if(study.search)return <section className="panel stack">
     <h2>{t('组合实验','Portfolio experiment')}</h2>
     <p>{study.search.objective}</p>
+    {study.search.stability&&<div>{t('每段最少成交天数','Minimum active days per block')} {study.search.stability.minActiveDaysPerBlock} · {t('最少盈利段数','Minimum profitable blocks')} {study.search.stability.minPositiveBlocks}/3</div>}
+    {study.search.stability?.beatSinglesBy&&<div>{t('须超过全部单因子','Must beat all singles')} · {study.search.stability.beatSinglesBy}</div>}
+    {study.search.stability?.holdoutProfit&&<div>{t('留出期盈利要求','Holdout profit requirement')} · {study.search.stability.holdoutProfit}</div>}
     {study.search.constraints.map((rule,i)=><div key={i}>{rule}</div>)}
     <div className="row">{study.branchIds?.map((id,i)=><a key={id} className="btn compact" href={link('research',id)}>{t('分支','Branch')} {i+1}</a>)}</div>
     {study.split && <div>{t('验证开始','Validation from')} {study.split.validationStart} · {t('留出开始','Holdout from')} {study.split.holdoutStart}</div>}

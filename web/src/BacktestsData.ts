@@ -50,6 +50,9 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
   const definition = {action,id,brief:data.get('brief'),config,query}
   if (action==='research') return {...definition,...replay,
     ...(String(data.get('objective')??'').trim()&&{search:{objective:data.get('objective'),branches:Number(data.get('branches')),
+      ...(data.has('stability')&&{stability:{
+        ...(data.get('holdoutProfit')&&{holdoutProfit:data.get('holdoutProfit')}),
+        ...(data.get('beatSinglesBy')&&{beatSinglesBy:data.get('beatSinglesBy')}),minActiveDaysPerBlock:Number(data.get('activeDays')),minPositiveBlocks:Number(data.get('positiveBlocks'))}}),
       constraints:String(data.get('constraints')??'').split('\n').map(s=>s.trim()).filter(Boolean)}}),generations:Number(data.get('generations')),...(data.has('fixedGenerations')&&{fixedGenerations:true})}
   const feedback = data.getAll('feedback')
   return {...definition,researchEnd:data.get('researchEnd'),...(parents.length && {parents}),...(feedback.length && {feedback})}

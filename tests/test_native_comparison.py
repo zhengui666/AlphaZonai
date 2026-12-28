@@ -34,3 +34,22 @@ class ComparisonTest(TestCase):
         gap = compare(a, b)
         self.assertEqual(gap["excludedDays"], 2)
         self.assertIsNone(gap["netDelta"])
+
+
+class ControlTest(TestCase):
+    def test_control_mask_uses_exact_rounded_money_and_aligned_dates(self):
+        from quant.nautilus_ext.comparison import control_mask
+        def row(amount, count=1):
+            return dict(count=count, status="reconciled", sessions=dict(
+                invalidSessions=0, fills=6, netPnl=amount, stability=dict(
+                    blocks=[dict(first=i, last=i) for i in ("a", "b", "c")],
+                    worstBlockNet="-1", netExBestDay="0")))
+        reports = [row("9007199254740992.10"), row("-4"), row("9007199254740992.10", 2),
+                   row("9007199254740992.11", 2)]
+        self.assertEqual(control_mask("netPnl", reports), [False, False, False, True])
+        self.assertFalse(any(control_mask("worstBlockNet", reports)))
+        self.assertFalse(any(control_mask("netPnl", reports[1:])))
+        reports[1]["sessions"]["stability"]["blocks"][0]["first"] = "another day"
+        self.assertFalse(any(control_mask("netPnl", reports)))
+        reports[1] = {"count":1}
+        self.assertFalse(any(control_mask("netPnl", reports)))

@@ -14,6 +14,28 @@ from nautilus_trader.model.events import OrderFilled
 from nautilus_trader.model.instruments import Equity, OptionContract
 
 
+def stability(daily, opening):
+    """Contiguous chronological subperiods of one frozen, day-flat cash path."""
+    if len(daily) < 3:
+        return None
+    changes, prior = [], opening
+    for row in daily:
+        closing = Decimal(row["balance"])
+        changes.append(closing - prior)
+        prior = closing
+    blocks = []
+    for i in range(3):
+        a, b = i * len(daily) // 3, (i + 1) * len(daily) // 3
+        blocks.append(dict(first=daily[a]["date"], last=daily[b-1]["date"],
+                           activeDays=sum(r["fills"] > 0 for r in daily[a:b]),
+                           netPnl=str(sum(changes[a:b]))))
+    net = sum(changes)
+    residual = net - max(changes)
+    return dict(blocks=blocks, positiveNet=net > 0, positiveExBestDay=residual > 0, worstBlockNet=str(min(Decimal(b["netPnl"]) for b in blocks)),
+                netExBestDay=str(residual),
+                positiveBlocks=sum(Decimal(b["netPnl"]) > 0 for b in blocks))
+
+
 def _statistics(returns):
     def value(statistic):
         result = statistic.calculate_from_returns(returns)
@@ -180,6 +202,8 @@ class TradingSessions(Actor):
                            drawdown=float(closing / peak - 1))
             summary.update(netPnl=str(closing - self._opening), totalReturn=daily[-1]["cumulativeReturn"],
                            maxDrawdown=MaxDrawdown().calculate_from_returns(samples) if samples else None)
+            if len(daily) >= 3:
+                summary["stability"] = stability(daily, self._opening)
             summary["monthly"] = _monthly(daily, self._opening)
         if groups and not errors:
             summary["regimes"] = {k: dict(sessions=len(v), **_statistics(v)) for k, v in groups.items()}

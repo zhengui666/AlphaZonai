@@ -529,3 +529,61 @@ test('portfolio shares first reading, compares singles and exclusions, then free
   assert.equal((await app.submit(request)).status,200);
   assert.equal((await app.submit({...request,search:undefined})).status,409);
 });
+
+test('cash portfolio rejects sparse evidence before selection and checks the frozen holdout separately',async t=>{
+  for(const validationActive of [0,1]){
+    const runs=[];
+    const app=service(t,async({prompt,onTurn})=>{
+      const turnId=randomUUID();
+      await onTurn(turnId);
+      const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
+      return {turnId,retryCount:0,text:JSON.stringify({title,source:'source '+title})};
+    },async(_settings,_target,input)=>{
+      runs.push(input);
+      const activeDays=input.start.startsWith('2016-12-13')?0:validationActive;
+      return {metrics:{study:{rank:{},costs:{status:'reconciled'},sessions:{invalidSessions:[],
+        stability:{blocks:[{activeDays},{activeDays:1},{activeDays:1}],positiveBlocks:2}}}}};
+    });
+    const request={action:'research',id:randomUUID(),brief:'fees',query:'liquidity',config,
+      target:'history',start:'2016-12-01',end:'2016-12-16',execute:true,generations:1,
+      search:{objective:'Net',branches:2,stability:{minActiveDaysPerBlock:1,minPositiveBlocks:2}}};
+    const dates=Array.from({length:15},(_,i)=>'2016-12-'+String(i+1).padStart(2,'0'));
+    const describe=async()=>({dates,inputs:['QuoteTick']});
+    assert.equal((await app.submit({...request,execute:false},describe)).status,400);
+    assert.equal((await app.submit({...request,search:{...request.search,stability:{minActiveDaysPerBlock:2}}},describe)).status,400);
+    const plan=await app.finish(request,describe);
+    assert.equal(plan.status,'completed',plan.error);
+    assert.equal(!!plan.holdoutReplay,Boolean(validationActive));
+    if(validationActive)assert.match(plan.verdict.reason,/Insufficient active/);
+    else assert.match(plan.diagnosis,/No reconciled/);
+    assert.equal(runs.length,5+validationActive);
+  }
+});
+
+test('a tied portfolio cannot pass a strict native single control gate',async t=>{
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
+    return {turnId,retryCount:0,text:JSON.stringify({title,source:'source '+title})};
+  },async()=>({metrics:{study:{rank:{},costs:{status:'reconciled'},sessions:{invalidSessions:[],fills:4,
+    stability:{worstBlockNet:'-0.01',blocks:[1,2,3].map(i=>({first:String(i),last:String(i),activeDays:1})),positiveBlocks:2}}}}}));
+  const dates=Array.from({length:15},(_,i)=>'2016-12-'+String(i+1).padStart(2,'0'));
+  const plan=await app.finish({action:'research',id:randomUUID(),brief:'test',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-16',execute:true,generations:1,
+    search:{objective:'Worst third',branches:2,stability:{beatSinglesBy:'worstBlockNet'}}},
+    async()=>({dates,inputs:['QuoteTick']}));
+  assert.equal(plan.status,'completed',plan.error);
+  assert.equal(plan.holdoutReplay,undefined);
+  assert.match(plan.diagnosis,/No reconciled/);
+});
+
+test('native holdout profit checks cannot be overruled by an optimistic model',async()=>{
+  const {holdoutIssue}=await import('../src/studies.ts');
+  const rule={minActiveDaysPerBlock:1,minPositiveBlocks:2,holdoutProfit:'positiveExBestDay' as const};
+  const stability={positiveBlocks:2,blocks:[1,2,3].map(()=>({activeDays:1}))};
+  assert.equal(holdoutIssue({stability},rule)?.outcome,'insufficient');
+  assert.equal(holdoutIssue({stability:{...stability,positiveExBestDay:false}},rule)?.outcome,'fail');
+  assert.equal(holdoutIssue({stability:{...stability,positiveExBestDay:true}},rule),undefined);
+  assert.equal(holdoutIssue({stability:{...stability,positiveNet:false}},{...rule,holdoutProfit:'positiveNet'})?.outcome,'fail');
+});

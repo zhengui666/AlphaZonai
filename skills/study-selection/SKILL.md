@@ -16,3 +16,11 @@ For sparse chains, compare active dates, zeroTradeDays, leg exposure and fills
 alongside the objective. Flag a comparison driven by an incomplete session.
 State separately whether the winner beats the controls and whether it clears
 an absolute hurdle. Reserve a claim of generalization for independent evidence.
+
+If stability is supplied, exclude any report flagged ineligible. Compare
+sessions.stability.blocks on the same dated intervals for all controls.
+Report worstBlockNet and netExBestDay as separate diagnostics. The blocks
+share a continuous account balance. They do not represent independent
+training runs. State how the conclusion changes if the best day is removed.
+Never move boundaries, relax the objective or mine the holdout to rescue a
+weak comparison. Abstain when the requested evidence is absent.

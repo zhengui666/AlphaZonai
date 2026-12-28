@@ -87,6 +87,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   const [targetId,setTarget] = useState(source?.target)
   const [end,setEnd] = useState(source?.end ? lastDay(source.end) : undefined)
   const [rounds,setRounds] = useState(auto ? 3 : 1)
+  const [robust,setRobust] = useState(false)
   const [separate,setSeparate] = useState(false)
   const [execute,setExecute] = useState(source?.execute ?? false)
   const [retrospective,setRetrospective] = useState(source?.retrospective ?? false)
@@ -284,6 +285,29 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
           <legend>{t('多因子组合研究（可选）','Portfolio search (optional)')}</legend>
           <label className="field">{t('填写主指标和方向以启用','Enter metric and direction to enable')}<input name="objective" maxLength={1000}/></label>
           <label className="field">{t('约束，每行一条','Constraints, one per line')}<textarea name="constraints"/></label>
+          {execute && <>
+            <label className="row"><input type="checkbox" checked={robust} name="stability" onChange={e=>setRobust(e.target.checked)}/>
+              {t('将验证期和留出期各分三段检查','Check three time blocks in both validation and holdout')}</label>
+            {robust && <>
+              <label className="field">{t('验证期须超过全部单因子','Beat every single in validation')}
+                <select name="beatSinglesBy">
+                  <option value="">{t('不要求','Optional')}</option>
+                  <option value="netPnl">{t('净损益','Net P&L')}</option>
+                  <option value="worstBlockNet">{t('最差时段净损益','Worst block net P&L')}</option>
+                  <option value="netExBestDay">{t('剔除最佳日的净损益','Net P&L excluding best day')}</option>
+                </select>
+              </label>
+              <label className="field">{t('留出期盈利要求','Holdout profit requirement')}
+                <select name="holdoutProfit">
+                  <option value="">{t('不要求','Optional')}</option>
+                  <option value="positiveNet">{t('净损益为正','Positive net P&L')}</option>
+                  <option value="positiveExBestDay">{t('剔除最佳日后仍盈利','Profitable without the best day')}</option>
+                </select>
+              </label>
+              <label className="field">{t('每段最少成交天数','Minimum active days per block')}<input type="number" name="activeDays" min="1" defaultValue="1" required/></label>
+              <label className="field">{t('三个时段中至少盈利几段','Minimum profitable blocks out of three')}<input type="number" name="positiveBlocks" min="0" max="3" defaultValue="0" required/></label>
+            </>}
+          </>}
           <label className="field">{t('并行分支','Branches')}<input type="number" name="branches" min="2" max="8" defaultValue="4"/></label>
           <small>{t('按交易日分为开发 60%、验证 20%、留出 20%。','Scheduled days split into 60% development, 20% validation and 20% holdout.')}</small>
         </fieldset>}

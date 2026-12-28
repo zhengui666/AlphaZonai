@@ -70,3 +70,13 @@ test('repeat preserves provenance, account, inclusive dates and factor order',()
   assert.deepEqual(differentSettings([{config:{a:{x:2,y:1},b:1}},{config:{a:{y:1,x:2},b:2}}]),['b'])
   assert.equal(hasRunning({studies:[]}),false)
 })
+
+test('portfolio search only sends chronological gates when enabled',()=>{
+  const form=new FormData()
+  for(const [key,value] of Object.entries({brief:'X',config:'{}',objective:'net',branches:'2',query:'spread',
+    execute:'on',stability:'on',activeDays:'3',positiveBlocks:'2'})) form.set(key,value)
+  const input=()=>studyRequest('research','run',form,[])
+  assert.deepEqual(input().search.stability,{minActiveDaysPerBlock:3,minPositiveBlocks:2})
+  form.delete('stability')
+  assert.equal(input().search.stability,undefined)
+})
