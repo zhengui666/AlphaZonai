@@ -40,6 +40,7 @@ test('requires grounded observations and accepts only the decisions supported by
   const diagnosis=validateDiagnosis({findings:[finding]},context);
   const [label,reportData]=diagnosisPrompt(context).split('\n');
   const decisionText=decisionPrompt(context,diagnosis);
+  assert.deepEqual(Object.keys(JSON.parse(reportData)).slice(-2),['language','objective']);
   const [row]=JSON.parse(reportData).reports;
   assert.ok(!decisionText.includes(source.id));
   assert.deepEqual(JSON.parse(decisionText.split('\n').at(-1)!).findings[0].refs,[row.ref]);

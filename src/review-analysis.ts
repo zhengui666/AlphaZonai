@@ -120,7 +120,7 @@ export function reviewContext(input:Report[],objective:string,language='zh-CN',p
     if(!heldBy.has(key))heldBy.set(key,new Set());
     heldBy.get(key)!.add(report.strategyId);
   }
-  return {objective,language,commonWindow,feeTotals:groups.map(g=>g.fees),...(period?{period}:{}),reports:reports.map((r,i)=>reportSummary(objective,r,observed[i],commonWindow,heldBy,daily?.[i]))};
+  return {commonWindow,feeTotals:groups.map(g=>g.fees),...(period?{period}:{}),reports:reports.map((r,i)=>reportSummary(objective,r,observed[i],commonWindow,heldBy,daily?.[i])),language,objective};
 }
 export type ReviewContext=ReturnType<typeof reviewContext>;
 
