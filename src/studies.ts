@@ -86,7 +86,17 @@ function activeId(root:StudyRecord){
 }
 
 function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,parents?:string[]){
-  const {factor:{...factor}={},rank,icSamples,costs,sessions,coverage,execution}=receipt!.metrics.study;
+  const {factor:{...factor}={},rank,icSamples,costs:rawCosts,sessions,coverage,execution}=receipt!.metrics.study;
+  // Keep the full order ledger in the receipt. Feedback needs totals and examples.
+  const costs=rawCosts&&{...rawCosts};
+  if(costs){
+    delete (costs as Record<string,unknown>).equityFillTimes;
+    delete (costs as Record<string,unknown>).optionFillTimes;
+  }
+  for(const [key,rows] of Object.entries(factor)){
+    if(key.endsWith('_audit_prefix')&&Array.isArray(rows)&&rows.length>3)
+      (factor as Record<string,unknown>)[key]=rows.slice(0,3);
+  }
   delete (factor as Record<string,unknown>).picks;
   const {daily,...summary}=sessions??{};
   return {start,end,target,retrospective,factor,rank,icSamples,costs,coverage,execution,
