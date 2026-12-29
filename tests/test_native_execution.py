@@ -131,6 +131,15 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(self.budgets, [Decimal("50.5"), Decimal("30")])
         self.assertEqual([int(o.filled_qty) for o in orders], [4, 4, 2, 2])
 
+    def test_reuse_proceeds_preserves_settlement_ledger(self):
+        orders, report = self.replay([tick(S), tick(2*S), tick(3*S), tick(4*S)],
+                                     [(S, 2*S, (A.id,)), (3*S, 4*S, (A.id,))],
+                                     entry_cash_fraction="0.5", reuse_unsettled_proceeds=True)
+        self.assertEqual(self.budgets, [Decimal("50.5"), Decimal("49.48")])
+        self.assertEqual([int(o.filled_qty) for o in orders], [4, 4, 4, 4])
+        self.assertEqual(Decimal(report["unsettledUsd"]), Decimal("77.92"))
+        self.assertTrue(report["reuseUnsettledProceeds"])
+
     def test_sizing_skips_are_distinct_from_insufficient_funds(self):
         orders, report = self.replay([tick(S), tick(S, B)], [(S, 3*S, {A.id: Decimal("0.05"), B.id: 0})])
         self.assertEqual(orders, [])

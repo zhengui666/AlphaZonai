@@ -22,7 +22,7 @@ class CashExecution(Strategy):
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
                  entry_cash_fraction="1", max_entry_spread_bp=None,
                  min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None,
-                 two_sided_entry_depth=False):
+                 two_sided_entry_depth=False, reuse_unsettled_proceeds=False):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
@@ -30,6 +30,7 @@ class CashExecution(Strategy):
         if (any(type(n) is not int for n in (max_age_ns, retry_ns, order_latency_ns))
                 or not self._fee.is_finite() or self._fee < 0
                 or max_age_ns < 0 or retry_ns <= 0 or order_latency_ns < 0
+                or type(reuse_unsettled_proceeds) is not bool
                 or release not in ("after", "open")):
             raise ValueError("Invalid cash execution settings")
         self._entry_fraction = Decimal(str(entry_cash_fraction))
@@ -39,6 +40,7 @@ class CashExecution(Strategy):
         self._retry = retry_ns
         self._latency = order_latency_ns
         self._release = release
+        self._reuse_proceeds = reuse_unsettled_proceeds
         try:
             self._max_entry_spread = None if max_entry_spread_bp is None else Decimal(str(max_entry_spread_bp))
             self._min_entry_depth = None if min_entry_depth_usd is None else Decimal(str(min_entry_depth_usd))
@@ -139,9 +141,10 @@ class CashExecution(Strategy):
         assessment_total = self._assessments.total if self._assessments else 0
         total = balance.total.as_decimal() - assessment_total
         reserved = sum(cost for _, cost in self._pending.values())
-        settled = min(balance.free.as_decimal() - assessment_total,
-                      total - sum(self._unsettled.values()) - reserved)
-        return total, settled
+        # Unlevered margin proxy: keep the settlement ledger, but allow proceeds to fund new orders.
+        blocked = 0 if self._reuse_proceeds else sum(self._unsettled.values())
+        available = min(balance.free.as_decimal() - assessment_total, total - blocked - reserved)
+        return total, available
 
     def _entry_budget(self, settled):
         return max(Decimal(0), settled * self._entry_fraction)
@@ -448,6 +451,7 @@ class CashExecution(Strategy):
 
     def report(self):
         return {**self._counts, "release": self._release,
+                **({"reuseUnsettledProceeds": True} if self._reuse_proceeds else {}),
                 **({"entryCashFraction": str(self._entry_fraction)} if self._entry_fraction != 1 else {}),
                 **({"twoSidedEntryDepth": True} if self._two_sided_entry_depth else {}),
                 **({"postOnlyEntry": True} if self._post_bid else {}),
