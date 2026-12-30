@@ -74,7 +74,7 @@ def isolated_result(command, payload, seconds, prepare=None):
                             sel.unregister(p.stdout)
                         else:
                             output.extend(chunk)
-                            if len(output) > 2 * 1024 * 1024:
+                            if len(output) > 64 * 1024 * 1024:
                                 raise ValueError("Native backtest exceeded response budget")
             if p.wait(timeout=max(0, deadline - time.monotonic())):
                 # The worker can run arbitrary code. Never forward exception text.

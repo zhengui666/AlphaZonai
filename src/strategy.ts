@@ -92,7 +92,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,reque
       env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1',
         ALPHA_BACKTEST_TIMEOUT_SECONDS:String(seconds)}});
     const fail=(code:string)=>reject(Error(code)); const out:Buffer[]=[]; let n=0, stderr='';
-    p.stdout.on('data',d=>{n+=d.length; if(n>2*1024*1024){p.kill();fail('STRATEGY_RECEIPT_INVALID');} else out.push(d);});
+    p.stdout.on('data',d=>{n+=d.length; if(n>64*1024*1024){p.kill();fail('STRATEGY_RECEIPT_INVALID');} else out.push(d);});
     p.stderr.on('data',d=>{stderr=(stderr+d.toString()).slice(-4096);});
     p.on('error',()=>fail(timeout.aborted?'STRATEGY_RECEIVER_TIMEOUT':'STRATEGY_BACKTEST_FAILED'));
     p.stdin.on('error',()=>{});
