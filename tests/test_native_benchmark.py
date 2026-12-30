@@ -63,3 +63,28 @@ class NativeBenchmarkTest(unittest.TestCase):
         for threshold in (-1, float("nan"), float("inf")):
             with self.assertRaises(ValueError):
                 benchmark_regimes(self.catalog, "ABC.SIP", days, threshold)
+
+
+class RelativePerformanceTest(unittest.TestCase):
+    def test_compounded_reference_and_missing_close(self):
+        from nautilus_ext.relative import performance_benchmark
+        rule = dict(name="NASDAQCOM", kind="close")
+        days = [{"date": "2026-03-09", "return": .02}, {"date": "2026-03-10", "return": 0}]
+        sessions = dict(daily=days, totalReturn=.02)
+        data = {"2026-03-06": 100, "2026-03-09": 110, "2026-03-10": 99}
+        performance_benchmark(sessions, rule, data)
+        self.assertAlmostEqual(sessions["performanceBenchmark"]["excessReturn"], .03)
+        self.assertAlmostEqual(days[0]["excessReturn"], -.08)
+        del data["2026-03-10"]
+        performance_benchmark(sessions, rule, data)
+        self.assertEqual(sessions["performanceBenchmark"]["matched"], 1)
+        self.assertIsNone(sessions["performanceBenchmark"]["excessReturn"])
+
+    def test_cash_reference_uses_prior_date_including_weekend(self):
+        from nautilus_ext.relative import performance_benchmark
+        rows = [dict(date="2026-03-07", **{"return": 0}), dict(date="2026-03-08", **{"return": 0})]
+        sessions = dict(daily=rows, totalReturn=0)
+        performance_benchmark(sessions, dict(name="DGS3MO", kind="annual_percent"),
+                              {"2026-03-06": 3.65, "2026-03-09": 5})
+        self.assertAlmostEqual(sessions["performanceBenchmark"]["totalReturn"], 1.0001**2 - 1)
+        self.assertAlmostEqual(rows[1]["excessReturn"], -.0001)

@@ -130,6 +130,8 @@ const studyReceipt=z.object({
       costs:z.looseObject({status:text,pnl:z.record(z.string(),text).nullable()}).optional(),
       sessions:z.looseObject({totalReturn:z.number().optional(),netPnl:text.optional(),maxDrawdown:z.number().nullable().optional(),sessions:count,openingBalance:text,latestBalance:money,zeroTradeDays:count,
         mean:z.number().nullable(),stdDev:z.number().nullable(),annualizedSharpe:z.number().nullable(),
+        performanceBenchmark:z.looseObject({name:text,totalReturn:z.number().nullable(),excessReturn:z.number().nullable(),
+          matched:count,sessions:count}).optional(),
         invalidSessions:z.array(z.object({date:money,reasons:z.array(text)})),
         daily:z.array(z.looseObject({date:text,balance:money,cumulativeReturn:z.number().optional(),drawdown:z.number().optional()})).optional(),
         stability:z.object({blocks:z.array(z.object({first:text,last:text,activeDays:count,netPnl:text})).length(3),

@@ -236,6 +236,10 @@ def run_backtest(profile, request):
                 raise ValueError("Missing completed zero-fill replay evidence")
         elif "disposition" in metrics:
             raise ValueError("Unexpected zero-fill replay evidence")
+    if sessions := metrics.get("study", {}).get("sessions"):
+        from nautilus_ext.relative import compare_account
+
+        compare_account(sessions, profile["run"]["venues"][0]["name"])
     return {"schema": SCHEMA, "kind": "backtest", "id": request["id"], "nautilus": NAUTILUS, "metrics": metrics}
 
 

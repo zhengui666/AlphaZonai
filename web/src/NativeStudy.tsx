@@ -169,6 +169,7 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
   const {metrics} = receipt
   const {factor, rank, costs, sessions, coverage} = metrics.study
   const valid = validAccount(sessions)
+  const benchmark = sessions?.performanceBenchmark
   const gain = sessions?.netPnl == null ? null : Number(sessions.netPnl)
   const average = rank.askToBid.selectedMean
   const observation = environment && signalsOnly(environment)
@@ -195,6 +196,10 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
         <h2>{t('账户回测', 'Account backtest')}</h2>
         <Stats items={[
           [t('总收益率', 'Total return'), signed(sessions?.totalReturn ?? null, 'percent'), tone(gain)],
+          [t('年化夏普比率', 'Annualized Sharpe'), fmt(sessions.annualizedSharpe, 2)],
+          [t('最大回撤', 'Maximum drawdown'), pct(sessions.maxDrawdown, 3)],
+          [t('基准区间收益率', 'Benchmark period return') + (benchmark ? ' · ' + benchmark.name : ''), signed(benchmark?.totalReturn ?? null, 'percent')],
+          [t('超额收益率', 'Excess return'), signed(benchmark?.excessReturn ?? null, 'percent'), tone(benchmark?.excessReturn ?? null)],
           [t('净收益', 'Net gain') + ' · USD', signed(gain, 'amount'), tone(gain)],
           [t('期末余额', 'Final balance') + ' · USD', fmt(sessions.latestBalance, 2)],
         ]}/>
