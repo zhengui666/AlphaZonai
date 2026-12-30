@@ -7,6 +7,7 @@ import json
 import sys
 import unittest
 
+from nautilus_trader.accounting.margin_models import StandardMarginModel
 from nautilus_trader.backtest.config import BacktestEngineConfig
 from nautilus_trader.backtest.engine import BacktestEngine
 from nautilus_trader.backtest.models import FixedFeeModel, LatencyModel
@@ -69,12 +70,13 @@ class Publisher(Actor):
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
                opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, instruments=(A, B), cash="101 USD",
-               executor=CashExecution, **execution):
+               executor=CashExecution, margin=False, **execution):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)
         delay = LatencyModel(base_latency_nanos=10_000_000)
         first = instruments[0]
-        engine.add_venue(first.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str(cash)],
+        engine.add_venue(first.id.venue, OmsType.NETTING, AccountType.MARGIN if margin else AccountType.CASH, [Money.from_str(cash)],
+                         default_leverage=Decimal(4 if margin else 1), margin_model=StandardMarginModel() if margin else None,
                          fee_model=fee_model or FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
                          liquidity_consumption=liquidity_consumption, latency_model=delay)
         for instrument in instruments:
@@ -114,6 +116,19 @@ class CashExecutionTest(unittest.TestCase):
         if observe:
             report.update(sessionReport=sessions.report(), costReport=costs.report())
         return orders, json.loads(json.dumps(report))
+
+    def test_native_equity_margin_round_trip(self):
+        stock = type(A).from_dict(dict(type(A).to_dict(A), margin_init="0.25", margin_maint="0.25"))
+        orders, report = self.replay(
+            [tick(S, stock, ask_size=2000), tick(3*S, stock, bid_size=2000)],
+            [(S, 3*S, {stock.id: Decimal("0.75")}), (2*S, 3*S, ())], instruments=(stock,),
+            cash="6000 USD", margin=True, observe=True,
+        )
+        self.assertEqual(self.budgets[0], Decimal(24000))
+        self.assertLess(self.budgets[1], Decimal(6100))
+        self.assertGreater(self.budgets[1], Decimal(5900))
+        self.assertEqual([int(o.filled_qty) for o in orders], [1799, 1799])
+        self.assertEqual(report["costReport"]["status"], "reconciled")
 
     def test_entry_weights_reserve_cash_without_redistribution(self):
         orders, report = self.replay([tick(S), tick(S, B), tick(3*S), tick(3*S, B)],

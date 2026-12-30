@@ -7,6 +7,7 @@ import sys
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, timezone
+from decimal import Decimal
 from functools import cache
 from itertools import pairwise
 from operator import attrgetter
@@ -20,6 +21,7 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.core.datetime import time_object_to_dt
 from nautilus_trader.data.messages import SubscribeData
 from nautilus_trader.model.data import Bar, BarSpecification, OrderBookDelta, QuoteTick, TradeTick
+from nautilus_trader.model.instruments import Equity
 from nautilus_trader.model.events import OrderPendingCancel, OrderPendingUpdate, OrderSubmitted
 from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
 from nautilus_trader.persistence.funcs import urisafe_identifier
@@ -253,6 +255,7 @@ class DailyCatalogNode(AlignedCatalogNode):
     def _create_engine(self, run_config_id):
         # Nautilus reads every dated selector, then discards definitions already in the engine.
         load = self.load_catalog
+        venues = {v.name: v for v in self._configs[run_config_id].venues}
 
         def catalog(config):
             def instruments(instrument_ids):
@@ -267,6 +270,18 @@ class DailyCatalogNode(AlignedCatalogNode):
                 engine = self.get_engine(run_config_id)
                 for instrument in load(config).instruments(instrument_ids=instrument_ids) or []:
                     if engine.cache.instrument(instrument.id) is None:
+                        venue = venues.get(instrument.id.venue.value)
+                        if (venue and venue.account_type == "MARGIN" and isinstance(instrument, Equity)
+                                and venue.margin_model and venue.margin_model.model_type == "standard"):
+                            # SIP equity definitions omit margin rates. StandardMarginModel
+                            # charges these rates directly, without another leverage division.
+                            leverage = (venue.leverages or {}).get(str(instrument.id), venue.default_leverage)
+                            rate = Decimal(1) / Decimal(str(leverage))
+                            instrument = Equity.from_dict(dict(
+                                Equity.to_dict(instrument),
+                                margin_init=str(instrument.margin_init or rate),
+                                margin_maint=str(instrument.margin_maint or rate),
+                            ))
                         engine.add_instrument(instrument)
                 return []
 

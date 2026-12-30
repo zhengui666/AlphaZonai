@@ -1,10 +1,11 @@
-"""Native close-to-close returns for a day-flat USD cash account."""
+"""Native close-to-close returns for a day-flat USD account."""
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from math import isfinite
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
+from nautilus_trader.accounting.accounts.margin import MarginAccount
 from nautilus_trader.analysis import MaxDrawdown, ReturnsAverage, ReturnsVolatility, SharpeRatio
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.indicators import RateOfChange
@@ -78,9 +79,10 @@ class TradingSessions(Actor):
         self._outside = 0
         self._peak = Decimal(0)
         accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], CashAccount) or set(accounts[0].balances()) != {USD}:
-            raise ValueError("TradingSessions requires a single USD cash account")
+        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)) or set(accounts[0].balances()) != {USD}:
+            raise ValueError("TradingSessions requires a single USD account")
         self._account = accounts[0]
+        self._margin = isinstance(self._account, MarginAccount)
         self._opening = self._ledger = self._account.balance(USD).total.as_decimal()
         if self._opening <= 0 or self.cache.positions_open():
             raise ValueError("Expected positive starting cash and no inventory")
@@ -129,7 +131,7 @@ class TradingSessions(Actor):
         self._ledger += (amount if event.order_side == OrderSide.SELL else -amount) - event.commission.as_decimal()
         if self._assessments:
             self._ledger -= self._assessments.fill(event, instrument)
-        if self._ledger < 0:
+        if not self._margin and self._ledger < 0:
             self._invalid("negative_cash")
         positions = self.cache.positions_open()
         if self._vertical_credit:

@@ -1,9 +1,10 @@
-"""Execute dated selections on a single native USD cash account."""
+"""Execute dated selections on a single native USD account."""
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
+from nautilus_trader.accounting.accounts.margin import MarginAccount
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.events import OrderDenied, OrderRejected
@@ -90,9 +91,12 @@ class CashExecution(Strategy):
 
     def on_start(self):
         accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], CashAccount) or set(accounts[0].balances()) != {USD}:
-            raise ValueError("CashExecution needs one native USD cash account")
+        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)) or set(accounts[0].balances()) != {USD}:
+            raise ValueError("CashExecution needs one native USD account")
         self._account = accounts[0]
+        self._margin = isinstance(self._account, MarginAccount)
+        self._leverage = self._account.default_leverage if self._margin else Decimal(1)
+        self._peak_budget = Decimal(0)
         self.msgbus.subscribe("alphazonai.session", self._session)
         self.msgbus.subscribe("factor.decision", self._decision)
 
@@ -141,6 +145,14 @@ class CashExecution(Strategy):
         assessment_total = self._assessments.total if self._assessments else 0
         total = balance.total.as_decimal() - assessment_total
         reserved = sum(cost for _, cost in self._pending.values())
+        if self._margin:
+            # Native free balance already deducts initial and maintenance margin.
+            # Reserve submitted orders only to the extent not already locked.
+            initial = self._account.total_margin_init(USD).as_decimal()
+            available = (balance.free.as_decimal() - assessment_total) * self._leverage
+            available -= max(0, reserved - initial * self._leverage)
+            self._peak_budget = max(self._peak_budget, available)
+            return total * self._leverage, available
         # Unlevered margin proxy: keep the settlement ledger, but allow proceeds to fund new orders.
         blocked = 0 if self._reuse_proceeds else sum(self._unsettled.values())
         available = min(balance.free.as_decimal() - assessment_total, total - blocked - reserved)
@@ -209,7 +221,7 @@ class CashExecution(Strategy):
         for iid in ids:
             instrument = self.cache.instrument(iid)
             if (str(iid) not in self._members or not isinstance(instrument, (Equity, OptionContract))
-                    or instrument.quote_currency != USD):
+                    or instrument.quote_currency != USD or (self._margin and not isinstance(instrument, Equity))):
                 self._counts["ineligible"] += 1
                 continue
             quote = decision.pricing_quotes.get(iid)
@@ -317,7 +329,7 @@ class CashExecution(Strategy):
         else:
             base = self._fee_rule.charge(quantity, notional) if self._fee_rule else self._fee
         assessment = self._assessments.purchase_bound(quantity) if self._assessments else 0
-        return notional + base + assessment
+        return notional + (base + assessment) * self._leverage
 
     def _expiry(self, quote):
         # End the bid before liquidation and while the submission reference is fresh.
@@ -430,7 +442,7 @@ class CashExecution(Strategy):
         self._used_through[event.instrument_id, event.order_side] = event.ts_event
         instrument = self.cache.instrument(event.instrument_id)
         assessment = self._assessments.fill(event, instrument) if self._assessments else 0
-        if event.order_side == OrderSide.SELL:
+        if not self._margin and event.order_side == OrderSide.SELL:
             credit = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
             net = credit - event.commission.as_decimal() - assessment
             if net > 0:
@@ -451,6 +463,8 @@ class CashExecution(Strategy):
 
     def report(self):
         return {**self._counts, "release": self._release,
+                **({"accountType": "MARGIN", "leverage": str(self._leverage),
+                    "peakBuyingPowerUsd": str(self._peak_budget)} if self._margin else {}),
                 **({"reuseUnsettledProceeds": True} if self._reuse_proceeds else {}),
                 **({"entryCashFraction": str(self._entry_fraction)} if self._entry_fraction != 1 else {}),
                 **({"twoSidedEntryDepth": True} if self._two_sided_entry_depth else {}),

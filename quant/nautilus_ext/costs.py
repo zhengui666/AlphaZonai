@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from nautilus_trader.accounting.accounts.cash import CashAccount
+from nautilus_trader.accounting.accounts.margin import MarginAccount
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide
@@ -40,8 +41,8 @@ class ExecutionCosts(Actor):
 
     def on_start(self):
         accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], CashAccount) or set(accounts[0].balances()) != {USD}:
-            raise ValueError("ExecutionCosts requires one USD cash account")
+        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)) or set(accounts[0].balances()) != {USD}:
+            raise ValueError("ExecutionCosts requires one USD account")
         if self.cache.positions_open():
             raise ValueError("ExecutionCosts requires a flat opening account")
         self._account = accounts[0]
