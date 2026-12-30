@@ -178,7 +178,7 @@ def register(engine, study, venues, latency, calendar):
         venue, = venues
         fee = venue.fee_model
         if venue.allow_cash_borrowing or not fee or (venue.latency_model and venue.name not in latency):
-            raise ValueError("Expected a cash venue with supported USD fees and fixed native latency")
+            raise ValueError("Expected a cash venue with supported fees and fixed native latency")
         delay = latency[venue.name].insert_latency_nanos if venue.name in latency else 0
         if (fee.fee_model_path == "nautilus_ext.fees:PerShareBaseFeeModel"
                 and fee.config_path == "nautilus_ext.fees:PerShareBaseFeeConfig"):
@@ -195,13 +195,20 @@ def register(engine, study, venues, latency, calendar):
             from .fees import AlpacaRetailOptionsRule
 
             settings = {"fee_rule": AlpacaRetailOptionsRule()}
+        elif (fee.fee_model_path == "nautilus_ext.fees:WeatherTakerFeeModel"
+              and fee.config_path == "nautilus_ext.fees:WeatherTakerFeeConfig"):
+            from .fees import WeatherTakerRule
+
+            if execution.get("post_only_entry") or structure:
+                raise ValueError("Weather replay requires outright taker orders")
+            settings = {"fee_rule": WeatherTakerRule()}
         elif fee.fee_model_path.endswith(":FixedFeeModel") and fee.config.get("charge_commission_once", True):
             amount = Money.from_str(fee.config["commission"])
             if amount.currency != USD:
                 raise ValueError("Expected USD fees")
             settings = {"fee_usd": amount.as_decimal()}
         else:
-            raise ValueError("Expected fixed-order, supported per-share, or Alpaca retail USD fees")
+            raise ValueError("Unsupported native fee model")
         execution.pop("ticket_cap_usd", None)
         rates = execution.pop("daily_equity_assessments", None)
         assessments = None

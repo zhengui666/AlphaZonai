@@ -1,4 +1,4 @@
-"""Attribute native USD fills to the book visible at order submission."""
+"""Attribute native fills to the book visible at order submission."""
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -9,7 +9,7 @@ from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide
 from nautilus_trader.model.events import OrderFilled, OrderSubmitted
-from nautilus_trader.model.instruments import Equity, OptionContract
+from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
 
 from .factor import fresh_quote
 
@@ -41,12 +41,21 @@ class ExecutionCosts(Actor):
 
     def on_start(self):
         accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)) or set(accounts[0].balances()) != {USD}:
-            raise ValueError("ExecutionCosts requires one USD account")
+        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)):
+            raise ValueError("ExecutionCosts requires one historical account")
+        balances = accounts[0].balances()
+        if len(balances) != 1:
+            raise ValueError("ExecutionCosts requires one account currency")
+        self._currency = next(iter(balances))
+        if self._currency != USD and (self._currency.code.lower() != "pusd" or not isinstance(accounts[0], CashAccount)):
+            raise ValueError("Expected a USD account or a pUSD cash account")
         if self.cache.positions_open():
             raise ValueError("ExecutionCosts requires a flat opening account")
         self._account = accounts[0]
-        self._opening = self._account.balance(USD).total.as_decimal()
+        if self._currency != USD:
+            self._assessments = None
+        self._money_unit = Decimal(1).scaleb(-self._currency.precision)
+        self._opening = self._account.balance(self._currency).total.as_decimal()
         self._pending = {}
         self._counts = dict.fromkeys(("submissions", "unfilledOrders", "partialOrders", "fills",
                                       "matchedFills", "expiredFills", "missingSubmissionFills"), 0)
@@ -81,18 +90,19 @@ class ExecutionCosts(Actor):
                 self._missing_examples.append(basket.missing)
         else:
             basket.group = "fullyPriced"
-            basket.totals["paidMarkUsd"] = sum(
-                qty * self.cache.instrument(i).multiplier.as_decimal() * marks[i]
+            basket.totals["paidMarkUsd" if self._currency == USD else "paidMark"] = sum(
+                qty * marks[i] * (self.cache.instrument(i).multiplier.as_decimal() if self._currency == USD else 1)
                 for i, qty in basket.opened.items()
             )
 
     def _summary(self, g):
         entries = "legEntries" if self._vertical_credit else "sales" if self._short_put else "purchases"
+        mark = "paidMarkUsd" if self._currency == USD else "paidMark"
         return dict(decisions=g["decisions"], fills=g["fills"], **{entries: g["entries"]},
                     shares=str(g["shares"]), beforeFees=str(g["beforeFees"]),
                     **({"contracts": str(g["contracts"])} if "contracts" in g else {}),
                     commission=str(g["commission"]), net=str(g["beforeFees"] - g["commission"]),
-                    paidMarkUsd=str(g["paidMarkUsd"]) if "paidMarkUsd" in g else None)
+                    **{mark: str(g[mark]) if mark in g else None})
 
     def _by_selection(self):
         for basket in self._baskets.values():
@@ -146,9 +156,10 @@ class ExecutionCosts(Actor):
 
     def _fill(self, event, submitted, reference, status):
         instrument = self.cache.instrument(event.instrument_id)
-        if (event.account_id != self._account.id or not isinstance(instrument, (Equity, OptionContract))
-                or event.currency != USD or event.commission.currency != USD):
-            raise ValueError("Expected USD equity or option fills and commissions in the observed account")
+        instruments = (Equity, OptionContract) if self._currency == USD else (BinaryOption,)
+        if (event.account_id != self._account.id or not isinstance(instrument, instruments)
+                or event.currency != self._currency or event.commission.currency != self._currency):
+            raise ValueError("Unexpected fill instrument, currency or account")
         tags = self.cache.order(event.client_order_id).tags or ()
         sell = event.order_side == OrderSide.SELL
         current, quality = self._quote(event, sell, "fillQuotes")
@@ -180,7 +191,7 @@ class ExecutionCosts(Actor):
             group = basket.totals
             group["decisions"] = 1
             group["entries"] = len(basket.opened)
-            group["contracts" if isinstance(instrument, OptionContract) else "shares"] += qty
+            group["contracts" if isinstance(instrument, (BinaryOption, OptionContract)) else "shares"] += qty
             group["fills"] += 1
             group["beforeFees"] += cash_effect
             group["commission"] += fee
@@ -198,8 +209,8 @@ class ExecutionCosts(Actor):
                     break
                 basket = self._baskets[at]
                 part = min(remaining, lots[at])
-                cash = close_cash if part == remaining else (close_cash * part / remaining).quantize(Decimal(".01"))
-                cost = charges if part == remaining else (charges * part / remaining).quantize(Decimal(".01"))
+                cash = close_cash if part == remaining else (close_cash * part / remaining).quantize(self._money_unit)
+                cost = charges if part == remaining else (charges * part / remaining).quantize(self._money_unit)
                 basket.totals["fills"] += 1
                 basket.totals["beforeFees"] += cash
                 basket.totals["commission"] += cost
@@ -214,6 +225,8 @@ class ExecutionCosts(Actor):
                 if not lots[at]:
                     del lots[at]
         series = "optionFillTimes" if isinstance(instrument, OptionContract) else "equityFillTimes"
+        if isinstance(instrument, BinaryOption):
+            series = "binaryFillTimes"
         self._fill_times[series].append(dict(
             instrument=str(event.instrument_id), side=event.order_side.name,
             quantity=str(qty), price=str(price), commission=str(fee),
@@ -231,7 +244,7 @@ class ExecutionCosts(Actor):
                                        submissionStatus=status, fillStatus=quality, expired=expired, matched=matched))
         if matched:
             bid, ask = reference.bid_price.as_decimal(), reference.ask_price.as_decimal()
-            units = qty * instrument.multiplier.as_decimal()
+            units = qty if isinstance(instrument, BinaryOption) else qty * instrument.multiplier.as_decimal()
             signed = -units if sell else units
             self._totals["midpoint"] -= signed * (bid + ask) / 2
             # A resting post-only fill earns its own side of the submission spread.
@@ -242,7 +255,7 @@ class ExecutionCosts(Actor):
             self._totals["roundingCost"] += (amount - units * price) * (-1 if sell else 1)
 
     def report(self):
-        closing = self._account.balance(USD).total.as_decimal()
+        closing = self._account.balance(self._currency).total.as_decimal()
         if self._assessments:
             closing -= self._assessments.total
         reconciled = closing - self._opening == self._effect
@@ -263,7 +276,7 @@ class ExecutionCosts(Actor):
                 raise ValueError("Execution attribution does not reconcile to fill cash")
             status = "reconciled"
             pnl = {k: format(v, "f") for k, v in dict(t, beforeFees=gross, net=self._effect).items()}
-        return dict(currency="USD", status=status, **self._counts, **self._quotes,
+        return dict(currency=self._currency.code, status=status, **self._counts, **self._quotes,
                     pendingOrders=len(self._pending), openPositions=positions,
                     bySelection=self._by_selection() if reconciled and not positions and not self._pending else None,
                     missingMarkExamples=self._missing_examples,

@@ -1,4 +1,4 @@
-"""Native close-to-close returns for a day-flat USD account."""
+"""Native close-to-close returns for a day-flat account."""
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
@@ -12,7 +12,7 @@ from nautilus_trader.indicators import RateOfChange
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OptionKind, OrderSide
 from nautilus_trader.model.events import OrderFilled
-from nautilus_trader.model.instruments import Equity, OptionContract
+from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
 
 
 def stability(daily, opening):
@@ -79,11 +79,19 @@ class TradingSessions(Actor):
         self._outside = 0
         self._peak = Decimal(0)
         accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)) or set(accounts[0].balances()) != {USD}:
-            raise ValueError("TradingSessions requires a single USD account")
+        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)):
+            raise ValueError("TradingSessions requires one historical account")
+        balances = accounts[0].balances()
+        if len(balances) != 1:
+            raise ValueError("TradingSessions requires one account currency")
+        self._currency = next(iter(balances))
+        if self._currency != USD and (self._currency.code.lower() != "pusd" or not isinstance(accounts[0], CashAccount)):
+            raise ValueError("Expected a USD account or a pUSD cash account")
         self._account = accounts[0]
+        if self._currency != USD:
+            self._assessments = None
         self._margin = isinstance(self._account, MarginAccount)
-        self._opening = self._ledger = self._account.balance(USD).total.as_decimal()
+        self._opening = self._ledger = self._account.balance(self._currency).total.as_decimal()
         if self._opening <= 0 or self.cache.positions_open():
             raise ValueError("Expected positive starting cash and no inventory")
         self.msgbus.subscribe(topic="alphazonai.session", handler=self._session)
@@ -124,9 +132,10 @@ class TradingSessions(Actor):
             self._rows[-1]["fills"] += 1
 
         instrument = self.cache.instrument(event.instrument_id)
-        if (event.account_id != self._account.id or not isinstance(instrument, (Equity, OptionContract))
-                or event.currency != USD or event.commission.currency != USD):
-            raise ValueError("Expected equity or option fills and fees in the observed USD account")
+        instruments = (Equity, OptionContract) if self._currency == USD else (BinaryOption,)
+        if (event.account_id != self._account.id or not isinstance(instrument, instruments)
+                or event.currency != self._currency or event.commission.currency != self._currency):
+            raise ValueError("Unexpected fill instrument, currency or account")
         amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
         self._ledger += (amount if event.order_side == OrderSide.SELL else -amount) - event.commission.as_decimal()
         if self._assessments:
@@ -150,10 +159,10 @@ class TradingSessions(Actor):
         if positions and self._peak is not None:
             # Exposure at fills only. A missing market price cannot establish zero exposure.
             marks = self.portfolio.net_exposures(account_id=self._account.id)
-            self._peak = max(self._peak, abs(marks[USD].as_decimal())) if marks and USD in marks else None
+            self._peak = max(self._peak, abs(marks[self._currency].as_decimal())) if marks and self._currency in marks else None
 
     def _close(self, event):
-        balance = self._account.balance(USD)
+        balance = self._account.balance(self._currency)
         cash = balance.total.as_decimal()
         locked = balance.locked.as_decimal()
         if cash != balance.free.as_decimal() + locked:
@@ -209,7 +218,7 @@ class TradingSessions(Actor):
             summary["monthly"] = _monthly(daily, self._opening)
         if groups and not errors:
             summary["regimes"] = {k: dict(sessions=len(v), **_statistics(v)) for k, v in groups.items()}
-        return dict(currency="USD", sessions=len(daily), openingBalance=str(self._opening),
+        return dict(currency=self._currency.code, sessions=len(daily), openingBalance=str(self._opening),
                     latestBalance=daily[-1]["balance"] if daily else None,
                     fills=sum(r["fills"] for r in daily) + self._outside, outsideFills=self._outside,
                     zeroTradeDays=sum(r["fills"] == 0 for r in daily),

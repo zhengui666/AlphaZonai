@@ -1,4 +1,4 @@
-"""USD equity and option fees for historical replay."""
+"""Equity, option and prediction market fees for historical replay."""
 from dataclasses import dataclass
 from functools import lru_cache
 from datetime import datetime, timezone, timedelta
@@ -9,7 +9,7 @@ from nautilus_trader.backtest.config import FeeModelConfig
 from nautilus_trader.backtest.models.fee import FeeModel
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.instruments import Equity, OptionContract
+from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
 from nautilus_trader.model.objects import Money
 
 
@@ -63,6 +63,34 @@ class PerShareRule(PurchaseFeeRule):
     def report(self):
         return {"kind": "per_share_base", "rate": str(self.rate), "minimum": str(self.minimum),
                 "capFraction": str(self.cap_fraction)}
+
+
+class WeatherTakerRule(PurchaseFeeRule):
+    """Polymarket weather CLOB v2, exponent 1, 1% fee schedule."""
+
+    def charge(self, shares, notional):
+        if not shares:
+            return Decimal(0)
+        fee = Decimal("0.01") * notional * (1 - notional / shares)
+        return fee.quantize(Decimal("0.00001"), ROUND_HALF_UP)
+
+    def report(self):
+        return {"kind": "polymarket_weather_taker", "rate": "0.01", "exponent": 1}
+
+
+class WeatherTakerFeeConfig(FeeModelConfig, frozen=True):
+    pass
+
+
+class WeatherTakerFeeModel(FeeModel):
+    def __init__(self, config):
+        self.rule = WeatherTakerRule()
+
+    def get_commission(self, order, fill_qty, fill_px, instrument):
+        if not isinstance(instrument, BinaryOption) or instrument.quote_currency.code != "pUSD":
+            raise ValueError("Weather taker fees require a pUSD binary option")
+        qty = fill_qty.as_decimal()
+        return Money(self.rule.charge(qty, qty * fill_px.as_decimal()), instrument.quote_currency)
 
 
 class PerShareBaseFeeConfig(FeeModelConfig, frozen=True):

@@ -117,6 +117,28 @@ class CashExecutionTest(unittest.TestCase):
             report.update(sessionReport=sessions.report(), costReport=costs.report())
         return orders, json.loads(json.dumps(report))
 
+    def test_weather_binary_taker_and_minimum(self):
+        from nautilus_trader.model.enums import AssetClass
+        from nautilus_trader.model.identifiers import InstrumentId, Symbol
+        from nautilus_trader.model.instruments import BinaryOption
+        from nautilus_trader.model.objects import Currency, Price, Quantity
+        from nautilus_ext.fees import WeatherTakerFeeModel, WeatherTakerFeeConfig
+
+        token = BinaryOption(InstrumentId.from_str("123.POLYMARKET"), Symbol("123"), AssetClass.ALTERNATIVE,
+                             Currency.from_str("pUSD"), 4, 6, Price.from_str("0.0001"),
+                             Quantity.from_str("0.000001"), T-DAY, T+DAY, T-DAY, T-DAY)
+        model = WeatherTakerFeeModel(WeatherTakerFeeConfig())
+        def quote(at, size):
+            return tick(at, token, bid=0.45, ask=0.50, ask_size=size)
+        orders, report = self.replay([quote(S, 4), quote(2*S, 10), quote(4*S, 10)],
+            [(S, 3*S, (token.id,)), (2*S, 4*S, (token.id,))], instruments=(token,),
+            fee_model=model, fee_rule=model.rule, minimum_quantity=5, cash="6000 pUSD", observe=True)
+        self.assertEqual([o.filled_qty.as_decimal() for o in orders], [10, 10])
+        costs = report["costReport"]
+        self.assertEqual((costs["currency"], costs["status"]), ("pUSD", "reconciled"))
+        self.assertEqual(Decimal(costs["pnl"]["net"]), Decimal("-0.54975"))
+        self.assertFalse(report["sessionReport"]["invalidSessions"])
+
     def test_native_equity_margin_round_trip(self):
         stock = type(A).from_dict(dict(type(A).to_dict(A), margin_init="0.25", margin_maint="0.25"))
         orders, report = self.replay(

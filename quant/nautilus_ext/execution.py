@@ -1,4 +1,4 @@
-"""Execute dated selections on a single native USD account."""
+"""Execute dated selections on a single native cash or margin account."""
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -8,7 +8,7 @@ from nautilus_trader.accounting.accounts.margin import MarginAccount
 from nautilus_trader.model.currencies import USD
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.events import OrderDenied, OrderRejected
-from nautilus_trader.model.instruments import Equity, OptionContract
+from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
 from nautilus_trader.trading.strategy import Strategy
 
 from .factor import fresh_quote, quote_key
@@ -16,19 +16,20 @@ from .fees import AlpacaRetailOptionsRule
 
 
 class CashExecution(Strategy):
-    """Whole-unit IOC exits and optional resting bid entries with the venue's USD commission."""
+    """Whole-unit IOC exits and optional resting bid entries with the venue's commission."""
 
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
                  entry_cash_fraction="1", max_entry_spread_bp=None,
                  min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None,
-                 two_sided_entry_depth=False, reuse_unsettled_proceeds=False):
+                 two_sided_entry_depth=False, reuse_unsettled_proceeds=False, minimum_quantity=1):
         super().__init__()
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
         self._assessments = assessments
-        if (any(type(n) is not int for n in (max_age_ns, retry_ns, order_latency_ns))
+        if (any(type(n) is not int for n in (max_age_ns, retry_ns, order_latency_ns, minimum_quantity))
+                or minimum_quantity < 1
                 or not self._fee.is_finite() or self._fee < 0
                 or max_age_ns < 0 or retry_ns <= 0 or order_latency_ns < 0
                 or type(reuse_unsettled_proceeds) is not bool
@@ -42,6 +43,7 @@ class CashExecution(Strategy):
         self._latency = order_latency_ns
         self._release = release
         self._reuse_proceeds = reuse_unsettled_proceeds
+        self._minimum_quantity = minimum_quantity
         try:
             self._max_entry_spread = None if max_entry_spread_bp is None else Decimal(str(max_entry_spread_bp))
             self._min_entry_depth = None if min_entry_depth_usd is None else Decimal(str(min_entry_depth_usd))
@@ -91,8 +93,19 @@ class CashExecution(Strategy):
 
     def on_start(self):
         accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)) or set(accounts[0].balances()) != {USD}:
-            raise ValueError("CashExecution needs one native USD account")
+        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)):
+            raise ValueError("CashExecution needs one native cash or margin account")
+        currencies = tuple(accounts[0].balances())
+        if len(currencies) != 1:
+            raise ValueError("CashExecution needs one account currency")
+        self._currency, = currencies
+        self._binary = self._currency.code == "pUSD" and isinstance(accounts[0], CashAccount)
+        if self._binary and (self._post_bid or self._assessments):
+            raise ValueError("Binary option execution requires IOC entries and native venue fees")
+        if not self._binary and self._currency != USD:
+            raise ValueError("CashExecution needs USD or a native pUSD cash account")
+        if self._binary:
+            self._reuse_proceeds = True
         self._account = accounts[0]
         self._margin = isinstance(self._account, MarginAccount)
         self._leverage = self._account.default_leverage if self._margin else Decimal(1)
@@ -116,7 +129,8 @@ class CashExecution(Strategy):
             self._unwatch()
             self._used_slots.clear()
             self.clock.set_time_alert_ns("cash-close-" + self._day, self._close, self._check_close, allow_past=False)
-        self.clock.set_time_alert_ns("settle", self._open, self._settle, allow_past=False)
+        if not self._binary:
+            self.clock.set_time_alert_ns("settle", self._open, self._settle, allow_past=False)
 
     def _unwatch(self):
         for iid in self._watched:
@@ -139,9 +153,9 @@ class CashExecution(Strategy):
                 and now + self._latency - quote.ts_event <= self._age)
 
     def _cash_state(self):
-        if self.clock.timestamp_ns() == self._open:
+        if not self._binary and self.clock.timestamp_ns() == self._open:
             self._settle(None)  # An open decision may fire before the open alert.
-        balance = self._account.balance(USD)
+        balance = self._account.balance(self._currency)
         assessment_total = self._assessments.total if self._assessments else 0
         total = balance.total.as_decimal() - assessment_total
         reserved = sum(cost for _, cost in self._pending.values())
@@ -198,7 +212,8 @@ class CashExecution(Strategy):
                 quote = self.cache.quote_tick(iid)
                 at = self._watched[iid]
                 if self._fresh(quote, now, selling=True) and quote.ts_init > at:
-                    self._send_limit(self.cache.instrument(iid), int(position.quantity), quote, position, at)
+                    quantity = position.quantity.as_decimal() if self._binary else int(position.quantity)
+                    self._send_limit(self.cache.instrument(iid), quantity, quote, position, at)
             ids = tuple(iid for iid in ids if iid not in held and iid not in resting)
         if not ids:
             return
@@ -218,10 +233,13 @@ class CashExecution(Strategy):
         if settled < total:
             self._counts["fundingLimited"] += 1
         candidates = []
+        allowed = (Equity,) if self._margin else (Equity, OptionContract)
+        if self._binary:
+            allowed = (BinaryOption,)
         for iid in ids:
             instrument = self.cache.instrument(iid)
-            if (str(iid) not in self._members or not isinstance(instrument, (Equity, OptionContract))
-                    or instrument.quote_currency != USD or (self._margin and not isinstance(instrument, Equity))):
+            if (str(iid) not in self._members or not isinstance(instrument, allowed)
+                    or instrument.quote_currency != self._currency):
                 self._counts["ineligible"] += 1
                 continue
             quote = decision.pricing_quotes.get(iid)
@@ -237,7 +255,7 @@ class CashExecution(Strategy):
                     continue
                 if self._min_entry_depth is not None and min(
                         bid * quote.bid_size.as_decimal(), price * quote.ask_size.as_decimal()
-                ) * instrument.multiplier.as_decimal() < self._min_entry_depth:
+                ) * (1 if self._binary else instrument.multiplier.as_decimal()) < self._min_entry_depth:
                     self._counts["entryDepthSkipped"] += 1
                     continue
             if self._post_bid and self._expiry(quote) <= now + self._latency + self._cancel_delay + 1:
@@ -255,7 +273,7 @@ class CashExecution(Strategy):
         if not any(quantities):
             return
         if not self._slots:
-            self._batches[now] = defaultdict(int)
+            self._batches[now] = defaultdict(Decimal if self._binary else int)
         for (instrument, quote), qty in zip(candidates, quantities):
             if not qty:
                 continue
@@ -292,7 +310,7 @@ class CashExecution(Strategy):
                 if weights is not None:
                     budget = min(cash, initial * weights.get(instrument.id, 0))
                 limit, size = self._entry_book(quote)
-                price = limit.as_decimal() * instrument.multiplier.as_decimal()
+                price = limit.as_decimal() * (1 if self._binary else instrument.multiplier.as_decimal())
                 low, high = quantities[i], max(0, int(budget // price))
                 while low < high:
                     mid = (low + high + 1) // 2
@@ -301,8 +319,9 @@ class CashExecution(Strategy):
                         low = mid
                     else:
                         high = mid - 1
-                if not low and weights is not None and self._sizing_skip(
-                        weights.get(instrument.id, 0), initial, self._buy_cost(instrument, 1, price)):
+                if low < self._minimum_quantity and weights is not None and self._sizing_skip(
+                        weights.get(instrument.id, 0), initial,
+                        self._buy_cost(instrument, self._minimum_quantity, self._minimum_quantity * price)):
                     quantities[i] = None  # Intentional sizing skips are not funding failures.
                     continue
                 depth = int(size)
@@ -313,7 +332,7 @@ class CashExecution(Strategy):
                 if equal and low > depth:
                     self._counts["entryDepthLimited"] += 1
                 qty = min(low, depth)
-                if qty > quantities[i]:
+                if qty >= self._minimum_quantity and qty > quantities[i]:
                     notional = instrument.notional_value(instrument.make_qty(qty), limit).as_decimal()
                     cost = self._buy_cost(instrument, qty, notional)
                     cash -= cost - costs[i]
@@ -349,10 +368,10 @@ class CashExecution(Strategy):
             self._counts["entryQuoteAlreadyUsed" if buy else "exitQuoteAlreadyUsed"] += 1
             return
         price, depth = self._entry_book(quote) if buy else (quote.bid_price, quote.bid_size)
-        qty = min(requested, int(depth))
+        qty = min(requested, depth.as_decimal() if self._binary else int(depth))
         if qty < requested:
             self._counts["entryDepthLimited" if buy else "exitDepthLimited"] += 1
-        if not qty:
+        if qty < self._minimum_quantity:
             return
         if not buy and used > at:
             self._counts["exitRetries"] += 1
@@ -406,7 +425,8 @@ class CashExecution(Strategy):
         self._used_slots.add((iid, slot))
         self._slot_attempts[slot] += 1
         position = positions[0]
-        self._send_limit(self.cache.instrument(iid), int(position.quantity), quote, position, at)
+        quantity = position.quantity.as_decimal() if self._binary else int(position.quantity)
+        self._send_limit(self.cache.instrument(iid), quantity, quote, position, at)
 
     def _selling(self, iid):
         return any(o.instrument_id == iid and o.side == OrderSide.SELL for o, _ in self._pending.values())
@@ -438,11 +458,12 @@ class CashExecution(Strategy):
             buy = event.order_side == OrderSide.BUY
             at = order.ts_init if buy else int(order.tags[0].split(":")[1])
             if at in self._batches:
-                self._batches[at][event.instrument_id] += int(event.last_qty) * (1 if buy else -1)
+                qty = event.last_qty.as_decimal() if self._binary else int(event.last_qty)
+                self._batches[at][event.instrument_id] += qty * (1 if buy else -1)
         self._used_through[event.instrument_id, event.order_side] = event.ts_event
         instrument = self.cache.instrument(event.instrument_id)
         assessment = self._assessments.fill(event, instrument) if self._assessments else 0
-        if not self._margin and event.order_side == OrderSide.SELL:
+        if not self._binary and not self._margin and event.order_side == OrderSide.SELL:
             credit = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
             net = credit - event.commission.as_decimal() - assessment
             if net > 0:
