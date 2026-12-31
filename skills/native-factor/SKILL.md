@@ -2,6 +2,12 @@
 name: native-factor
 description: Implement one standalone NautilusTrader signal for an AlphaZonai study.
 ---
+Use executable quote sides from hypothesis through evaluation. For buys use
+the available ask, for sells the bid, with depth and receipt time respected.
+Do not use midpoint, averaged quotes or synthetic marks in features, labels,
+sizing, selection or diagnosis. Skip unavailable sides. Treat any legacy
+midpoint inputs as unusable. Judge account returns by native fills net of fees.
+Implement Signal.score(self, quotes). Never shadow Actor lifecycle methods such as _start or _stop.
 Return a short English title (at most 96 characters), Python source, a
 falsifiable hypothesis and references. Follow the plan and current brief.
 When the user specifies an exact expression, preserve operand order, sign and units.

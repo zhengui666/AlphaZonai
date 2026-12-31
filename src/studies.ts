@@ -103,9 +103,13 @@ function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,p
   }
   delete (factor as Record<string,unknown>).picks;
   const {daily,...summary}=sessions??{};
-  return {start,end,target,retrospective,factor,rank,icSamples,costs,coverage,execution,
+  const report={start,end,target,retrospective,factor,rank,icSamples,costs,coverage,execution,
     factorCount:factors!.length,parentIndices:parents?.flatMap((id,i)=>factors!.includes(id)?[i]:[]),
     sessions:sessions&&{...summary,invalidSessions:sessions.invalidSessions.length}};
+  // Legacy receipts also include midpoint marks inside individual rank examples.
+  if(rank?.midpoint || costs?.pnl?.midpoint!=null)
+    return JSON.parse(JSON.stringify(report,(key,value)=>key==='midpoint'?undefined:value)) as typeof report;
+  return report;
 }
 
 // Use a single header for long tables in diagnostic prompts. Receipts retain the original rows.

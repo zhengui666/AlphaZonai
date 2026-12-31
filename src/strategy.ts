@@ -135,7 +135,7 @@ const studyReceipt=z.object({
     study:z.looseObject({
       factor:z.looseObject({decisions:count,selected:count,ties:count,insufficient:count}),
       coverage:z.looseObject({scheduled:count,quotedDays:count,assigned:count,observed:count}).optional(),
-      rank:z.looseObject({askToBid:mark,midpoint:mark}),
+      rank:z.looseObject({askToBid:mark,bidToAsk:mark.optional()}),
       execution:z.record(z.string(),z.json()).optional(),
       costs:z.looseObject({status:text,pnl:z.record(z.string(),text).nullable()}).optional(),
       sessions:z.looseObject({totalReturn:z.number().optional(),netPnl:text.optional(),maxDrawdown:z.number().nullable().optional(),sessions:count,openingBalance:text,latestBalance:money,zeroTradeDays:count,

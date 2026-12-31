@@ -21,7 +21,7 @@ def _returns(sessions):
 def _pnl(study):
     costs = study.get("costs", {})
     if costs.get("status") == "no_fills":
-        return dict(net="0", spreadCost="0", commission="0", midpoint="0")
+        return dict(net="0", spreadCost="0", commission="0", quoteSidePnl="0")
     return costs.get("pnl") or {}
 
 
@@ -42,7 +42,7 @@ def compare(base, candidate):
     a, b = base.get("sessions"), candidate.get("sessions")
     report = dict(mode="account" if a else "signal", meanDeltaBp=None, maxGapDays=None,
                   daily=[], excludedDays=0, extremeDay=None, netDelta=None, commissionDelta=None,
-                  midpointDelta=None, spreadCostDelta=None)
+                  quoteSidePnlDelta=None, spreadCostDelta=None)
     left_picks, right_picks = (s.get("factor", {}).get("picks", {}) for s in (base, candidate))
     active = [t for t in left_picks.keys() & right_picks.keys() if left_picks[t] or right_picks[t]]
     if active:
@@ -51,7 +51,7 @@ def compare(base, candidate):
     x, y = base["rank"], candidate["rank"]
     for key in ("scored", "priced", "selectedMeasured"):
         report[key + "Delta"] = y[key] - x[key] if key in x and key in y else None
-    for key, mark in (("rankICDelta", "askToBid"), ("midpointICDelta", "midpoint")):
+    for key, mark in (("rankICDelta", "askToBid"), ("bidToAskICDelta", "bidToAsk")):
         left, right = (rank.get(mark, {}).get("rankIC") for rank in (x, y))
         report[key] = None if left is None or right is None else right - left
         report[mark + "Sample"] = _sample(base, candidate, mark)
@@ -77,7 +77,7 @@ def compare(base, candidate):
 
     if daily and not report["excludedDays"] and not a["invalidSessions"] and not b["invalidSessions"]:
         first, last = _pnl(base), _pnl(candidate)
-        for key in ("net", "spreadCost", "commission", "midpoint"):
+        for key in ("net", "spreadCost", "commission", "quoteSidePnl"):
             if key in first and key in last:
                 report[key + "Delta"] = str(Decimal(last[key]) - Decimal(first[key]))
     return report

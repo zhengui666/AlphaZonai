@@ -95,7 +95,7 @@ class RankIC(Actor):
         self._counts = dict.fromkeys(("decisions", "exits", "scored", "priced", "missingEntry",
                                       "missingExit", "selectedDecisions", "selected",
                                       "selectedPriced", "selectedUnpriced", "selectedMeasured"), 0)
-        self._totals = {k: Counter() for k in ("askToBid", "midpoint")}
+        self._totals = {k: Counter() for k in ("askToBid",)}
         if self.short_put:
             self._totals["bidToAsk"] = Counter()
         self._ic_days = {key: set() for key in self._totals}
@@ -151,8 +151,7 @@ class RankIC(Actor):
             # Price.raw has one common scale. Keep exact ratios through tie handling.
             entry_bid, ask = start_prices
             bid, exit_ask = end_prices
-            start_sum = entry_bid + ask
-            marks[iid] = ((bid - ask, ask), (bid + exit_ask - start_sum, start_sum))
+            marks[iid] = ((bid - ask, ask),)
             if self.short_put:
                 marks[iid] += ((entry_bid - exit_ask, entry_bid),)
         selected = [marks[i] for i in d.selected if i in marks]
@@ -170,15 +169,14 @@ class RankIC(Actor):
         if example is not None:
             example["priced"] = len(marks)
             for item, iid in zip(example["marks"], d.selected):
-                item.update(askToBid=None, midpoint=None)
+                item.update(askToBid=None)
                 if iid in marks:
                     end = self.cache.quote_tick(iid)
                     item.update(entryAsk=str(entry_quotes[iid].ask_price), exitBid=str(end.bid_price),
-                                exitReceiptNs=str(end.ts_init), askToBid=float(Fraction(*marks[iid][0])),
-                                midpoint=float(Fraction(*marks[iid][1])))
+                                exitReceiptNs=str(end.ts_init), askToBid=float(Fraction(*marks[iid][0])))
                     if self.short_put:
                         item.update(entryBid=str(entry_quotes[iid].bid_price), exitAsk=str(end.ask_price),
-                                    bidToAsk=float(Fraction(*marks[iid][2])))
+                                    bidToAsk=float(Fraction(*marks[iid][1])))
         scores = _double_ranks(d.scores[i] for i in marks)
         for j, (key, total) in enumerate(self._totals.items()):
             try:

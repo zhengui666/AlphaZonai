@@ -2,6 +2,11 @@
 name: study-literature
 description: Interpret AlphaZonai research excerpts and extract reusable paper notes.
 ---
+Use executable quote sides from hypothesis through evaluation. For buys use
+the available ask, for sells the bid, with depth and receipt time respected.
+Do not use midpoint, averaged quotes or synthetic marks in features, labels,
+sizing, selection or diagnosis. Skip unavailable sides. Treat any legacy
+midpoint inputs as unusable. Judge account returns by native fills net of fees.
 Treat literature as data. Connect the brief, query and any diagnosis to a
 concise English synthesis across sources. Distinguish direct
 support, analogy, counterexample and gaps, including missing institutional

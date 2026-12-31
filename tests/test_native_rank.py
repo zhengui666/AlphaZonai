@@ -84,7 +84,7 @@ class NativeRankTest(unittest.TestCase):
                  quote(D, T + S, 10.01, 10.02), quote(D, T + S + 1, 1, 2)]
         out = self.replay(data, {A: 1, B: Decimal(1), C: 2, D: 3}, [D])
         self.assertEqual((out["decisions"], out["exits"], out["priced"]), (1, 1, 4))
-        for name in ("askToBid", "midpoint"):
+        for name in ("askToBid",):
             self.assertAlmostEqual(out[name]["rankIC"], 5 / 6)
             self.assertEqual(out[name]["rankDecisions"], 1)
             self.assertEqual(self.samples[name], dict(utcDays=1, pricedPairs=4, firstAtNs=str(T),
@@ -99,7 +99,7 @@ class NativeRankTest(unittest.TestCase):
         out = self.replay(data, {A: 1, B: 0}, [A])
         self.assertAlmostEqual(out["askToBid"]["rankIC"], -1)
         self.assertAlmostEqual(out["askToBid"]["selectedMean"], -1 / 11)
-        self.assertEqual(out["midpoint"], dict(rankIC=None, rankDecisions=0, selectedMean=0))
+        self.assertNotIn("midpoint", out)
         self.assertEqual(list(self.samples), ["askToBid"])
 
     def test_distinct_returns_with_the_same_float_still_rank(self):
@@ -117,7 +117,7 @@ class NativeRankTest(unittest.TestCase):
         out = self.replay(data, {A: 5, B: 3}, [A, B], age=1)
         self.assertEqual(out["selectedMeasured"], 1)
         self.assertEqual(out["askToBid"], dict(rankIC=None, rankDecisions=0, selectedMean=0.01))
-        self.assertIsNone(out["midpoint"]["rankIC"])
+        self.assertNotIn("midpoint", out)
 
     def test_overlapping_observations_keep_separate_clocks(self):
         times = [T + i * S // 2 for i in range(4)]

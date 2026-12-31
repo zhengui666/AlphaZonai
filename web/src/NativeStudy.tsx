@@ -174,13 +174,13 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
   const average = rank.askToBid.selectedMean
   const observation = environment && signalsOnly(environment)
   const quotes: Stat[] = observation ? [[t('发出信号','Signals'),fmt(factor.selected)]] : [
-    [t('买卖价 Rank IC','Bid/ask Rank IC'), fmt(rank.askToBid.rankIC)],
-    [t('中间价 Rank IC','Midpoint Rank IC'), fmt(rank.midpoint.rankIC)],
+    [t('买入报价至卖出报价 Rank IC','Ask-to-bid Rank IC'), fmt(rank.askToBid.rankIC)],
     [t('评分样本','Scored observations'), fmt(rank.scored)],
     [t('平均报价涨跌', 'Avg. quote change'), signed(average, 'percent'), tone(average)],
     [t('发出信号', 'Signals'), fmt(factor.selected)],
     [t('报价完整的信号', 'Priced signals'), fmt(rank.selectedMeasured)],
   ]
+  if (!observation && rank.bidToAsk) quotes.splice(1, 0, [t('卖出报价至买入报价 Rank IC','Bid-to-ask Rank IC'), fmt(rank.bidToAsk.rankIC)])
   const stats: Stat[] = [
     [t('检查次数', 'Checks'), fmt(factor.decisions)],
     [t('入选边界并列', 'Cutoff ties'), fmt(factor.ties)],
@@ -213,8 +213,8 @@ function Results({receipt, execute, environment}: {receipt: StudyReceipt; execut
       {costs?.pnl && <section className="panel stack">
         <h2>{t('损益归因','P&L attribution')} · USD</h2>
         <Stats items={[
-          [t('中间价损益','Midpoint P&L'),fmt(costs.pnl.midpoint)],
-          [t('点差成本','Spread cost'),fmt(costs.pnl.spreadCost)],
+          [t('报价侧损益','Quote-side P&L'),fmt(costs.pnl.quoteSidePnl)],
+          [t('点差成本（统计）','Spread cost (reference)'),fmt(costs.pnl.spreadCost)],
           [t('成交与报价差成本','Fill vs. quote cost'),fmt(costs.pnl.fillVsQuoteCost)],
           [t('舍入成本','Rounding cost'),fmt(costs.pnl.roundingCost)],
           [t('佣金前损益','Before commission'),fmt(costs.pnl.beforeFees)],
@@ -248,28 +248,28 @@ function Difference({value:c}:{value:Comparison}) {
     firstAtNs:t('首个时点','First clock'),lastAtNs:t('最后时点','Last clock'),
     firstHorizonNs:t('首个观察间隔','First horizon'),pricedPairs:t('计价证券时点数','Priced pairs'),
   }
-  const sample=(s:Comparison['midpointSample'])=>s?.status==='different'
+  const sample=(s:Comparison['askToBidSample'])=>s?.status==='different'
     ? t('样本有差异','Sample differs')+' · '+s.differences.map(key=>field[key]).join(' / ')
     : t('未确认同样本','Sample alignment unknown')
   const stats:Stat[]=[
-    [t('买卖价 IC 差','Bid/ask IC Δ'),fmt(c.rankICDelta)],
-    [t('中间价 IC 差','Midpoint IC Δ'),fmt(c.midpointICDelta)],
+    [t('买入报价至卖出报价 IC 差','Ask-to-bid IC Δ'),fmt(c.rankICDelta)],
     [t('评分样本变化','Scored observations Δ'),fmt(c.scoredDelta)],
   ]
+  if(c.bidToAskICDelta!=null) stats.splice(1,0,[t('卖出报价至买入报价 IC 差','Bid-to-ask IC Δ'),fmt(c.bidToAskICDelta)])
   if(c.commonDecisions) stats.push([t('同刻同选 / 至少一方选股','Same picks / active paired decisions'),c.samePicks+' / '+c.commonDecisions])
   if(c.mode==='account') stats.unshift(
     [t('净收益差','Net gain Δ')+' · USD',fmt(c.netDelta,2),tone(Number(c.netDelta))],
     [t('日均差','Mean daily Δ')+' · bp',fmt(c.meanDeltaBp,3),tone(c.meanDeltaBp)],
     [t('配对天数','Paired days'),fmt(c.daily.length)],
-    [t('中间价损益差','Midpoint P&L Δ')+' · USD',fmt(c.midpointDelta)],
+    [t('报价侧损益差','Quote-side P&L Δ')+' · USD',fmt(c.quoteSidePnlDelta)],
     [t('点差成本变化','Spread cost Δ')+' · USD',fmt(c.spreadCostDelta)],
     [t('佣金变化','Commission Δ')+' · USD',fmt(c.commissionDelta)],
   )
   return <div className="stack">
     <span className="small muted">{t('本次减基线，成本差为正表示成本增加','Current minus baseline. A positive cost difference means higher costs.')}</span>
     <Stats items={stats}/>
-    {c.midpointICDelta!=null && <span className="small muted">{t('中间价 IC','Midpoint IC')} · {sample(c.midpointSample)}</span>}
-    {c.rankICDelta!=null && <span className="small muted">{t('买卖价 IC','Bid/ask IC')} · {sample(c.askToBidSample)}</span>}
+    {c.rankICDelta!=null && <span className="small muted">{t('买入报价至卖出报价 IC','Ask-to-bid IC')} · {sample(c.askToBidSample)}</span>}
+    {c.bidToAskICDelta!=null && <span className="small muted">{t('卖出报价至买入报价 IC','Bid-to-ask IC')} · {sample(c.bidToAskSample)}</span>}
     {c.mode==='account' && <div className="row small muted">
       <span>{t('未配对天数','Excluded days')} · {c.excludedDays}</span>
       <span>{t('最长间隔（天）','Longest gap (days)')} · {fmt(c.maxGapDays)}</span>

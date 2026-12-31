@@ -167,7 +167,8 @@ test('descendants use selected parents and completed native feedback only throug
     await onTurn(turnId);
     prompts.push(JSON.parse(prompt));
     return {turnId,retryCount:0,text:JSON.stringify({title:'A',source:'parent code'})};
-  },async()=>({metrics:{study:{rank:{askToBid:{rankIC:0.1}}}}}));
+  },async()=>({metrics:{study:{rank:{askToBid:{rankIC:0.1},midpoint:{rankIC:0.9},
+    examples:[{marks:[{midpoint:12,askToBid:-0.01}]}]},icSamples:{midpoint:{}},costs:{pnl:{midpoint:"15",net:"-2"}}}}}));
   const a=await app.finish(generate('A')),b=await app.finish(generate('B'));
   const r=await app.finish(replay(a.id));
   const child={...generate('C'),parents:[a.id,b.id],feedback:[r.id],researchEnd:r.end};
@@ -186,6 +187,8 @@ test('descendants use selected parents and completed native feedback only throug
   }
   assert.equal(prompts[2].parents[0].source,a.source);
   assert.equal(prompts[2].feedback[0].rank.askToBid.rankIC,0.1);
+  assert.doesNotMatch(JSON.stringify(prompts[2].feedback),/midpoint/);
+  assert.equal(prompts[2].feedback[0].costs.pnl.net,'-2');
   assert.equal((await app.submit(child)).status,200);
   assert.equal((await app.submit({...child,feedback:undefined})).status,409);
   assert.equal((await app.finish({...generate('D'),parents:[child.id,a.id],researchEnd:r.end})).generation,3);

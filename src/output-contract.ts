@@ -47,8 +47,8 @@ export type AgentPurpose=keyof typeof contracts;
 
 // Native cash amounts and nanosecond timestamps are strings. Preserve their precision and keep identifiers out of prose.
 function numericStringPath(key:string,path:string){
-  if(key==='comparison')return /^\/(net|midpoint|spreadCost|commission)Delta$/.test(path);
-  return /^\/\d+\/costs\/pnl\/(net|beforeFees|midpoint|commission|spreadCost|fillVsQuoteCost|roundingCost)$/.test(path)
+  if(key==='comparison')return /^\/(net|quoteSidePnl|spreadCost|commission)Delta$/.test(path);
+  return /^\/\d+\/costs\/pnl\/(net|beforeFees|quoteSidePnl|commission|spreadCost|fillVsQuoteCost|roundingCost)$/.test(path)
     ||/^\/\d+\/costs\/(openingBalance|closingBalance|commission|cashEffect|dailyEquityAssessmentsUsd|baseCommissionUsd)$/.test(path)
     ||/^\/\d+\/costs\/(bySelection\/(fullyPriced|missingMarks|unmatched)|missingMarkExamples\/\d+\/basket)\/(shares|net|beforeFees|commission|paidMarkUsd)$/.test(path)
     ||/^\/\d+\/costs\/(examples|missingMarkExamples)\/\d+\/([^/]+\/)*(price|quantity|commission|bought|bid|ask|eventNs|receiptNs|submitNs|fillNs|decisionNs|plannedExitNs)$/.test(path)
@@ -57,7 +57,7 @@ function numericStringPath(key:string,path:string){
     ||/^\/\d+\/factor\/[^/]+\/standaloneOneContractMarks\/[^/]+\/meanNetUsdPerContract$/.test(path)
     ||/^\/\d+\/factor\/(signal_inputs\/available_ns|examples\/\d+\/(atNs|exitNs|scores\/[^/]+))$/.test(path)
     ||/^\/\d+\/rank\/examples\/\d+\/(atNs|exitNs|marks\/\d+\/(score|entryAsk|exitBid|exitReceiptNs))$/.test(path)
-    ||/^\/\d+\/icSamples\/(midpoint|askToBid)\/(firstAtNs|lastAtNs|firstHorizonNs)$/.test(path)
+    ||/^\/\d+\/icSamples\/(askToBid|bidToAsk)\/(firstAtNs|lastAtNs|firstHorizonNs)$/.test(path)
     ||/^\/\d+\/sessions\/(openingBalance|latestBalance|maxFillExposure|monthly\/\d+\/netPnl)$/.test(path);
 }
 

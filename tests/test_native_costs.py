@@ -74,7 +74,7 @@ class NativeCostTest(unittest.TestCase):
         self.assertEqual(out["status"], "reconciled")
         self.assertEqual((out["fills"], out["matchedFills"]), (2, 2))
         self.assertEqual({k: Decimal(v) for k, v in out["pnl"].items()},
-                         dict(midpoint=Decimal(".33"), spreadCost=Decimal(".03"), fillVsQuoteCost=Decimal(".15"),
+                         dict(quoteSidePnl=Decimal(".30"), spreadCost=Decimal(".03"), fillVsQuoteCost=Decimal(".15"),
                               roundingCost=0, commission=2, beforeFees=Decimal(".15"), net=Decimal("-1.85")))
         self.assertEqual(Decimal(out["closingBalance"]), Decimal("998.15"))
         self.assertEqual(out["bySelection"]["unmatched"]["net"], out["cashEffect"])

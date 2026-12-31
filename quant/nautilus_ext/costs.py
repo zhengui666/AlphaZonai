@@ -61,7 +61,7 @@ class ExecutionCosts(Actor):
                                       "matchedFills", "expiredFills", "missingSubmissionFills"), 0)
         self._quotes = {k: dict.fromkeys(("fresh", "missing", "stale", "invalid"), 0)
                         for k in ("submissionQuotes", "fillQuotes")}
-        self._totals = dict.fromkeys(("midpoint", "spreadCost", "fillVsQuoteCost", "roundingCost", "commission"),
+        self._totals = dict.fromkeys(("quoteSidePnl", "spreadCost", "fillVsQuoteCost", "roundingCost", "commission"),
                                     Decimal(0))
         self._effect = Decimal(0)
         self._groups = {k: Counter() for k in ("fullyPriced", "missingMarks", "unmatched")}
@@ -246,11 +246,12 @@ class ExecutionCosts(Actor):
             bid, ask = reference.bid_price.as_decimal(), reference.ask_price.as_decimal()
             units = qty if isinstance(instrument, BinaryOption) else qty * instrument.multiplier.as_decimal()
             signed = -units if sell else units
-            self._totals["midpoint"] -= signed * (bid + ask) / 2
             # A resting post-only fill earns its own side of the submission spread.
             passive = self.cache.order(event.client_order_id).is_post_only
             side = bid if sell != passive else ask
-            self._totals["spreadCost"] += signed * (side - (bid + ask) / 2)
+            self._totals["quoteSidePnl"] -= signed * side
+            # Signed half-width is descriptive only. Executable sides already include the spread.
+            self._totals["spreadCost"] += (-units if passive else units) * (ask - bid) / 2
             self._totals["fillVsQuoteCost"] += signed * (price - side)
             self._totals["roundingCost"] += (amount - units * price) * (-1 if sell else 1)
 
@@ -271,7 +272,7 @@ class ExecutionCosts(Actor):
             status = "no_fills"
         else:
             t = self._totals
-            gross = t["midpoint"] - t["spreadCost"] - t["fillVsQuoteCost"] - t["roundingCost"]
+            gross = t["quoteSidePnl"] - t["fillVsQuoteCost"] - t["roundingCost"]
             if gross - t["commission"] != self._effect:
                 raise ValueError("Execution attribution does not reconcile to fill cash")
             status = "reconciled"

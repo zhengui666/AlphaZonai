@@ -132,6 +132,5 @@ class TradeSignalTest(unittest.TestCase):
             self.assertEqual(result["study"]["coverage"]["assigned"], 1)
             self.assertEqual(result["study"]["coverage"]["observed"], 0)
             self.assertEqual(result["orders"], 0)
-            self.assertIsNone(result["study"]["rank"]["midpoint"]["rankIC"])
-            self.assertEqual(result["study"]["rank"]["midpoint"]["rankDecisions"], 0)
+            self.assertNotIn("midpoint", result["study"]["rank"])
             self.assertNotIn("execution", result["study"])
