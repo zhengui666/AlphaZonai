@@ -22,7 +22,7 @@ After the first round, compare each candidate to its `baselineReplay` on the sam
 
 ## Literature and feedback
 
-Use `alphazonai literature search --query "intraday stock liquidity" --token-file TOKEN` for arXiv, Crossref, OpenAlex and New York Fed results. Read `data.literature`. Use `literature arxiv --query QUERY` for preprints or `literature doi --doi DOI` for one article, also with `--token-file TOKEN`. Add `--before YYYY-MM-DD` for a strict publication cutoff. At least one readable paper is required for generation. Cite reports when relevant and identify gaps in support.
+Use `alphazonai literature search --query "intraday stock liquidity" --token-file TOKEN` for arXiv, Crossref, OpenAlex and New York Fed results. Read `data.literature`. Use `literature arxiv --query QUERY` for preprints or `literature doi --doi DOI` for one article, also with `--token-file TOKEN`. Add `--before YYYY-MM-DD` for a strict publication cutoff. At least one readable paper is required for generation. For research or generation, set `--literature-limit N` (API `literatureLimit`, 1–12, default 2) to cap primary papers. This does not change the publication cutoff or institutional report limit. Additional public searches use a listed diagnostic topic and a market term from public keywords or the option profile. Cite reports when relevant and identify gaps in support.
 
 - arXiv requires all keywords. It searches quantitative finance and, for financial terms, machine learning. Identical searches are shared for one hour, requests spaced by at least three seconds. A failed arXiv search leaves other sources available. Check initial `published`, versioned `arxivId` and `updated` against the cutoff. Historical search skips unverifiable versions and prefers HTML, then PDF, then abstract.
 - DOI lookup checks Crossref, OpenAlex and optionally Unpaywall (`ALPHA_UNPAYWALL_EMAIL` on the server). Verify preprints and repository copies against the requested version and period.
@@ -125,6 +125,7 @@ For changes to raw prices or share units, provide `--share-basis-changes EVENTS.
 - For original SIP round-lot snapshots, `--lot-sizes FILE.csv` accepts `date,instrument_id,shares_per_lot` with one positive integer per reviewed UTC event date and native ID. Only matching snapshots are converted to shares. Check `sip-lot-coverage.csv` for counts including unmatched requests. Use a separate catalog for the one-share sensitivity.
 - Add `--quote-root DIRECTORY` to read native QuoteTick partitions for the source catalog’s equities, including files spanning multiple sessions.
 - For historical research with a quote-only source, `--assume-equities USD` supplies technical Equity definitions for every quoted ID using the specified currency, a unit lot and the stored price precision. The output records this assumption. Verify listing identity, tick rules and displayed size units independently. This option cannot be combined with `--quote-root`.
+- Use `ALPHA_BACKTEST_CONCURRENCY` to override the worker limit. The default at worker creation is one to four slots based on available CPUs and 3 GiB of available memory per slot. Measure memory with representative catalogs before increasing concurrency.
 - For long native runs, set `ALPHA_BACKTEST_TIMEOUT_SECONDS` on the service. The default is 900 seconds.
 - For wide historical catalogs, set `stream_by_day` to true in the receiver profile with a positive `run.chunk_size`. Nautilus reads UTC days separately and preserves one engine, strategy and account for the full run. Both streaming modes process all rows with the same `ts_init` before same-time decision timers, even across chunk boundaries.
 - With streaming and an engine catalog, explicit Bar, QuoteTick and TradeTick selectors supply those subscriptions once, even when the first chunk lacks a subscribed name. Historical requests remain separate. Use `request_bars` ending strictly before start and handle `on_historical_data` for earlier releases. Subscribe only to the current profile's input streams.
@@ -154,6 +155,7 @@ Use `studies research` with `--search-file search.json` for automated combinatio
   "objective": "Maximize daily mean net return over the validation interval",
   "constraints": ["Require a reconciled cash account", "Require positive net P&L"],
   "branches": 4,
+  "additionalGroups": [[1, 3], [2, 4]],
   "rankWeights": [2, 1, 1, 1]
 }
 ```
@@ -161,6 +163,8 @@ Use `studies research` with `--search-file search.json` for automated combinatio
 Use `--execute` for cash objectives. Supply the execution structure and fees in the trusted receiver profile. Choose a primary outcome appropriate to each task. Keep the quoted market, clocks, liquidity, expiry, fill and collateral assumptions identical across controls. For observation-only profiles use the original single workflow.
 
 The default is four hypotheses (two through eight supported). The first reading is shared. Each branch has its own history, rolling development rounds and retained definition. The last two windows are validation and holdout. Defaults split scheduled sessions at 60% and 80%. Override with the scheduled UTC dates `validationStart` and `holdoutStart`. Each development round and each other window needs at least one session. The system never feeds final results back into development. A separate study reusing those dates is retrospective.
+
+Freeze optional `additionalGroups` before starting. Use distinct one-based branch numbers per group, at least two. On the Web enter one comma-separated group per line. The example adds two pairs to nine default groups if all four factors are distinct. Duplicate groups run once. Check `skippedGroups` for unavailable or duplicate factors and `validationIssues` for mandatory exclusions by replay ID. Standard controls run first, then extra groups in request order. Evaluate each against the same frozen objective. High correlation or weak standalone results are diagnostic unless a mandatory rule applies. Keep selection on validation dates and evaluate the chosen portfolio only once on holdout dates.
 
 The first validation ID is the full portfolio. The next IDs are standalone factors, followed by one omission per component for three or more factors. With two factors the standalone controls already implement both omissions. Rank weights are positive integers up to 10000 in branch order. The default is equal. Weights affect signed midranks, independently of available-cash sizing. The remaining weights follow the surviving factors through exclusions. On `studies replay` use `--rank-weights 2,1` in factor order. Rerun preserves the weights. Correlation indexes refer to this order and use the common scored universe at each clock.
 

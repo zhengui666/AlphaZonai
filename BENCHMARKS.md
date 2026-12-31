@@ -299,3 +299,84 @@ seven combinations per run. The optional holdoutProfit=positiveExBestDay
 check rejected both model picks. These additional checks were exercised
 on saved receipts separately from inference. The final dates are now
 consumed and should be replaced for future out-of-sample claims.
+
+## 因子探索和原生排名优化（基线 203d0a8）
+
+测量环境为 Linux x86-64、4 个可用 CPU、16 GiB 容器上限、Python 3.12.14、NautilusTrader 1.231.0、Node 24.22.3 和 Rust 1.101.0。用锁定依赖构建 release 扩展。所有数据来自合成历史行情，未调用外部模型或交易接口。
+
+### 热点与计算等价性
+
+对 1,000 份期权的六次回放使用 cProfile，原版 104.4 万次 fresh_quote 累计 1.237 秒，696 次收益比率排名累计 0.786 秒，348 次分数排名累计 0.374 秒。父函数时间包含子函数，不能直接求和。
+
+两个内核都返回两倍中秩，后续相关性和绩效计算继续在 Nautilus 扩展中执行。比率先尝试 i64 输入和 i128 乘积，必要时扩大到 i128 输入和 i256 乘积。超出 i128 的输入走 Python。浮点快速路径只接受有限的 Python 内置 float，混合类型、Decimal、Fraction 和自定义排序保留原有比较语义。
+
+每个内核处理 10,000 项，预热后测五组，每组 30 次。下表为单次 CPU 时间中位数，含 Python/Rust 转换。
+
+| 内核 | Python | Rust | 加速比 |
+| --- | ---: | ---: | ---: |
+| 收益比率排名 | 5.172 ms | 0.893 ms | 5.79× |
+| 浮点分数排名 | 2.140 ms | 0.709 ms | 3.02× |
+
+### 历史期权信号回放
+
+沿用文首 bench_options.py 的工作负载和计时范围。每组一次预热、五次计时，比较 BacktestEngine.run 的 CPU 时间中位数。三组完整 RankIC 报告的 SHA-256 均一致。
+
+| 合约数 | 报价数 | 旧版秒 | 新版秒 | 耗时变化 |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 12,100 | 0.192 | 0.114 | −40.4% |
+| 1,000 | 61,000 | 1.083 | 0.920 | −15.0% |
+| 10,000 | 70,000 | 2.639 | 2.537 | −3.9% |
+
+大链的时钟数更少，单次回放还有原生事件分发和行情缓存开销。1,000 和 10,000 份合约未达到耗时降低 30% 的目标。
+
+### 费用与执行
+
+bench_option_execution.py 每组一次预热、九次计时，单位为 CPU 毫秒中位数。五组结果摘要都一致。资金预留和费用公式没有改动，观测波动不支持声称普遍加速。
+
+| 工作负载 | 旧版 | 新版 | 耗时变化 |
+| --- | ---: | ---: | ---: |
+| 资金预留 | 33.768 | 35.320 | +4.6% |
+| 费用 | 32.307 | 35.603 | +10.2% |
+| 垂直价差 | 154.911 | 157.954 | +2.0% |
+| 买入跨式 | 186.051 | 190.301 | +2.3% |
+| 现金担保看跌 | 118.261 | 94.458 | −20.1% |
+
+### 多轮研究和组合验证
+
+使用五个合成交易日、十个标的、两个分支、两代研究。第一代共享相同的价差基准，第二代使用不同的报价字段。每次使用空的内存数据库，复用只读数据窗口。脚本固定文献、模型响应与选择结果，计时从提交研究到留出任务结束，覆盖真实调度、SQLite、接收器、Bubblewrap 沙箱、Nautilus 和回执处理。十份逻辑回执覆盖六次开发回放、三次验证和一次留出。没有重复输入时不能预期相同的去重收益。
+
+两版各预热一次，再交替测量五次。旧版采用默认并发 2，新版通过 ALPHA_BACKTEST_CONCURRENCY 指定 3。以下为同一工作负载的综合效果，包含并发、去重、数据窗口和计算优化。没有计入在线检索与实际模型推理。
+
+| 版本 | 实际接收器调用 | 峰值并发 | 五次墙钟秒 | 中位秒 |
+| --- | ---: | ---: | --- | ---: |
+| 203d0a8 | 10 | 2 | 9.457, 9.492, 9.377, 8.772, 8.403 | 9.377 |
+| 更新后 | 8 | 3 | 7.193, 7.153, 6.885, 6.613, 6.030 | 6.885 |
+
+中位耗时减少 26.6%。十二次运行的十份 study 指标合并摘要均为 `6879c11d1b565832424bcc5b6268afeefd0ec8b5620fc6c22fc3e81abb3fce0e`。接收器实际执行减少 20%。并行度是重要变量。早期两槽对照中，去重后的中位墙钟时间只从 10.250 秒降至 10.013 秒，该轮早于最终的整数转换优化。不能将 26.6% 全部归因于 Rust，也不能外推至更大目录或真实模型服务。
+
+### 复现
+
+使用 Linux、Node 24、Python 3.12、Bubblewrap、Rust stable。Python 虚拟环境需位于沙箱临时挂载点 /tmp 之外。先按项目锁文件安装 npm 包和 quant/requirements.txt。以下命令在仓库根目录执行。默认 Docker 构建包含 Rust 库。本地 Linux 环境可用下列命令安装。部署时替换整个镜像，旧任务的引擎指纹发生变化后应新建研究。
+
+```sh
+cargo build --release --locked --manifest-path native/Cargo.toml
+install -m 755 native/target/release/lib_alpha_rank.so quant/nautilus_ext/_alpha_rank.so
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ALPHA_TEST_NATIVE=1 npm test
+python tests/bench_rank_kernel.py
+
+old=$(mktemp -d)
+git archive 203d0a8 src skills quant tests package.json | tar -x -C "$old"
+ln -s "$PWD/node_modules" "$old/node_modules"
+cp tests/bench-research.mjs "$old/tests/"
+fixture=$(mktemp -d)
+python tests/bench_research_fixture.py "$fixture"
+python tests/compare_research.py "$old" "$fixture/profile.json"
+
+QUANT_ROOT="$old/quant" python tests/bench_options.py
+python tests/bench_options.py
+python -W ignore tests/bench_option_execution.py "$old"
+python -W ignore tests/bench_option_execution.py
+```
+
+研究对照每次启动新的 Node 进程，按轮次交替先后顺序。比较程序只用于合成目录，不能传入生产配置。输出的 receiverMs 是各接收器耗时之和，包含并行重叠时间。cpu 取自操作系统对子进程累计 CPU 的统计，不能代替对每个沙箱的独立资源测量。正式结论采用 ms 墙钟时间和实际调用数。部署时使用 ALPHA_BACKTEST_CONCURRENCY 指定并发上限，默认根据 CPU 和可用内存选择 1–4，密集行情应另测内存峰值。

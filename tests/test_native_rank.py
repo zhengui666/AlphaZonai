@@ -144,5 +144,30 @@ class NativeRankTest(unittest.TestCase):
         self.assertEqual([r["atNs"] for r in out["examples"]], list(map(str, times[:3])))
 
 
+class ExactRanksTest(unittest.TestCase):
+    def test_signed_ratios_ties_and_overflow(self):
+        from random import Random
+        from nautilus_ext.rank import _ratio_ranks, _python_ranks, _native_ranks
+        rng = Random(123)
+        bound = 2**127 - 1
+        values = [(rng.randrange(-bound, bound), rng.randrange(1, bound)) for _ in range(1024)]
+        values += [(0, 1), (0, 2), (-1, 3), (-2, 6), (bound, bound - 1),
+                   (bound - 1, bound - 2), (-bound - 1, bound)]
+        if _native_ranks is not None:
+            self.assertEqual(_native_ranks(values), _python_ranks(values))
+            self.assertEqual(_native_ranks([]), [])
+            with self.assertRaises(ValueError):
+                _native_ranks([(1, 0)])
+        values.append((2**140, 2**150))
+        self.assertEqual(_ratio_ranks(values), _python_ranks(values))
+
+    def test_float_midranks_and_mixed_numeric_types(self):
+        from nautilus_ext.rank import _double_ranks
+        self.assertEqual(_double_ranks([1., 0., -0., -1., 1.]), [9, 5, 5, 2, 9])
+        self.assertEqual(_double_ranks([float(2**53), 2**53+1, Fraction(1, 3), Decimal('0.3')]),
+                         [6, 8, 4, 2])
+        self.assertEqual(_double_ranks([1., 2.], key=lambda x: -x), [4, 2])
+
+
 if __name__ == "__main__":
     unittest.main()

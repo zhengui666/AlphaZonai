@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 web/dist/
 generated_images/
+
+/native/target/
+quant/nautilus_ext/_alpha_rank*.so

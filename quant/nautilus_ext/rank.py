@@ -5,7 +5,7 @@ from statistics import StatisticsError, correlation, fmean
 
 from nautilus_trader.common.actor import Actor
 
-from .factor import Decision, fresh_quote
+from .factor import Decision, fresh_prices
 
 
 def ranks(values) -> list[Fraction]:
@@ -16,6 +16,10 @@ def ranks(values) -> list[Fraction]:
 def _double_ranks(values, key=None):
     # Correlation is scale invariant. Twice every midrank is an exact integer.
     values = list(values)
+    if key is None and _native_ranks is not None and values and type(values[0]) is float:
+        ranked = _float_ranks(values)
+        if ranked is not None:
+            return ranked
     ranks = Counter(values)
     below = 0
     for value in sorted(ranks, key=key):
@@ -25,7 +29,23 @@ def _double_ranks(values, key=None):
     return [ranks[value] for value in values]
 
 
+try:
+    from ._alpha_rank import float_ranks as _float_ranks, ratio_ranks as _native_ranks
+except ImportError:
+    _native_ranks = None
+
+
 def _ratio_ranks(values):
+    if _native_ranks is not None:
+        try:
+            return _native_ranks(values)
+        except OverflowError:
+            # Python supports arbitrary-size integers beyond the native input ABI.
+            pass
+    return _python_ranks(values)
+
+
+def _python_ranks(values):
     # Positive denominators. Rounded quotients preserve order except inside
     # equal float buckets. Resolve only ambiguous buckets with exact ratios.
     keys = [a / b for a, b in values]
@@ -119,19 +139,22 @@ class RankIC(Actor):
         entry_quotes = d.pricing_quotes
         for iid in d.scores:
             entry = entry_quotes.get(iid)
-            if not fresh_quote(entry, d.at_ns, self.max_age_ns):
+            start_prices = fresh_prices(entry, d.at_ns, self.max_age_ns)
+            if start_prices is None:
                 c["missingEntry"] += 1
                 continue
             end = self.cache.quote_tick(iid)
-            if not fresh_quote(end, d.exit_ns, self.max_age_ns, allow_locked=True) or end.ts_init <= d.at_ns:
+            end_prices = fresh_prices(end, d.exit_ns, self.max_age_ns, allow_locked=True)
+            if end_prices is None or end.ts_init <= d.at_ns:
                 c["missingExit"] += 1
                 continue
             # Price.raw has one common scale. Keep exact ratios through tie handling.
-            ask, bid = entry.ask_price.raw, end.bid_price.raw
-            start_sum = entry.bid_price.raw + ask
-            marks[iid] = ((bid - ask, ask), (bid + end.ask_price.raw - start_sum, start_sum))
+            entry_bid, ask = start_prices
+            bid, exit_ask = end_prices
+            start_sum = entry_bid + ask
+            marks[iid] = ((bid - ask, ask), (bid + exit_ask - start_sum, start_sum))
             if self.short_put:
-                marks[iid] += ((entry.bid_price.raw - end.ask_price.raw, entry.bid_price.raw),)
+                marks[iid] += ((entry_bid - exit_ask, entry_bid),)
         selected = [marks[i] for i in d.selected if i in marks]
         complete = bool(selected) and len(selected) == len(d.selected)
         c["priced"] += len(marks)

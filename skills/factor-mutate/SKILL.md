@@ -2,4 +2,4 @@
 name: factor-mutate
 description: Vary one parent signal without replay feedback.
 ---
-Change one interpretable component of the parent. Explain how the literature motivates the change and which behavior should remain invariant. Do not assume parent performance.
+Vary an interpretable component or jointly vary related components when the change requires them to work together. Specify an ablation for each joint change. Explain how the literature motivates the change and which behavior should remain invariant. Do not assume parent performance.

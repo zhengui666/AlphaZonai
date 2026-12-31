@@ -17,3 +17,5 @@ In notes, cover only sources with new text, keeping their input order.
 Record the published formula, market and sample, costs, section and mechanism
 independently of this strategy. Use "Not stated in excerpt" for missing facts.
 Reuse existing notes without returning them again. If none are new, return [] for notes.
+
+Look for disagreement across markets and mechanisms that may interact. A new hypothesis can extend or contradict a paper. Describe the extension and its uncertainty.

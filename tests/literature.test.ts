@@ -121,3 +121,14 @@ test('a targeted follow-up skips generic stock matches and can use a paper alone
   const docs=await searchLiterature('stock transaction costs',undefined,'2016-01-01',undefined,true);
   assert.deepEqual(docs.map(d=>d.kind),['paper']);
 });
+
+test('primary paper limit participates in the cache key and respects the cutoff',async t=>{
+  const items=Array.from({length:5},(_,i)=>({title:['Option skew '+i],abstract:'Option skew '.repeat(30),
+    DOI:'10.1234/skew'+i,published:{'date-parts':[[2010+i]]}}));
+  t.mock.method(globalThis,'fetch',async(url:string)=>Response.json(url.includes('crossref.org')?
+    {message:{items}}:[]));
+  const lookup=(limit:number|undefined)=>searchLiterature('option skew',undefined,'2014-01-01',undefined,false,limit);
+  assert.equal((await lookup(1)).length,1);
+  assert.equal((await lookup(6)).length,4);
+  assert.equal((await lookup(undefined)).length,2);
+});

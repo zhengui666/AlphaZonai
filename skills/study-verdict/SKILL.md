@@ -14,3 +14,5 @@ Read the chronological blocks when supplied. Verify active days and profitable
 block counts against the task. Report dependence on the single best day and
 distinguish evidence of loss from a period with no trading opportunity.
 An indicative quote replay cannot establish executable fills.
+
+Apply only the frozen criteria. Report other risks separately and never add a new acceptance threshold after seeing the holdout.

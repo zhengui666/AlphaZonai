@@ -47,9 +47,11 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
   if (action==='import') return {action,id,title:data.get('title'),source:data.get('source'),config,researchEnd:data.get('researchEnd')}
   const query = String(data.get('query')).trim()
   if (!query) throw Error('STUDY_QUERY_REQUIRED')
-  const definition = {action,id,brief:data.get('brief'),config,query}
+  const definition = {action,id,brief:data.get('brief'),config,query,...(data.get('literatureLimit')&&{literatureLimit:Number(data.get('literatureLimit'))})}
   if (action==='research') return {...definition,...replay,
     ...(String(data.get('objective')??'').trim()&&{search:{objective:data.get('objective'),branches:Number(data.get('branches')),
+      ...(data.get('additionalGroups')&&{additionalGroups:String(data.get('additionalGroups')).split('\n')
+        .map(s=>s.trim()).filter(Boolean).map(line=>line.split(/[,，\s]+/).map(Number))}),
       ...(data.has('stability')&&{stability:{
         ...(data.get('holdoutProfit')&&{holdoutProfit:data.get('holdoutProfit')}),
         ...(data.get('beatSinglesBy')&&{beatSinglesBy:data.get('beatSinglesBy')}),minActiveDaysPerBlock:Number(data.get('activeDays')),minPositiveBlocks:Number(data.get('positiveBlocks'))}}),

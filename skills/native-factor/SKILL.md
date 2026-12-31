@@ -4,7 +4,11 @@ description: Implement one standalone NautilusTrader signal for an AlphaZonai st
 ---
 Return a short English title (at most 96 characters), Python source, a
 falsifiable hypothesis and references. Follow the plan and current brief.
-Use the requested expression exactly, including operand order, sign and units.
+When the user specifies an exact expression, preserve operand order, sign and units.
+For open hypotheses you may design nonlinear, multi-horizon, event-driven or
+conditional scores. Explain the expected sign and when the score is undefined.
+Keep negative scores when they are meaningful. Do not impose extra liquidity,
+frequency or sign filters without a reason tied to the mechanism or brief.
 Return the formula directly. Nautilus ranks larger values first. Check the
 sign on two examples. Negating a cost or elapsed delay already rewards the
 smaller penalty because the score nearer zero ranks higher.

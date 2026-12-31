@@ -9,6 +9,11 @@ COPY web web
 COPY src src
 RUN npm run build:web
 
+FROM rust:1-slim-bookworm AS rank
+RUN --mount=type=bind,source=native,target=/native --mount=type=secret,id=build-ca \
+    if [ -f /run/secrets/build-ca ]; then export CARGO_HTTP_CAINFO=/run/secrets/build-ca; fi \
+    && PYO3_NO_PYTHON=1 cargo build --locked --release --manifest-path /native/Cargo.toml --target-dir /target
+
 FROM python:3.12-slim-bookworm
 ENV PYTHONUNBUFFERED=1 NODE_ENV=production
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
@@ -25,8 +30,9 @@ RUN --mount=type=secret,id=build-ca \
       export NODE_EXTRA_CA_CERTS=/run/secrets/build-ca PIP_CERT=/run/secrets/build-ca; \
     fi && chmod 0644 package*.json && npm ci --omit=dev --ignore-scripts && pip install --no-cache-dir -r /tmp/requirements.txt
 COPY --from=client /app/web/dist ./web/dist
-RUN --mount=type=bind,target=/build \
+RUN --mount=type=bind,target=/build --mount=from=rank,source=/target/release,target=/rank \
     cp -R /build/src /build/quant /build/skills /build/cli . \
+    && install -m 0755 /rank/lib_alpha_rank.so quant/nautilus_ext/_alpha_rank.so \
     && chmod -R a+rX src quant web skills cli && chmod 0755 cli/alphazonai.mjs \
     && ln -s /app/cli/alphazonai.mjs /usr/local/bin/alphazonai
 USER alpha

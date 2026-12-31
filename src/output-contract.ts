@@ -9,7 +9,10 @@ export const studyDiagnosis=z.strictObject({
   action:z.enum(['improve','keep','stop']),
   diagnosis:text,topic:z.enum(['bid ask spread','transaction costs','market impact','liquidity','price reversal',
     'price momentum','volatility regimes','market microstructure','portfolio diversification','signal decay',
-    'factor attribution','market exposure','selection bias','matched controls','missing data','time alignment']),
+    'factor attribution','market exposure','selection bias','matched controls','missing data','time alignment',
+    'option skew','implied volatility','volatility surface','term structure','variance risk premium',
+    'order flow','order book imbalance','liquidity shocks','intraday seasonality','event studies',
+    'cross sectional dispersion','factor interactions','nonlinear signals','regime changes','carry','basis']),
 });
 export const parentDiagnosis=studyDiagnosis.omit({action:true});
 export const paperNotes=z.strictObject({formula:text,market:text,costs:text,section:text,mechanism:text});

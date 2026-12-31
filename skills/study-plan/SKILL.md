@@ -3,7 +3,7 @@ name: study-plan
 description: Plan a falsifiable factor study within the requested market and time constraints.
 ---
 Write a concise English plan grounded in the supplied synthesis and brief.
-Name one mechanism, direction, horizon, baseline, observable primary outcome
+Name the mechanism or interacting mechanisms, direction, horizon, baseline, observable primary outcome
 and a result that would refute it. Identify the main alternative explanation
 and how to distinguish it. Separate signal behavior from account performance
 after costs. Specify how to compare on shared dates and what would leave the
@@ -20,3 +20,5 @@ varies. Treat subsample and robustness tests as secondary. For
 observation-only inputs use all eligible events throughout the session
 unless the brief specifies a narrower window. Quote decision offsets,
 grids and mark horizons do not apply to these observations.
+
+Separate mandatory user constraints from diagnostic checks. Do not invent minimum trading frequency, profitability or correlation thresholds.

@@ -1,7 +1,10 @@
 import {type Search,validTitle,validSource,request,invalidInput} from './study-input.ts';
 import {factorOperator,readyFactor} from './factor-library.ts';
+import {availableParallelism,freemem} from 'node:os';
+import {readFileSync} from 'node:fs';
 import {hash,randomUUID} from 'node:crypto';
 import {searchLiterature} from './literature.ts';
+import {sharedReplay} from './shared-replay.ts';
 import {TurnQueue} from './provider-timings.ts';
 import {portfolioDates,researchWindow,windowError} from './windows.ts';
 import {isDeepStrictEqual} from 'node:util';
@@ -27,7 +30,8 @@ type Round={
 };
 export type StudyRecord={
   verdict?:z.infer<typeof verdict>;fingerprint?:string;reusedReplay?:string;rankWeights?:number[];search?:Search;branchIds?:string[];validationIds?:string[];selectedReplay?:string;holdoutReplay?:string;
-  split?:ReturnType<typeof portfolioDates>;branchHypothesis?:string;
+  validationIssues?:Record<string,string>;
+  split?:ReturnType<typeof portfolioDates>;branchHypothesis?:string;literatureLimit?:number;skippedGroups?:{branches:number[];reason:string}[];
   id:string;action:'generate'|'import'|'replay'|'research';task?:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
   researchId?:string;query?:string;generations?:number;rounds?:Round[];fixedGenerations?:boolean;
@@ -76,7 +80,7 @@ async function nextFactor(tx:Tx,root:StudyRecord){
   rounds.push({factor:id});
   root.status='generating';
   await tx.edit(StudyRecord,id,{action:'generate',id,task:root.task,researchId:root.id,createdAt:Date.now(),
-    config:root.config,brief:root.brief,query:root.query,generation:rounds.length,
+    config:root.config,brief:root.brief,query:root.query,literatureLimit:root.literatureLimit,generation:rounds.length,
     researchEnd:previous?(await tx.edit(StudyRecord,previous.replay!,null)).end!:root.start!,status:'generating',
     ...lineage,...generationSkill(lineage)});
 }
@@ -154,10 +158,25 @@ export function holdoutIssue(sessions:StudyReceipt['metrics']['study']['sessions
     ?'Nonpositive holdout net P&L.':'Nonpositive holdout net P&L after removing the best day.'};
 }
 
-export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,search=searchLiterature){
+function replaySlots(){
   const configured=Number(process.env.ALPHA_BACKTEST_CONCURRENCY);
-  const concurrency=Number.isSafeInteger(configured)&&configured>0?configured:2;
+  if(Number.isSafeInteger(configured)&&configured>0)return configured;
+  let available=process.availableMemory();
+  // In cgroup v2, availableMemory subtracts even reclaimable catalog pages.
+  if(process.platform==='linux'&&process.constrainedMemory()){
+    try{
+      const stats=readFileSync('/sys/fs/cgroup/memory.stat','utf8');
+      const inactive=Number(stats.match(/^inactive_file (\d+)$/m)?.[1]??0);
+      available=Math.min(freemem(),process.constrainedMemory(),available+inactive);
+    }catch{/* Keep the OS estimate on nonstandard cgroup mounts. */}
+  }
+  return Math.max(1,Math.min(4,availableParallelism(),Math.floor(available/(3*1024**3))));
+}
+
+export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,search=searchLiterature){
+  const concurrency=replaySlots();
   const queue:TurnQueue & {screen?:TurnQueue}=new TurnQueue(concurrency);
+  const shared=sharedReplay<StudyReceipt>();
   const limited:typeof receive=async(settings,target,request,signal)=>{
     // Reserve independent capacity for locally configured small screening profiles.
     const slots=Number(process.env.ALPHA_SCREEN_CONCURRENCY);
@@ -188,7 +207,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             // Freeze one reading assignment before fan-out, including after a restart.
             let shared=root.literature as Factor['papers'];
             if(!shared){
-              const docs=await search(root.query!,api.signal,root.start!);
+              const docs=await search(root.query!,api.signal,root.start!,undefined,false,root.literatureLimit);
               shared=await api.transaction(async tx=>{
                 const papers=(await archivePapers(tx,docs)).map(({factors,...p})=>p);
                 (await tx.edit(StudyRecord,root.id,null)).literature=papers;
@@ -237,16 +256,22 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             return await api.commit(async tx=>{
               const parent=await tx.edit(StudyRecord,root.id,null);
               const weights=new Map<string,number>();
-              const ids:string[]=[],seen=new Set<string>();
-              for(const key of root.branchIds!){
+              const ids:string[]=[],seen=new Set<string>(),byBranch=new Map<number,string>();
+              for(const [index,key] of root.branchIds!.entries()){
                 const branch=getStudy(tx,key);
                 const id=branch?.status==='completed'&&branch.rounds?.at(-1)?.selectedFactor;
                 if(!id)continue;
                 const code=getStudy(tx,id)!.source!.trim();
                 if(!seen.has(code)){
-                  ids.push(id);seen.add(code);
-                  if(spec.rankWeights)weights.set(id,spec.rankWeights[root.branchIds!.indexOf(key)]);
+                  ids.push(id);seen.add(code);byBranch.set(index+1,id);
+                  if(spec.rankWeights)weights.set(id,spec.rankWeights[index]);
                 }
+              }
+              const extra:string[][]=[];
+              for(const branches of spec.additionalGroups??[]){
+                const group=branches.map(n=>byBranch.get(n));
+                if(group.every((v):v is string=>!!v))extra.push(group);
+                else (parent.skippedGroups??=[]).push({branches,reason:'Missing or duplicate retained factor'});
               }
               if(ids.length<2){
                 parent.status='completed';
@@ -255,6 +280,11 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               }
               const groups=[ids,...ids.map(id=>[id])];
               if(ids.length>2)for(const id of ids)groups.push(ids.filter(x=>x!==id));
+              const known=new Set(groups.map(group=>group.join(',')));
+              for(const group of extra){
+                const key=group.join(',');
+                if(!known.has(key)){groups.push(group);known.add(key);}
+              }
               const runs=[];
               for(const group of groups)runs.push(await replay(tx,group,split!.validationStart,split!.holdoutStart,
                 spec.rankWeights?group.map(k=>weights.get(k)!):undefined));
@@ -271,7 +301,9 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               const f=feedback(r);
               // A losing single is still a valid control if coverage is adequate.
               const rule=spec.stability;
-              const issue=stabilityIssue(f.sessions,rule&&titles.length===1?{...rule,minPositiveBlocks:0}:rule);
+              const issue=root.execute&&(!f.sessions||f.sessions.invalidSessions||f.costs?.status!=='reconciled')
+                ?'Unreconciled or invalid validation account.'
+                :stabilityIssue(f.sessions,rule&&titles.length===1?{...rule,minPositiveBlocks:0}:rule);
               return {titles,rankWeights:r.rankWeights,...f,factor:diagnosticTable(f.factor),
                 ...(issue?{ineligible:issue}:{})};
             }));
@@ -290,6 +322,9 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             return await api.commit(async tx=>{
               const parent=await tx.edit(StudyRecord,root.id,null);
               parent.diagnosis=decision.reason;
+              for(const [i,report] of reports.entries()){
+                if(report.ineligible)(parent.validationIssues??={})[root.validationIds![i]]=report.ineligible;
+              }
               if(decision.selected===-1){parent.status='completed';return finish;}
               const selected=getStudy(tx,root.validationIds![decision.selected]??'');
               const study=selected?.receipt?.metrics.study;
@@ -326,8 +361,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           },ctx);
         }
       }
-      const id=state.checkpoint.diagnose?root.id:activeId(root);
-      const market={target:root.target,marketContext:input.destination?.target.marketContext,
+      let id=state.checkpoint.diagnose?root.id:activeId(root);
+      const market={fixedGenerations:root.fixedGenerations,target:root.target,marketContext:input.destination?.target.marketContext,
         environment:root.environment&&{...root.environment,revision:undefined},
         execute:root.execute,initialCutoff:root.researchEnd};
       const current=root.rounds?.at(-1),previous=root.rounds?.at(-2);
@@ -339,7 +374,12 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
         if(record.action==='research'){
           const round=current!;
           const candidate=(await api.snapshot(StudyRecord,round.replay!))!;
-          const baseline=round.baselineReplay&&await api.snapshot(StudyRecord,round.baselineReplay);
+          const baseline=round.baselineReplay?await api.snapshot(StudyRecord,round.baselineReplay):undefined;
+          if(!candidate.receipt||baseline&&!baseline.receipt){
+            const failed=!candidate.receipt?candidate:baseline!;
+            id=failed.id;
+            throw Object.assign(Error(failed.error??'STRATEGY_BACKTEST_FAILED'),{detail:failed.detail});
+          }
           const comparison=baseline?await compareReceipts(input.destination!.python,baseline.receipt!,candidate.receipt!,api.signal):undefined;
           const reports=await api.transaction(tx=>(baseline?[candidate,baseline]:[candidate]).map(replay=>{
             const {hypothesis,title}=getStudy(tx,replay.factors![0])!;
@@ -370,8 +410,20 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const {query,brief}=record;
           if(!query)throw Error('STUDY_QUERY_REQUIRED');
           let {diagnosis,followupQuery,followupError,followupPaperIds,literature}=record;
+          const supplement=(topic:string)=>{
+            const asset=root.environment?.optionStructure||/\boptions?\b/i.test(query)?'option':
+              query.toLowerCase().match(/\b(stock|equity|futures|crypto|forex)\b/)?.[0];
+            const term=asset&&!topic.includes(asset)&&query.toLowerCase()!==asset+' '+topic?asset+' '+topic:topic;
+            return search(term,api.signal,researchEnd,undefined,true).then(
+              docs=>({term,docs}),error=>({term,error}));
+          };
+          // A previous round's public topic is already known. Overlap both lookups
+          // while preserving the primary reading checkpoint and publication cutoff.
+          let pending:ReturnType<typeof supplement>|undefined;
           if(!literature){
-            literature=await search(query,api.signal,researchEnd);
+            const primary=search(query,api.signal,researchEnd,undefined,false,record.literatureLimit);
+            if(previous?.topic&&diagnosis&&!followupQuery)pending=supplement(previous.topic);
+            literature=await primary;
             await api.transaction(async tx=>{
               (await tx.edit(StudyRecord,id,null)).literature=literature;
               await archivePapers(tx,literature!);
@@ -386,12 +438,13 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             topic=result.topic;
           }
           if(topic&&!followupQuery){
-            followupQuery=query.toLowerCase()==='stock '+topic?topic:'stock '+topic;
-            try{
-              const extra=await search(followupQuery,api.signal,researchEnd,undefined,true);
-              followupPaperIds=extra.map(paperId);
-              literature=[...literature,...extra];
-            }catch(e){
+            const result=await (pending??supplement(topic));
+            followupQuery=result.term;
+            if('docs' in result){
+              followupPaperIds=result.docs.map(paperId);
+              literature=[...literature,...result.docs];
+            }else{
+              const e=result.error;
               if(api.signal.aborted||!(e instanceof Error)||e.message!=='STUDY_LITERATURE_UNAVAILABLE')throw e;
               followupError=e.message;
             }
@@ -459,8 +512,10 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               return row?getStudy(tx,String(row.id)):undefined;
             });
           }
-          const receipt=prior?.receipt?{...prior.receipt,id}:await limited(settings,record.target!,{id,...payload},api.signal);
-          update={status:'completed',receipt,fingerprint,reusedReplay:prior?.id};
+          const run=(signal:AbortSignal)=>limited(settings,record.target!,{id,...payload},signal);
+          const {owner,value}=prior?.receipt?{owner:prior.id,value:prior.receipt}:
+            fingerprint?await shared(fingerprint,id,api.signal,run):{owner:id,value:await run(api.signal)};
+          update={status:'completed',receipt:owner===id?value:{...value,id},fingerprint,reusedReplay:owner===id?undefined:owner};
         }
       }catch(e){
         if(api.signal.aborted)throw e;
@@ -491,12 +546,26 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
                 references:undefined,hypothesis:undefined,newPaperIds:[]});
               round.factor=revision;
               delete round.replay;
+              // A paired baseline is already persisted and can be reused by fingerprint.
+              delete round.baselineReplay;
               plan.status='generating';
               return running;
             }
             Object.assign(plan,update);
           }else if(update.status==='ready'){
             round.replay=await addReplay(tx,plan,id,input.dates);
+            // Schedule both replays atomically only on pinned immutable inputs.
+            // Each child owns a separate sandbox and can resume independently.
+            if(previous&&concurrency>1&&plan.environment?.catalogDigest&&plan.environment.engineDigest){
+              round.baselineReplay=await addReplay(tx,plan,previous.selectedFactor??previous.factor,input.dates);
+              const jobs=[];
+              for(const replayId of [round.replay,round.baselineReplay]){
+                const job=await tx.enqueue(task,{...input,id:replayId},plan.task);
+                (await tx.edit(StudyRecord,replayId,null)).task=job;
+                jobs.push(job);
+              }
+              return {status:'waiting',checkpoint:{phase:'run',diagnose:true},on:jobs,policy:'allSettled'};
+            }
             return running;
           }else if(previous&&!round.baselineReplay){
             round.baselineReplay=await addReplay(tx,plan,previous.selectedFactor??previous.factor,input.dates);
@@ -528,7 +597,7 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
     const item=getStudy(tx,id);
     if(!item)return;
     // Compare optional request fields even when omitted on retry.
-    const defaults={rankWeights:undefined,search:undefined,retrospective:false,parents:undefined,feedback:undefined,fromReplay:undefined,fixedGenerations:false};
+    const defaults={literatureLimit:undefined,rankWeights:undefined,search:undefined,retrospective:false,parents:undefined,feedback:undefined,fromReplay:undefined,fixedGenerations:false};
     return isDeepStrictEqual({...defaults,...item},{...item,...defaults,...data})?
       {status:200,body:{id,status:item.status}}:failure(409,'STUDY_ID_CONFLICT');
   }

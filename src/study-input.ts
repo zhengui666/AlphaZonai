@@ -3,7 +3,7 @@ import {strategyId} from './strategy.ts';
 
 const id=z.string().regex(strategyId),date=z.iso.date();
 const ids=z.array(id).min(1).refine(values=>new Set(values).size===values.length);
-const generationInput={id,brief:z.string().max(8000).trim().min(1),query:z.string().max(300).trim().min(1),
+const generationInput={id,literatureLimit:z.int().min(1).max(12).optional(),brief:z.string().max(8000).trim().min(1),query:z.string().max(300).trim().min(1),
   config:z.record(z.string(),z.json())};
 export const validSource=(source:string)=>source.trim().length>0&&source.isWellFormed()&&Buffer.byteLength(source)<=256000;
 export const validTitle=(title:string)=>title.trim().length>0&&title.isWellFormed()&&[...title.trim()].length<=96;
@@ -17,10 +17,13 @@ export const portfolioSearch=z.strictObject({
     beatSinglesBy:z.enum(['netPnl','worstBlockNet','netExBestDay']).optional(),
     minPositiveBlocks:z.int().min(0).max(3).default(0),
   }).optional(),
+  additionalGroups:z.array(z.array(z.int().positive()).min(2).max(8)
+    .refine(group=>new Set(group).size===group.length)
+    .transform(group=>group.sort((a,b)=>a-b))).optional(),
   rankWeights:weights.optional(),
   branches:z.int().min(2).max(8).default(4),
   validationStart:date.optional(),holdoutStart:date.optional(),
-});
+}).refine(s=>!s.additionalGroups?.some(group=>group.some(n=>n>s.branches)),{path:["additionalGroups"]});
 export type Search=z.infer<typeof portfolioSearch>;
 export const request=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('import'),id,title:z.string().refine(validTitle).transform(value=>value.trim()),

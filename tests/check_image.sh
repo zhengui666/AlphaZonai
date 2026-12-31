@@ -46,7 +46,8 @@ case "$check" in
       "$image" node --test tests/codex-isolation.test.ts
     ;;
   isolated)
-    for pattern in test_native_study.py test_native_trade_signal.py; do
+    docker run --rm --network none "$image" python -c 'from quant.nautilus_ext._alpha_rank import ratio_ranks; assert ratio_ranks([(1,2),(2,4)]) == [3,3]'
+    for pattern in test_native_study.py test_native_trade_signal.py test_native_sampled_receiver.py test_native_rank.py; do
       docker run --rm --network none -e ALPHA_TEST_NATIVE=1 \
         --security-opt seccomp=unconfined --security-opt apparmor=unconfined \
         --mount "type=bind,source=$(realpath tests),target=/app/tests,readonly" \

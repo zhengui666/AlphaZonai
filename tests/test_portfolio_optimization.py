@@ -34,7 +34,7 @@ class PortfolioChecks(unittest.TestCase):
             root = Path(tmp)
             (root/'data').mkdir()
             path = root/'data'/'ticks.parquet'
-            pq.write_table(pa.table(dict(ts_init=pa.array([1, 999999999, 1000000000], type=pa.uint64()))), path)
+            pq.write_table(pa.table(dict(ts_init=pa.array([1, 999999999, 1000000000], type=pa.uint64()))), path, row_group_size=2)
             view = visible_catalog(root, root/'view', datetime.fromtimestamp(1, timezone.utc))
             self.assertEqual(pq.read_table(view/'data'/'ticks.parquet').num_rows, 2)
             self.assertEqual(pq.read_table(path).num_rows, 3)

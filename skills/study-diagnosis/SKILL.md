@@ -39,8 +39,8 @@ unfunded orders, adverse selection, or spread and fees. Cite the available
 account fields. Separate a change in trading activity from improved edge.
 For a basket, compare the same dates against components when supplied;
 otherwise name the missing comparison. Do not infer individual contributions
-from portfolio totals. Report which mechanism to discard, one competing
-explanation, and one change whose failure on later data would reject it.
+from portfolio totals. Identify any mechanism contradicted by evidence, a competing explanation,
+and a falsifiable revision. Explain coupled changes when a joint test is needed.
 If feedback repeats an earlier failure, change the economic hypothesis
 instead of tuning the same thresholds. Never equate lower losses with profit.
 
@@ -55,3 +55,9 @@ holdout hurdle. Evaluate component constraints at this stage and defer
 portfolio-only requirements to selection and verdict. Check sessions.fills,
 sessions.invalidSessions and costs.status before claiming absent trading or
 failed reconciliation. Distinguish scheduled sessions from days with fills.
+
+Distinguish missing evidence from evidence against a mechanism. Low frequency,
+negative standalone returns or high correlation alone do not establish failure.
+When fixedGenerations is true and another round remains, stop records no winner
+for this round. Propose a different testable mechanism within the frozen brief.
+Do not relax user constraints or use validation or holdout results to revise it.

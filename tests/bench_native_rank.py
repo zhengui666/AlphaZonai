@@ -3,6 +3,7 @@ from pathlib import Path
 from statistics import median
 import json
 import sys
+import os
 from time import process_time
 
 from nautilus_trader.backtest.config import BacktestDataConfig, BacktestEngineConfig
@@ -14,7 +15,7 @@ from nautilus_trader.model.enums import AccountType, OmsType
 from nautilus_trader.model.objects import Money
 from nautilus_trader.persistence.catalog import ParquetDataCatalog
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+sys.path.insert(0, os.environ.get("QUANT_ROOT", str(Path(__file__).resolve().parents[1] / "quant")))
 from nautilus_ext.factor import Factor
 from nautilus_ext.rank import RankIC
 from strategy_backtest import SessionSchedule

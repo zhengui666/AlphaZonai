@@ -19,7 +19,7 @@ const start=arg('date','UTC start date, inclusive (YYYY-MM-DD).',true);
 const end=arg('date','UTC end date, exclusive (YYYY-MM-DD).',true);
 const file=arg('file','Read UTF-8 from a file or use - for stdin.');
 const query=arg('string','Public English keywords for papers and institutional reports.',true);
-const inputs={id:study,query,'brief-file':{...file,required:true},'config-file':{...file,required:true}};
+const inputs={id:study,query,'literature-limit':integer('Primary paper limit (default 2).',1,12),'brief-file':{...file,required:true},'config-file':{...file,required:true}};
 const cashExecution=arg('boolean','Include the native historical cash strategy on the same decisions.');
 const output=arg('file','New file for the raw JSON export.');
 const waiting={'wait-ms':integer('Maximum wait in milliseconds (default 30000).',1,2147483647),
@@ -52,7 +52,7 @@ const commands={
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{...inputs,'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional stability, validationStart and holdoutStart.'),target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
+    options:{...inputs,'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional additionalGroups (one-based), stability, validationStart and holdoutStart.'),target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
       'fixed-generations':arg('boolean','Run the requested number of generations even if the diagnosis recommends stopping.')}},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),
@@ -203,7 +203,7 @@ async function requestPlan(name,spec,raw){
     const text=await readText(raw,'config-file');
     let config;
     try{config=JSON.parse(text);}catch{throw usage('--config-file must contain valid JSON.');}
-    const common={id:raw.id,brief,config,query:raw.query};
+    const common={id:raw.id,brief,config,query:raw.query,literatureLimit:raw['literature-limit']};
     body=name==='studies research'?
       {...common,action:'research',target:raw.target,start:raw.start,end:raw.end,generations:raw.generations??3,execute:!!raw.execute}:
       {...common,action:'generate',researchEnd:raw['research-end']};

@@ -344,8 +344,11 @@ function Rounds({study, index}: {study: StudyRecord; index: Index}) {
     {study.search.constraints.map((rule,i)=><div key={i}>{rule}</div>)}
     <div className="row">{study.branchIds?.map((id,i)=><a key={id} className="btn compact" href={link('research',id)}>{t('分支','Branch')} {i+1}</a>)}</div>
     {study.split && <div>{t('验证开始','Validation from')} {study.split.validationStart} · {t('留出开始','Holdout from')} {study.split.holdoutStart}</div>}
+    {study.skippedGroups?.map(({branches},i)=><p key={i}>{t('因子缺失或重复，已跳过组合','Skipped group due to missing or duplicate factors')} {branches.join(' + ')}</p>)}
+    {study.validationIds&&<strong>{t('验证组数','Validation groups')} · {study.validationIds.length}</strong>}
     {study.validationIds?.map((id,i)=><a key={id} href={link('backtests',id)}>
-      {study.selectedReplay===id?'✓ ':''}{i===0?t('完整组合','Full portfolio'):t('对照或消融','Control or ablation')} · {index.get(id)?.factors?.map(f=>index.get(f)?.title||short(f)).join(' + ')||short(id)}</a>)}
+      {study.selectedReplay===id?'✓ ':''}{i===0?t('完整组合','Full portfolio'):t('候选或对照','Candidate or control')} · {index.get(id)?.factors?.map(f=>index.get(f)?.title||short(f)).join(' + ')||short(id)}
+      {study.validationIssues?.[id]&&<small> · {study.validationIssues[id]}</small>}</a>)}
     {study.diagnosis&&<p>{study.diagnosis}</p>}
     {study.verdict&&<p><strong>{t('留出结论','Holdout verdict')} · {study.verdict.outcome}</strong> {study.verdict.reason}</p>}
     {study.holdoutReplay&&<a className="btn primary" href={link('backtests',study.holdoutReplay)}>{t('留出验证','Holdout replay')}</a>}

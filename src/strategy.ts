@@ -1,4 +1,4 @@
-import {stat} from 'node:fs/promises';
+import {readdir,stat} from 'node:fs/promises';
 import {promisify} from 'node:util';
 import {execFile,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -31,10 +31,20 @@ export function authorizedStrategyWrite(header:string|undefined,token:string){
 export type TargetSummary={dates:string[];inputs:string[];fee:string;latencyNs:number;nameCount:number;
   revision:string;catalogDigest?:string;engineDigest?:string;optionStructure?:string;nautilus?:string;error?:string;observationOnly?:true;
   quoteSampling?:{seconds:number;executionMaxAgeNs:number}};
-const summaries=new Map<string,TargetSummary>();
+const summaries=new Map<string,{stamp:string;summary:TargetSummary}>();
+
+async function engineStamp(){
+  const root=new URL('../quant/nautilus_ext/',import.meta.url);
+  const files=(await readdir(root)).filter(name=>name.endsWith('.py')||/^_alpha_rank.*\.so$/.test(name)).sort();
+  return (await Promise.all(['../strategy_receiver.py','../strategy_backtest.py',...files].map(async name=>{
+    const info=await stat(new URL(name,root),{bigint:true});
+    return [name,info.ino,info.ctimeNs].join(':');
+  }))).join('|');
+}
 const inspect=promisify(execFile);
 
 export async function targetViews({python,targets}:ReceiverSettings){
+  const stamp=targets.length?await engineStamp():'';
   const profiles=new Map<string,TargetSummary>(),pending:string[]=[];
   const key=(profile:string)=>python+'\0'+profile;
   await Promise.all([...new Set(targets.map(t=>t.profile))].map(async profile=>{
@@ -42,7 +52,7 @@ export async function targetViews({python,targets}:ReceiverSettings){
     // Python reports st_ino as unsigned even on overlay filesystems with the high bit set.
     const revision=file?.isFile()?[BigInt.asUintN(64,file.ino),file.mtimeNs,file.ctimeNs].join('-'):'';
     const cached=summaries.get(key(profile));
-    if(cached&&cached.revision===revision)return profiles.set(profile,cached);
+    if(cached?.stamp===stamp&&cached.summary.revision===revision)return profiles.set(profile,cached.summary);
     profiles.set(profile,{dates:[],inputs:[],fee:'',latencyNs:0,nameCount:0,revision,error:'STRATEGY_TARGET_CONFIG'});
     if(revision)pending.push(profile);
   }));
@@ -54,7 +64,7 @@ export async function targetViews({python,targets}:ReceiverSettings){
       const summary=profiles.get(profile)!;
       if(rows[i]?.revision!==summary.revision)continue;
       Object.assign(summary,{error:undefined},rows[i]);
-      if(!summary.error||summary.error==='STRATEGY_PLAN_INVALID')summaries.set(key(profile),summary);
+      if(!summary.error||summary.error==='STRATEGY_PLAN_INVALID')summaries.set(key(profile),{stamp,summary});
     }
   }
   return targets.map(({id,label,roles,profile})=>({id,label,roles,summary:profiles.get(profile)!}));

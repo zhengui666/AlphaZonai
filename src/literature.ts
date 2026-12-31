@@ -29,14 +29,14 @@ export async function lookupPaper(doi:string,before?:string){
 
 const searches=new Map<string,{expires:number;result:Promise<Literature[]>}>();
 
-export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf,supplement=false):Promise<Literature[]>{
+export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf,supplement=false,limit=2):Promise<Literature[]>{
   signal?.throwIfAborted();
-  if(parse!==readPdf)return collectLiterature(query,signal,before,parse,supplement);
-  const key=JSON.stringify([query,before,supplement]);
+  if(parse!==readPdf)return collectLiterature(query,signal,before,parse,supplement,limit);
+  const key=JSON.stringify([query,before,supplement,limit]);
   let hit=searches.get(key);
   if(!hit||hit.expires<=Date.now()){
     // Cancel only the requesting wait, as another study can share this search.
-    const result=collectLiterature(query,undefined,before,parse,supplement);
+    const result=collectLiterature(query,undefined,before,parse,supplement,limit);
     hit={expires:Date.now()+60000,result};
     if(searches.size>=32)searches.delete(searches.keys().next().value!);
     searches.set(key,hit);
@@ -50,7 +50,7 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
   finally{signal.removeEventListener('abort',abort);}
 }
 
-async function collectLiterature(query:string,signal:AbortSignal|undefined,before:string|undefined,parse:typeof readPdf,supplement:boolean):Promise<Literature[]>{
+async function collectLiterature(query:string,signal:AbortSignal|undefined,before:string|undefined,parse:typeof readPdf,supplement:boolean,limit:number):Promise<Literature[]>{
   const until=before?new Date(Date.parse(before)-86400000).toISOString().slice(0,10):undefined;
   async function read(endpoint:string,params:Record<string,string>){
     const timeout=AbortSignal.timeout(18000);
@@ -64,12 +64,12 @@ async function collectLiterature(query:string,signal:AbortSignal|undefined,befor
   const terms=query.toLowerCase().match(/[a-z0-9]+/g)??[];
   const stocks=terms.some(t=>['equity','equities','stocks','stock','cap'].includes(t));
   const market=/\b(equities|equity (markets?|returns?|investors?|trading|prices?|premium)|stocks?|market making|flash (events?|crashes?)|trading|intraday|bid.ask|price discovery|market liquidity|market volatility)\b/i;
-  function select(items:Literature[],includeEmpty=false){
+  function select(items:Literature[],includeEmpty=false,cap=limit){
     const score=(item:Literature)=>terms.reduce((n,term)=>n+Number(item.title.toLowerCase().includes(term))*3+
       Number(item.text.toLowerCase().includes(term)),0);
     return items.filter(x=>x.title&&(includeEmpty||x.text.length>=200)&&(!before||x.published<before)&&score(x)&&
       (x.kind!=='report'||market.test(x.title)||(!stocks&&terms.some(t=>x.title.toLowerCase().includes(t)))))
-      .sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl)||score(b)-score(a)).slice(0,2);
+      .sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl)||score(b)-score(a)).slice(0,cap);
   }
   async function crossref(){
     const filter='type:journal-article'+(until?',until-pub-date:'+until:'');
@@ -122,7 +122,7 @@ async function collectLiterature(query:string,signal:AbortSignal|undefined,befor
     const [journal,open,preprints]=await Promise.all([crossref().catch(()=>[]),openPapers().catch(()=>[]),
       arxivPapers(query,before,signal).catch(()=>[])]);
     const candidates=[...preprints.slice(0,1),...journal,...open,...preprints.slice(1)].sort((a,b)=>Number(!!b.fullTextUrl)-Number(!!a.fullTextUrl));
-    return candidates.filter((x,i)=>candidates.findIndex(y=>(x.arxivId&&x.arxivId===y.arxivId)||(x.doi&&x.doi.toLowerCase()===y.doi?.toLowerCase())||y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,2);
+    return candidates.filter((x,i)=>candidates.findIndex(y=>(x.arxivId&&x.arxivId===y.arxivId)||(x.doi&&x.doi.toLowerCase()===y.doi?.toLowerCase())||y.title.toLowerCase()===x.title.toLowerCase())===i).slice(0,limit);
   }
   async function institutionalPdfs(){
     const links=await reportPdfs(query,before,signal);
@@ -135,7 +135,7 @@ async function collectLiterature(query:string,signal:AbortSignal|undefined,befor
       const posts:Post[]=await read(fed+'wp-json/wp/v2/posts',{search,per_page:'20',_fields:'title,content,link,date',
         ...(before?{before:before+'T00:00:00'}:{})});
       return select(posts.filter(p=>p.link.startsWith(fed)).map(p=>({kind:'report',source:'New York Fed',format:'html',title:clean(p.title.rendered),
-        url:p.link,text:clean(p.content.rendered).slice(0,4500),published:p.date.slice(0,10)})));
+        url:p.link,text:clean(p.content.rendered).slice(0,4500),published:p.date.slice(0,10)})),false,2);
     };
     const results=await load(stocks?search+' stock':search);
     return results.length?results:load('equity returns');

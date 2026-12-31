@@ -18,12 +18,19 @@ def quote_key(q):
             q.bid_size.raw, q.ask_size.raw)
 
 
-def fresh_quote(quote, at_ns, max_age_ns, *, open_ns=0, allow_locked=False):
-    return (quote is not None and open_ns <= quote.ts_event <= quote.ts_init <= at_ns
+def fresh_prices(quote, at_ns, max_age_ns, *, open_ns=0, allow_locked=False):
+    """Read native price objects once when validating and pricing the same tick."""
+    if (quote is not None and open_ns <= quote.ts_event <= quote.ts_init <= at_ns
             and at_ns - quote.ts_event <= max_age_ns
             and quote.bid_size.raw > 0 and quote.ask_size.raw > 0
-            and 0 < quote.bid_price.raw <= quote.ask_price.raw
-            and (allow_locked or quote.bid_price.raw < quote.ask_price.raw))
+            and 0 < (bid := quote.bid_price.raw) <= (ask := quote.ask_price.raw)
+            and (allow_locked or bid < ask)):
+        return bid, ask
+    return None
+
+
+def fresh_quote(quote, at_ns, max_age_ns, *, open_ns=0, allow_locked=False):
+    return fresh_prices(quote, at_ns, max_age_ns, open_ns=open_ns, allow_locked=allow_locked) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,9 +171,9 @@ class Factor(Actor):
         for iid, value in scores.items():
             if iid not in quotes:
                 raise ValueError(f"Score outside the fresh quote set: {iid}")
-            if not (type(value) is int or isinstance(value, Fraction)
-                    or isinstance(value, Decimal) and value.is_finite()
-                    or isinstance(value, float) and isfinite(value)):
+            if not (type(value) is int or isinstance(value, float) and isfinite(value)
+                    or isinstance(value, Fraction)
+                    or isinstance(value, Decimal) and value.is_finite()):
                 raise ValueError(f"Expected a finite numeric score for {iid}")
         ranked = sorted(scores, key=scores.get, reverse=True)
         insufficient = len(ranked) < self.min_names

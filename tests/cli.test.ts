@@ -319,6 +319,13 @@ test('automatic research defaults to three generations and literature search sta
     target:'history',start:'2026-10-01',end:'2026-10-08',generations:3,execute:false});
   assert.equal(JSON.parse((await invoke([...args,'--generations','5'],'Test')).out).data.body.generations,5);
   assert.equal(JSON.parse((await invoke([...args,'--fixed-generations'],'Test')).out).data.body.fixedGenerations,true);
+  const portfolio=join(dir,'search.json');
+  const spec={objective:'net',branches:4,additionalGroups:[[1,3],[2,4]]};
+  await writeFile(portfolio,JSON.stringify(spec));
+  const configured=await invoke([...args,'--literature-limit','5','--search-file',portfolio],'Test');
+  assert.equal(configured.code,0,configured.err);
+  assert.deepEqual(JSON.parse(configured.out).data.body.search,spec);
+  assert.equal(JSON.parse(configured.out).data.body.literatureLimit,5);
   const search=await invoke(['literature','search','--query',query,'--before','2026-01-01','--dry-run']);
   assert.equal(search.code,0,search.err);
   const plan=JSON.parse(search.out).data;

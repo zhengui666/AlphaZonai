@@ -230,8 +230,8 @@ test('automatic research searches before every generation and reuses only earlie
   assert.deepEqual(calls.map(c=>c.model).sort(),['diagnostic','diagnostic','diagnostic','planner','reader','reader','reader','writer','writer','writer']);
   assert.equal((await app.submit(request)).status,200);
   assert.equal(plan.rounds.length,3);
-  assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['stock bid ask spread','2016-12-11'],
-    ['liquidity','2016-12-21'],['stock bid ask spread','2016-12-21']]);
+  assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['bid ask spread','2016-12-11'],
+    ['liquidity','2016-12-21'],['bid ask spread','2016-12-21']]);
   assert.deepEqual(plan.rounds.map(r=>r.replay),[requests[0].id,requests[1].id,requests[3].id]);
   assert.deepEqual(plan.rounds.slice(1).map(r=>r.baselineReplay),[requests[2].id,requests[4].id]);
   assert.ok(app.diagnoses.every(d=>d.feedback.every(row=>!('id' in row)&&!('factors' in row))));
@@ -266,7 +266,7 @@ test('automatic research searches before every generation and reuses only earlie
     assert.equal(app.readings[i].literature.filter(p=>p.text).length,[2,1,0][i]);
     if(i){
       assert.equal(factor.diagnosis,'Check spread drag');
-      assert.equal(prompts[i].followupQuery,'stock bid ask spread');
+      assert.equal(prompts[i].followupQuery,'bid ask spread');
       assert.ok(prompts[i].literature.some(p=>p.notes&&!p.text));
     }
     const candidate=requests.find(r=>r.id===run.id);
@@ -353,7 +353,7 @@ test('missing supplemental sources keep the baseline and invalid citations canno
     return {turnId,retryCount:0,text:JSON.stringify({title:brief,source:'code',
       ...(brief==='bad'?{references:[null,{section:'1',application:'test'}]}:{})})};
   },async()=>({metrics:{study:{rank:{}}}}),async query=>{
-    if(query==='stock bid ask spread')throw Error('STUDY_LITERATURE_UNAVAILABLE');
+    if(query==='bid ask spread')throw Error('STUDY_LITERATURE_UNAVAILABLE');
     return [{kind:'paper',text:'paper'},{kind:'report',text:'report'}];
   });
   const a=await app.finish(generate('a')),r=await app.finish(replay(a.id));
@@ -576,6 +576,7 @@ test('a tied portfolio cannot pass a strict native single control gate',async t=
   assert.equal(plan.status,'completed',plan.error);
   assert.equal(plan.holdoutReplay,undefined);
   assert.match(plan.diagnosis,/No reconciled/);
+  assert.match(plan.validationIssues[plan.validationIds[0]],/superiority/);
 });
 
 test('native holdout profit checks cannot be overruled by an optimistic model',async()=>{
@@ -586,4 +587,96 @@ test('native holdout profit checks cannot be overruled by an optimistic model',a
   assert.equal(holdoutIssue({stability:{...stability,positiveExBestDay:false}},rule)?.outcome,'fail');
   assert.equal(holdoutIssue({stability:{...stability,positiveExBestDay:true}},rule),undefined);
   assert.equal(holdoutIssue({stability:{...stability,positiveNet:false}},{...rule,holdoutProfit:'positiveNet'})?.outcome,'fail');
+});
+
+test('specified pairs use original branch weights and the holdout remains unique', async t=>{
+  const runs=[],limits=[];
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
+    return {turnId,retryCount:0,text:JSON.stringify({title,source:'code '+title})};
+  },async(_settings,_target,input)=>{
+    runs.push(input);
+    return {metrics:{study:{rank:{askToBid:{rankIC:.1}}}}};
+  },async(...args)=>{
+    limits.push(args[5]);
+    return [{kind:'paper',text:'excerpt'}];
+  });
+  const request={action:'research',id:randomUUID(),brief:'spreads',query:'options',config,literatureLimit:6,
+    target:'history',start:'2016-12-01',end:'2016-12-11',execute:false,generations:1,
+    search:{objective:'Higher IC',branches:4,rankWeights:[1,2,3,4],additionalGroups:[[3,1],[1,3],[2,4],[2,3,4]]}};
+  for(const group of [[1,5],[2,2],[0,1],[1]])assert.equal((await app.submit({
+    ...request,search:{...request.search,additionalGroups:[group]}})).status,400);
+  const dates=Array.from({length:10},(_,i)=>'2016-12-'+String(i+1).padStart(2,'0'));
+  const plan=await app.finish(request,async()=>({dates,inputs:['QuoteTick']}));
+  assert.equal(plan.status,'completed',plan.error);
+  assert.deepEqual(limits,[6]);
+  assert.equal(plan.validationIds.length,11);
+  const pairs=await Promise.all(plan.validationIds.slice(9).map(app.read));
+  assert.deepEqual(pairs.map(r=>r.rankWeights),[[1,3],[2,4]]);
+  assert.equal(runs.filter(r=>r.start.startsWith('2016-12-09')).length,1);
+  assert.equal((await app.submit(request)).status,200);
+});
+
+test('pinned parallel development retains the baseline when repairing a failed candidate',async t=>{
+  const {mkdtemp,writeFile,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const {targetSummary}=await import('../src/strategy.ts');
+  const dir=await mkdtemp(tmpdir()+'/alpha-pair-');
+  const prior=process.env.ALPHA_BACKTEST_CONCURRENCY;
+  process.env.ALPHA_BACKTEST_CONCURRENCY='2';
+  t.after(async()=>{
+    if(prior===undefined)delete process.env.ALPHA_BACKTEST_CONCURRENCY;
+    else process.env.ALPHA_BACKTEST_CONCURRENCY=prior;
+    await rm(dir,{recursive:true,force:true});
+  });
+  const starts=[],terms=[];
+  let n=0;
+  const app=service(t,async({onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    n++;
+    return {turnId,retryCount:0,text:JSON.stringify({source:'code '+n,...(n===3?{}:{title:'test'})})};
+  },async(_settings,_target,input)=>{
+    const code=input.study.factors[0].source;
+    starts.push(code);
+    if(code==='code 2')throw Object.assign(Error('STRATEGY_FACTOR_ERROR'),
+      {detail:{index:0,line:6,type:'AttributeError',field:'date'}});
+    return {id:input.id,metrics:{study:{rank:{}}}};
+  },async query=>{
+    terms.push(query);
+    return [{kind:'paper',url:query,text:'excerpt'}];
+  });
+  app.target.profile=dir+'/profile.json';
+  await writeFile(app.target.profile,JSON.stringify({allow:['backtest'],catalog:dir,
+    immutable_catalog_sha256:'f'.repeat(64),
+    session_schedule:['01','02'].map(d=>({at_ns:String(Date.parse('2016-12-'+d)*1e6)})),
+    run:{venues:[{}],data:[{data_cls:'QuoteTick',instrument_ids:['A.XSIM']}]}}));
+  const plan=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'options',config,
+    target:'history',start:'2016-12-01',end:'2016-12-03',execute:false,generations:2},targetSummary);
+  assert.equal(plan.status,'completed',plan.error);
+  assert.deepEqual(starts.sort(),['code 1','code 1','code 2','code 3']);
+  assert.deepEqual(terms,['options','options','option bid ask spread']);
+  const last=plan.rounds.at(-1);
+  const baseline=await app.read(last.baselineReplay);
+  assert.ok(baseline.reusedReplay);
+  assert.equal(baseline.receipt.id,last.baselineReplay);
+  assert.ok((await app.read(last.factor)).repairOf);
+});
+
+test('duplicate retained source never silently substitutes a different branch in a requested pair',async t=>{
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
+    return {turnId,retryCount:0,text:JSON.stringify({title,source:title==='test 2'?'code test 0':'code '+title})};
+  },async()=>({metrics:{study:{rank:{}}}}));
+  const request={action:'research',id:randomUUID(),brief:'test',query:'options',config,
+    target:'history',start:'2016-12-01',end:'2016-12-11',execute:false,generations:1,
+    search:{objective:'Higher IC',branches:4,additionalGroups:[[3,4]]}};
+  const dates=Array.from({length:10},(_,i)=>'2016-12-'+String(i+1).padStart(2,'0'));
+  const plan=await app.finish(request,async()=>({dates,inputs:['QuoteTick']}));
+  assert.equal(plan.validationIds.length,7);
+  assert.deepEqual(plan.skippedGroups.map(g=>g.branches),[[3,4]]);
 });

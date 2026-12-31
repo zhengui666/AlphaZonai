@@ -337,7 +337,8 @@ def describe(path):
         if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest):
             # Only an operator-pinned immutable catalog permits cross-task reuse.
             code = sha256()
-            for file in [Path(__file__), WORKER, *sorted(WORKER.with_name("nautilus_ext").glob("*.py"))]:
+            for file in [Path(__file__), WORKER, *sorted(WORKER.with_name("nautilus_ext").glob("*.py")),
+                         *sorted(WORKER.with_name("nautilus_ext").glob("_alpha_rank*.so"))]:
                 code.update(file.name.encode())
                 code.update(file.read_bytes())
             cache.update(catalogDigest=digest, engineDigest=code.hexdigest())

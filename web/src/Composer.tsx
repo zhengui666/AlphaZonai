@@ -281,6 +281,9 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
         {!replay && !importing && <label className="field">{t('资料关键词（英文）','Search keywords')}
           <input name="query" defaultValue={keywords} maxLength={300} required/>
         </label>}
+        {!replay && !importing && <label className="field">{t('主检索论文上限（默认 2）','Primary paper limit (default 2)')}
+          <input type="number" name="literatureLimit" min="1" max="12" placeholder="2"/>
+        </label>}
         {auto && <fieldset className="stack">
           <legend>{t('多因子组合研究（可选）','Portfolio search (optional)')}</legend>
           <label className="field">{t('填写主指标和方向以启用','Enter metric and direction to enable')}<input name="objective" maxLength={1000}/></label>
@@ -308,6 +311,9 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
               <label className="field">{t('三个时段中至少盈利几段','Minimum profitable blocks out of three')}<input type="number" name="positiveBlocks" min="0" max="3" defaultValue="0" required/></label>
             </>}
           </>}
+          <label className="field">{t('额外组合，每行一组，分支从 1 开始','Extra groups, one per line, branches start at 1')}
+            <textarea name="additionalGroups" placeholder={'1,3\n2,4'}/>
+          </label>
           <label className="field">{t('并行分支','Branches')}<input type="number" name="branches" min="2" max="8" defaultValue="4"/></label>
           <small>{t('按交易日分为开发 60%、验证 20%、留出 20%。','Scheduled days split into 60% development, 20% validation and 20% holdout.')}</small>
         </fieldset>}

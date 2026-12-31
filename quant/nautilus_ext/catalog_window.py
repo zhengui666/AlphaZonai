@@ -74,7 +74,11 @@ def populate_catalog(root, target, end):
                 continue
         writer = None
         try:
-            for batch in reader.iter_batches():
+            # Mixed partitions may contain entire later sessions. Avoid decoding
+            # those groups, retaining the row-level filter for all unknown bounds.
+            eligible = [i for i, stats in enumerate(groups)
+                        if not (stats and stats.has_min_max and stats.min >= cutoff)]
+            for batch in reader.iter_batches(row_groups=eligible):
                 time = batch.column('ts_init')
                 filtered = batch.filter(pc.less(time, pa.scalar(cutoff, type=time.type)))
                 if filtered.num_rows:

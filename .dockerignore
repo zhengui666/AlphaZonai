@@ -5,3 +5,6 @@ state
 **/__pycache__
 web/dist
 generated_images
+
+native/target
+**/_alpha_rank*.so
