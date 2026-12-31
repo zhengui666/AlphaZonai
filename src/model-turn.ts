@@ -8,7 +8,7 @@ import type {Tx} from './store.ts';
 
 type Transport=Pick<Client,'createThread'|'forkThread'|'resumeThread'|'execute'|'reconcile'|'unsubscribe'>;
 export type Connect=(connection:Connection)=>Promise<Transport>;
-const queues={chatgpt:new TurnQueue(),'api-key':new TurnQueue()};
+const queues={chatgpt:new TurnQueue(concurrency('chatgpt')),'api-key':new TurnQueue(concurrency('api-key'))};
 const missingHistory=/no rollout found|(?:thread|rollout).*?(?:not found|no such file)/i;
 function classify(error:unknown){
   const code=error instanceof TurnError?error.code:'';
