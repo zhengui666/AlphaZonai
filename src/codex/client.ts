@@ -96,11 +96,21 @@ export class Client extends Rpc {
     const timings:Partial<TurnResult>={};
     const items:Item[]=[];
     let retryCount=0;
+    const idle=new AbortController();
+    const idleMs=15*60_000;
+    let lastProgress=Date.now();
+    function checkIdle(){
+      const remaining=idleMs-(Date.now()-lastProgress);
+      if(remaining>0)timer=setTimeout(checkIdle,remaining);
+      else idle.abort(new DOMException('Codex turn idle','TimeoutError'));
+    }
+    let timer=setTimeout(checkIdle,idleMs);
     const active:Active={fail:done.reject,event(method,p){
       const elapsed=Date.now()-started;
       // Native events can precede the RPC response. Correlate only after the turn ID is persisted.
       id.then(turnId=>{
         if((p.turnId??p.turn?.id)!==turnId)return;
+        if(method.startsWith('item/')||method==='thread/tokenUsage/updated')lastProgress=Date.now();
         timings.firstEventMs??=elapsed;
         if(method==='item/agentMessage/delta'&&p.delta?.trim())timings.firstTextMs??=elapsed;
         if(method==='item/completed'&&p.item.type==='agentMessage')items.push(p.item);
@@ -114,7 +124,7 @@ export class Client extends Rpc {
       }).catch(done.reject);
     }};
     this.active.set(threadId,active);
-    const limit=AbortSignal.any([signal,AbortSignal.timeout(15*60_000)]);
+    const limit=AbortSignal.any([signal,idle.signal]);
     const abort=()=>{
       id.then(turnId=>this.interrupt(threadId,turnId)).catch(()=>{});
       done.reject(limit.reason);
@@ -127,6 +137,7 @@ export class Client extends Rpc {
       if(error instanceof TurnError)error.usage=timings.usage;
       throw error;
     }finally{
+      clearTimeout(timer);
       limit.removeEventListener('abort',abort);
       this.active.delete(threadId);
     }

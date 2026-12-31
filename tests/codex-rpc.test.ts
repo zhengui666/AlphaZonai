@@ -119,3 +119,27 @@ test('Malformed messages and child exit reject all pending requests',async t=>{
     assert.ok(api.closed);
   }
 });
+
+test('only progress on the active turn extends its idle timeout',async t=>{
+  const api=await simulator(t).initialize();
+  t.mock.timers.enable({apis:['setTimeout','Date']});
+  const started=Promise.withResolvers<void>();
+  let settled=false;
+  const result=api.execute({threadId:'waiting',prompt:'',model:'test',effort:'low',
+    attemptId:crypto.randomUUID(),onTurn(){started.resolve();}},new AbortController().signal);
+  result.then(()=>{settled=true;},()=>{settled=true;});
+  await started.promise;
+  await new Promise(resolve=>setImmediate(resolve));
+  t.mock.timers.tick(14*60_000);
+  api['notify']('item/agentMessage/delta',{threadId:'waiting',turnId:'turn-waiting',delta:'progress'});
+  await Promise.resolve();
+  t.mock.timers.tick(14*60_000);
+  api['notify']('item/agentMessage/delta',{threadId:'waiting',turnId:'old',delta:'stale'});
+  await Promise.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(settled,false);
+  const expired=assert.rejects(result,{name:'TimeoutError'});
+  t.mock.timers.tick(60_000);
+  await expired;
+  t.mock.timers.reset();
+});
