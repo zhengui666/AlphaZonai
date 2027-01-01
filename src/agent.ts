@@ -4,7 +4,7 @@ import {readFile} from 'node:fs/promises';
 import {type Context,type JobRuntime} from './store.ts';
 import type {ModelChoice} from './model-settings.ts';
 import {reserveCall,type Request} from './model-log.ts';
-import {client} from './codex/client.ts';
+import {connectModel} from './model-routes.ts';
 import {performTurn,type Connect} from './model-turn.ts';
 import {outputContract} from './output-contract.ts';
 import {reviewInstructions} from './review-analysis.ts';
@@ -91,4 +91,4 @@ export function createAgent(connect:Connect):Ask{
     catch(error){invalidReply(error instanceof Error?error.message.slice(0,1024):'Invalid model output.');}
   };
 }
-export const codexAsk=createAgent(client);
+export const codexAsk=createAgent(connectModel);

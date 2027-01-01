@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import {
-  Bot, Check, Clock3, Database, ExternalLink, KeyRound, LockKeyhole, Plus, Trash2,
+  ArrowDown, ArrowUp, Bot, Check, Clock3, Database, ExternalLink, KeyRound, LockKeyhole, Pencil, Plus, Trash2,
   Unplug, Waypoints,
 } from 'lucide-react'
 import { profileEffort, researchProfileNames, type ModelChoice, type ResearchProfile } from '../../src/model-settings'
@@ -14,9 +14,19 @@ import './settings.css'
 
 type Tab = Section | 'model' | 'usage'
 type Snapshot = Preferences | { writable: false }
-type Save = (patch: object) => void
-type Model = Preferences['model']
-const accounts = { chatgpt: 'ChatGPT', 'api-key': 'OpenAI API' }
+type Save = (patch: object) => Promise<boolean>
+type Protocol = 'responses' | 'chat-completions'
+type StructuredOutput = 'json-schema' | 'json-object' | 'prompt'
+type FallbackEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent'
+type Provider = { id: string; name: string; baseUrl: string; protocol: Protocol; models: string[]; structuredOutput?: StructuredOutput; fallbackModel?: string; fallbackEffort?: FallbackEffort }
+type Routing = { enabled: boolean; order: string[]; fiveHourThreshold: number; weeklyThreshold: number }
+type Model = Preferences['model'] & { providers?: Provider[]; routing?: Routing }
+const accounts = { chatgpt: 'ChatGPT', 'api-key': 'OpenAI API (Codex)' }
+
+function accountName(connection: string, providers: Provider[] = []) {
+  if (connection === 'chatgpt' || connection === 'api-key') return accounts[connection]
+  return providers.find(p => 'provider:' + p.id === connection)?.name ?? connection
+}
 
 export function Settings({ parts }: PageProps) {
   const { t } = useLang()
@@ -65,7 +75,7 @@ function Editor({ initial, tab }: { initial: Preferences; tab: Tab }) {
   }, [login.data])
 
   async function save(body: object) {
-    if (busy) return
+    if (busy) return false
     setBusy(true)
     setSaved(false)
     setProblem(undefined)
@@ -76,15 +86,17 @@ function Editor({ initial, tab }: { initial: Preferences; tab: Tab }) {
         // Reset password fields even when replacing one existing token with another.
         setRevision(n => n + 1)
       }
-      setSaved(tab !== 'model' || 'action' in body && /^(set-|clear-)/.test(String(body.action)))
+      setSaved(tab !== 'model' || 'action' in body && /^(set-|clear-|save-|delete-)/.test(String(body.action)))
+      return true
     } catch (error) {
       setProblem(error)
+      return false
     } finally {
       setBusy(false)
     }
   }
 
-  if (tab === 'usage') return <Usage connected={prefs.model.chatGPTConnected} />
+  if (tab === 'usage') return <Usage connected={prefs.model.chatGPTConnected} providers={(prefs.model as Model).providers} />
   const error = problem || login.error || (login.data?.writable === false && Error('SETTINGS_ACCESS'))
   return <fieldset className="stack" disabled={busy} aria-busy={busy} onClick={() => setSaved(false)}
     onChange={() => { setSaved(false); setProblem(undefined) }}>
@@ -100,6 +112,7 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
   const { t } = useLang()
   const [disconnect, setDisconnect] = useState<keyof typeof accounts>()
   const [enterKey, setEnterKey] = useState(false)
+  const providers = model.providers ?? []
   const device = model.chatGPT
   const waiting = device.status === 'waiting'
   const connected = <span className="badge good">{t('已连接', 'Connected')}</span>
@@ -126,7 +139,7 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
           </button>}
       </div>
       <div className="split prefs-separator">
-        <div className="row"><KeyRound size={20} /><strong>OpenAI API</strong>{model.connected && connected}</div>
+        <div className="row"><KeyRound size={20} /><strong>{accounts['api-key']}</strong>{model.connected && connected}</div>
         {model.connected ? controls('api-key') :
           <button type="button" className="btn compact" aria-expanded={enterKey} onClick={() => setEnterKey(!enterKey)}>
             {enterKey ? t('取消', 'Cancel') : t('添加密钥', 'Add key')}
@@ -142,6 +155,8 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
       </form>}
       {model.error && <Feedback error={model.error} />}
     </section>
+    <ProviderSettings providers={providers} save={save} />
+    <RoutingSettings key={JSON.stringify([model.routing, providers.map(p => p.id)])} model={model} save={save} />
     {hasModelSettings(model) &&
       <section className="panel stack">
         <h2>{t('默认模型', 'Default model')}</h2>
@@ -158,14 +173,209 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
     {disconnect && <Dialog title={t('断开连接', 'Disconnect') + ' · ' + accounts[disconnect]} onClose={() => setDisconnect(undefined)}>
       <div className="row prefs-actions">
         <button type="button" className="btn" onClick={() => setDisconnect(undefined)}>{t('取消', 'Cancel')}</button>
-        <button type="button" className="btn danger" onClick={() => {
-          save({ action: 'disconnect-' + disconnect })
-          setDisconnect(undefined)
-          setEnterKey(false)
+        <button type="button" className="btn danger" onClick={async () => {
+          if (await save({ action: 'disconnect-' + disconnect })) {
+            setDisconnect(undefined)
+            setEnterKey(false)
+          } else setDisconnect(undefined)
         }}>{t('断开连接', 'Disconnect')}</button>
       </div>
     </Dialog>}
   </>
+}
+
+function ProviderSettings({ providers, save }: { providers: Provider[]; save: Save }) {
+  const { t } = useLang()
+  const [editing, setEditing] = useState<{ id: string; provider?: Provider }>()
+  const [deleting, setDeleting] = useState<Provider>()
+  return <section className="panel stack">
+    <div className="split">
+      <h2>{t('自定义 API 服务商', 'Custom API providers')}</h2>
+      <button type="button" className="btn compact" onClick={() => {
+        // getRandomValues is also available on non-secure local installations.
+        const suffix = Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, '0')).join('')
+        setEditing({ id: 'provider-' + suffix })
+      }}><Plus size={16} />{t('添加服务商', 'Add provider')}</button>
+    </div>
+    <p className="small muted">{t(
+      '支持兼容 OpenAI Responses 或 Chat Completions 的接口（也可以添加直连 OpenAI API）。研究内容会发送至所选服务商，API 密钥仅用于该服务商。',
+      'Use an OpenAI-compatible Responses or Chat Completions endpoint, including the direct OpenAI API. Research content is sent to the selected provider; its API key is used only for that provider.'
+    )}</p>
+    {!providers.length && <span className="small muted">{t('尚未添加服务商', 'No custom providers yet')}</span>}
+    {providers.map(provider => <div className="prefs-provider split" key={provider.id}>
+      <div className="stack prefs-provider-meta">
+        <strong>{provider.name}</strong>
+        <span className="small muted">{provider.protocol === 'responses' ? 'Responses' : 'Chat Completions'} · {t('模型', 'Models')} {provider.models.length}{provider.fallbackModel && ' · ' + t('替代', 'Fallback') + ': ' + provider.fallbackModel}</span>
+        <code className="small">{provider.baseUrl}</code>
+      </div>
+      <div className="row">
+        <button type="button" className="btn compact" onClick={() => setEditing({ id: provider.id, provider })}>
+          <Pencil size={15} />{t('编辑', 'Edit')}</button>
+        <button type="button" className="btn compact danger" onClick={() => setDeleting(provider)}>
+          <Trash2 size={15} />{t('移除', 'Remove')}</button>
+      </div>
+    </div>)}
+    {editing && <ProviderForm key={editing.id} {...editing} save={save} close={() => setEditing(undefined)} />}
+    {deleting && <Dialog title={t('移除服务商', 'Remove provider') + ' · ' + deleting.name} onClose={() => setDeleting(undefined)}>
+      <p>{t('移除后，该服务商的模型将不再可供选择；引用它的设置可能需要重新配置。', 'Its models will no longer be available. Settings that reference it may need to be reconfigured.')}</p>
+      <div className="row prefs-actions">
+        <button type="button" className="btn" onClick={() => setDeleting(undefined)}>{t('取消', 'Cancel')}</button>
+        <button type="button" className="btn danger" onClick={async () => {
+          if (await save({ action: 'delete-provider', id: deleting.id }) && editing?.id === deleting.id)
+            setEditing(undefined)
+          setDeleting(undefined)
+        }}>{t('移除', 'Remove')}</button>
+      </div>
+    </Dialog>}
+  </section>
+}
+
+function ProviderForm({ id, provider, save, close }: { id: string; provider?: Provider; save: Save; close: () => void }) {
+  const { t } = useLang()
+  const [models, setModels] = useState(provider?.models.join('\n') ?? '')
+  const defaultFormat = (protocol: Protocol): StructuredOutput => protocol === 'responses' ? 'json-schema' : 'json-object'
+  const [protocol, setProtocol] = useState<Protocol>(provider?.protocol ?? 'responses')
+  const [structuredOutput, setStructuredOutput] = useState<StructuredOutput>(provider?.structuredOutput ?? defaultFormat(protocol))
+  const modelIds = [...new Set(models.split(/[\n,]+/).map(s => s.trim()).filter(Boolean))]
+  const [fallbackModel, setFallbackModel] = useState(provider?.fallbackModel ?? '')
+  const [fallbackEffort, setFallbackEffort] = useState<FallbackEffort>(provider?.fallbackEffort ?? 'none')
+  const mappedModel = modelIds.includes(fallbackModel) ? fallbackModel : ''
+  return <form className="stack prefs-provider-form" onSubmit={async event => {
+    event.preventDefault()
+    if (!modelIds.length) return
+    const form = new FormData(event.currentTarget)
+    const apiKey = String(form.get('apiKey') ?? '')
+    const result = await save({
+      action: 'save-provider', id, models: modelIds, name: String(form.get('name') ?? '').trim(),
+      baseUrl: String(form.get('baseUrl') ?? '').trim(), protocol, structuredOutput,
+      ...(apiKey ? { apiKey } : {}),
+      ...(mappedModel ? { fallbackModel: mappedModel, fallbackEffort } : {}),
+    })
+    if (result) close()
+  }}>
+    <strong>{provider ? t('编辑服务商', 'Edit provider') : t('新服务商', 'New provider')}</strong>
+    <div className="prefs-fields">
+      <label className="field">{t('名称', 'Name')}<input name="name" required maxLength={80} defaultValue={provider?.name} placeholder="OpenAI" /></label>
+      <label className="field">{t('接口协议', 'API protocol')}
+        <select name="protocol" value={protocol} onChange={e => {
+          const next = e.target.value as Protocol
+          if (structuredOutput === defaultFormat(protocol)) setStructuredOutput(defaultFormat(next))
+          setProtocol(next)
+        }}>
+          <option value="responses">Responses API</option><option value="chat-completions">Chat Completions API</option>
+        </select>
+      </label>
+    </div>
+    <label className="field">{t('结构化输出', 'Structured output')}
+      <select value={structuredOutput} onChange={e => setStructuredOutput(e.target.value as StructuredOutput)}>
+        <option value="json-schema">JSON Schema</option>
+        <option value="json-object">JSON Object</option>
+        <option value="prompt">{t('仅通过提示词', 'Prompt only')}</option>
+      </select>
+      <span className="small muted">{t('不支持原生 JSON 格式的服务商可选择仅通过提示词；结果始终经过本地校验。', 'Select prompt only if native structured formats are unsupported. Results are always validated locally.')}</span>
+    </label>
+    <label className="field">Base URL<input name="baseUrl" type="url" required defaultValue={provider?.baseUrl} placeholder="https://api.openai.com/v1" spellCheck={false} />
+      <span className="small muted">{t('填写 API 基地址，而不是完整的请求路径。', 'Enter the API base URL, not the full request path.')}</span>
+    </label>
+    <label className="field">{t('API 密钥', 'API key')}
+      <input name="apiKey" type="password" autoComplete="new-password" required={!provider} spellCheck={false}
+        placeholder={provider ? t('已设置；留空保留原密钥', 'Set; leave blank to keep existing key') : t('提供商的 API 密钥', 'Provider API key')} />
+      {provider&&<span className="small muted">{t('更换 Base URL 时需重新输入密钥。','Re-enter the key if the Base URL changes.')}</span>}
+    </label>
+    <label className="field">{t('支持的模型 ID', 'Supported model IDs')}
+      <textarea rows={3} value={models} required onChange={e => setModels(e.target.value)} spellCheck={false} placeholder="gpt-6.3-astra" />
+      <span className="small muted">{t('每行一个模型 ID，也可以用逗号分隔。', 'One model ID per line, or comma-separated.')}</span>
+    </label>
+    <div className="prefs-fields">
+      <label className="field">{t('替代模型（选填）', 'Fallback model (optional)')}
+        <select value={mappedModel} onChange={e => setFallbackModel(e.target.value)}>
+          <option value="">{t('仅使用完全匹配的模型', 'Exact model only')}</option>
+          {modelIds.map(id => <option key={id} value={id}>{id}</option>)}
+        </select>
+      </label>
+      <label className="field">{t('替代模型思考强度', 'Fallback reasoning effort')}
+        <select disabled={!mappedModel} value={fallbackEffort} onChange={e => setFallbackEffort(e.target.value as FallbackEffort)}>
+          {(['none','low','medium','high','xhigh','max','ultra','persistent'] as const).map(effort =>
+            <option key={effort} value={effort}>{effort === 'none' ? t('不指定', 'Unspecified') : effort}</option>)}
+        </select>
+      </label>
+    </div>
+    <span className="small muted">{t('优先完全匹配所选模型；如显式为同一模型设置思考强度则使用该映射。不兼容时仅使用你明确配置的替代模型，不自动更换为其他型号。替代模型可能改变研究结果及费用。', 'Exact model matches take priority, unless explicitly mapped with an alternate effort. If incompatible, use only the explicitly mapped fallback model; never choose an unrelated one automatically. A fallback may affect research results and cost.')}</span>
+    <div className="row prefs-actions">
+      <button type="button" className="btn" onClick={close}>{t('取消', 'Cancel')}</button>
+      <button className="btn primary" disabled={!modelIds.length}>{t('保存服务商', 'Save provider')}</button>
+    </div>
+  </form>
+}
+
+function RoutingSettings({ model, save }: { model: Model; save: Save }) {
+  const { t } = useLang()
+  const providers = model.providers ?? []
+  const available = ['chatgpt', 'api-key', ...providers.map(p => 'provider:' + p.id)]
+  const stored: Routing = model.routing ?? { enabled: false, order: available, fiveHourThreshold: 95, weeklyThreshold: 98 }
+  const initialOrder = [...new Set(stored.order.filter(id => available.includes(id)))]
+  const [order, setOrder] = useState(initialOrder)
+  const [enabled, setEnabled] = useState(stored.enabled)
+  const [fiveHourThreshold, setFiveHourThreshold] = useState(String(stored.fiveHourThreshold))
+  const [weeklyThreshold, setWeeklyThreshold] = useState(String(stored.weeklyThreshold))
+  const rightThreshold = (s: string) => /^\d+$/.test(s) && Number(s) >= 1 && Number(s) <= 100
+  const changed = enabled !== stored.enabled || order.join() !== initialOrder.join() ||
+    Number(fiveHourThreshold) !== stored.fiveHourThreshold || Number(weeklyThreshold) !== stored.weeklyThreshold
+  const move = (index: number, step: number) => {
+    if (index + step < 0 || index + step >= order.length) return
+    const next = [...order]
+    ;[next[index], next[index + step]] = [next[index + step], next[index]]
+    setOrder(next)
+  }
+  const connected = (id: string) => id === 'chatgpt' ? model.chatGPTConnected : id === 'api-key' ? model.connected : true
+  return <form className="panel stack" onSubmit={event => {
+    event.preventDefault()
+    if (!order.length || !rightThreshold(fiveHourThreshold) || !rightThreshold(weeklyThreshold)) return
+    void save({ action: 'set-routing', enabled, order, fiveHourThreshold: Number(fiveHourThreshold), weeklyThreshold: Number(weeklyThreshold) })
+  }}>
+    <div className="split">
+      <h2>{t('自动故障切换', 'Automatic failover')}</h2>
+      <label className="row prefs-checkbox"><input type="checkbox" role="switch" checked={enabled}
+        onChange={e => setEnabled(e.target.checked)} />{t('启用', 'Enable')}</label>
+    </div>
+    <p className="small muted">{t(
+      '启用后，按下列优先级选择能够提供所选模型、思考强度及服务级别的连接，或使用你明确设置的替代模型。超过套餐额度阈值或发生明确的额度/限流错误时，可切换至下一个兼容连接；结果不明确的请求不会自动重试。',
+      'When enabled, choose connections in the order below that support the selected model, reasoning effort and service tier, or an explicitly mapped fallback model. A quota threshold or definitive quota/rate-limit error may trigger the next compatible connection. Requests with an unknown outcome are not automatically retried.'
+    )}</p>
+    <p className="small prefs-routing-warning"><strong>{t('费用提醒：', 'Billing notice: ')}</strong>{t(
+      '切换到 API 服务商可能产生独立费用。ChatGPT 赠送的 API 额度不适用于 Codex API Key 登录。仅将你同意承担费用的服务商加入队列；第三方会接收研究请求内容。',
+      'Switching to an API provider may incur separate charges. ChatGPT promotional API credits do not cover Codex API-key login. Only include providers whose charges you accept. Provider requests may contain research inputs.'
+    )}</p>
+    <div className="stack">
+      <strong>{t('连接优先级（从上到下）', 'Connection priority (top first)')}</strong>
+      <ol className="prefs-routing-list">
+        {order.map((id, index) => <li className="split" key={id}>
+          <div className="row"><span className="badge">{index + 1}</span><strong>{accountName(id, providers)}</strong>
+            {!connected(id) && <span className="small muted">{t('未连接', 'Disconnected')}</span>}
+          </div>
+          <div className="row">
+            <button className="btn compact" type="button" disabled={index === 0} onClick={() => move(index, -1)}
+              aria-label={t('上移', 'Move up') + ' · ' + accountName(id, providers)}><ArrowUp size={15} /></button>
+            <button className="btn compact" type="button" disabled={index === order.length - 1} onClick={() => move(index, 1)}
+              aria-label={t('下移', 'Move down') + ' · ' + accountName(id, providers)}><ArrowDown size={15} /></button>
+            <button className="btn compact" type="button" disabled={order.length<=1} onClick={()=>setOrder(order.filter(c=>c!==id))}>{t('移出','Remove')}</button>
+          </div>
+        </li>)}
+      </ol>
+      {available.filter(id=>!order.includes(id)).map(id=><button className="btn compact" type="button" key={id} onClick={()=>setOrder([...order,id])}>+ {accountName(id,providers)}</button>)}
+    </div>
+    <div className="prefs-fields">
+      <label className="field">{t('ChatGPT 五小时额度阈值 (%)', 'ChatGPT 5-hour quota threshold (%)')}
+        <input type="number" min={1} max={100} step={1} required value={fiveHourThreshold} onChange={e => setFiveHourThreshold(e.target.value)} />
+      </label>
+      <label className="field">{t('ChatGPT 每周额度阈值 (%)', 'ChatGPT weekly quota threshold (%)')}
+        <input type="number" min={1} max={100} step={1} required value={weeklyThreshold} onChange={e => setWeeklyThreshold(e.target.value)} />
+      </label>
+    </div>
+    <span className="small muted">{t('默认阈值与 CC Switch 一致：95% / 98%。', 'Defaults match CC Switch: 95% / 98%.')}</span>
+    <div className="row prefs-actions"><button className="btn primary" disabled={!order.length || !changed || !rightThreshold(fiveHourThreshold) || !rightThreshold(weeklyThreshold)}>
+      {t('保存切换设置', 'Save failover settings')}</button></div>
+  </form>
 }
 
 function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; save: Save }) {
@@ -210,7 +420,7 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
           {fallback && ` · ${fallback.model} · ${levels[fallback.effort] ?? fallback.effort}`}</option>
         {choice && !selected && <option disabled value="missing">{choice.model} · {t('不可用', 'Unavailable')}</option>}
         {model.models.map((m, index) =>
-          <option key={index} value={index}>{m.name || m.id} · {accounts[m.connection]}</option>)}
+          <option key={index} value={index}>{m.name || m.id} · {accountName(m.connection, model.providers)}</option>)}
       </select>
     </label>
     {selected && choice && <>
@@ -351,7 +561,7 @@ function Options({ section, prefs, save }: { section: Section; prefs: Preference
 
 type Quota = Awaited<ReturnType<ReturnType<typeof modelRoutes>['quota']>>
 
-function Usage({ connected }: { connected: boolean }) {
+function Usage({ connected, providers }: { connected: boolean; providers?: Provider[] }) {
   const { lang, t } = useLang()
   const { data, error, loading, reload } = useResource<ReturnType<typeof modelUsage>>('/api/settings/model/usage', 60000)
   const quota = useResource<Quota | null>(connected ? '/api/settings/model/quota' : null, 300000)
@@ -384,14 +594,14 @@ function Usage({ connected }: { connected: boolean }) {
     {models.map(([name, usage]) => {
       const stats = [
         [t('输入', 'Input'), usage.inputTokens],
-        [t('其中缓存读取', 'Of input · cached') + (usage.inputTokens && usage.cachedInputTokens != null ? ' · '+pct(usage.cachedInputTokens / usage.inputTokens) : ''), usage.cachedInputTokens],
+        [t('其中缓存读取', 'Of input · cached') + (!usage.incomplete && usage.inputTokens && usage.cachedInputTokens != null ? ' · '+pct(usage.cachedInputTokens / usage.inputTokens) : ''), usage.cachedInputTokens],
         [t('缓存写入', 'Cache writes'), usage.cacheWriteInputTokens],
         [t('输出', 'Output'), usage.outputTokens],
         [t('其中推理', 'Of output · reasoning'), usage.reasoningOutputTokens],
       ] as const
       const [connection, ...model] = name.split('/')
       return <details key={name} className="prefs-separator">
-        <summary>{model.join('/')} · {accounts[connection as keyof typeof accounts]}
+        <summary>{model.join('/')} · {accountName(connection, providers)}
           <span className="prefs-total">{usage.totalTokens == null ? '—' : fmt(usage.totalTokens) + ' tokens'}</span>
           <span className="small muted">{t('已记录', 'Recorded')} {fmt(usage.recorded)}</span>
           {usage.incomplete && <span className="badge warn">{t('缺失', 'Missing')} {fmt(usage.missing)}</span>}

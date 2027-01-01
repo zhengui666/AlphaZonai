@@ -3,7 +3,7 @@ import {isDeepStrictEqual} from 'node:util';
 import type {DatabaseSync} from 'node:sqlite';
 import type {Tx} from './store.ts';
 import type {AgentPurpose} from './output-contract.ts';
-import type {ModelChoice} from './model-settings.ts';
+import {effectiveRoute,type ModelChoice,type Connection} from './model-settings.ts';
 import type {Attempt} from './provider-timings.ts';
 import type {TurnResult} from './codex/client.ts';
 
@@ -25,6 +25,13 @@ export function initializeModelLog(db:DatabaseSync){
       thread_id TEXT NOT NULL,turn_id TEXT,status TEXT NOT NULL,timing_json TEXT NOT NULL,usage_json TEXT,
       UNIQUE(call_id,attempt_no)
     );
+    CREATE TABLE IF NOT EXISTS model_route_context(
+      session_key TEXT PRIMARY KEY,connection TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS model_route_blocks(
+      connection TEXT NOT NULL,auth_ref TEXT NOT NULL,model TEXT NOT NULL,until_ms INTEGER NOT NULL,reason TEXT NOT NULL,
+      PRIMARY KEY(connection,auth_ref,model)
+    );
     CREATE TABLE IF NOT EXISTS model_sessions(
       id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,last_turn_id TEXT,total_json TEXT
     );
@@ -35,11 +42,11 @@ export type Request={
   purpose:AgentPurpose;
   model:ModelChoice;instructions:string;prompt:string;continuation?:string[];tools:string[];
 };
-export type Call={id:string;request:Request;status:string;result?:string;errorCode?:string;replayUsed:number;rateWaits:number};
+export type Call={id:string;request:Request;status:string;result?:string;errorCode?:string;replayUsed:number;rateWaits:number;route?:Connection};
 export function reserveCall(tx:Tx,request:Request,resume=false):Call{
   const {taskId,ownerType,ownerId,requestKey,sessionKey,purpose,model}=request;
   const data=JSON.stringify(request);
-  const prior=tx.db.prepare(`SELECT id,status,result,error_code as errorCode,request_json,replay_used as replayUsed,rate_waits as rateWaits
+  const prior=tx.db.prepare(`SELECT id,status,result,connection as route,error_code as errorCode,request_json,replay_used as replayUsed,rate_waits as rateWaits
     FROM model_calls WHERE owner_type=? AND owner_id=? AND request_key=?`).get(ownerType,ownerId,requestKey);
   if(prior){
     // A resumed phase can render different text after an upgrade. Deliver the original turn.
@@ -72,6 +79,27 @@ export function readSession(tx:Tx,key:string):Session|undefined{
   if(row)return {threadId:String(row.thread_id),lastTurnId:row.last_turn_id as string|undefined,
     total:row.total_json?JSON.parse(String(row.total_json)):undefined};
 }
+export function setCallRoute(tx:Tx,callId:string,model:ModelChoice){
+  if(pendingDispatch(tx,callId))throw Error('MODEL_OUTCOME_UNKNOWN');
+  tx.db.prepare("UPDATE model_calls SET connection=?,model=?,status='ready',error_code=NULL WHERE id=?")
+    .run(model.connection,model.model,callId);
+}
+export function routeBlockUntil(tx:Tx,model:ModelChoice,now:number){
+  const row=tx.db.prepare(`SELECT max(until_ms) until_ms FROM model_route_blocks WHERE connection=? AND auth_ref=? AND (model=? OR model='*')`)
+    .get(model.connection,model.authRef??'',model.model);
+  return Math.max(0,Number(row?.until_ms??0)-now);
+}
+export function blockRoute(tx:Tx,model:ModelChoice,until:number,reason:string){
+  tx.db.prepare(`INSERT INTO model_route_blocks VALUES(?,?,?,?,?) ON CONFLICT(connection,auth_ref,model)
+    DO UPDATE SET until_ms=max(until_ms,excluded.until_ms),reason=excluded.reason`)
+    .run(model.connection,model.authRef??'',reason==='MODEL_QUOTA'&&model.connection!=='chatgpt'?'*':model.model,until,reason);
+}
+export function routeContext(tx:Tx,key:string){
+  return tx.db.prepare('SELECT connection FROM model_route_context WHERE session_key=?').get(key)?.connection;
+}
+export function recordRouteContext(tx:Tx,key:string,connection:Connection){
+  tx.db.prepare('INSERT OR REPLACE INTO model_route_context VALUES(?,?)').run(key,connection);
+}
 export type Dispatch={id:string;threadId:string;turnId?:string;timing:Attempt};
 export function pendingDispatch(tx:Tx,callId:string):Dispatch|undefined{
   const row=tx.db.prepare("SELECT * FROM model_attempts WHERE call_id=? AND status='running'").get(callId);
@@ -81,16 +109,17 @@ export function dispatchKey(tx:Tx,call:Call,recover:boolean){
   // A pending attempt belongs to the account that sent it, even after a new login.
   if(recover)return String(tx.db.prepare('SELECT session_key FROM model_calls WHERE id=?').get(call.id)!.session_key);
   const {sessionKey,model,ownerType,ownerId}=call.request;
-  if(!model.authRef||!call.request.continuation)return sessionKey;
+  const route=call.request.model.routing||model.connection.startsWith('provider:')?sessionKey+':route:'+model.connection:sessionKey;
+  if(!model.authRef||(!call.request.continuation&&!model.connection.startsWith('provider:')&&!model.routing))return route;
   const ref=tx.db.prepare('SELECT auth_ref FROM model_authorizations WHERE owner_type=? AND owner_id=? AND connection=?')
     .get(ownerType,ownerId,model.connection)?.auth_ref;
-  return sessionKey+':'+(ref??model.authRef);
+  return route+':'+(ref??model.authRef);
 }
-export function beginDispatch(tx:Tx,callId:string,threadId:string,queueMs:number,now:number,key?:string):Dispatch{
+export function beginDispatch(tx:Tx,callId:string,threadId:string,queueMs:number,now:number,key?:string,model?:ModelChoice):Dispatch{
   const row=tx.db.prepare(`SELECT count(*) as attempts,sum(status='interrupted') as unknown FROM model_attempts WHERE call_id=?`).get(callId)!;
   const id=randomUUID(),replayCount=Number(row.unknown);
   const timing:Attempt={number:Number(row.attempts)+1,startedAt:now,status:'running',queueMs,replayCount,
-    ...(replayCount&&{possibleDuplicateCharge:true})};
+    ...(replayCount&&{possibleDuplicateCharge:true}),...(model&&{connection:model.connection,model:model.model})};
   tx.db.prepare("INSERT INTO model_attempts(id,call_id,attempt_no,thread_id,status,timing_json) VALUES(?,?,?,?,'running',?)")
     .run(id,callId,timing.number,threadId,JSON.stringify(timing));
   tx.db.prepare("UPDATE model_calls SET status='running',error_code=NULL,session_key=coalesce(?,session_key) WHERE id=?")
@@ -156,6 +185,7 @@ export async function resolveCall(tx:Tx,id:string,action:'retry'|'fail'){
     .run(status,action==='retry'?null:'MODEL_UNANSWERED',action==='retry'?null:Date.now(),id);
   const request:Request=JSON.parse(String(row.request_json));
   if(action==='retry'&&request.model.authRef){
+    request.model=effectiveRoute(request.model,row.connection as Connection);
     const {allowReauth}=await import('./model-routes.ts');
     await allowReauth(tx,request);
   }
@@ -192,13 +222,14 @@ export async function updateOwner(tx:Tx,request:Request,reason?:string){
 }
 export function modelUsage(tx:Tx){
   const models:Record<string,Partial<Usage>&{incomplete:boolean;recorded:number;missing:number;pending:number}>={};
-  for(const {connection,model,usage_json,status} of tx.db.prepare('SELECT connection,model,usage_json,model_attempts.status FROM model_attempts JOIN model_calls ON model_calls.id=call_id').iterate()){
+  for(const {connection,model,usage_json,status} of tx.db.prepare(`SELECT coalesce(json_extract(timing_json,'$.connection'),connection) connection,coalesce(json_extract(timing_json,'$.model'),model) model,usage_json,model_attempts.status FROM model_attempts JOIN model_calls ON model_calls.id=call_id`).iterate()){
     const key=connection+'/'+model;
     const tally=models[key]??={incomplete:false,recorded:0,missing:0,pending:0};
     if(status==='running'){tally.pending++;continue;}
     if(!usage_json){tally.incomplete=true;tally.missing++;continue;}
     tally.recorded++;
     const usage:Usage=JSON.parse(String(usage_json));
+    if(usage.cachedInputTokens===undefined)tally.incomplete=true;
     for(const field of Object.keys(usage) as (keyof Usage)[])tally[field]=(tally[field]??0)+usage[field];
   }
   return {models};
@@ -207,7 +238,7 @@ export function modelUsage(tx:Tx){
 // A research task owns its generations and replays. Count actual attempts, including retries.
 export function studyUsage(tx:Tx,task:string){
   return tx.db.prepare(`
-    SELECT purpose,model,connection,count(*) attempts,
+    SELECT purpose,coalesce(json_extract(timing_json,'$.model'),c.model) model,coalesce(json_extract(timing_json,'$.connection'),c.connection) connection,count(*) attempts,
       count(json_extract(usage_json,'$.cachedInputTokens')) measured,
       sum(coalesce(json_extract(usage_json,'$.cachedInputTokens'),0)>0) hits,
       count(json_extract(usage_json,'$.totalTokens')) recorded,
@@ -219,6 +250,6 @@ export function studyUsage(tx:Tx,task:string){
       sum(coalesce(json_extract(timing_json,'$.durationMs'),0)) durationMs,
       sum(a.status='running') pending,sum(a.status!='running' AND usage_json IS NULL) missing
     FROM model_calls c JOIN model_attempts a ON a.call_id=c.id
-    WHERE (task_id=? OR task_id IN (SELECT id FROM jobs WHERE root_id=?)) AND owner_type='study' GROUP BY purpose,model,connection ORDER BY min(c.rowid)
+    WHERE (task_id=? OR task_id IN (SELECT id FROM jobs WHERE root_id=?)) AND owner_type='study' GROUP BY purpose,coalesce(json_extract(timing_json,'$.model'),c.model),coalesce(json_extract(timing_json,'$.connection'),c.connection) ORDER BY min(c.rowid)
   `).all(task,task);
 }

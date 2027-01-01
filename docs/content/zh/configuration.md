@@ -23,6 +23,16 @@ alphazonai settings set --section model --file model.json
 
 `set-profile` 需要 `profile`、`connection`、`model`，可选 `effort`、`serviceTier`；`clear-profile` 恢复继承。API Key 连接与设备登录是独立操作。翻译角色继承时可选支持的 `low` effort。不同账户的实际账单和权限不同，切换模型账户后不可把先前未知调用直接当作未执行并重发。
 
+## 服务商优先级与自动切换
+
+设置 → 模型 → 第三方服务商支持自定义 OpenAI 兼容 API 的 Base URL、私有 API Key、模型 ID、Responses / Chat Completions 协议及 JSON Schema / JSON Object / 仅提示词格式。所有输出仍经过本地校验；更换 API 地址必须重新填写密钥。直接 OpenAI Responses API 与 Codex API Key 登录不是同一计费路径，请核对 OpenAI 当前抵扣规则。第三方将收到所分配的研究请求内容，只使用可信服务。
+
+在自动故障切换区加入已授权服务商、调整从上到下优先级，并明确启用、保存。默认关闭。优先匹配模型、思考强度和服务档位；自定义服务商可明确配置替代模型及强度，无映射的不兼容服务商跳过。ChatGPT 五小时/每周额度默认阈值 95%/98%，参考 [CC Switch 额度保护](https://github.com/farion1231/cc-switch/blob/main/src-tauri/src/proxy/codex_quota_protection.rs)。已知达到阈值时暂停使用该连接，确定的额度或限流拒绝触发下一兼容路由，冷却/刷新后恢复优先路由。网络中断、结果未知、账单状态不确定以及账户授权变更不自动换账号重发。直接第三方请求没有通用历史查询协议可以恢复未知结果。
+
+新研究冻结可用路由、模型及账户引用，既有研究保留之前配置；变更凭证须重新授权。每次尝试分别记录实际服务商和模型，包括已确定失败的请求。付费备用可能产生独立费用，替代模型也可能改变研究结果，默认不启用。
+
+CLI 支持 `save-provider`（id、name、baseUrl、apiKey、protocol、models；可选 structuredOutput/fallbackModel/fallbackEffort）、`delete-provider`（id）、`set-routing`（enabled、order、fiveHourThreshold、weeklyThreshold）；第三方连接标识为 `provider:<id>`。不要将密钥写入命令历史或仓库。
+
 ## Nautilus 设置
 
 `python` 为接收器 Python 路径，`targets` 为本地目标列表，`targetsRevision` 为列表修订版本、`strategyToken` 为策略写入令牌。令牌不是模型密钥，用于文献/研究/复盘等写入、模型调用查询及处理。设置读取只显示它是否已经配置。

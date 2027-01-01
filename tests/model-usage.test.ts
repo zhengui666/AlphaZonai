@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import cluster from 'node:cluster';
 import {once} from 'node:events';
 import {mkdtemp,rm,writeFile} from 'node:fs/promises';
-import {get,type IncomingMessage} from 'node:http';
+import {get,createServer,type IncomingMessage} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {json} from 'node:stream/consumers';
@@ -136,5 +136,74 @@ test('call lists and details use the owner token and omit request and response b
     assert.equal(detail.ownerType,'review');
     assert.ok(!JSON.stringify(detail).includes('private'));
     assert.equal((await (await fetch(base+'runtime')).json()).engine,'codex');
+  });
+});
+
+test('settings HTTP flow configures two compatible providers and translates through real loopback fallback',async t=>{
+  const cwd=await mkdtemp(join(tmpdir(),'az-provider-http-'));
+  t.after(()=>rm(cwd,{recursive:true,force:true}));
+  await settingsStore(join(cwd,'state')).edit(s=>{s.data.port=0;});
+  const calls=[];
+  const upstream=createServer(async(req,res)=>{
+    const body=await json(req);
+    calls.push({url:req.url,auth:req.headers.authorization,body});
+    res.setHeader('Content-Type','application/json');
+    if(req.url?.startsWith('/first/')){
+      res.writeHead(429).end(JSON.stringify({error:{code:'insufficient_quota'}}));return;
+    }
+    if(req.url?.startsWith('/unknown/')){
+      res.writeHead(200,{'Content-Type':'text/event-stream'});
+      res.write('data: {"type":"response.output_text.delta","delta":"partial"}\n\n');
+      setTimeout(()=>res.destroy(),10);
+      return;
+    }
+    if(req.url?.startsWith('/limited/')){
+      res.writeHead(429,{'Retry-After':'120'}).end(JSON.stringify({error:{code:'rate_limit_exceeded'}}));return;
+    }
+    res.end(JSON.stringify({status:'completed',output_text:JSON.stringify({texts:['Hello']}),
+      usage:{input_tokens:3,output_tokens:2,total_tokens:5}}));
+  });
+  upstream.listen(0,'127.0.0.1');
+  await once(upstream,'listening');
+  t.after(()=>upstream.close());
+  const url='http://127.0.0.1:'+upstream.address().port;
+  await withServer(cwd,async port=>{
+    const base='http://127.0.0.1:'+port+'/api';
+    const save=async data=>{
+      const response=await fetch(base+'/settings/model',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      assert.equal(response.status,200,JSON.stringify(await response.clone().json()));
+      return response.json();
+    };
+    for(const id of ['first','second']){
+      const view=await save({action:'save-provider',id,name:id,baseUrl:url+'/'+id+'/v1',apiKey:'fixture-'+id,
+        protocol:'responses',models:['shared'],structuredOutput:'prompt'});
+      assert.doesNotMatch(JSON.stringify(view),/fixture-/);
+      assert.equal(view.model.routing.enabled,false);
+    }
+    await save({action:'set-default',connection:'provider:first',model:'shared',effort:'none',serviceTier:null});
+    await save({action:'set-routing',enabled:true,order:['provider:first','provider:second'],fiveHourThreshold:95,weeklyThreshold:98});
+    const translated=await fetch(base+'/translate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:'en',texts:['你好']})});
+    assert.equal(translated.status,200);
+    assert.deepEqual(await translated.json(),{texts:['Hello']});
+    assert.deepEqual(calls.map(c=>[c.url,c.auth]),[['/first/v1/responses','Bearer fixture-first'],['/second/v1/responses','Bearer fixture-second']]);
+    assert.equal(calls[0].body.input,calls[1].body.input);
+    assert.equal(calls[0].body.model,'shared');
+    const tally=await readUsage(port);
+    assert.equal(tally.body.models['provider:first/shared'].missing,1);
+    assert.equal(tally.body.models['provider:second/shared'].totalTokens,5);
+    assert.equal(tally.body.models['provider:second/shared'].incomplete,true);
+    for(const id of ['unknown','unused','limited']){
+      await save({action:'save-provider',id,name:id,baseUrl:url+'/'+id+'/v1',apiKey:'fixture-'+id,
+        protocol:'responses',models:['shared'],structuredOutput:'prompt'});
+    }
+    await save({action:'set-routing',enabled:true,order:['provider:unknown','provider:unused'],fiveHourThreshold:95,weeklyThreshold:98});
+    const uncertain=await fetch(base+'/translate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:'en',texts:['新请求']})});
+    assert.equal(uncertain.status,502);
+    assert.equal((await uncertain.json()).code,'MODEL_OUTCOME_UNKNOWN');
+    assert.deepEqual(calls.slice(2).map(c=>c.url),['/unknown/v1/responses']);
+    await save({action:'set-routing',enabled:true,order:['provider:limited','provider:second'],fiveHourThreshold:95,weeklyThreshold:98});
+    const limited=await fetch(base+'/translate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({language:'en',texts:['又一个请求']})});
+    assert.equal(limited.status,200);
+    assert.deepEqual(calls.slice(3).map(c=>c.url),['/limited/v1/responses','/second/v1/responses']);
   });
 });

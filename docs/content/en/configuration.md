@@ -21,6 +21,16 @@ To set a role use `set-profile` with `profile`, `connection`, `model`, optional 
 
 The server validates models and supported effort/tier against the actual provider catalog. Changing a billable account can invalidate earlier call authorization. An outstanding job may need reconciliation, rather than automatically retrying an ambiguous call on a different account.
 
+## Provider priority and automatic failover
+
+Settings → Models → Third-party providers supports user-configured OpenAI-compatible API base URLs, private API keys, manual model IDs, Responses and Chat Completions protocols, and schema/object/prompt structured-output modes. Model outputs are validated even in prompt-only mode. Enter a new key when the endpoint changes. A direct OpenAI Responses endpoint is separate from Codex API-key login; consult OpenAI's current credit terms. Third-party requests include the assigned research input; use trusted providers.
+
+In Automatic failover, add only authorized providers to the queue, reorder them from highest to lowest priority, set the quota thresholds and explicitly enable/save. The default is disabled. Exact model, effort and service tier match first; a custom provider can specify an explicit fallback model and effort. Unmapped incompatible providers are skipped. The default ChatGPT five-hour/weekly thresholds of 95%/98% follow [CC Switch's quota protection](https://github.com/farion1231/cc-switch/blob/main/src-tauri/src/proxy/codex_quota_protection.rs). Known official usage at or above the threshold is skipped until the next refresh/reset; definitive quota and rate-limit rejections move to the next compatible provider (with cooldown), then return to higher priority when eligible. An unknown outcome, transport interruption, unconfirmed billing outcome, or changed account authorization does not automatically resend to another provider. A direct provider cannot reconcile an unknown remote outcome through a portable history API.
+
+New studies freeze their eligible route/model/account references; existing studies retain their prior configuration, and switching credentials requires authorization. Attempts record the actual provider and model separately, including failed calls. Selecting a paid fallback can incur charges, and using an alternate model can change research results. No paid fallback is enabled by default.
+
+CLI actions: `save-provider` (id, name, baseUrl, apiKey, protocol, models; optional structuredOutput/fallbackModel/fallbackEffort), `delete-provider` (id), and `set-routing` (enabled, order, fiveHourThreshold, weeklyThreshold). A provider connection identifier is `provider:<id>`. Keep keys out of shell history and repositories.
+
 ## Nautilus targets and strategy token
 
 Choose a random private strategy token in Settings. It authorizes literature/study submissions, model-call inspection/resolution and performance imports. It is not an OpenAI API key. The readable settings view reports whether the token is configured, not its value.
