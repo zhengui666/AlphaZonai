@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUp, Bot, Check, Clock3, Database, ExternalLink, KeyRound, LockKeyhole, Pencil, Plus, Trash2,
   Unplug, Waypoints,
 } from 'lucide-react'
-import { profileEffort, researchProfileNames, type ModelChoice, type ResearchProfile } from '../../src/model-settings'
+import { defaultDirectBaseUrl, directModelView, validDirectModelId, profileEffort, researchProfileNames, type ModelChoice, type ResearchProfile } from '../../src/model-settings'
 import type { modelRoutes } from '../../src/model-routes'
 import type { modelUsage } from '../../src/model-log'
 import type { Target } from '../../src/strategy'
@@ -18,7 +18,7 @@ type Save = (patch: object) => Promise<boolean>
 type Protocol = 'responses' | 'chat-completions'
 type StructuredOutput = 'json-schema' | 'json-object' | 'prompt'
 type FallbackEffort = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent'
-type Provider = { id: string; name: string; baseUrl: string; protocol: Protocol; models: string[]; structuredOutput?: StructuredOutput; fallbackModel?: string; fallbackEffort?: FallbackEffort }
+type Provider = { id: string; name: string; baseUrl: string; protocol: Protocol; models?: string[]; structuredOutput?: StructuredOutput; fallbackModel?: string; fallbackEffort?: FallbackEffort }
 type Routing = { enabled: boolean; order: string[]; fiveHourThreshold: number; weeklyThreshold: number }
 type Model = Preferences['model'] & { providers?: Provider[]; routing?: Routing }
 const accounts = { chatgpt: 'ChatGPT', 'api-key': 'OpenAI API (Codex)' }
@@ -160,7 +160,7 @@ function ModelSettings({ model, save }: { model: Model; save: Save }) {
     {hasModelSettings(model) &&
       <section className="panel stack">
         <h2>{t('默认模型', 'Default model')}</h2>
-        {!model.models.length && <span className="muted">{t('暂无可用模型', 'No models available')}</span>}
+        {!model.models.length && !providers.length && <span className="muted">{t('暂无可用模型', 'No models available')}</span>}
         <Profile model={model} save={save} />
         <details className="prefs-separator">
           <summary>{t('按任务设置', 'Choose by task')}</summary>
@@ -205,7 +205,7 @@ function ProviderSettings({ providers, save }: { providers: Provider[]; save: Sa
     {providers.map(provider => <div className="prefs-provider split" key={provider.id}>
       <div className="stack prefs-provider-meta">
         <strong>{provider.name}</strong>
-        <span className="small muted">{provider.protocol === 'responses' ? 'Responses' : 'Chat Completions'} · {t('模型', 'Models')} {provider.models.length}{provider.fallbackModel && ' · ' + t('替代', 'Fallback') + ': ' + provider.fallbackModel}</span>
+        <span className="small muted">{provider.protocol === 'responses' ? 'Responses' : 'Chat Completions'} · {t('任意模型 ID', 'Any model ID')}{provider.fallbackModel && ' · ' + t('替代', 'Fallback') + ': ' + provider.fallbackModel}</span>
         <code className="small">{provider.baseUrl}</code>
       </div>
       <div className="row">
@@ -232,21 +232,18 @@ function ProviderSettings({ providers, save }: { providers: Provider[]; save: Sa
 
 function ProviderForm({ id, provider, save, close }: { id: string; provider?: Provider; save: Save; close: () => void }) {
   const { t } = useLang()
-  const [models, setModels] = useState(provider?.models.join('\n') ?? '')
   const defaultFormat = (protocol: Protocol): StructuredOutput => protocol === 'responses' ? 'json-schema' : 'json-object'
   const [protocol, setProtocol] = useState<Protocol>(provider?.protocol ?? 'responses')
   const [structuredOutput, setStructuredOutput] = useState<StructuredOutput>(provider?.structuredOutput ?? defaultFormat(protocol))
-  const modelIds = [...new Set(models.split(/[\n,]+/).map(s => s.trim()).filter(Boolean))]
   const [fallbackModel, setFallbackModel] = useState(provider?.fallbackModel ?? '')
   const [fallbackEffort, setFallbackEffort] = useState<FallbackEffort>(provider?.fallbackEffort ?? 'none')
-  const mappedModel = modelIds.includes(fallbackModel) ? fallbackModel : ''
+  const mappedModel = fallbackModel.trim()
   return <form className="stack prefs-provider-form" onSubmit={async event => {
     event.preventDefault()
-    if (!modelIds.length) return
     const form = new FormData(event.currentTarget)
     const apiKey = String(form.get('apiKey') ?? '')
     const result = await save({
-      action: 'save-provider', id, models: modelIds, name: String(form.get('name') ?? '').trim(),
+      action: 'save-provider', id, name: String(form.get('name') ?? '').trim(),
       baseUrl: String(form.get('baseUrl') ?? '').trim(), protocol, structuredOutput,
       ...(apiKey ? { apiKey } : {}),
       ...(mappedModel ? { fallbackModel: mappedModel, fallbackEffort } : {}),
@@ -274,7 +271,7 @@ function ProviderForm({ id, provider, save, close }: { id: string; provider?: Pr
       </select>
       <span className="small muted">{t('不支持原生 JSON 格式的服务商可选择仅通过提示词；结果始终经过本地校验。', 'Select prompt only if native structured formats are unsupported. Results are always validated locally.')}</span>
     </label>
-    <label className="field">Base URL<input name="baseUrl" type="url" required defaultValue={provider?.baseUrl} placeholder="https://api.openai.com/v1" spellCheck={false} />
+    <label className="field">Base URL<input name="baseUrl" type="url" required defaultValue={provider?.baseUrl ?? defaultDirectBaseUrl} spellCheck={false} />
       <span className="small muted">{t('填写 API 基地址，而不是完整的请求路径。', 'Enter the API base URL, not the full request path.')}</span>
     </label>
     <label className="field">{t('API 密钥', 'API key')}
@@ -282,16 +279,11 @@ function ProviderForm({ id, provider, save, close }: { id: string; provider?: Pr
         placeholder={provider ? t('已设置；留空保留原密钥', 'Set; leave blank to keep existing key') : t('提供商的 API 密钥', 'Provider API key')} />
       {provider&&<span className="small muted">{t('更换 Base URL 时需重新输入密钥。','Re-enter the key if the Base URL changes.')}</span>}
     </label>
-    <label className="field">{t('支持的模型 ID', 'Supported model IDs')}
-      <textarea rows={3} value={models} required onChange={e => setModels(e.target.value)} spellCheck={false} placeholder="gpt-6.3-astra" />
-      <span className="small muted">{t('每行一个模型 ID，也可以用逗号分隔。', 'One model ID per line, or comma-separated.')}</span>
-    </label>
     <div className="prefs-fields">
       <label className="field">{t('替代模型（选填）', 'Fallback model (optional)')}
-        <select value={mappedModel} onChange={e => setFallbackModel(e.target.value)}>
-          <option value="">{t('仅使用完全匹配的模型', 'Exact model only')}</option>
-          {modelIds.map(id => <option key={id} value={id}>{id}</option>)}
-        </select>
+        <input value={fallbackModel} maxLength={200} onChange={e => setFallbackModel(e.target.value)} spellCheck={false}
+          placeholder={t('默认使用任务所选模型 ID', 'Default to the task model ID')} />
+        <span className="small muted">{t('不必预先登记模型。默认模型与任务模型可自由填写 ID。', 'No model list is required. Enter any ID in the default or task model settings.')}</span>
       </label>
       <label className="field">{t('替代模型思考强度', 'Fallback reasoning effort')}
         <select disabled={!mappedModel} value={fallbackEffort} onChange={e => setFallbackEffort(e.target.value as FallbackEffort)}>
@@ -300,10 +292,10 @@ function ProviderForm({ id, provider, save, close }: { id: string; provider?: Pr
         </select>
       </label>
     </div>
-    <span className="small muted">{t('优先完全匹配所选模型；如显式为同一模型设置思考强度则使用该映射。不兼容时仅使用你明确配置的替代模型，不自动更换为其他型号。替代模型可能改变研究结果及费用。', 'Exact model matches take priority, unless explicitly mapped with an alternate effort. If incompatible, use only the explicitly mapped fallback model; never choose an unrelated one automatically. A fallback may affect research results and cost.')}</span>
+    <span className="small muted">{t('切换到此服务商时默认原样使用任务模型 ID（标准服务档位）；填写替代模型可指定不同型号及思考强度。服务商自己判断是否支持模型，不自动选其他型号。替代模型可能改变费用与研究结果。', 'When switching to this provider, use the task model ID as-is (standard service tier) unless an explicit fallback model and effort are set. The provider determines support; no other model is chosen automatically. A fallback may affect research results and cost.')}</span>
     <div className="row prefs-actions">
       <button type="button" className="btn" onClick={close}>{t('取消', 'Cancel')}</button>
-      <button className="btn primary" disabled={!modelIds.length}>{t('保存服务商', 'Save provider')}</button>
+      <button className="btn primary" disabled={!!mappedModel&&!validDirectModelId(mappedModel)}>{t('保存服务商', 'Save provider')}</button>
     </div>
   </form>
 }
@@ -382,7 +374,8 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
   const { t } = useLang()
   const stored = role ? model.profiles[role] : model.defaults
   const [choice, setChoice] = useState<ModelChoice | null | undefined>(stored)
-  const selected = model.models.find(m => m.connection === choice?.connection && m.id === choice.model)
+  const direct = (model.providers ?? []).find(p => 'provider:' + p.id === choice?.connection)
+  const selected = choice && direct ? directModelView(choice.connection, choice.model) : model.models.find(m => m.connection === choice?.connection && m.id === choice.model)
   const levels: Record<string, string> = {
     minimal: t('极低', 'Minimal'), low: t('低', 'Low'), medium: t('中', 'Medium'),
     high: t('高', 'High'), xhigh: t('极高', 'Extra high'), none: t('关闭', 'Off'),
@@ -399,7 +392,7 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
   const fallback = role && (model.inherited?.[role] ?? model.defaults)
   const changed = choice?.connection !== stored?.connection || choice?.model !== stored?.model ||
     choice?.effort !== stored?.effort || choice?.serviceTier !== stored?.serviceTier
-  const canSave = changed && (!choice ? inherit : selected?.efforts.includes(choice.effort) &&
+  const canSave = changed && (!choice ? inherit : (!direct || validDirectModelId(choice.model)) && selected?.efforts.includes(choice.effort) &&
     (choice.serviceTier === null || selected.serviceTiers.includes(choice.serviceTier)))
   return <form className="prefs-profile" onSubmit={event => {
     event.preventDefault()
@@ -409,9 +402,14 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
     else save({ action: 'set-profile', profile: role, ...choice })
   }}>
     <label className="field">{label}
-      <select value={choice ? selected ? model.models.indexOf(selected) : 'missing' : ''} onChange={event => {
-        const m = model.models[Number(event.target.value)]
-        setChoice(event.target.value ? {
+      <select value={choice ? direct ? choice.connection : selected ? model.models.indexOf(selected) : 'missing' : ''} onChange={event => {
+        const connection = event.target.value
+        if (connection.startsWith('provider:')) {
+          setChoice({ connection: connection as ModelChoice['connection'], model: choice?.model ?? '', effort: 'none', serviceTier: null })
+          return
+        }
+        const m = model.models[Number(connection)]
+        setChoice(connection && m ? {
           connection: m.connection, model: m.id, serviceTier: m.defaultServiceTier,
           effort: profileEffort(m, role),
         } : null)
@@ -419,10 +417,15 @@ function Profile({ model, role, save }: { model: Model; role?: ResearchProfile; 
         <option value="" disabled={!role}>{role ? t('使用默认模型', 'Use default') : t('选择模型', 'Choose model')}
           {fallback && ` · ${fallback.model} · ${levels[fallback.effort] ?? fallback.effort}`}</option>
         {choice && !selected && <option disabled value="missing">{choice.model} · {t('不可用', 'Unavailable')}</option>}
-        {model.models.map((m, index) =>
+        {model.models.map((m, index) => !m.connection.startsWith('provider:') &&
           <option key={index} value={index}>{m.name || m.id} · {accountName(m.connection, model.providers)}</option>)}
+        {(model.providers ?? []).map(provider => <option key={provider.id} value={'provider:' + provider.id}>{provider.name} · {t('自定义模型 ID', 'Custom model ID')}</option>)}
       </select>
     </label>
+    {direct && choice && <label className="field">{t('模型 ID', 'Model ID')}
+      <input required value={choice.model} maxLength={200} spellCheck={false} onChange={e => setChoice({ ...choice, model: e.target.value })}
+        placeholder="gpt-6.3-astra" />
+    </label>}
     {selected && choice && <>
       <label className="field">{t('思考强度', 'Reasoning')}
         <select value={choice.effort} onChange={e => setChoice({ ...choice, effort: e.target.value })}>

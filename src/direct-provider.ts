@@ -5,9 +5,10 @@ import {request as httpsRequest} from 'node:https';
 import {BlockList,isIP} from 'node:net';
 import {TurnError,type ThreadRequest,type TurnRequest,type TurnResult} from './codex/client.ts';
 import type {TokenUsageBreakdown} from './codex/TokenUsageBreakdown.ts';
+import {validDirectModelId} from './model-settings.ts';
 
 export type DirectProvider={id:string;name:string;baseUrl:string;apiKey:string;
-  protocol:'responses'|'chat-completions';models:string[];
+  protocol:'responses'|'chat-completions';models?:string[]; // Legacy suggestions only; never an allowlist.
   structuredOutput?:'json-schema'|'json-object'|'prompt';fallbackModel?:string;fallbackEffort?:'none'|'low'|'medium'|'high'|'xhigh'|'max'|'ultra'|'persistent'};
 
 type Address={address:string;family:number};
@@ -46,15 +47,15 @@ export function validateDirectProvider(input:DirectProvider):DirectProvider{
   if(!input||typeof input!=='object'||typeof input.id!=='string'||!/^[a-zA-Z0-9_-]{1,64}$/.test(input.id)||
     typeof input.name!=='string'||!input.name.trim()||input.name.length>120||/[\x00-\x1f\x7f]/.test(input.name)||
     typeof input.apiKey!=='string'||!/^[\x21-\x7e]{1,4096}$/.test(input.apiKey)||
-    !['responses','chat-completions'].includes(input.protocol)||!Array.isArray(input.models)||
-    !input.models.length||input.models.length>100||Array.from(input.models).some(model=>typeof model!=='string'||!model||model.length>200||/[\s\x00-\x1f\x7f]/.test(model))||
+    !['responses','chat-completions'].includes(input.protocol)||
+    (input.models!==undefined&&(!Array.isArray(input.models)||input.models.length>100||input.models.some(model=>!validDirectModelId(model))))||
     (input.structuredOutput!==undefined&&!['json-schema','json-object','prompt'].includes(input.structuredOutput))||
-    (input.fallbackModel!==undefined&&!input.models.includes(input.fallbackModel))||
+    (input.fallbackModel!==undefined&&!validDirectModelId(input.fallbackModel))||
     (input.fallbackEffort!==undefined&&!['none','low','medium','high','xhigh','max','ultra','persistent'].includes(input.fallbackEffort)))
     throw Error('DIRECT_PROVIDER_CONFIG');
   const url=safeUrl(input.baseUrl);
   return {id:input.id,name:input.name.trim(),baseUrl:url.href.replace(/\/+$/,''),apiKey:input.apiKey,
-    protocol:input.protocol,models:[...new Set(input.models)],...(input.structuredOutput&&{structuredOutput:input.structuredOutput}),
+    protocol:input.protocol,...(input.models&&{models:[...new Set(input.models)]}),...(input.structuredOutput&&{structuredOutput:input.structuredOutput}),
     ...(input.fallbackModel&&{fallbackModel:input.fallbackModel}),...(input.fallbackEffort&&{fallbackEffort:input.fallbackEffort})};
 }
 
@@ -190,7 +191,7 @@ function decodeReply(provider:DirectProvider,reply:Reply,attemptId:string):TurnR
   return {turnId:attemptId,text,retryCount:0,...(usage&&{usage}),...(!text.trim()&&{replyKind:'empty' as const})};
 }
 function requestPayload(provider:DirectProvider,thread:ThreadRequest,turn:TurnRequest){
-  if(thread.model!==turn.model||!provider.models.includes(turn.model))throw new TurnError('modelNotFound','Provider model not configured');
+  if(thread.model!==turn.model||!validDirectModelId(turn.model))throw new TurnError('modelNotFound','Invalid provider model');
   const mode=provider.structuredOutput??(provider.protocol==='responses'?'json-schema':'json-object');
   let instructions=[thread.baseInstructions,thread.instructions].filter(Boolean).join('\n\n');
   if(turn.outputSchema&&mode!=='json-schema')instructions+='\n\nReturn one JSON value matching this schema exactly: '+JSON.stringify(turn.outputSchema);

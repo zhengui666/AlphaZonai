@@ -12,8 +12,8 @@ export type Preferences = {
 
 export type Section = 'data' | 'review' | 'nautilus'
 
-export function hasModelSettings({models, defaults, profiles, connected, chatGPTConnected}: Preferences['model']) {
-  return !!(models.length || defaults || Object.keys(profiles).length || connected || chatGPTConnected)
+export function hasModelSettings({models, defaults, profiles, connected, chatGPTConnected, providers}: Preferences['model']) {
+  return !!(models.length || providers?.length || defaults || Object.keys(profiles).length || connected || chatGPTConnected)
 }
 
 export function changes(section: Section, saved: Pick<Preferences, Section>, form: FormData, targets: Target[]) {

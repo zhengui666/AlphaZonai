@@ -29,8 +29,10 @@ test('base URL, provider fields and explicit fallback mappings are validated',()
     assert.throws(()=>validateDirectProvider({...provider,baseUrl}),/DIRECT_PROVIDER_URL/,baseUrl);
   assert.equal(validateDirectProvider({...provider,baseUrl:'http://localhost:9000/v1'}).baseUrl,'http://localhost:9000/v1');
   assert.equal(validateDirectProvider({...provider,baseUrl:'http://[::1]:9000/v1'}).baseUrl,'http://[::1]:9000/v1');
-  for(const patch of [{id:'provider:bad'},{name:'\n'},{apiKey:'bad\r\nheader'},{models:[]},{models:['']},{models:['model\n']},
-    {protocol:'other'},{structuredOutput:'other'},{fallbackModel:'missing'},{fallbackEffort:'bad'}])
+  assert.equal(validateDirectProvider({...provider,models:undefined,fallbackModel:'new/model:latest'}).fallbackModel,'new/model:latest');
+  assert.deepEqual(validateDirectProvider({...provider,models:[]}).models,[]);
+  for(const patch of [{id:'provider:bad'},{name:'\n'},{apiKey:'bad\r\nheader'},{models:['']},{models:['model\n']},
+    {protocol:'other'},{structuredOutput:'other'},{fallbackModel:'\n'},{fallbackEffort:'bad'}])
     assert.throws(()=>validateDirectProvider({...provider,...patch} as DirectProvider),/DIRECT_PROVIDER_CONFIG/);
 });
 
@@ -140,4 +142,17 @@ test('production HTTP transport reaches explicit loopback and never follows a re
   assert.equal((await transport.execute(turn(await transport.createThread(thread)),signal)).text,resultText);
   await assert.rejects(transport.execute(turn(await transport.createThread(thread)),signal),/HTTP 307/);
   assert.equal(localRequests,2);assert.equal(externalRequests,0);
+});
+
+
+test('provider accepts arbitrary model IDs without a registration list, including while legacy suggestions exist',async()=>{
+  for(const models of [undefined,['old-only']]){
+    const model='vendor/model-2027:latest';
+    const transport=directTransport({...provider,models},async(_url,_headers,body)=>{
+      assert.equal((body as Record<string,unknown>).model,model);
+      return {status:200,body:responses};
+    });
+    const id=await transport.createThread({...thread,model});
+    assert.equal((await transport.execute(turn(id,{model}),signal)).text,resultText);
+  }
 });

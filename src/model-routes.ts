@@ -4,7 +4,7 @@ import type {Tx} from './store.ts';
 import type {Request} from './model-log.ts';
 import {client} from './codex/client.ts';
 import {directTransport,validateDirectProvider,type DirectProvider} from './direct-provider.ts';
-import {checkOpenAIKey,choice,inheritedProfiles,modelStore,modelView,researchProfileNames,routingSettings,
+import {checkOpenAIKey,choice,defaultDirectBaseUrl,directModelView,validDirectModelId,inheritedProfiles,modelStore,modelView,researchProfileNames,routingSettings,
   type CatalogModel,type Connection,type ModelState,type ModelView} from './model-settings.ts';
 import type {settingsStore} from './settings.ts';
 
@@ -19,8 +19,8 @@ const action=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('set-profile'),profile,...selection}),
   z.strictObject({action:z.literal('clear-profile'),profile}),
   z.strictObject({action:z.literal('save-provider'),id:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),name:z.string().trim().min(1).max(120),
-    baseUrl:z.string().max(2048),apiKey:z.string().max(4096).optional(),protocol:z.enum(['responses','chat-completions']),
-    models:z.array(z.string().trim().min(1).max(200)).min(1).max(100),
+    baseUrl:z.string().max(2048).optional(),apiKey:z.string().max(4096).optional(),protocol:z.enum(['responses','chat-completions']),
+    models:z.array(z.string().max(200)).max(100).optional(),
     structuredOutput:z.enum(['json-schema','json-object','prompt']).optional(),fallbackModel:z.string().max(200).optional(),
     fallbackEffort:z.enum(['none','low','medium','high','xhigh','max','ultra','persistent']).optional()}),
   z.strictObject({action:z.literal('delete-provider'),id:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)}),
@@ -130,10 +130,14 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
       catch{return [];}
     }));
     const models=catalogs.flat();
-    for(const [connection,{provider}] of directClients)if(connections[connection])
-      for(const id of provider.models)models.push({connection,id,name:id,efforts:['none','low','medium','high','xhigh','max','ultra','persistent'],
-        defaultEffort:'none',serviceTiers:[],defaultServiceTier:null});
-    if(!known&&error&&!models.length)throw Error(error);
+    const {model}=await store.read();
+    const saved=[model.defaults,...Object.values(model.profiles??{})];
+    for(const [connection,{provider}] of directClients)if(connections[connection]){
+      // An optional legacy list and configured choices are suggestions, not a restriction.
+      const ids=[...(provider.models??[]),provider.fallbackModel,...saved.filter(m=>m?.connection===connection).map(m=>m?.model)];
+      for(const id of new Set(ids.filter(validDirectModelId)))models.push(directModelView(connection,id));
+    }
+    if(!known&&error&&!models.length&&!Object.entries(connections).some(([connection,connected])=>connection.startsWith('provider:')&&connected))throw Error(error);
     return models;
   }
 
@@ -172,8 +176,8 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
     const {data}=action.safeParse(raw);
     if(!data)throw Error('BAD_REQUEST');
     switch(data.action){
-      case 'set-default':return prefs.save(choice(data,await availableModels()));
-      case 'set-profile':return prefs.saveProfile(data.profile,choice(data,await availableModels()));
+      case 'set-default':return prefs.save(choice(data,await availableModels(),(await store.read()).model));
+      case 'set-profile':return prefs.saveProfile(data.profile,choice(data,await availableModels(),(await store.read()).model));
       case 'clear-profile':return prefs.saveProfile(data.profile,null);
       case 'set-routing':{
         return store.edit(({model})=>{
@@ -188,10 +192,11 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
         const next=await store.edit(({model})=>{
           const old=model.providers?.find(p=>p.id===input.id);
           const {apiKey,...fields}=input;
-          const provider=validateDirectProvider({...fields,apiKey:apiKey||old?.apiKey||''});
+          const provider=validateDirectProvider({...fields,baseUrl:fields.baseUrl??old?.baseUrl??defaultDirectBaseUrl,
+            models:fields.models??old?.models,apiKey:apiKey||old?.apiKey||''});
           if(old&&!apiKey&&provider.baseUrl!==old.baseUrl)throw Error('DIRECT_PROVIDER_KEY_REQUIRED');
           const connection=`provider:${provider.id}` as const;
-          const identity=({name,fallbackModel,fallbackEffort,...p}:DirectProvider)=>p;
+          const identity=({name,models,fallbackModel,fallbackEffort,...p}:DirectProvider)=>p;
           const changed=!old||JSON.stringify(identity(old))!==JSON.stringify(identity(provider));
           const priorRouting=routingSettings(model);
           model.providers=[...(model.providers??[]).filter(p=>p.id!==provider.id),provider];
