@@ -86,7 +86,7 @@ export function differentSettings(signals: Pick<StudySummary,'config'>[]) {
     v && typeof v==='object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a],[b])=>a.localeCompare(b))) : v))).size>1)
 }
 
-export function dates(study: StudySummary) {
+export function dates(study: Pick<StudySummary,'start'|'end'>) {
   if (!study.start || !study.end) return ''
   const last = lastDay(study.end)
   return last === study.start ? last : study.start + ' – ' + last

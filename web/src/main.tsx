@@ -1,6 +1,6 @@
 import {lazy,Suspense,useEffect, useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {BookOpen, ChartNoAxesCombined, Globe2, History, LineChart, Layers3, LayoutGrid, Settings as Gear} from 'lucide-react'
+import {BriefcaseBusiness, BookOpen, ChartNoAxesCombined, Globe2, History, LineChart, Layers3, LayoutGrid, Settings as Gear} from 'lucide-react'
 import {language, link, route, translate, type Language, type PageProps} from './client'
 import {LanguageContext} from './shared'
 import logo from './logo.svg'
@@ -40,6 +40,7 @@ function App() {
     ['research', t('研究台','Workspace'), LayoutGrid],
     ['backtests', t('回测','Backtests'), LineChart],
     ['signals', t('信号库','Signals'), Layers3],
+    ['portfolios', t('组合库','Portfolios'), BriefcaseBusiness],
     ['papers', t('资料库','Library'), BookOpen],
     ['performance', t('表现','Performance'), ChartNoAxesCombined],
     ['reviews', t('复盘','Reviews'), History],

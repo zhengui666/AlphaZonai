@@ -15,7 +15,7 @@ import {listCalls,showCall,resolveCall,modelUsage,studyUsage} from './model-log.
 import {z} from 'zod';
 import {lookupPaper,searchLiterature} from './literature.ts';
 import {factorLibrary} from './factor-library.ts';
-import {getStudy,listStudies,submitStudy} from './studies.ts';
+import {getStudy,listStudies,portfolioLibrary,submitStudy} from './studies.ts';
 import {routeChoice,choice,inheritedProfiles,type ModelChoice,type ResearchProfile} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {isDeepStrictEqual} from 'node:util';
@@ -167,6 +167,7 @@ const server=createServer(async (req,res)=>{
       return send(res,result.status,result.body);
     }
     if(path==='/api/papers'&&method==='GET')return send(res,200,{papers:await root.commit(listPapers,ctx)});
+    if(path==='/api/portfolio-library'&&method==='GET')return send(res,200,await root.commit(portfolioLibrary,ctx));
     if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx))});
     if(path==='/api/studies'&&method==='GET'){
       const limit=Number(url.searchParams.get('limit')??-1),before=Number(url.searchParams.get('before')??Number.MAX_SAFE_INTEGER);

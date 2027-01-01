@@ -64,6 +64,32 @@ export function listStudies(tx:Tx,limit=-1,before=Number.MAX_SAFE_INTEGER,query=
       return item;
     });
 }
+export function portfolioLibrary(tx:Tx){
+  const studies=listStudies(tx);
+  const titles=new Map(studies.map(s=>[s.id,s.title]));
+  const portfolios=new Map<string,ReturnType<typeof group>>();
+  function group(signals:{id:string;weight:number;title?:string}[]){
+    return {signals,runs:[] as ReturnType<typeof summary>[]};
+  }
+  function summary(s:StudySummary){
+    const {id,target,start,end,status,execute,createdAt,retrospective}=s;
+    const account=execute&&status==='completed'?getStudy(tx,id)?.receipt?.metrics.study.sessions:undefined;
+    return {id,target,start,end,status,execute,createdAt,retrospective,account:account&&{
+      sessions:account.sessions,latestBalance:account.latestBalance,invalidSessions:account.invalidSessions,
+      netPnl:account.netPnl,annualizedSharpe:account.annualizedSharpe,maxDrawdown:account.maxDrawdown,
+      benchmark:account.performanceBenchmark,
+    }};
+  }
+  for(const s of studies){
+    if(s.action!=='replay'||!s.factors||s.factors.length<2)continue;
+    const signals=s.factors.map((id,i)=>({id,weight:s.rankWeights?.[i]??1,title:titles.get(id)}))
+      .sort((a,b)=>a.id.localeCompare(b.id));
+    const key=JSON.stringify(signals.map(({id,weight})=>[id,weight]));
+    if(!portfolios.has(key))portfolios.set(key,group(signals));
+    portfolios.get(key)!.runs.push(summary(s));
+  }
+  return [...portfolios.values()];
+}
 function destination(settings:ReceiverSettings,id:string){
   const target=settings.targets.find(t=>t.id===id&&t.kind==='local'&&t.roles.includes('backtest'));
   return target&&{python:settings.python,target};

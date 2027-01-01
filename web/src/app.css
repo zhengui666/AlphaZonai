@@ -117,7 +117,7 @@ dialog::backdrop { background: #28272055; backdrop-filter: blur(4px) }
 .site-bar { display: flex; align-items: center; min-height: 74px; gap: clamp(32px,5.6vw,88px) }
 .brand { display: flex; align-items: center; gap: 8px; color: var(--text); letter-spacing: -.045em; font-size: 24px; font-weight: 600 }
 .brand:hover { color: var(--text) }
-.site-nav { display: flex; white-space: nowrap; align-self: stretch; gap: clamp(16px,2.4vw,38px) }
+.site-nav { display: flex; white-space: nowrap; align-self: stretch; gap: clamp(14px,1.6vw,22px) }
 .site-nav a { color: var(--muted); display: flex; position: relative; gap: 8px; align-items: center; font-weight: 520 }
 .site-nav a:hover { color: var(--text) }
 .site-nav [aria-current] { color: var(--accent) }
@@ -131,7 +131,7 @@ main { padding: 32px 0 64px }
 .page-title { margin: 4px 0 6px }
 .title-line { display: flex; align-items: center; min-width: 0; gap: 12px }
 .title-line .icon-btn { background: var(--panel); border: 1px solid var(--line); flex: none; color: var(--text) }
-@media (max-width:1080px) {
+@media (max-width:1160px) {
   :root { --gutter: 32px }
   .site-nav { gap: 20px }
   .site-bar { gap: 32px }

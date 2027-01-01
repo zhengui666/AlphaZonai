@@ -3,10 +3,10 @@ import {
   ArrowUpRight, ChevronRight, FileInput, FlaskConical,
   GitFork, Play, Plus, Search, Sparkles, Waves,
 } from 'lucide-react'
-import type {StudySummary} from '../../src/studies'
+import type {StudySummary, portfolioLibrary} from '../../src/studies'
 import {readyFactor, type factorLibrary} from '../../src/factor-library'
-import {running, hasRunning, dates, filterStudies, inWorkspace} from './BacktestsData'
-import {link, stamp, type PageProps} from './client'
+import {validAccount, running, hasRunning, dates, filterStudies, inWorkspace} from './BacktestsData'
+import {fmt, pct, short, link, stamp, type PageProps} from './client'
 import {Feedback, PageTitle, StudyStatus, useLang, useResource, useTranslation} from './shared'
 import {templates} from './ideas'
 import {Composer} from './Composer'
@@ -15,6 +15,7 @@ import {lineage} from './lineageLayout'
 import './research.css'
 
 export function Research(props: PageProps) {
+  if (props.parts[0] === 'portfolios') return <Portfolios/>
   if (props.parts[0] === 'new') return <Composer {...props}/>
   if (props.parts[0] === 'signals' || props.parts[0] === 'factors') return <Signals id={props.parts[1]}/>
   return <Workspace backtests={props.parts[0] === 'backtests'}/>
@@ -180,5 +181,47 @@ function Signals({id}: {id?: string}) {
         </div>)}
       </div>
     </>)}
+  </div>
+}
+
+function Portfolios() {
+  const {t}=useLang()
+  const [search,setSearch]=useState('')
+  const list=useResource<ReturnType<typeof portfolioLibrary>>('/api/portfolio-library',12000,
+    groups=>groups.some(g=>g.runs.some(running)))
+  const q=search.trim().toLowerCase()
+  const groups=list.data?.filter(({signals,runs})=>
+    signals.some(s=>[s.id,s.title].some(v=>v?.toLowerCase().includes(q))) ||
+    runs.some(r=>[r.id,r.target].some(v=>v?.toLowerCase().includes(q))))
+  return <div className="stack">
+    <PageTitle title={t('组合库','Portfolios')}>
+      <a className="btn primary" href={link('new','replay')}><Plus/>{t('新建组合回测','New portfolio backtest')}</a>
+    </PageTitle>
+    <Feedback {...list} retry={list.reload}/>
+    {groups && <div className="split">
+      <SearchBox value={search} onChange={setSearch} title={t('搜索信号、标的或编号','Search signals, targets or IDs')}/>
+      <span className="muted">{groups.length} {t('个组合','portfolios')} · {groups.reduce((n,g)=>n+g.runs.length,0)} {t('次回测','backtests')}</span>
+    </div>}
+    {groups?.length===0 && <div className="empty">{q?t('没有匹配的组合','No matches'):t('选择两个或更多信号发起回测，组合将自动收录。','Backtest two or more signals to add a portfolio.')}</div>}
+    {groups?.map(({signals,runs})=><section className="panel stack" key={runs[0].id}>
+      <div className="split">
+        <h2>{signals.length} {t('个信号','signals')} · {runs.length} {t('次回测','backtests')}</h2>
+        <span className="small muted">{t('排名权重','Rank weights')} · {signals.map(s=>s.weight).join(' : ')}</span>
+      </div>
+      {signals.map(s=><a key={s.id} href={link('signals',s.id)}><span className="badge">{short(s.id)}</span> {s.title}</a>)}
+      <div className="table-wrap"><table>
+        <thead><tr><th>{t('回测区间','Period')}</th><th>{t('标的','Target')}</th><th>{t('状态','Status')}</th>
+          <th>{t('净损益','Net P&L')} · USD</th><th>{t('超额收益','Excess return')}</th><th>{t('年化夏普','Ann. Sharpe')}</th><th>{t('最大回撤','Max drawdown')}</th></tr></thead>
+        <tbody>{runs.map(r=>{
+          const a=validAccount(r.account)?r.account:undefined
+          return <tr key={r.id}>
+            <td><a href={link('backtests',r.id)}>{dates(r)} ↗</a><div className="muted small">{short(r.id)} · {r.execute?t('账户','Account'):t('仅信号','Signals only')}{r.retrospective && t(' · 回顾性',' · Retrospective')}</div></td>
+            <td>{r.target}</td><td><StudyStatus status={r.status}/>{r.account&&!a&&t(' 账户无效',' Invalid account')}</td>
+            <td>{fmt(a?.netPnl,2)}</td><td>{pct(a?.benchmark?.excessReturn,2)}<div className="muted small">{a?.benchmark?.name}</div></td>
+            <td>{fmt(a?.annualizedSharpe,2)}</td><td>{pct(a?.maxDrawdown,2)}</td>
+          </tr>
+        })}</tbody>
+      </table></div>
+    </section>)}
   </div>
 }
