@@ -194,7 +194,7 @@ test('descendants use selected parents and completed native feedback only throug
     await onTurn(turnId);
     prompts.push(JSON.parse(prompt));
     return {turnId,retryCount:0,text:JSON.stringify({title:'A',source:'parent code'})};
-  },async()=>({metrics:{study:{factor:{events,bySymbol},rank:{askToBid:{rankIC:0.1},midpoint:{rankIC:0.9},
+  },async()=>({nautilus:'current',metrics:{study:{factor:{events,bySymbol},rank:{askToBid:{rankIC:0.1},midpoint:{rankIC:0.9},
     examples:[{marks:[{midpoint:12,askToBid:-0.01}]}]},icSamples:{midpoint:{}},costs:{pnl:{midpoint:"15",net:"-2"}}}}}));
   const a=await app.finish(generate('A')),b=await app.finish(generate('B'));
   const r=await app.finish(replay(a.id));
@@ -215,6 +215,7 @@ test('descendants use selected parents and completed native feedback only throug
     assert.deepEqual(table.byKey.s1,[[],0]);
     assert.deepEqual(table.byKey.s8,[8,8]);
     assert.deepEqual(input.feedback[0].parentIndices,[0]);
+    assert.equal(input.feedback[0].nautilus,'current');
     assert.equal(input.feedback[0].factorCount,1);
     for(const id of [a.id,b.id,r.id])assert.ok(!JSON.stringify(input).includes(id));
   }

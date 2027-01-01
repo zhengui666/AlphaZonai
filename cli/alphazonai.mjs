@@ -539,6 +539,7 @@ function renderText(name,{data:d,meta}){
       }
       const m=row.receipt?.metrics?.study;
       if(m){
+        if(row.receipt.nautilus)lines.push('NautilusTrader '+row.receipt.nautilus);
         const {receiverMs,replayMs,reportMs}=row.receipt.metrics;
         if(row.reusedReplay)lines.push('Reused receipt '+row.reusedReplay);
         else if(receiverMs!=null)lines.push(['Receiver '+Math.round(receiverMs)+' ms',replayMs!=null&&'Replay '+Math.round(replayMs)+' ms',

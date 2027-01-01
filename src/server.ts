@@ -198,9 +198,9 @@ const server=createServer(async (req,res)=>{
       if(a.status!=='completed'||b.status!=='completed'||!a.receipt||!b.receipt||a.pairedObservation||b.pairedObservation||
         a.target!==b.target||a.start!==b.start||a.end!==b.end||a.execute!==b.execute||
         (a.environment&&b.environment&&!isDeepStrictEqual(
-          // Profile revision already covers these derived labels, absent on older receipts.
-          {...a.environment,barSpecs:undefined,exitRule:undefined,postOnlyEntry:undefined},
-          {...b.environment,barSpecs:undefined,exitRule:undefined,postOnlyEntry:undefined})))
+          // Use the engine that ran the job. Queued work can span an upgrade.
+          {...a.environment,nautilus:a.receipt.nautilus,barSpecs:undefined,exitRule:undefined,postOnlyEntry:undefined},
+          {...b.environment,nautilus:b.receipt.nautilus,barSpecs:undefined,exitRule:undefined,postOnlyEntry:undefined})))
         throw Error('STUDY_COMPARISON_MISMATCH');
       const comparison=await compareReceipts((await nautilusSettings()).python,a.receipt,b.receipt);
       return send(res,200,{comparison,environmentKnown:!!(a.environment&&b.environment),sameConfig:isDeepStrictEqual(a.config,b.config)});

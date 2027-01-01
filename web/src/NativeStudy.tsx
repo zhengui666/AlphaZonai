@@ -707,6 +707,7 @@ export function NativeStudy({parts, query}: PageProps) {
         {study.brief && study.hypothesis && <div className="study-text">{study.branchHypothesis??study.brief}</div>}
         <dl className="study-info">
           {study.target && <><dt>{t('回测环境', 'Backtest target')}</dt><dd>{study.target}</dd></>}
+          {study.receipt?.nautilus && <><dt>NautilusTrader</dt><dd>{study.receipt.nautilus}</dd></>}
           {study.environment && <><dt>{t('行情与成本','Market & fees')}</dt><dd>{study.environment.inputs.join(' / ')} · {study.environment.fee} · {study.environment.latencyNs/1e6} ms · <code>{study.environment.revision}</code></dd></>}
           {study.execute != null && <><dt>{t('模式', 'Mode')}</dt><dd>{study.pairedObservation?t('配对观察','Paired observation'):study.execute ? t('账户回测', 'Account backtest') : t('仅信号', 'Signals only')}</dd></>}
           {typeof spread==='string' && <><dt>{t('入场价差上限（按下单边）','Entry spread cap (order side)')}</dt><dd>{spread} bp</dd></>}

@@ -152,7 +152,7 @@ function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,p
     factor.pairedObservation=summary;
   }
   const {daily,...summary}=sessions??{};
-  const report={start,end,target,retrospective,factor:diagnosticTable(factor) as Record<string,unknown>,rank,icSamples,costs,coverage,execution,
+  const report={start,end,target,nautilus:receipt!.nautilus,retrospective,factor:diagnosticTable(factor) as Record<string,unknown>,rank,icSamples,costs,coverage,execution,
     factorCount:factors!.length,parentIndices:parents?.flatMap((id,i)=>factors!.includes(id)?[i]:[]),
     sessions:sessions&&{...summary,invalidSessions:sessions.invalidSessions.length}};
   // Legacy receipts also include midpoint marks inside individual rank examples.
@@ -163,7 +163,7 @@ function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,p
 
 function measured(receipt:StudyReceipt){
   const {factor,rank,costs,sessions}=receipt.metrics.study;
-  return {decisions:factor?.decisions,selected:factor?.selected,scored:rank.scored,priced:rank.priced,
+  return {nautilus:receipt.nautilus,decisions:factor?.decisions,selected:factor?.selected,scored:rank.scored,priced:rank.priced,
     selectedMeasured:rank.selectedMeasured,askToBid:rank.askToBid,bidToAsk:rank.bidToAsk,
     filledOrders:receipt.metrics.filledOrders,status:costs?.status,netPnl:sessions?.netPnl??costs?.pnl?.net,
     invalidSessions:sessions?.invalidSessions.length,sessions:sessions?.sessions,zeroTradeDays:sessions?.zeroTradeDays,
