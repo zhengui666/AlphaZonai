@@ -25,7 +25,6 @@ export function initializeModelLog(db:DatabaseSync){
       thread_id TEXT NOT NULL,turn_id TEXT,status TEXT NOT NULL,timing_json TEXT NOT NULL,usage_json TEXT,
       UNIQUE(call_id,attempt_no)
     );
-    CREATE TABLE IF NOT EXISTS model_pacing(id INTEGER PRIMARY KEY, next_ms INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS model_sessions(
       id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,last_turn_id TEXT,total_json TEXT
     );
@@ -104,23 +103,12 @@ export function saveDispatch(tx:Tx,dispatch:Dispatch,usage?:Usage){
     .run(turnId??null,timing.status,JSON.stringify(timing),usage?JSON.stringify(usage):null,id);
   if(!changes)throw Error('STALE_MODEL_ATTEMPT');
 }
-// Charge each reported token once, sharing the pace across roles and connections.
-export function modelDelay(tx:Tx,now:number){
-  const row=tx.db.prepare('SELECT next_ms FROM model_pacing WHERE id=1').get();
-  return Math.max(0,Number(row?.next_ms??0)-now);
-}
 export function accountDispatch(tx:Tx,key:string,attempt:Dispatch,total?:Usage){
   const previous=readSession(tx,key);
   // Forked histories and missing baselines cannot be attributed to this turn.
   const usage=total&&(!previous||previous.threadId===attempt.threadId&&previous.total)
     ?deltaUsage(total,previous?.total):undefined;
   saveDispatch(tx,attempt,usage);
-  const rate=Number(process.env.ALPHA_MODEL_TOKENS_PER_HOUR);
-  if(usage?.totalTokens&&Number.isSafeInteger(rate)&&rate>0){
-    const start=attempt.timing.startedAt;
-    const next=start+modelDelay(tx,start)+Math.ceil(usage.totalTokens*3_600_000/rate);
-    tx.db.prepare('INSERT OR REPLACE INTO model_pacing VALUES(1,?)').run(next);
-  }
   const baseline=total?JSON.stringify(total):null;
   if(attempt.timing.status==='succeeded'){
     tx.db.prepare('INSERT OR REPLACE INTO model_sessions VALUES(?,?,?,?)').run(key,attempt.threadId,attempt.turnId!,baseline);

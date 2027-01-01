@@ -1,8 +1,7 @@
 import {TurnError,type Client,type Connection,type TurnResult} from './codex/client.ts';
 import {authReady} from './model-routes.ts';
 import {concurrency} from './model-settings.ts';
-import {setTimeout as sleep} from 'node:timers/promises';
-import {accept,accountDispatch,modelDelay,beginDispatch,dispatchKey,pendingDispatch,readSession,saveDispatch,updateOwner,type Call,type Dispatch} from './model-log.ts';
+import {accept,accountDispatch,beginDispatch,dispatchKey,pendingDispatch,readSession,saveDispatch,updateOwner,type Call,type Dispatch} from './model-log.ts';
 import {TurnQueue} from './provider-timings.ts';
 import {WorkflowError,type AgentApi} from './agent.ts';
 import type {Tx} from './store.ts';
@@ -67,16 +66,7 @@ export async function performTurn(connect:Connect,api:AgentApi,
         return {attempt,sessionKey:dispatchKey(tx,call,!!attempt)};
       });
       const queued=now();
-      if(!attempt){
-        release=await queue.acquire(request.ownerId,concurrency(model.connection),signal);
-        if(Number(process.env.ALPHA_MODEL_TOKENS_PER_HOUR)>0){
-          for(;;){
-            const delay=await transaction(tx=>modelDelay(tx,now()));
-            if(!delay)break;
-            await sleep(Math.min(delay,2_147_483_647),undefined,{signal});
-          }
-        }
-      }
+      if(!attempt)release=await queue.acquire(request.ownerId,concurrency(model.connection),signal);
       const queueMs=now()-queued;
       signal.throwIfAborted();
       let transport:Transport|undefined,threadId=attempt?.threadId;

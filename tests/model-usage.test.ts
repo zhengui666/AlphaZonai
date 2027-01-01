@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {json} from 'node:stream/consumers';
 import {fileURLToPath} from 'node:url';
 import {Store} from '../src/store.ts';
-import {reserveCall,beginDispatch,accept,studyUsage,modelDelay} from '../src/model-log.ts';
+import {reserveCall,beginDispatch,accept,studyUsage} from '../src/model-log.ts';
 import {settingsStore} from '../src/settings.ts';
 
 async function withServer(cwd:string,check:(port:number)=>Promise<void>){
@@ -137,36 +137,4 @@ test('call lists and details use the owner token and omit request and response b
     assert.ok(!JSON.stringify(detail).includes('private'));
     assert.equal((await (await fetch(base+'runtime')).json()).engine,'codex');
   });
-});
-
-test('pacing charges concurrent calls once and credits elapsed time across restarts',async t=>{
-  const dir=await mkdtemp(join(tmpdir(),'az-pace-'));
-  const prior=process.env.ALPHA_MODEL_TOKENS_PER_HOUR;
-  t.after(async()=>{
-    if(prior===undefined)delete process.env.ALPHA_MODEL_TOKENS_PER_HOUR;
-    else process.env.ALPHA_MODEL_TOKENS_PER_HOUR=prior;
-    await rm(dir,{recursive:true,force:true});
-  });
-  process.env.ALPHA_MODEL_TOKENS_PER_HOUR='43200';
-  const file=join(dir,'alpha.sqlite');
-  const db=new Store(file);
-  try{
-    await db.commit(tx=>{
-      assert.equal(modelDelay(tx,100),0);
-      for(const key of ['a','b']){
-        const call=reserveCall(tx,{taskId:key,ownerType:'study',ownerId:key,requestKey:key,sessionKey:key,purpose:'factor',
-          model:{connection:'chatgpt',model:'test',effort:'medium',serviceTier:null},instructions:'',prompt:'',tools:[]});
-        const attempt=beginDispatch(tx,call.id,key,0,100);
-        accept(tx,call.id,key,attempt,{turnId:key,text:'done',usage:usage(1),retryCount:0});
-      }
-      assert.equal(modelDelay(tx,600),1500);
-    });
-  }finally{await db.close();}
-  const reopened=new Store(file);
-  try{
-    await reopened.commit(tx=>{
-      assert.equal(modelDelay(tx,1100),1000);
-      assert.equal(modelDelay(tx,2200),0);
-    });
-  }finally{await reopened.close();}
 });
