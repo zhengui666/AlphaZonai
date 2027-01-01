@@ -37,7 +37,7 @@ const commands={
   'settings get':{description:'Read settings locally or through Cloudflare Access.',method:'GET',path:'/api/settings',auth:'cloudflare-access',
     options:{profile:pick('Show effective settings for one model role.',researchProfiles)}},
   'settings set':{description:'Update one settings section locally or through Cloudflare Access.',method:'POST',path:'/api/settings/:section',auth:'cloudflare-access',
-    fields:settingsFields,modelActions:['connect-api-key','disconnect-api-key','start-chatgpt-login','cancel-chatgpt-login','disconnect-chatgpt','set-default','set-profile','clear-profile'],researchProfiles,
+    fields:settingsFields,modelActions:['connect-api-key','disconnect-api-key','start-chatgpt-login','cancel-chatgpt-login','disconnect-chatgpt','set-default','set-profile','clear-profile','save-provider','delete-provider','set-routing'],researchProfiles,
     options:{section:pick('Settings section.',Object.keys(settingsFields),true),file:arg('file','JSON object containing the fields to change. Use - for stdin.',true)}},
   'models list':{description:'List Codex connections, model IDs, reasoning efforts and service tiers.',method:'GET',path:'/api/models',options:{}},
   runtime:{description:'Inspect Codex runtime health and queues.',method:'GET',path:'/api/runtime',options:{}},

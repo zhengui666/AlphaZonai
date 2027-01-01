@@ -1,14 +1,16 @@
 import {TurnError,type Client,type Connection,type TurnResult} from './codex/client.ts';
-import {authReady} from './model-routes.ts';
-import {concurrency} from './model-settings.ts';
-import {accept,accountDispatch,beginDispatch,dispatchKey,pendingDispatch,readSession,saveDispatch,updateOwner,type Call,type Dispatch} from './model-log.ts';
+import {authReady,authorizedRef,readRoutingQuota} from './model-routes.ts';
+import {cachedQuota,quotaDeadline,invalidateQuota} from './model-routing.ts';
+import {concurrency,effectiveRoute,routeCandidates,type ModelChoice} from './model-settings.ts';
+import {accept,accountDispatch,beginDispatch,dispatchKey,pendingDispatch,readSession,saveDispatch,updateOwner,setCallRoute,routeBlockUntil,blockRoute,routeContext,recordRouteContext,type Call,type Dispatch} from './model-log.ts';
 import {TurnQueue} from './provider-timings.ts';
 import {WorkflowError,type AgentApi} from './agent.ts';
 import type {Tx} from './store.ts';
 
 type Transport=Pick<Client,'createThread'|'forkThread'|'resumeThread'|'execute'|'reconcile'|'unsubscribe'>;
 export type Connect=(connection:Connection)=>Promise<Transport>;
-const queues={chatgpt:new TurnQueue(concurrency('chatgpt')),'api-key':new TurnQueue(concurrency('api-key'))};
+const queues=new Map<Connection,TurnQueue>();
+function providerQueue(c:Connection){let q=queues.get(c);if(!q)queues.set(c,q=new TurnQueue(concurrency(c)));return q;}
 const missingHistory=/no rollout found|(?:thread|rollout).*?(?:not found|no such file)/i;
 function classify(error:unknown){
   const code=error instanceof TurnError?error.code:'';
@@ -28,10 +30,42 @@ function retryDelay(error:unknown){
 }
 export async function performTurn(connect:Connect,api:AgentApi,
   call:Call,contract:{schema:object;decode:(answer:string)=>string}):Promise<string>{
-  const {request}=call;
-  const {model,instructions}=request;
+  const original=call.request;
+  const routing=original.model.routing;
+  const {instructions}=original;
   const {transaction,signal,now}=api;
-  const queue=queues[model.connection];
+  let model=effectiveRoute(original.model,call.route);
+  let request={...original,model};
+  let queue=providerQueue(model.connection);
+  function useRoute(next:ModelChoice){
+    model=routing?{...next,routing}:next;
+    request={...original,model};queue=providerQueue(model.connection);call.route=model.connection;
+  }
+  async function candidateAvailable(candidate:ModelChoice){
+    if(await transaction(tx=>routeBlockUntil(tx,candidate,now())))return false;
+    if(candidate.connection==='chatgpt'&&routing){
+      const windows=await cachedQuota(candidate.authRef??'',readRoutingQuota,now());
+      if(quotaDeadline(windows,candidate.model,routing,now())>now())return false;
+    }
+    return true;
+  }
+  async function selectRoute(){
+    for(const candidate of routeCandidates(original.model)){
+      const ref=await transaction(tx=>candidate.authRef?authorizedRef(tx,{...original,model:candidate}):'');
+      if(ref===undefined)continue;
+      const authorized=ref?{...candidate,authRef:ref}:candidate;
+      if(await candidateAvailable(authorized))return authorized;
+    }
+  }
+  async function allUnavailable(){
+    if(original.ownerType==='translation'){
+      await transaction(tx=>{tx.db.prepare("UPDATE model_calls SET status='failed',error_code='MODEL_QUOTA',completed_at=? WHERE id=?").run(now(),call.id);});
+      throw new WorkflowError('MODEL_QUOTA');
+    }
+    return api.suspend(tx=>{
+      tx.db.prepare("UPDATE model_calls SET status='waiting',error_code='MODEL_QUOTA' WHERE id=?").run(call.id);
+    },now()+5*60_000);
+  }
   function limited(error:unknown,attempt?:Dispatch,retrying=false){
     const hint=retryDelay(error),delay=hint??60_000;
     queue.rateLimited(delay,retrying&&hint===undefined?attempt?.id:undefined);
@@ -61,12 +95,26 @@ export async function performTurn(connect:Connect,api:AgentApi,
     let release:(()=>void)|undefined;
     try{
       signal.throwIfAborted();
+      const existing=await transaction(tx=>pendingDispatch(tx,call.id));
+      if(routing&&!existing){
+        const selected=await selectRoute();
+        if(!selected){
+          const authorized=await transaction(tx=>routeCandidates(original.model).some(c=>!c.authRef||authReady(tx,{...original,model:c})));
+          if(authorized)return allUnavailable();
+          // No credential is authorized; fall through to the existing auth-required block.
+          useRoute(effectiveRoute(original.model,call.route));
+        }else useRoute(selected);
+        await transaction(tx=>setCallRoute(tx,call.id,model));
+      }else useRoute(effectiveRoute(original.model,call.route));
       let {attempt,sessionKey}=await transaction(tx=>{
         const attempt=pendingDispatch(tx,call.id);
-        return {attempt,sessionKey:dispatchKey(tx,call,!!attempt)};
+        return {attempt,sessionKey:dispatchKey(tx,{...call,request},!!attempt)};
       });
       const queued=now();
-      if(!attempt)release=await queue.acquire(request.ownerId,concurrency(model.connection),signal);
+      if(!attempt){
+        release=await queue.acquire(request.ownerId,concurrency(model.connection),signal);
+        if(routing&&!await candidateAvailable(model))continue;
+      }
       const queueMs=now()-queued;
       signal.throwIfAborted();
       let transport:Transport|undefined,threadId=attempt?.threadId;
@@ -76,7 +124,14 @@ export async function performTurn(connect:Connect,api:AgentApi,
         if(model.authRef&&!await transaction(tx=>authReady(tx,request)))throw new TurnError('unauthorized');
         transport=await connect(model.connection);
         if(!attempt){
-          const session=await transaction(tx=>readSession(tx,sessionKey));
+          const session=await transaction(tx=>{
+            // A→B→A may leave A with outdated lineage; regenerate the full prompt on every provider change.
+            if(routing&&routeContext(tx,original.sessionKey)!==model.connection){
+              tx.db.prepare('DELETE FROM model_sessions WHERE id=?').run(sessionKey);
+              return undefined;
+            }
+            return readSession(tx,sessionKey);
+          });
           if(session){
             try{
               if(session.lastTurnId&&(call.replayUsed||call.status==='retry')){
@@ -101,7 +156,7 @@ export async function performTurn(connect:Connect,api:AgentApi,
           const nextThread=threadId;
           attempt=await transaction(tx=>{
             if(model.authRef&&!authReady(tx,request))throw new TurnError('unauthorized');
-            return beginDispatch(tx,call.id,nextThread,queueMs,now(),sessionKey);
+            return beginDispatch(tx,call.id,nextThread,queueMs,now(),sessionKey,model);
           });
           try{result=await dispatch(transport,attempt,prompt);}
           catch(error){
@@ -124,12 +179,13 @@ export async function performTurn(connect:Connect,api:AgentApi,
       }
       signal.throwIfAborted();
       if(result&&attempt){
+        if(routing&&model.connection==='chatgpt')invalidateQuota(model.authRef??'');
         const {retryCount,firstEventMs,firstTextMs,replyKind}=result;
         if(!recover)queue.completed(retryCount===0,attempt.id);
         if(replyKind==='conflict')call.errorCode='MODEL_CONFLICT';
         const complete=attempt,answer=result;
         Object.assign(complete.timing,{retryCount,firstEventMs,firstTextMs,replyKind,durationMs:now()-complete.timing.startedAt});
-        await transaction(tx=>accept(tx,call.id,sessionKey,complete,answer));
+        await transaction(tx=>{accept(tx,call.id,sessionKey,complete,answer);if(routing)recordRouteContext(tx,original.sessionKey,model.connection);});
         return result.text;
       }
       const background=request.ownerType!=='translation';
@@ -140,8 +196,24 @@ export async function performTurn(connect:Connect,api:AgentApi,
       const delay=code==='MODEL_RATE_LIMIT'?limited(failure,attempt):1000*2**call.rateWaits;
       if(release)queue.completed(false);
       if(code==='MODEL_IN_PROGRESS')return api.suspend(()=>{},now()+2000);
+      // Only a definite provider rejection can move to another billed account.
+      // Do not switch on a lost connection, unreadable history, unknown result, or auth-ref mismatch.
+      const knownRejection=failure instanceof TurnError&&!readFailed&&(code==='MODEL_QUOTA'||code==='MODEL_RATE_LIMIT');
+      if(routing&&knownRejection){
+        const retryAfter=code==='MODEL_QUOTA'?retryDelay(failure)??5*60_000:code==='MODEL_RATE_LIMIT'?delay:60_000;
+        if(model.connection==='chatgpt'&&code==='MODEL_QUOTA')invalidateQuota(model.authRef??'');
+        await transaction(tx=>{
+          if(attempt){
+            Object.assign(attempt.timing,{status:'failed',reason:code,durationMs:now()-attempt.timing.startedAt});
+            accountDispatch(tx,sessionKey,attempt,(failure as TurnError).usage);
+          }
+          blockRoute(tx,model,now()+retryAfter,code);
+          tx.db.prepare("UPDATE model_calls SET status='ready',error_code=? WHERE id=?").run(code,call.id);
+        });
+        continue;
+      }
       const ambiguous=!!attempt&&code==='MODEL_OUTCOME_UNKNOWN';
-      const replay=background&&ambiguous&&!call.replayUsed;
+      const replay=background&&ambiguous&&!call.replayUsed&&!routing&&!model.connection.startsWith('provider:');
       const transient=code==='MODEL_RATE_LIMIT'||code==='MODEL_TRANSPORT';
       const wait=background&&transient&&call.rateWaits<3;
       const block=background&&((!replay&&ambiguous)||code==='MODEL_AUTH_REQUIRED'||code==='MODEL_QUOTA'||(transient&&!wait));

@@ -313,10 +313,11 @@ type Usage={connection?:string;hits?:number;measured?:number;recorded?:number;ti
 function UsageRows({rows}:{rows:Usage[]}) {
   const {t}=useLang()
   const inputs=rows.reduce((s,r)=>s+r.inputTokens,0), cached=rows.reduce((s,r)=>s+r.cachedInputTokens,0)
+  const cacheKnown=rows.every(r=>r.measured==null||r.recorded==null||r.measured===r.recorded)
   return <Fold title={t('整个任务的模型用量','Whole-task model usage')}>
-    {inputs>0&&<p>{t('已记录输入的缓存命中率','Measured cache share')} {pct(cached/inputs)} · {t('未缓存','Uncached')} {fmt(inputs-cached)} tokens</p>}
+    {inputs>0&&cacheKnown&&<p>{t('已记录输入的缓存命中率','Measured cache share')} {pct(cached/inputs)} · {t('未缓存','Uncached')} {fmt(inputs-cached)} tokens</p>}
     {rows.map(r=><div key={r.connection+'/'+r.purpose+'/'+r.model} className="split">
-      <div>{r.purpose} · {r.model}<div className="small muted">
+      <div>{r.purpose} · {r.model}{r.connection&&' · '+r.connection}<div className="small muted">
         {t('尝试','Attempts')} {r.attempts} · {r.timed===0 ? '—' : fmt(r.durationMs/1000,1)+' s'}
         {r.timed!=null && r.timed<r.attempts && ' ('+r.timed+'/'+r.attempts+')'}
         {r.missing>0 && ' · '+t('缺失','Missing')+' '+r.missing}
@@ -324,8 +325,8 @@ function UsageRows({rows}:{rows:Usage[]}) {
       </div></div>
       <div>{r.recorded===0 ? '—' : fmt(r.totalTokens)} tokens
         {r.recorded!=null && r.recorded<r.attempts && ' ('+r.recorded+'/'+r.attempts+')'}
-        <div className="small muted">{t('缓存输入','Cached input')} · {r.recorded===0 ? '—' : fmt(r.cachedInputTokens)+' / '+fmt(r.inputTokens)}
-          {r.inputTokens>0 && ' · '+pct(r.cachedInputTokens/r.inputTokens)}
+        <div className="small muted">{t('缓存输入','Cached input')} · {r.recorded===0||r.measured!=null&&r.recorded!=null&&r.measured<r.recorded ? '—' : fmt(r.cachedInputTokens)+' / '+fmt(r.inputTokens)}
+          {r.inputTokens>0 && (r.measured==null||r.recorded==null||r.measured===r.recorded) && ' · '+pct(r.cachedInputTokens/r.inputTokens)}
           {!!r.measured && <span> · {t('请求命中','Request hits')} {r.hits}/{r.measured}</span>}
         </div>
       </div>

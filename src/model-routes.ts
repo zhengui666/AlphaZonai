@@ -3,12 +3,14 @@ import {z} from 'zod';
 import type {Tx} from './store.ts';
 import type {Request} from './model-log.ts';
 import {client} from './codex/client.ts';
-import {checkOpenAIKey,choice,inheritedProfiles,modelStore,modelView,researchProfileNames,
+import {directTransport,validateDirectProvider,type DirectProvider} from './direct-provider.ts';
+import {checkOpenAIKey,choice,inheritedProfiles,modelStore,modelView,researchProfileNames,routingSettings,
   type CatalogModel,type Connection,type ModelState,type ModelView} from './model-settings.ts';
 import type {settingsStore} from './settings.ts';
 
 const profile=z.enum(researchProfileNames);
-const selection={connection:z.enum(['chatgpt','api-key']),model:z.string().min(1),
+const connectionId=z.custom<Connection>(c=>typeof c==='string'&&/^(?:chatgpt|api-key|provider:[a-zA-Z0-9_-]{1,64})$/.test(c));
+const selection={connection:connectionId,model:z.string().min(1),
   effort:z.string().optional(),serviceTier:z.string().nullable().optional()};
 const action=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('connect-api-key'),key:z.string()}),
@@ -16,6 +18,14 @@ const action=z.discriminatedUnion('action',[
   z.strictObject({action:z.literal('set-default'),...selection}),
   z.strictObject({action:z.literal('set-profile'),profile,...selection}),
   z.strictObject({action:z.literal('clear-profile'),profile}),
+  z.strictObject({action:z.literal('save-provider'),id:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/),name:z.string().trim().min(1).max(120),
+    baseUrl:z.string().max(2048),apiKey:z.string().max(4096).optional(),protocol:z.enum(['responses','chat-completions']),
+    models:z.array(z.string().trim().min(1).max(200)).min(1).max(100),
+    structuredOutput:z.enum(['json-schema','json-object','prompt']).optional(),fallbackModel:z.string().max(200).optional(),
+    fallbackEffort:z.enum(['none','low','medium','high','xhigh','max','ultra','persistent']).optional()}),
+  z.strictObject({action:z.literal('delete-provider'),id:z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)}),
+  z.strictObject({action:z.literal('set-routing'),enabled:z.boolean(),order:z.array(connectionId).min(1).max(102),
+    fiveHourThreshold:z.int().min(1).max(100),weeklyThreshold:z.int().min(1).max(100)}),
 ]);
 
 type AccountClient=Pick<Awaited<ReturnType<typeof client>>,'request'|'on'|'pages'>;
@@ -30,13 +40,34 @@ async function listModels(connection:Connection,rpc:AccountClient){
 
 // A re-login may select another billable account. A retry authorizes that change only for its owner.
 let references:NonNullable<ModelState['references']>={};
-export function authReady(tx:Tx,{ownerType,ownerId,model}:Request){
+const directClients=new Map<Connection,{provider:DirectProvider;transport:ReturnType<typeof directTransport>}>();
+function loadProviders(state:ModelState){
+  const next=new Map<Connection,DirectProvider>((state.providers??[]).map(p=>[`provider:${p.id}`,p]));
+  for(const c of directClients.keys())if(!next.has(c))directClients.delete(c);
+  for(const [connection,provider] of next){
+    const old=directClients.get(connection);
+    if(!old||JSON.stringify(old.provider)!==JSON.stringify(provider))
+      directClients.set(connection,{provider,transport:directTransport(provider)});
+  }
+}
+export async function connectModel(connection:Connection){
+  if(connection==='chatgpt'||connection==='api-key')return client(connection);
+  const current=directClients.get(connection);
+  if(!current)throw Error('MODEL_CREDENTIAL');
+  return current.transport;
+}
+export type QuotaWindow={id:string;name:string;used:number;minutes:number|null;resetsAt:number|null};
+let quotaRead:()=>Promise<QuotaWindow[]>=async()=>[];
+export function readRoutingQuota(){return quotaRead();}
+
+export function authorizedRef(tx:Tx,{ownerType,ownerId,model}:Request){
   const current=references[model.connection];
-  if(!current)return false;
+  if(!current)return undefined;
   const allowed=tx.db.prepare('SELECT auth_ref FROM model_authorizations WHERE owner_type=? AND owner_id=? AND connection=?')
     .get(ownerType,ownerId,model.connection);
-  return (allowed?.auth_ref??model.authRef)===current;
+  return (allowed?.auth_ref??model.authRef)===current?current:undefined;
 }
+export function authReady(tx:Tx,request:Request){return !!authorizedRef(tx,request);}
 export function allowReauth(tx:Tx,{ownerType,ownerId,model}:Request){
   const current=references[model.connection];
   if(!current)throw Error('MODEL_CREDENTIAL');
@@ -47,6 +78,7 @@ export function allowReauth(tx:Tx,{ownerType,ownerId,model}:Request){
 export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:ModelState={},connect:(c:Connection)=>Promise<AccountClient>=client){
   const prefs=modelStore(store);
   references={...initial.references};
+  loadProviders(initial);
   async function rotate(connection:Connection,login:boolean){
     const next=await store.edit(({model})=>{
       if(login)(model.references??={})[connection]=randomUUID();
@@ -57,6 +89,7 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
   }
   async function checkAuth(connection:Connection){
     if(!references[connection])return false;
+    if(connection.startsWith('provider:'))return directClients.has(connection);
     try{
       const rpc=await connect(connection);
       const {account}=await rpc.request<{account:{type:string}|null}>('account/read',{refreshToken:false});
@@ -80,11 +113,14 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
         id:id+'/'+index,name:bucket.limitName||id,used:w.usedPercent,minutes:w.windowDurationMins,resetsAt:w.resetsAt
       }]:[]));
   }
+  quotaRead=quota;
   async function status(){
     let error:string|undefined;
     const unavailable=()=>{error='SANDBOX_UNAVAILABLE';return false;};
     const [chatgpt,apiKey]=await Promise.all([checkAuth('chatgpt').catch(unavailable),checkAuth('api-key').catch(unavailable)]);
-    return {connections:{chatgpt,'api-key':apiKey},error};
+    const connections:Partial<Record<Connection,boolean>>={chatgpt,'api-key':apiKey};
+    for(const c of directClients.keys())connections[c]=!!references[c];
+    return {connections,error};
   }
   async function availableModels(known?:Awaited<ReturnType<typeof status>>){
     const {connections,error}=known??await status();
@@ -94,6 +130,9 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
       catch{return [];}
     }));
     const models=catalogs.flat();
+    for(const [connection,{provider}] of directClients)if(connections[connection])
+      for(const id of provider.models)models.push({connection,id,name:id,efforts:['none','low','medium','high','xhigh','max','ultra','persistent'],
+        defaultEffort:'none',serviceTiers:[],defaultServiceTier:null});
     if(!known&&error&&!models.length)throw Error(error);
     return models;
   }
@@ -136,6 +175,43 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
       case 'set-default':return prefs.save(choice(data,await availableModels()));
       case 'set-profile':return prefs.saveProfile(data.profile,choice(data,await availableModels()));
       case 'clear-profile':return prefs.saveProfile(data.profile,null);
+      case 'set-routing':{
+        return store.edit(({model})=>{
+          const known=routingSettings({...model,routing:undefined}).order;
+          if(new Set(data.order).size!==data.order.length||data.order.some(c=>!known.includes(c)))
+            throw Error('BAD_REQUEST');
+          model.routing={enabled:data.enabled,order:data.order,fiveHourThreshold:data.fiveHourThreshold,weeklyThreshold:data.weeklyThreshold};
+        });
+      }
+      case 'save-provider':{
+        const {action:_,...input}=data;
+        const next=await store.edit(({model})=>{
+          const old=model.providers?.find(p=>p.id===input.id);
+          const {apiKey,...fields}=input;
+          const provider=validateDirectProvider({...fields,apiKey:apiKey||old?.apiKey||''});
+          if(old&&!apiKey&&provider.baseUrl!==old.baseUrl)throw Error('DIRECT_PROVIDER_KEY_REQUIRED');
+          const connection=`provider:${provider.id}` as const;
+          const identity=({name,fallbackModel,fallbackEffort,...p}:DirectProvider)=>p;
+          const changed=!old||JSON.stringify(identity(old))!==JSON.stringify(identity(provider));
+          const priorRouting=routingSettings(model);
+          model.providers=[...(model.providers??[]).filter(p=>p.id!==provider.id),provider];
+          model.routing=priorRouting;
+          if(changed)(model.references??={})[connection]=randomUUID();
+          model.routing=routingSettings(model);
+          return model;
+        });
+        references={...next.references};loadProviders(next);return;
+      }
+      case 'delete-provider':{
+        const next=await store.edit(({model})=>{
+          const connection=`provider:${data.id}` as const;
+          model.providers=(model.providers??[]).filter(p=>p.id!==data.id);
+          delete model.references?.[connection];
+          model.routing=routingSettings(model);
+          return model;
+        });
+        references={...next.references};loadProviders(next);return;
+      }
     }
     const apiKey=data.action==='connect-api-key'?await checkOpenAIKey(data.key):undefined;
     try{
@@ -164,7 +240,8 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
   }
   async function settings(model:ModelState){
     const accounts=await status(),models=await availableModels(accounts);
-    return {connected:accounts.connections['api-key'],chatGPTConnected:accounts.connections.chatgpt,chatGPT:device,error:accounts.error,
+    return {connected:!!accounts.connections['api-key'],chatGPTConnected:!!accounts.connections.chatgpt,chatGPT:device,error:accounts.error,
+      providers:(model.providers??[]).map(({apiKey,...p})=>p),routing:routingSettings(model),
       defaults:model.defaults??null,profiles:model.profiles??{},inherited:inheritedProfiles(model.defaults,models),models};
   }
   let updates=Promise.resolve();

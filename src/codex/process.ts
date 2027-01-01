@@ -3,7 +3,8 @@ import {mkdirSync,chmodSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import pkg from '../../package.json' with {type:'json'};
 
-export type Connection='chatgpt'|'api-key';
+export type NativeConnection='chatgpt'|'api-key';
+export type Connection=NativeConnection|`provider:${string}`;
 
 const disabled=['shell_tool','shell_snapshot','unified_exec','view_image','image_generation','browser_use',
   'computer_use','multi_agent_v2','apps','plugins','code_mode','memories',

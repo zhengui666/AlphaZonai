@@ -2,7 +2,7 @@ export type Attempt={
   number:number;startedAt:number;status:'running'|'succeeded'|'failed'|'interrupted';
   rateLimitCount?:number;retryAfterMs?:number;promptChars?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty';
   queueMs:number;dispatchMs?:number;firstEventMs?:number;firstTextMs?:number;durationMs?:number;
-  recoveryMs?:number;retryCount?:number;replayCount:number;possibleDuplicateCharge?:boolean;reason?:string;
+  recoveryMs?:number;retryCount?:number;replayCount:number;possibleDuplicateCharge?:boolean;reason?:string;connection?:string;model?:string;
 };
 // Rotate owners at slot release so a large fan-out cannot monopolize the next batch.
 type Waiter={grant:()=>void;cancel:()=>void};

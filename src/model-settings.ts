@@ -1,12 +1,46 @@
 import type {Connection} from './codex/client.ts';
+import type {DirectProvider} from './direct-provider.ts';
 import type {settingsStore} from './settings.ts';
 
 export type {Connection};
-export type ModelChoice={connection:Connection;model:string;effort:string;serviceTier:string|null;authRef?:string};
+export type ModelChoice={connection:Connection;model:string;effort:string;serviceTier:string|null;authRef?:string;fallbacks?:ModelChoice[];routing?:QuotaThresholds};
 export const researchProfileNames=['lead','research','coder','diagnostician','reviewer','translator'] as const;
 export type ResearchProfile=typeof researchProfileNames[number];
 export type ResearchProfiles=Record<ResearchProfile,ModelChoice>;
-export type ModelState={references?:Partial<Record<Connection,string>>;defaults?:ModelChoice;profiles?:Partial<ResearchProfiles>};
+export type QuotaThresholds={fiveHourThreshold:number;weeklyThreshold:number};
+export type RoutingSettings=QuotaThresholds&{enabled:boolean;order:Connection[]};
+export type ModelState={references?:Partial<Record<Connection,string>>;defaults?:ModelChoice;profiles?:Partial<ResearchProfiles>;
+  providers?:DirectProvider[];routing?:RoutingSettings};
+export function routingSettings(state:ModelState):RoutingSettings{
+  const known:Connection[]=['chatgpt','api-key',...(state.providers??[]).map(p=>`provider:${p.id}` as const)];
+  const configured=state.routing?.order?.filter(c=>known.includes(c));
+  const order=[...new Set(configured??known)];
+  return {enabled:!!(state.routing?.enabled&&order.length),order:order.length?order:['chatgpt','api-key'],fiveHourThreshold:state.routing?.fiveHourThreshold??95,
+    weeklyThreshold:state.routing?.weeklyThreshold??98};
+}
+export function routeChoice(selected:ModelChoice,state:ModelState,available:ModelView[]):ModelChoice{
+  const routing=routingSettings(state);
+  if(!routing.enabled)return bindAccount(choice(selected,available),state);
+  const matches=routing.order.flatMap(connection=>{
+    const entry=available.find(m=>m.connection===connection&&m.id===selected.model&&m.efforts.includes(selected.effort)&&
+      (selected.serviceTier===null||m.serviceTiers.includes(selected.serviceTier)));
+    if(!state.references?.[connection])return [];
+    const provider=state.providers?.find(p=>connection===`provider:${p.id}`);
+    const override=provider?.fallbackModel===selected.model&&provider.fallbackEffort!==undefined&&connection!==selected.connection;
+    if(entry&&!override)return [bindAccount(choice({...selected,connection},available),state)];
+    if(!provider?.fallbackModel)return [];
+    const mapped=available.find(m=>m.connection===connection&&m.id===provider.fallbackModel);
+    if(!mapped)return [];
+    return [bindAccount(choice({connection,model:mapped.id,effort:provider.fallbackEffort??'none',serviceTier:null},available),state)];
+  });
+  if(!matches.length)throw Error('MODEL_UNKNOWN');
+  const [primary,...fallbacks]=matches;
+  return {...primary,fallbacks,routing:{fiveHourThreshold:routing.fiveHourThreshold,weeklyThreshold:routing.weeklyThreshold}};
+}
+export function routeCandidates(model:ModelChoice){return [model,...model.fallbacks??[]];}
+export function effectiveRoute(model:ModelChoice,connection:Connection|undefined){
+  return routeCandidates(model).find(c=>c.connection===connection)??model;
+}
 
 export function bindAccount(choice:ModelChoice,state:ModelState){
   const authRef=state.references?.[choice.connection];

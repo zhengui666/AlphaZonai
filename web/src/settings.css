@@ -66,3 +66,11 @@
   }
 }
 .prefs-quota { display: block; width: 100%; height: 10px; accent-color: var(--accent); }
+
+.prefs-provider { padding-block: 12px; border-top: 1px solid var(--line); }
+.prefs-provider-meta { flex: 1 1 200px; gap: 4px; overflow-wrap: anywhere; }
+.prefs-provider-form { padding: 16px; background: var(--bg); border-radius: 8px; }
+.prefs-routing-warning { color: var(--text); padding: 12px; background: var(--bg); border-radius: 6px; }
+.prefs-routing-list { margin: 0; padding: 0; list-style: none; }
+.prefs-routing-list > li { border-top: 1px solid var(--line); padding: 9px 0; }
+.prefs-routing-list > li .btn { min-width: 34px; padding-inline: 7px; }

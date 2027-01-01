@@ -16,7 +16,7 @@ import {z} from 'zod';
 import {lookupPaper,searchLiterature} from './literature.ts';
 import {factorLibrary} from './factor-library.ts';
 import {getStudy,listStudies,submitStudy} from './studies.ts';
-import {bindAccount,choice,inheritedProfiles,type ModelChoice,type ResearchProfile} from './model-settings.ts';
+import {routeChoice,choice,inheritedProfiles,type ModelChoice,type ResearchProfile} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {compareReceipts} from './comparison.ts';
@@ -92,8 +92,8 @@ async function modelSelector(){
   return (role:ResearchProfile)=>{
     const selected=model.profiles?.[role]??inherited[role]??model.defaults;
     if(!selected)throw Error('MODEL_REQUIRED');
-    if(!status.connections[selected.connection])throw Error(status.error??'MODEL_CREDENTIAL');
-    return bindAccount(choice(selected,catalog),model);
+    if(!model.routing?.enabled&&!status.connections[selected.connection])throw Error(status.error??'MODEL_CREDENTIAL');
+    return routeChoice(selected,model,catalog);
   };
 }
 async function reviewModel(){
@@ -330,7 +330,7 @@ const server=createServer(async (req,res)=>{
   }catch(error){
     const {message,field,reason,params}=error as Error&{field?:string;reason?:string;params?:object};
     const invalid=['BAD_REQUEST','INVALID_DATES','MODEL_REQUIRED','MODEL_UNKNOWN','MODEL_CONNECTION_REQUIRED','MODEL_LIST_FORBIDDEN','EFFORT_UNSUPPORTED',
-      'SERVICE_TIER_UNSUPPORTED','MODEL_KEY_INVALID','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
+      'SERVICE_TIER_UNSUPPORTED','MODEL_KEY_INVALID','DIRECT_PROVIDER_CONFIG','DIRECT_PROVIDER_URL','DIRECT_PROVIDER_KEY_REQUIRED','MODEL_CONNECTION_FAILED','MODEL_CREDENTIAL','STRATEGY_TARGET_CONFIG',
       'INVALID_PERFORMANCE_REPORT'];
     const status=message==='STUDY_PAPER_NOT_FOUND'?404:['SANDBOX_UNAVAILABLE','STUDY_LITERATURE_UNAVAILABLE'].includes(message)?503:invalid.includes(message)?400:
       ['MODEL_CALL_INACTIVE','TARGETS_CHANGED','STUDY_COMPARISON_MISMATCH'].includes(message)?409:
