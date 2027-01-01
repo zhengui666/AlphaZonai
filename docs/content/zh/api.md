@@ -5,6 +5,7 @@
 
 ```sh
 curl -fsS http://127.0.0.1:8787/api/strategy-targets
+curl -fsS 'http://127.0.0.1:8787/api/strategy-targets?target=example-l1'
 curl -fsS 'http://127.0.0.1:8787/api/studies?limit=20&compact=1'
 ```
 

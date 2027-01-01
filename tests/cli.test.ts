@@ -384,12 +384,14 @@ test('rerun copies saved replay conditions and compares the new ID with its sour
 test('target discovery keeps calendars compact until a target is selected',async()=>{
   const summary={dates:['2026-10-01','2026-10-05'],latencyNs:123};
   const targets=[{id:'history',summary},{id:'other',summary}];
-  await fixture((req,res)=>json(res,200,{targets}),async origin=>{
+  const urls:string[]=[];
+  await fixture((req,res)=>{urls.push(req.url!);json(res,200,{targets});},async origin=>{
     const args=['strategies','targets','--url',origin];
     const list=await invoke(args);
     assert.deepEqual(JSON.parse(list.out).data.targets[0].summary,{sessions:2,first:'2026-10-01',last:'2026-10-05',latencyNs:123});
     const detail=await invoke([...args,'--target','history']);
     assert.deepEqual(JSON.parse(detail.out).data.targets,[targets[0]]);
+    assert.deepEqual(urls,['/api/strategy-targets','/api/strategy-targets?target=history']);
   });
 });
 

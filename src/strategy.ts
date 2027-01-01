@@ -34,6 +34,7 @@ export type TargetSummary={dates:string[];inputs:string[];barSpecs?:string[];fee
   revision:string;catalogDigest?:string;engineDigest?:string;optionStructure?:string;nautilus?:string;error?:string;observationOnly?:true;
   quoteSampling?:{seconds:number;executionMaxAgeNs:number}};
 const summaries=new Map<string,{stamp:string;summary:TargetSummary}>();
+const inspecting=new Map<string,Promise<TargetSummary[]>>();
 
 async function engineStamp(){
   const root=new URL('../quant/nautilus_ext/',import.meta.url);
@@ -60,11 +61,17 @@ export async function targetViews({python,targets}:ReceiverSettings){
   }));
   // Cold profiles can contain years of daily selectors. Read independent files concurrently.
   const batches=Array.from({length:Math.min(pending.length,availableParallelism(),4)},():string[]=>[]);
-  pending.forEach((profile,i)=>batches[i%batches.length].push(profile));
+  pending.sort().forEach((profile,i)=>batches[i%batches.length].push(profile));
   await Promise.all(batches.map(async batch=>{
-    const rows=await inspect(python,[receiver,'--describe',...batch],{
-      maxBuffer:16*1024*1024,timeout:30000,env:{PATH:process.env.PATH,LANG:'C.UTF-8'},
-    }).then(({stdout})=>JSON.parse(stdout) as TargetSummary[]).catch(()=>[]);
+    const id=JSON.stringify([python,stamp,batch.map(p=>[p,profiles.get(p)!.revision])]);
+    let task=inspecting.get(id);
+    if(!task){
+      task=inspect(python,[receiver,'--describe',...batch],{
+        maxBuffer:16*1024*1024,timeout:30000,env:{PATH:process.env.PATH,LANG:'C.UTF-8'},
+      }).then(({stdout})=>JSON.parse(stdout) as TargetSummary[]).catch(()=>[]).finally(()=>inspecting.delete(id));
+      inspecting.set(id,task);
+    }
+    const rows=await task;
     for(const [i,profile] of batch.entries()){
       const summary=profiles.get(profile)!;
       if(rows[i]?.revision!==summary.revision)continue;

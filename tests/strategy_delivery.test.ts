@@ -42,7 +42,8 @@ test('targets sharing a profile keep their own labels and report missing calenda
   const profile=new URL('../package.json',import.meta.url).pathname;
   const targets=validateTargets(['one','two','three'].map(id=>({id,label:id,kind:'local',roles:['backtest'],
     profile:id==='three'?new URL('../package-lock.json',import.meta.url).pathname:profile})));
-  const views=await targetViews({python:'python3',targets});
+  const [views,reversed]=await Promise.all([targets,targets.toReversed()].map(list=>targetViews({python:'python3',targets:list})));
+  assert.deepEqual(reversed,views.toReversed());
   assert.deepEqual(views.map(v=>v.label),['one','two','three']);
   assert.equal(views[0].summary.error,'STRATEGY_PLAN_INVALID');
   assert.deepEqual(views[0].summary,views[1].summary);

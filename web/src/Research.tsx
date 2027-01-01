@@ -131,8 +131,7 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
 
 function Signals({id}: {id?: string}) {
   const {t} = useLang()
-  const list = useResource<{factors:ReturnType<typeof factorLibrary>}>('/api/factor-library')
-  const access = useResource<{canImport:boolean}>('/api/strategy-targets')
+  const list = useResource<{factors:ReturnType<typeof factorLibrary>;canImport:boolean}>('/api/factor-library')
   const [search,setSearch] = useState('')
   const [selection,select] = useState<string[]>([])
   const create = <a className="btn primary" href={link('new','generate')}><Plus/>{t('生成信号','New signal')}</a>
@@ -149,7 +148,7 @@ function Signals({id}: {id?: string}) {
   return <div className="stack">
     <PageTitle title={t('信号库','Signals')}>
       {translation}
-      {access.data?.canImport && <a className="btn" href={link('new','import')}><FileInput/>{t('导入','Import')}</a>}
+      {list.data?.canImport && <a className="btn" href={link('new','import')}><FileInput/>{t('导入','Import')}</a>}
       {!!items.length && !selection.length && create}
     </PageTitle>
     <Feedback {...list} retry={list.reload}/>

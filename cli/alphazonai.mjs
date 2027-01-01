@@ -5,6 +5,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 
 const contract=4;
 const defaults={url:'http://127.0.0.1:8787',timeout:10000};
+const requestTimeout=path=>path==='/api/literature'?60000:path==='/api/strategy-targets'?35000:defaults.timeout;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const arg=(type,description,required=false,rules={})=>({type,description,required,...rules});
 const pick=(description,values,required=false)=>arg('string',description,required,{enum:values});
@@ -100,7 +101,7 @@ const commands={
 const globalOptions={
   url:arg('url','Service origin (default '+defaults.url+').'),
   'token-file':arg('file','Cloudflare Access JWT for remote settings, strategy token for literature, study and performance requests. Use - for stdin.'),
-  'timeout-ms':integer('Per-request timeout in milliseconds (default 60000 for literature, otherwise 10000).',1,2147483647),
+  'timeout-ms':integer('Per-request timeout in milliseconds (60000 for literature, 35000 for the full target list, otherwise 10000).',1,2147483647),
   'dry-run':arg('boolean','Preview a POST without making a request or sending credentials.'),
   format:pick('Output format (default json).',['json','text']),
   pretty:arg('boolean','Indent the JSON response.'),
@@ -195,7 +196,8 @@ async function readText(raw,k){
 }
 async function requestPlan(name,spec,raw){
   const url=baseUrl(raw,name==='settings set');
-  const path=spec.path.replace(/:(id|review|section|baseline)/g,(_,key)=>encodeURIComponent(raw[key]));
+  let path=spec.path.replace(/:(id|review|section|baseline)/g,(_,key)=>encodeURIComponent(raw[key]));
+  if(path==='/api/strategy-targets'&&raw.target)path+='?target='+encodeURIComponent(raw.target);
   function ids(key){
     const values=raw[key].split(',').map(id=>id.trim());
     if(values.some(id=>!uuid.test(id)))throw usage('--'+key+' must contain comma-separated UUIDs.');
@@ -281,7 +283,7 @@ async function requestPlan(name,spec,raw){
       throw usage('--'+option+': '+(message??'Invalid value.'),option,reason);
     }
   }
-  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??(name.startsWith('literature ')?60000:defaults.timeout)};
+  return {method:spec.method,url:url+path,body,auth:spec.auth,timeout:raw['timeout-ms']??requestTimeout(path)};
 }
 function recovery(name,raw,body,lastStatus){
   const resource=lookupCommand(name,raw,body);
@@ -416,7 +418,7 @@ async function execute({name,raw,spec,selected}){
   if(name==='doctor'){
     const origin=baseUrl(raw);
     const [models,targets]=await Promise.all(['/api/models','/api/strategy-targets'].map(path=>
-      request({url:origin+path,method:'GET',timeout:raw['timeout-ms']??defaults.timeout},name,raw)));
+      request({url:origin+path,method:'GET',timeout:raw['timeout-ms']??requestTimeout(path)},name,raw)));
     return {data:{origin,models:models.data.models,targets:targetList(targets.data.targets),strategyWritesEnabled:targets.data.enabled},meta:{}};
   }
   const req=await requestPlan(name,spec,raw);

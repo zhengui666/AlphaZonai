@@ -169,7 +169,7 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/papers'&&method==='GET')return send(res,200,{papers:await root.commit(listPapers,ctx)});
     if(path==='/api/portfolio-library'&&method==='GET')return send(res,200,await root.commit(portfolioLibrary,ctx));
-    if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx))});
+    if(path==='/api/factor-library'&&method==='GET')return send(res,200,{factors:factorLibrary(await root.commit(listStudies,ctx)),canImport});
     if(path==='/api/studies'&&method==='GET'){
       const limit=Number(url.searchParams.get('limit')??-1),before=Number(url.searchParams.get('before')??Number.MAX_SAFE_INTEGER);
       if(!Number.isSafeInteger(limit)||(limit!==-1&&(limit<1||limit>500))||!Number.isSafeInteger(before))throw Error('BAD_REQUEST');
@@ -284,7 +284,9 @@ const server=createServer(async (req,res)=>{
     }
     if(path==='/api/strategy-targets'&&method==='GET'){
       const settings=await nautilusSettings();
-      return send(res,200,{targets:await targetViews(settings),enabled:Boolean(settings.strategyToken),canImport});
+      const id=url.searchParams.get('target');
+      const targets=id?settings.targets.filter(t=>t.id===id):settings.targets;
+      return send(res,200,{targets:await targetViews({python:settings.python,targets}),enabled:Boolean(settings.strategyToken),canImport});
     }
     if(path==='/api/runtime'&&method==='GET'){
       const queue=await root.commit(({db})=>Object.fromEntries(db.prepare(
