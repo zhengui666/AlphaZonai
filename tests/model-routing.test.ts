@@ -86,7 +86,7 @@ test('third-party configuration hides keys, requires a new key for changed endpo
   t.after(()=>db.close());
   const routes=modelRoutes(store,{},async()=>{throw Error('No native connection configured')});
   const action={action:'save-provider',id:'third',name:'Third',baseUrl:'https://one.example/v1',apiKey:'synthetic-key',
-    protocol:'responses',models:['custom'],structuredOutput:'prompt',fallbackModel:'custom',fallbackEffort:'none'};
+    protocol:'responses',structuredOutput:'prompt',fallbackModel:'custom',fallbackEffort:'none'};
   await routes.apply(action);
   const config=(await store.read()).model;
   const view=await routes.settings(config);
@@ -106,4 +106,29 @@ test('third-party configuration hides keys, requires a new key for changed endpo
   assert.equal(await db.commit(tx=>authReady(tx,req)),false);
   await routes.apply({action:'delete-provider',id:'third'});
   assert.deepEqual((await routes.settings((await store.read()).model)).routing.order,['chatgpt']);
+});
+
+
+test('providers save without a model list; model IDs remain free-form and base URL defaults to official OpenAI',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'az-provider-open-model-'));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const store=settingsStore(dir),routes=modelRoutes(store,{},async()=>{throw Error('No native connection')});
+  await routes.apply({action:'save-provider',id:'open',name:'Open',protocol:'responses',apiKey:'fixture-no-spend'});
+  const first=(await store.read()).model;
+  assert.equal(first.providers?.[0].baseUrl,'https://api.openai.com/v1');
+  assert.equal(first.providers?.[0].models,undefined);
+  assert.deepEqual(await routes.availableModels(),[]);
+  await routes.apply({action:'set-default',connection:'provider:open',model:'custom/research:2027',effort:'none',serviceTier:null});
+  await routes.apply({action:'set-profile',profile:'coder',connection:'provider:open',model:'another:arbitrary',effort:'high'});
+  const saved=(await store.read()).model;
+  assert.equal(saved.defaults?.model,'custom/research:2027');
+  assert.equal(saved.profiles?.coder?.model,'another:arbitrary');
+  const catalogue=await routes.availableModels();
+  assert.equal(routeChoice(saved.defaults!,saved,catalogue).model,'custom/research:2027');
+  assert.equal(routeChoice(saved.profiles!.coder!,saved,catalogue).model,'another:arbitrary');
+  assert.deepEqual(catalogue.map(x=>x.id).sort(),['another:arbitrary','custom/research:2027']);
+  await assert.rejects(routes.apply({action:'set-default',connection:'provider:unknown',model:'anything'}),/MODEL_UNKNOWN/);
+  const enabled={...saved,routing:{...routingSettings(saved),enabled:true,order:['provider:open'] as const}};
+  const cfg={...enabled,routing:{...enabled.routing,order:[...enabled.routing.order]}};
+  assert.equal(routeChoice(model('chatgpt','unknown-native-model'),cfg,[]).model,'unknown-native-model');
+  assert.equal(routeChoice({...model('chatgpt','native-fast'),serviceTier:'priority'},cfg,[]).serviceTier,null);
 });

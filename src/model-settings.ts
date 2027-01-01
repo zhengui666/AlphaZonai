@@ -3,6 +3,15 @@ import type {DirectProvider} from './direct-provider.ts';
 import type {settingsStore} from './settings.ts';
 
 export type {Connection};
+export const defaultDirectBaseUrl='https://api.openai.com/v1';
+export const directEfforts=['none','low','medium','high','xhigh','max','ultra','persistent'];
+export const validDirectModelId=(id:unknown):id is string=>typeof id==='string'&&id.trim().length>0&&id.length<=200&&!/[\x00-\x1f\x7f]/.test(id);
+export function directModelView(connection:Connection,id:string):ModelView{
+  return {connection,id,name:id,efforts:directEfforts,defaultEffort:'none',serviceTiers:[],defaultServiceTier:null};
+}
+function configuredDirect(state:ModelState|undefined,connection:unknown){
+  return state?.providers?.find(p=>connection===`provider:${p.id}`&&state.references?.[`provider:${p.id}`]);
+}
 export type ModelChoice={connection:Connection;model:string;effort:string;serviceTier:string|null;authRef?:string;fallbacks?:ModelChoice[];routing?:QuotaThresholds};
 export const researchProfileNames=['lead','research','coder','diagnostician','reviewer','translator'] as const;
 export type ResearchProfile=typeof researchProfileNames[number];
@@ -20,18 +29,22 @@ export function routingSettings(state:ModelState):RoutingSettings{
 }
 export function routeChoice(selected:ModelChoice,state:ModelState,available:ModelView[]):ModelChoice{
   const routing=routingSettings(state);
-  if(!routing.enabled)return bindAccount(choice(selected,available),state);
+  if(!routing.enabled)return bindAccount(choice(selected,available,state),state);
   const matches=routing.order.flatMap(connection=>{
+    if(!state.references?.[connection])return [];
+    const provider=configuredDirect(state,connection);
+    if(provider){
+      // Direct APIs intentionally have no model catalogue requirement. An explicit mapping
+      // is used only when switching to that provider, never to replace its own selected model.
+      if(connection!==selected.connection&&provider.fallbackModel)
+        return [bindAccount(choice({connection,model:provider.fallbackModel,effort:provider.fallbackEffort??'none',serviceTier:null},available,state),state)];
+      if(!validDirectModelId(selected.model)||!directEfforts.includes(selected.effort))return [];
+      // A native service tier cannot be assumed on an arbitrary OpenAI-compatible endpoint.
+      return [bindAccount(choice({...selected,connection,serviceTier:null},available,state),state)];
+    }
     const entry=available.find(m=>m.connection===connection&&m.id===selected.model&&m.efforts.includes(selected.effort)&&
       (selected.serviceTier===null||m.serviceTiers.includes(selected.serviceTier)));
-    if(!state.references?.[connection])return [];
-    const provider=state.providers?.find(p=>connection===`provider:${p.id}`);
-    const override=provider?.fallbackModel===selected.model&&provider.fallbackEffort!==undefined&&connection!==selected.connection;
-    if(entry&&!override)return [bindAccount(choice({...selected,connection},available),state)];
-    if(!provider?.fallbackModel)return [];
-    const mapped=available.find(m=>m.connection===connection&&m.id===provider.fallbackModel);
-    if(!mapped)return [];
-    return [bindAccount(choice({connection,model:mapped.id,effort:provider.fallbackEffort??'none',serviceTier:null},available),state)];
+    return entry?[bindAccount(choice({...selected,connection},available,state),state)]:[];
   });
   if(!matches.length)throw Error('MODEL_UNKNOWN');
   const [primary,...fallbacks]=matches;
@@ -74,11 +87,11 @@ export function inheritedProfiles(defaults:ModelChoice|undefined,models:ModelVie
   return m?{translator:{...defaults,effort:profileEffort(m,'translator')}}:{};
 }
 
-export function choice(raw:Record<string,unknown>,available:ModelView[]):ModelChoice{
+export function choice(raw:Record<string,unknown>,available:ModelView[],state?:ModelState):ModelChoice{
   if(typeof raw.model!=='string'||!raw.model)throw Error('MODEL_REQUIRED');
   const matches=available.filter(m=>m.id===raw.model&&(raw.connection===undefined||m.connection===raw.connection));
   if(matches.length>1)throw Object.assign(Error('MODEL_CONNECTION_REQUIRED'),{field:'connection'});
-  const m=matches[0];
+  const m=configuredDirect(state,raw.connection)&&validDirectModelId(raw.model)?directModelView(raw.connection as Connection,raw.model):matches[0];
   if(!m)throw Error('MODEL_UNKNOWN');
   const effort=raw.effort===undefined?profileEffort(m,raw.profile):raw.effort;
   if(typeof effort!=='string'||!m.efforts.includes(effort))

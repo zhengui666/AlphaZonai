@@ -4,7 +4,7 @@ import {changes, hasModelSettings, type Preferences, type Section} from '../web/
 
 test('a role override stays visible after disconnecting the last account without a default',()=>{
   const offline = {models:[], defaults:null, profiles:{}, inherited:{}, connected:false,
-    chatGPTConnected:false, chatGPT:{status:'idle'}, error:undefined} satisfies Preferences['model']
+    chatGPTConnected:false, chatGPT:{status:'idle'}, error:undefined, providers:[], routing:{enabled:false,order:['chatgpt','api-key'],fiveHourThreshold:95,weeklyThreshold:98}} satisfies Preferences['model']
   assert.equal(hasModelSettings(offline),false)
   assert.equal(hasModelSettings({...offline,profiles:{
     translator:{connection:'chatgpt',model:'example',effort:'low',serviceTier:null},
@@ -36,3 +36,9 @@ test('Settings submit only edited fields, preserving secrets and binding target 
   review.set('time','08:00')
   assert.deepEqual(changes('review',saved,review,[]),{language:'en',enabled:false})
 })
+
+test('a configured third-party provider exposes model controls even without a model catalogue',()=>{
+  assert.equal(hasModelSettings({models:[],defaults:null,profiles:{},inherited:{},connected:false,chatGPTConnected:false,
+    chatGPT:{status:'idle'},error:undefined,providers:[{id:'p',name:'P',baseUrl:'https://example.com/v1',protocol:'responses'}],
+    routing:{enabled:false,order:['chatgpt','api-key'],fiveHourThreshold:95,weeklyThreshold:98}}),true);
+});
