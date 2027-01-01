@@ -260,21 +260,24 @@ def _selector_windows(configs, unit):
             yield left, right, [configs[i] for i in sorted(active)]
 
 
+def _input_windows(rows):
+    families = {(c.data_type, c.bar_spec) for c in rows}
+    if len(families) == len(rows) and (len(rows) == 1 or (Bar, None) not in families):
+        yield rows
+        return
+    # Split overlapping selectors, never deduplicate genuine same-time events.
+    for left, right, active in _selector_windows(rows, 1):
+        yield [replace(c, start_time_nanos=left, end_time_nanos=right - 1) for c in active]
+
+
 def daily_inputs(configs, lo, last):
     scoped = [replace(c, start_time_nanos=max(c.start_time_nanos, lo),
                       end_time_nanos=min(c.end_time_nanos, last)) for c in configs]
     for first, stop, group in _selector_windows(scoped, DAY):
-        families = {(c.data_type, c.bar_spec) for c in group}
-        disjoint = len(families) == len(group) and (len(group) == 1 or (Bar, None) not in families)
         for day in range(first, stop):
             rows = [replace(c, start_time_nanos=max(c.start_time_nanos, day * DAY),
                             end_time_nanos=min(c.end_time_nanos, (day + 1) * DAY - 1)) for c in group]
-            if disjoint:
-                yield rows
-            else:
-                # When selectors overlap, load a given file once per interval.
-                for left, right, active in _selector_windows(rows, 1):
-                    yield [replace(c, start_time_nanos=left, end_time_nanos=right - 1) for c in active]
+            yield from _input_windows(rows)
 
 
 def aligned_chunks(rows, chunk_size, ordered_history=None):
@@ -302,7 +305,7 @@ def replay_data(engine, data, start_ns, end_ns, chunk_size, *, stream_by_day=Fal
 
     chunks = chunk_size or 100_000
     read = _stream_reader(start_ns, end_ns)
-    windows = daily_inputs(data, start_ns, end_ns) if stream_by_day else [data]
+    windows = daily_inputs(data, start_ns, end_ns) if stream_by_day else _input_windows(data)
     for window in windows:
         series = {}
         for selector in window:

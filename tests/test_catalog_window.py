@@ -55,8 +55,13 @@ class CatalogWindowTest(unittest.TestCase):
         class Observer(Actor):
             def on_start(self):
                 self.seen = []
+                self.received = []
+                self.subscribe_quotes([a.id, b.id])
                 for t in (10, 20):
                     self.clock.set_time_alert_ns(str(t), t, self.read)
+
+            def on_quote(self, quote):
+                self.received.append(quote)
 
             def read(self, event):
                 self.seen.append([self.cache.quote(i.id) for i in (a, b)])
@@ -74,8 +79,9 @@ class CatalogWindowTest(unittest.TestCase):
             catalog.write_bars([bar])
             self.assertEqual(list(read_data(root, Bar, [str(b.id)], 1, 21)), [bar])
             data = select_data([dict(catalog_path=root, data_cls="QuoteTick", instrument_ids=ids),
+                                dict(catalog_path=root, data_cls="QuoteTick", instrument_ids=ids, start_time=20),
                                 dict(catalog_path=root, data_cls="Bar", bar_types=[str(kind)])], 1, 21)
-            for size in (1, 100000):
+            for size, daily in ((1, True), (100000, False)):
                 engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
                 self.addCleanup(engine.dispose)
                 engine.add_venue(Venue("XSIM"), OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
@@ -86,6 +92,7 @@ class CatalogWindowTest(unittest.TestCase):
                 engine.add_actor(observer)
                 calendar = SimpleNamespace(sessions={1: dict(open_ns=2, close_ns=21)}, selectors={2: [ids]})
                 opening = OpeningBooks(calendar, max_age_ns=5)
-                replay_data(engine, data, 1, 21, size, stream_by_day=True, opening_books=opening)
+                replay_data(engine, data, 1, 21, size, stream_by_day=daily, opening_books=opening)
                 self.assertEqual(observer.seen, [[qa[0], None], [qa[1], qb]])
+                self.assertEqual(observer.received, [*qa, qb])
                 self.assertEqual(opening.count, 2)
