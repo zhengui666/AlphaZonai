@@ -6,9 +6,8 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.persistence import ParquetDataCatalog
+from native_inputs import equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from strategy_receiver import ReceiverError, describe, receive
@@ -31,12 +30,10 @@ def profile(root):
         run=dict(chunk_size=1, venues=[dict(name="XSIM", account_type="CASH", oms_type="NETTING",
                 starting_balances=["101 USD"], fee_model=dict(
                     fee_model_path="nautilus_ext.fees:PerShareBaseFeeModel",
-                    config_path="nautilus_ext.fees:PerShareBaseFeeConfig",
                     config=dict(rate="0",minimum="0",cap_fraction="1")),
-                latency_model=dict(latency_model_path="nautilus_trader.backtest.models:LatencyModel",
-                    config_path="nautilus_trader.backtest.config:LatencyModelConfig",
+                latency_model=dict(latency_model_path="nautilus_trader.execution:StaticLatencyModel",
                     config=dict(base_latency_nanos=10_000_000)))],
-            data=[dict(data_cls="nautilus_trader.model.data:QuoteTick", instrument_ids=["AAA.XSIM"],
+            data=[dict(data_cls="nautilus_trader.model:QuoteTick", instrument_ids=["AAA.XSIM"],
                        start_time=OPEN, end_time=OPEN+240*S)]))
 
 
@@ -60,19 +57,19 @@ class SampledReceiverTest(unittest.TestCase):
                     self.assertEqual(describe(p)["error"], "STRATEGY_PLAN_INVALID")
                     with self.assertRaisesRegex(ReceiverError, "explicit execution freshness"):
                         receive({**good, "sampled_quotes":bad},request())
-            good["run"]["data"][0]["data_cls"]="nautilus_trader.model.data:TradeTick"
+            good["run"]["data"][0]["data_cls"]="nautilus_trader.model:TradeTick"
             p.write_text(json.dumps(good))
             self.assertEqual(describe(p)["error"],"STRATEGY_PLAN_INVALID")
 
     @unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1", "Native sandbox required")
     def test_sampled_components_keep_one_venue_input_and_cannot_mix(self):
         with TemporaryDirectory() as root:
-            inst=TestInstrumentProvider.equity(symbol="AAA",venue="XSIM")
+            inst=equity(symbol="AAA",venue="XSIM")
             catalog=ParquetDataCatalog(root)
-            catalog.write_data([inst])
+            catalog.write_instruments([inst])
             def tick(t, bid, ask):
-                return TestDataStubs.quote_tick(inst,bid,ask,ts_init=t,ts_event=t)
-            catalog.write_data([tick(OPEN+60*S-100_000_000,9,10),
+                return quote_tick(inst,bid,ask,ts_init=t,ts_event=t)
+            catalog.write_quotes([tick(OPEN+60*S-100_000_000,9,10),
                                 tick(OPEN+120*S,11,12),tick(OPEN+239*S,12,13)])
             req=request()
             req["study"]["factors"].append(dict(source=SIGNAL))
@@ -91,16 +88,16 @@ class SampledReceiverTest(unittest.TestCase):
         for mode, age in (("too_old",1_200_000_000), ("expires_in_transit",995_000_000),
                           ("fresh",100_000_000), ("conflicting",100_000_000)):
             with self.subTest(mode=mode), TemporaryDirectory() as root:
-                inst=TestInstrumentProvider.equity(symbol="AAA",venue="XSIM")
+                inst=equity(symbol="AAA",venue="XSIM")
                 catalog=ParquetDataCatalog(root)
-                catalog.write_data([inst])
+                catalog.write_instruments([inst])
                 def tick(t, bid=9, ask=10):
-                    return TestDataStubs.quote_tick(inst,bid,ask,ts_init=t,ts_event=t)
+                    return quote_tick(inst,bid,ask,ts_init=t,ts_event=t)
                 rows=[tick(OPEN+60*S-age)]
                 if mode=="conflicting":
                     rows.append(tick(OPEN+60*S-age,10,11))
                 rows.extend([tick(OPEN+120*S,11,12),tick(OPEN+239*S)])
-                catalog.write_data(rows)
+                catalog.write_quotes(rows)
                 out=receive(profile(root),request())["metrics"]
                 study=out["study"]
                 self.assertEqual(study["market"]["executionMaxAgeNs"],str(S))

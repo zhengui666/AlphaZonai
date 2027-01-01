@@ -4,20 +4,26 @@ from datetime import date, datetime
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
-from nautilus_trader.backtest.config import BacktestEngineConfig
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.common.actor import Actor
-from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.data import Bar
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.model import Bar
+
+from .actor import Actor, check_callbacks
+from .catalog_window import read_data
+
 
 NY = ZoneInfo("America/New_York")
 
 
-class _Releases(Actor):
-    """Deliver catalog Bars to the native data engine without requiring a trading venue."""
+class Capitalization(Actor):
+    """Classify each request at formation using only bars and disclosures available earlier."""
 
-    def __init__(self, catalog, formations):
+    def __init__(self, catalog, formations, lower, upper, history, max_age, effective):
         super().__init__()
+        self.lower, self.upper = lower, upper
+        self.history, self.max_age = history, max_age
+        self.effective = effective
+        self.closes = defaultdict(dict)
+        self.results = []
         self.formations = formations
         requested = defaultdict(set)
         for _, _, stamps, group in formations.values():
@@ -28,41 +34,21 @@ class _Releases(Actor):
         stamps = set().union(*requested.values())
         if stamps:
             kinds = sorted(f"{name}-1-DAY-LAST-EXTERNAL" for name in requested)
-            for bar in catalog.query(Bar, identifiers=kinds, start=min(stamps), end=max(stamps)):
+            for bar in read_data(catalog, Bar, kinds, min(stamps), max(stamps)):
                 if bar.ts_init in requested[str(bar.bar_type.instrument_id)]:
                     self.bars[bar.ts_init].append(bar)
 
     def on_start(self):
         for t in self.formations.keys() | self.bars.keys():
-            self.clock.set_time_alert_ns(str(t), t, self._publish, allow_past=False)
+            self.clock.set_time_alert_ns(str(t), t, allow_past=False)
 
-    def _publish(self, event):
+    def on_time_event(self, event):
         t = event.ts_event
         # Form first so a coincident release cannot enter the decision.
         if t in self.formations:
-            self.msgbus.publish("capitalization.formation", self.formations[t])
+            self._form(self.formations[t])
         for bar in self.bars.pop(t, ()):
-            self.msgbus.send("DataEngine.process", bar)
-
-
-class Capitalization(Actor):
-    """Classify each request at formation using only bars and disclosures available earlier."""
-
-    def __init__(self, lower, upper, history, max_age, effective):
-        super().__init__()
-        self.lower, self.upper = lower, upper
-        self.history, self.max_age = history, max_age
-        self.effective = effective
-        self.closes = defaultdict(dict)
-        self.results = []
-
-    def on_start(self):
-        self.msgbus.subscribe("data.bars.*-1-DAY-LAST-EXTERNAL", self.handle_bar)
-        self.msgbus.subscribe("capitalization.formation", self._form)
-
-    def on_stop(self):
-        self.msgbus.unsubscribe("data.bars.*-1-DAY-LAST-EXTERNAL", self.handle_bar)
-        self.msgbus.unsubscribe("capitalization.formation", self._form)
+            self.on_bar(bar)
 
     def on_bar(self, bar):
         t, name = bar.ts_init, str(bar.bar_type.instrument_id)
@@ -149,13 +135,12 @@ def classify(catalog, sessions, requests, lower, upper, history, max_age, change
 
     # One catalog query per month, including its full lookback.
     for batch in months.values():
-        releases = _Releases(catalog, batch)
-        actor = Capitalization(lower, upper, history, max_age, effective)
-        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=False))
+        actor = Capitalization(catalog, batch, lower, upper, history, max_age, effective)
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
         try:
-            engine.add_actor(releases)
             engine.add_actor(actor)
-            engine.run(start=min(batch.keys() | releases.bars.keys()) - 1, end=max(batch))
+            engine.run(start=min(batch.keys() | actor.bars.keys()) - 1, end=max(batch))
         finally:
             engine.dispose()
+            check_callbacks()
         yield from actor.results

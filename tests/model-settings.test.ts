@@ -105,13 +105,14 @@ test('catalog pages and device login are independent of API-key credentials',asy
   assert.deepEqual(await routes.availableModels(),[]);
 });
 
-test('sandbox startup failures keep settings readable and do not request a new credential',async()=>{
+for(const code of ['SANDBOX_UNAVAILABLE','CODEX_BINARY_UNAVAILABLE'])
+test(code+' keeps settings readable and does not request a new credential',async()=>{
   const model={references:{chatgpt:'saved'}};
-  const routes=modelRoutes(settingsStore('.'),model,async()=>{throw Error('SANDBOX_UNAVAILABLE');});
-  assert.equal((await routes.status()).error,'SANDBOX_UNAVAILABLE');
-  assert.equal((await routes.settings(model)).error,'SANDBOX_UNAVAILABLE');
-  await assert.rejects(routes.availableModels(),/SANDBOX_UNAVAILABLE/);
-  await assert.rejects(routes.checkAuth('chatgpt'),/SANDBOX_UNAVAILABLE/);
+  const routes=modelRoutes(settingsStore('.'),model,async()=>{throw Error(code);});
+  assert.equal((await routes.status()).error,code);
+  assert.equal((await routes.settings(model)).error,code);
+  await assert.rejects(routes.availableModels(),{message:code});
+  await assert.rejects(routes.checkAuth('chatgpt'),{message:code});
   assert.equal(await routes.checkAuth('api-key'),false);
 });
 

@@ -38,7 +38,7 @@ original title, hypothesis and references.
 
 ## Native input contract
 
-Write a self-contained module. Inherit the constructor. Import Factor with
+Write a self-contained NautilusTrader 2 module. Inherit the constructor. Import Factor with
 `from nautilus_ext.factor import Factor` and define `class Signal(Factor)`
 unless the target uses sampled quotes. Choose the path from environment.inputs
 and quoteSampling, or the brief when no target is supplied.
@@ -63,12 +63,16 @@ at decision time in case there were no ticks.
 
 For declared volume bars, environment.barSpecs lists explicit suffixes.
 For example a one-second external LAST bar uses BarType.from_str(
-f"{iid}-1-SECOND-LAST-EXTERNAL") from nautilus_trader.model.data.
+f"{iid}-1-SECOND-LAST-EXTERNAL") from nautilus_trader.model.
 Subscribe with self.subscribe_bars(bt) on roster changes, unsubscribe
 removed types and preserve the base lifecycle. In on_bar(self, bar) use
 bar.bar_type.instrument_id and bar.volume.as_decimal(). Use only completed,
 received bars for the current session. Check ts_event, ts_init and the
 specified endpoint convention. A missing bar is not zero volume.
+Import BarAggregation, PriceType and InstrumentId from nautilus_trader.model.
+Compare spec.aggregation and spec.price_type directly with their enums.
+For available bar types use self.cache.bar_types(AggregationSource.EXTERNAL, iid)
+from the 2.x API. Python topic subscriptions do not receive native bars.
 
 ### Direct option replay
 
@@ -154,8 +158,9 @@ only to ranking. All components returning None retains the fixed allocation cont
 
 Update totals, extrema and rolling windows incrementally. Avoid scanning
 all prior events per match. Use stable instrument order for examples and ties.
-score and on_sampled_quote receive filtered quotes. In contrast,
-on_quote_tick(self, tick) sees the raw stream. Before updating history,
+score and on_sampled_quote receive filtered quotes. The callback
+on_quote(self, tick) sees raw quotes. Use self.cache.quote(iid) for the latest
+receipt. The base Factor subscribes on roster changes. Before updating history,
 require open_ns <= tick.ts_event <= tick.ts_init < close_ns. For eligible
 two-sided quotes also require positive sizes and 0 < bid < ask. Reuse
 fresh_quote(tick, tick.ts_init, self.max_age_ns, open_ns=opened)
@@ -164,7 +169,7 @@ Keep event time, receipt time and decision time distinct.
 
 For quoteSampling import SampledQuoteFactor from nautilus_ext.sampled_quotes
 and define class Signal(SampledQuoteFactor). Use on_sampled_quote(self, tick)
-for history. Never override on_quote_tick or consult the raw quote cache for
+for history. Never override on_quote or consult the raw quote cache for
 features. Decisions use minute boundaries. A sample keeps the original event
 time and has ts_init at the boundary. It uses the most recent unique receipt
 strictly before that boundary. Cash and priced marks use the venue tape and
@@ -173,12 +178,12 @@ independent freshness rules.
 ### Observation only
 
 For trade-only or ordered book and trade inputs without QuoteTick, leave score
-unused. Override on_start to subscribe to alphazonai.session via self.msgbus
-instead of starting the quote lifecycle. In the pre-open handler set
-self.session to the row, reset state and reconcile subscribe_trade_ticks and
-unsubscribe_trade_ticks for instrument_ids converted with InstrumentId.from_str.
-For ordered depth subscribe to native book deltas if needed and process each
-batch atomically. Undo subscriptions in on_stop. Restrict on_trade_tick and
+unused. Override on_start and call self.subscribe_topic("alphazonai.session", handler).
+In the pre-open handler set self.session to the row, reset state and reconcile
+subscribe_trades and unsubscribe_trades for the current InstrumentId objects.
+Use AggressorSide.BUY and AggressorSide.SELL from nautilus_trader.model.
+For ordered depth use subscribe_book_deltas and on_book_deltas. Process each
+batch atomically. Undo subscriptions in on_stop. Restrict on_trade and
 book callbacks to current members and the session window. Check event and
 receipt times against the session window. Never infer ordering beyond the input.
 

@@ -5,11 +5,11 @@ import json
 from pathlib import Path
 import sys
 
-from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.persistence import ParquetDataCatalog
+from native_inputs import equity, quote_tick
 
 root = Path(sys.argv[1]).resolve()
+(root / "catalog").mkdir(parents=True)
 catalog = ParquetDataCatalog(str(root / 'catalog'))
 second = 10**9
 schedule = []
@@ -20,18 +20,18 @@ for day in range(5):
                          at_ns=str(start-second), open_ns=str(start), close_ns=str(start+6*second)))
 ids = []
 for i in range(10):
-    asset = TestInstrumentProvider.equity(symbol=f'S{i}', venue='XSIM')
+    asset = equity(symbol=f'S{i}', venue='XSIM')
     ids.append(str(asset.id))
-    catalog.write_data([asset])
+    catalog.write_instruments([asset])
     ticks = []
     for row in schedule:
         for offset in (1, 4, 6):
             at = int(row['open_ns']) + offset*second
             price = 10+i+(offset*i % 7)/100
-            ticks.append(TestDataStubs.quote_tick(asset, price, price+.01, ts_event=at-1, ts_init=at))
-    catalog.write_data(ticks)
+            ticks.append(quote_tick(asset, price, price+.01, ts_event=at-1, ts_init=at))
+    catalog.write_quotes(ticks)
 venue = dict(name='XSIM', account_type='CASH', oms_type='NETTING', starting_balances=['6000 USD'])
-data = dict(data_cls='nautilus_trader.model.data:QuoteTick', instrument_ids=ids,
+data = dict(data_cls='nautilus_trader.model:QuoteTick', instrument_ids=ids,
             start_time=int(schedule[0]['open_ns']), end_time=int(schedule[-1]['close_ns']))
 digest = sha256()
 for path in sorted((root/'catalog').rglob('*.parquet')):

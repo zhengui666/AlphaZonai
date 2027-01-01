@@ -9,6 +9,7 @@ import {checkOpenAIKey,choice,defaultDirectBaseUrl,directModelView,validDirectMo
 import type {settingsStore} from './settings.ts';
 
 const profile=z.enum(researchProfileNames);
+const startupError=(e:unknown)=>e instanceof Error&&['SANDBOX_UNAVAILABLE','CODEX_BINARY_UNAVAILABLE'].includes(e.message);
 const connectionId=z.custom<Connection>(c=>typeof c==='string'&&/^(?:chatgpt|api-key|provider:[a-zA-Z0-9_-]{1,64})$/.test(c));
 const selection={connection:connectionId,model:z.string().min(1),
   effort:z.string().optional(),serviceTier:z.string().nullable().optional()};
@@ -95,7 +96,7 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
       const {account}=await rpc.request<{account:{type:string}|null}>('account/read',{refreshToken:false});
       return account?.type===(connection==='chatgpt'?'chatgpt':'apiKey');
     }catch(error){
-      if(error instanceof Error&&error.message==='SANDBOX_UNAVAILABLE')throw error;
+      if(startupError(error))throw error;
       return false;
     }
   }
@@ -116,7 +117,7 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
   quotaRead=quota;
   async function status(){
     let error:string|undefined;
-    const unavailable=()=>{error='SANDBOX_UNAVAILABLE';return false;};
+    const unavailable=(failure:Error)=>{error=failure.message;return false;};
     const [chatgpt,apiKey]=await Promise.all([checkAuth('chatgpt').catch(unavailable),checkAuth('api-key').catch(unavailable)]);
     const connections:Partial<Record<Connection,boolean>>={chatgpt,'api-key':apiKey};
     for(const c of directClients.keys())connections[c]=!!references[c];
@@ -239,7 +240,7 @@ export function modelRoutes(store:ReturnType<typeof settingsStore>,initial:Model
           finish('idle');
       }
     }catch(error){
-      if(error instanceof Error&&error.message==='SANDBOX_UNAVAILABLE')throw error;
+      if(startupError(error))throw error;
       throw Error('MODEL_CONNECTION_FAILED');
     }
   }

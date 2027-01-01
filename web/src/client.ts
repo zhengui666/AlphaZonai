@@ -87,6 +87,7 @@ const errors: Record<string, [string,string]> = {
   MODEL_CONNECTION_REQUIRED:['请先连接模型账户','Connect a model account first'],
   MODEL_CONNECTION_FAILED:['模型连接失败','Could not connect to the model'],
   SANDBOX_UNAVAILABLE:['隔离环境不可用','Sandbox unavailable'],
+  CODEX_BINARY_UNAVAILABLE:['缺少匹配的 Codex 可执行文件','Matching Codex binaries unavailable'],
   MODEL_CREDENTIAL:['请重新连接模型','Reconnect the model'],
   MODEL_LIST_FORBIDDEN:['无法获取模型列表','Model list unavailable'],
   MODEL_UNKNOWN:['模型不可用','Model unavailable'],

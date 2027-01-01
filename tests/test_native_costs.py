@@ -5,19 +5,15 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
-from nautilus_trader.backtest.config import BacktestEngineConfig
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import FixedFeeModel, LatencyModel
-from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.data import QuoteTick
-from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
-from nautilus_trader.model.instruments import Equity
-from nautilus_trader.model.objects import Money
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
-from nautilus_trader.trading.strategy import Strategy
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel, StaticLatencyModel
+from nautilus_trader.model import AccountType, Equity, Money, OmsType, OrderSide, QuoteTick, TimeInForce
+from nautilus_trader.trading import Strategy
+
+from native_inputs import equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from nautilus_ext.actor import check_callbacks
 from nautilus_ext.costs import ExecutionCosts
 from nautilus_ext.execution import CashExecution
 from nautilus_ext.factor import Factor
@@ -25,7 +21,7 @@ from nautilus_ext.rank import RankIC
 from strategy_backtest import SessionSchedule, VenueClock
 
 
-STOCK = TestInstrumentProvider.equity(symbol="AAA", venue="XSIM")
+STOCK = equity(symbol="AAA", venue="XSIM")
 T = 1_700_000_000_000_000_000
 MS = 1_000_000
 
@@ -33,8 +29,11 @@ MS = 1_000_000
 class NativeCostTest(unittest.TestCase):
     def replay(self, prices, orders, *, stock=STOCK, age=100*MS, size=100):
         class Orders(Strategy):
+            def on_order_event(self, event):
+                self.publish_message("alphazonai.order", event)
+
             def on_start(self):
-                self.subscribe_quote_ticks(stock.id)
+                self.subscribe_quotes(stock.id)
                 for at in orders:
                     self.clock.set_time_alert_ns(str(at), T + at * MS, self.send)
 
@@ -44,22 +43,22 @@ class NativeCostTest(unittest.TestCase):
                     stock.id, OrderSide.BUY if qty > 0 else OrderSide.SELL,
                     stock.make_qty(abs(qty)), stock.make_price(price), time_in_force=TimeInForce.IOC))
 
-        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=False))
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
         self.addCleanup(engine.dispose)
-        latency = LatencyModel(base_latency_nanos=10*MS)
+        latency = StaticLatencyModel(base_latency_nanos=10*MS)
         engine.add_venue(stock.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
                          fee_model=FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
                          latency_model=latency, liquidity_consumption=True)
         engine.add_instrument(stock)
-        engine.add_data([TestDataStubs.quote_tick(stock, bid, ask, size, size,
-                                                  ts_event=T + at*MS - 1, ts_init=T + at*MS)
+        engine.add_data([quote_tick(stock, bid, ask, size, size, ts_event=T + at*MS - 1, ts_init=T + at*MS)
                          for at, bid, ask in prices])
         end = T + 1000*MS
-        engine.add_actor(VenueClock({stock.id.venue.value: latency}, end))
-        actor = ExecutionCosts(age)
+        engine.add_actor(VenueClock(10*MS, 10*MS, 10*MS, end))
+        actor = ExecutionCosts(age, venue=stock.id.venue)
         engine.add_actor(actor)
         engine.add_strategy(Orders())
         engine.run(start=T, end=end)
+        check_callbacks()
         return json.loads(json.dumps(actor.report(), allow_nan=False))
 
     def test_combined_close_attributes_overlapping_entries(self):
@@ -101,12 +100,13 @@ class NativeCostTest(unittest.TestCase):
         self.assertEqual(Decimal(out["pnl"]["spreadCost"]), Decimal(".045"))
         self.assertEqual(Decimal(out["cashEffect"]), Decimal("-1.97"))
 
-    def test_native_cent_rounding_and_half_spread(self):
+    def test_native_subcent_fills_and_half_spread(self):
         equity = Equity.from_dict(dict(Equity.to_dict(STOCK), price_precision=4, price_increment="0.0001"))
         out = self.replay([(100, 9.9906, 10.0004), (200, 9.9906, 10.0004)],
                           {100: (10, 11), 200: (-10, 9)}, stock=equity)
-        self.assertEqual(Decimal(out["pnl"]["roundingCost"]), Decimal("-.008"))
-        self.assertEqual(Decimal(out["pnl"]["net"]), Decimal("-2.09"))
+        self.assertEqual(Decimal(out["closingBalance"]), Decimal("997.902"))
+        self.assertEqual(Decimal(out["pnl"]["roundingCost"]), 0)
+        self.assertEqual(Decimal(out["pnl"]["net"]), Decimal("-2.098"))
 
     def test_expired_reference_distinct_from_stale_fill_book(self):
         out = self.replay([(100, 9.99, 10), (105, 9.99, 10), (200, 10, 10.01)],
@@ -150,10 +150,10 @@ class NativeCostTest(unittest.TestCase):
             def score(self, quotes):
                 return {i: q.ask_price.raw for i, q in quotes.items()}
 
-        a, b = STOCK, TestInstrumentProvider.equity(symbol="BBB", venue="XSIM")
-        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=False))
+        a, b = STOCK, equity(symbol="BBB", venue="XSIM")
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
         self.addCleanup(engine.dispose)
-        delay = LatencyModel(base_latency_nanos=10*MS)
+        delay = StaticLatencyModel(base_latency_nanos=10*MS)
         engine.add_venue(a.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
                          fee_model=FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
                          latency_model=delay, liquidity_consumption=True)
@@ -164,32 +164,33 @@ class NativeCostTest(unittest.TestCase):
         data = SimpleNamespace(data_type=QuoteTick, instrument_id=None, instrument_ids=[a.id, b.id], start_time_nanos=T,
                                end_time_nanos=end)
         engine.add_actor(SessionSchedule([row], [data], T-MS, end))
-        engine.add_actor(VenueClock({a.id.venue.value: delay}, end))
+        engine.add_actor(VenueClock(10*MS, 10*MS, 10*MS, end))
         age = 75*MS
         engine.add_actor(SelectBoth(offset_ns=100*MS, interval_ns=200*MS, horizon_ns=100*MS,
                                     max_age_ns=age, top=2, end_buffer_ns=MS))
-        rank, costs = RankIC(age), ExecutionCosts(age)
+        rank, costs = RankIC(age), ExecutionCosts(age, venue=a.id.venue)
         rank.selected_marks = costs.selected_marks
         engine.add_actor(rank)
         engine.add_actor(costs)
-        engine.add_strategy(CashExecution(max_age_ns=age, retry_ns=30*MS))
+        engine.add_strategy(CashExecution(venue=a.id.venue, max_age_ns=age, retry_ns=30*MS))
         # First basket: partial A entry, B misses, A's planned sell misses then retries.
         # Second: A is priced, B has no new quote at 400 and sells in two later pieces.
         tape = [(100, a, 9.99, 10, 5), (100, b, 19.99, 20, 2), (105, a, 9.99, 10, 3), (105, b, 20, 21, 2),
                 (200, a, 10.20, 10.21, 5), (200, b, 21, 22, 2), (205, a, 10.09, 10.10, 5), (230, a, 10.10, 10.11, 5),
                 (300, a, 9.99, 10, 1), (300, b, 19.99, 20, 2), (400, a, 10.10, 10.11, 5),
                 (430, b, 18, 19, 1), (460, b, 17, 18, 1)]
-        engine.add_data([TestDataStubs.quote_tick(i, bid, ask, n, n, ts_event=T+t*MS, ts_init=T+t*MS)
+        engine.add_data([quote_tick(i, bid, ask, n, n, ts_event=T+t*MS, ts_init=T+t*MS)
                          for t, i, bid, ask, n in tape], validate=False)
         engine.run(start=T-MS, end=end)
+        check_callbacks()
         self.assertEqual(rank.report()["selectedMeasured"], 1)
         self.assertGreater(rank.report()["askToBid"]["selectedMean"], 0)
         result = costs.report()
         groups = result["bySelection"]
         self.assertEqual(groups["fullyPriced"], dict(decisions=1, purchases=1, fills=2, shares="3",
-                         beforeFees="0.3", commission="2", net="-1.7", paidMarkUsd="0.6"))
+                         beforeFees="0.30", commission="2.00", net="-1.70", paidMarkUsd="0.60"))
         self.assertEqual(groups["missingMarks"], dict(decisions=1, purchases=2, fills=5, shares="3",
-                         beforeFees="-4.9", commission="5", net="-9.9", paidMarkUsd=None))
+                         beforeFees="-4.90", commission="5.00", net="-9.90", paidMarkUsd=None))
         gap, = result["missingMarkExamples"]
         self.assertEqual(gap["basket"], groups["missingMarks"])
         self.assertEqual((gap["decisionNs"], gap["plannedExitNs"]), (str(T + 300*MS), str(T + 400*MS)))

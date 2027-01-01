@@ -3,8 +3,7 @@ from collections import Counter
 from fractions import Fraction
 from statistics import StatisticsError, correlation, fmean
 
-from nautilus_trader.common.actor import Actor
-
+from .actor import Actor, callback
 from .factor import Decision, fresh_prices
 
 
@@ -102,10 +101,10 @@ class RankIC(Actor):
         self._ic_days = {key: set() for key in self._totals}
 
     def on_start(self):
-        self.msgbus.subscribe(topic="factor.decision", handler=self._decision)
+        self.subscribe_topic("factor.decision", self._decision)
 
     def on_stop(self):
-        self.msgbus.unsubscribe(topic="factor.decision", handler=self._decision)
+        self.unsubscribe_topic("factor.decision", self._decision)
 
     def _decision(self, decision: Decision):
         if decision.at_ns == self._last_at:
@@ -133,6 +132,7 @@ class RankIC(Actor):
         self._pending[name] = decision, example
         self.clock.set_time_alert_ns(name, decision.exit_ns, self._exit, allow_past=False)
 
+    @callback
     def _exit(self, event):
         d, example = self._pending.pop(event.name)
         self._free_names.append(event.name)
@@ -142,13 +142,14 @@ class RankIC(Actor):
     def _marks(self, d, ids, c):
         marks = {}
         entry_quotes = d.pricing_quotes
+        quote = self.cache.quote
         for iid in ids:
             entry = entry_quotes.get(iid)
             start_prices = fresh_prices(entry, d.at_ns, self.max_age_ns)
             if start_prices is None:
                 c["missingEntry"] += 1
                 continue
-            end = self.cache.quote_tick(iid)
+            end = quote(iid)
             end_prices = fresh_prices(end, d.exit_ns, self.max_age_ns, allow_locked=True)
             if end_prices is None or end.ts_init <= d.at_ns:
                 c["missingExit"] += 1
@@ -164,6 +165,7 @@ class RankIC(Actor):
     def _measure(self, d, marks, example):
         c = self._counts
         entry_quotes = d.pricing_quotes
+        quote = self.cache.quote
         selected = [marks[i] for i in d.selected if i in marks]
         complete = bool(selected) and len(selected) == len(d.selected)
         c["priced"] += len(marks)
@@ -172,8 +174,8 @@ class RankIC(Actor):
         c["selectedMeasured"] += complete
         if self.selected_marks and d.selected:
             self.selected_marks(d.at_ns, (
-                (i, (entry_quotes[i].bid_price.as_decimal() - self.cache.quote_tick(i).ask_price.as_decimal()
-                    if self.short_put else self.cache.quote_tick(i).bid_price.as_decimal() - entry_quotes[i].ask_price.as_decimal())
+                (i, (entry_quotes[i].bid_price.as_decimal() - quote(i).ask_price.as_decimal()
+                    if self.short_put else quote(i).bid_price.as_decimal() - entry_quotes[i].ask_price.as_decimal())
                 if i in marks else None) for i in d.selected
             ))
         if example is not None:
@@ -181,7 +183,7 @@ class RankIC(Actor):
             for item, iid in zip(example["marks"], d.selected):
                 item.update(askToBid=None)
                 if iid in marks:
-                    end = self.cache.quote_tick(iid)
+                    end = quote(iid)
                     item.update(entryAsk=str(entry_quotes[iid].ask_price), exitBid=str(end.bid_price),
                                 exitReceiptNs=str(end.ts_init), askToBid=float(Fraction(*marks[iid][0])))
                     if self.short_put:

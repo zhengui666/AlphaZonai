@@ -7,85 +7,69 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from nautilus_trader.cache.cache import Cache
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OmsType, OrderSide
-from nautilus_trader.model.identifiers import ClientOrderId, PositionId, StrategyId, TradeId, VenueOrderId
-from nautilus_trader.model.objects import Money
-from nautilus_trader.model.position import Position
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.events import TestEventStubs
-from nautilus_trader.test_kit.stubs.execution import TestExecStubs
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel
+from nautilus_trader.model import AccountType, ClientOrderId, Money, OmsType, OrderSide, StrategyId
+from nautilus_trader.trading import Strategy, StrategyConfig
 
+from native_inputs import equity, quote_tick
 from quant.nautilus_ext.performance import PerformanceReports
 from quant.performance import _deliver, _import_report, _next_capture, performance_report, publish_daily_performance
 
 
 class PerformanceTest(unittest.TestCase):
+    def replay(self, start, trades):
+        instrument = equity("AAA", "XSIM")
+
+        class Orders(Strategy):
+            def on_start(self):
+                self.subscribe_quotes(instrument.id)
+
+            def on_quote(self, tick):
+                i = tick.ts_init - start
+                _, quantity, owner = trades[i]
+                if self.strategy_id == owner:
+                    self.submit_order(self.order_factory.market(
+                        instrument.id, OrderSide.BUY if quantity > 0 else OrderSide.SELL,
+                        instrument.make_qty(abs(quantity)), client_order_id=ClientOrderId(f"O-{len(trades)-i}")))
+
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
+        self.addCleanup(engine.dispose)
+        engine.add_venue(instrument.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000000 USD")],
+                         fee_model=FixedFeeModel(Money.from_str("1 USD")))
+        engine.add_instrument(instrument)
+        for owner in dict.fromkeys(owner for _, _, owner in trades):
+            engine.add_strategy(Orders(StrategyConfig(strategy_id=owner)))
+        engine.add_data([quote_tick(instrument, p, p, ts_event=start+i, ts_init=start+i)
+                         for i, (p, _, _) in enumerate(trades)])
+        engine.run()
+        return engine
+
     def test_daily_capture_keeps_cross_day_positions_and_only_in_window_fills(self):
         midnight = datetime(2025, 1, 1, 16, tzinfo=timezone.utc)
         ns = int(midnight.timestamp()) * 1_000_000_000
-        cache, account = Cache(), TestExecStubs.cash_account()
-        cache.add_account(account)
-        instrument = TestInstrumentProvider.default_fx_ccy("AUD/USD")
         strategy = StrategyId("Trend-001")
-        order = TestExecStubs.make_accepted_order(instrument=instrument, order_side=OrderSide.BUY,
-                                                  strategy_id=strategy, account_id=account.id, quantity=instrument.make_qty(100))
-        position = None
-        for index, event_ns in enumerate([ns - 1, ns, ns - 2]):
-            fill = TestEventStubs.order_filled(order, instrument, position_id=PositionId("CARRY-1"),
-                    last_qty=instrument.make_qty([25, 50, 25][index]), trade_id=TradeId(str(index)),
-                    commission=Money(1, USD), ts_event=event_ns)
-            order.apply(fill)
-            if position is None:
-                position = Position(instrument, fill)
-            else:
-                position.apply(fill)
-        cache.add_order(order)
-        cache.add_position(position, OmsType.NETTING)
-        report = performance_report(SimpleNamespace(cache=cache, instance_id=uuid4()), mode="paper",
-                                    account_id=str(account.id), strategy_id=str(strategy), coverage_start=midnight)
-        self.assertEqual([f["tradeId"] for f in report["fills"]], ["1"])
+        node = self.replay(ns - 2, [(1, 25, strategy), (1, 25, strategy), (1, 50, strategy)])
+        position, = node.cache.positions()
+        ids = [str(node.cache.order(ClientOrderId(f"O-{i}")).last_trade_id) for i in (3, 2, 1)]
+        report = performance_report(node, mode="paper", account_id=str(position.account_id),
+                                    strategy_id=str(strategy), coverage_start=midnight)
+        self.assertEqual([f["tradeId"] for f in report["fills"]], ids[2:])
         self.assertEqual(Decimal(report["currencies"][0]["fees"]), 1)
         retained, = report["positions"]
         self.assertLess(retained["opened"], report["coverageStart"])
-        self.assertEqual(retained["tradeIds"], ["1"])
-        self.assertEqual(retained["openingTradeId"], "0")
+        self.assertEqual(retained["tradeIds"], ids[2:])
+        self.assertEqual(retained["openingTradeId"], ids[0])
         self.assertEqual(Decimal(retained["quantity"]), 100)
 
     def test_native_history_is_scoped_and_snapshots_are_not_counted_twice(self):
-        cache = Cache()
-        account = TestExecStubs.cash_account()
-        cache.add_account(account)
-        node = SimpleNamespace(cache=cache, instance_id=uuid4())
-        instrument = TestInstrumentProvider.default_fx_ccy("AUD/USD")
         strategy = StrategyId("Trend-001")
-        position_id = PositionId("TEST-001")
-        events = []
-        for number, (side, price, owner) in enumerate((
-            (OrderSide.BUY, 1.0, strategy), (OrderSide.SELL, 1.1, strategy),
-            (OrderSide.BUY, 1.2, StrategyId("Other-002")),
-        )):
-            order = TestExecStubs.make_accepted_order(
-                instrument=instrument, order_side=side, strategy_id=owner, account_id=account.id,
-                quantity=instrument.make_qty(100), client_order_id=ClientOrderId(f"O-{3-number}"),
-                venue_order_id=VenueOrderId(str(number)),
-            )
-            fill = TestEventStubs.order_filled(
-                order, instrument, last_px=instrument.make_price(price),
-                position_id=position_id if owner == strategy else PositionId("OTHER-002"),
-                commission=Money(1, USD), ts_event=1_700_000_000_000_000_001 + number,
-            )
-            order.apply(fill)
-            cache.add_order(order)
-            events.append(fill)
-        position = Position(instrument, events[0])
-        position.apply(events[1])
-        cache.add_position(position, OmsType.NETTING)
-        cache.snapshot_position(position)
-        cache.add_position(Position(instrument, events[2]), OmsType.HEDGING)
-
-        report = performance_report(node, mode="paper", account_id=str(account.id), strategy_id=str(strategy),
+        node = self.replay(1_700_000_000_000_000_001, [
+            (1, 100, strategy), (1.1, -100, strategy), (1.2, 100, StrategyId("Other-002")),
+        ])
+        position, = node.cache.positions_closed()
+        node.cache.snapshot_position(position)
+        report = performance_report(node, mode="paper", account_id=str(position.account_id), strategy_id=str(strategy),
                                     parameters={"period": 20, "short": False})
         json.dumps(report, allow_nan=False)
         self.assertEqual(report["parameters"], {"period": 20, "short": False})
@@ -95,7 +79,7 @@ class PerformanceTest(unittest.TestCase):
         result, = report["currencies"]
         self.assertEqual((Decimal(result["realizedPnl"]), Decimal(result["fees"]), result["closedCount"]), (8, 2, 1))
         self.assertEqual(result["curve"][-1]["time"], report["positions"][0]["closed"])
-        self.assertEqual(report["balances"][0]["total"], "1000000.00")
+        self.assertEqual(report["balances"][0]["total"], "999887.00")
 
     def test_drawdown_uses_simultaneous_closes_and_zero_baseline(self):
         amounts = [(10, Decimal("-3")), (20, Decimal("7")), (20, Decimal("-2")), (30, Decimal("-4"))]

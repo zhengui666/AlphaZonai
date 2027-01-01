@@ -308,6 +308,7 @@ function apiFailure(data,status){
     MODEL_KEY_INVALID:'The service rejected the API key.',
     MODEL_CONNECTION_FAILED:'Could not reach Codex.',
     SANDBOX_UNAVAILABLE:'Could not start the sandbox. Check Bubblewrap and user namespace permissions.',
+    CODEX_BINARY_UNAVAILABLE:'Install the required Codex version and its Linux binaries for this architecture.',
     STUDY_COMPARISON_MISMATCH:'Choose completed replays with the same window, environment and execution mode.',
     STUDY_BASIS_INVALID:'Reference saved replays. Context examples need completed receipts.',
     STRATEGY_BACKTEST_DATES:'Check scheduled sessions. Ordered history requires every UTC date.',

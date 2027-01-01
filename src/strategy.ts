@@ -1,4 +1,5 @@
 import {readdir,stat} from 'node:fs/promises';
+import {availableParallelism} from 'node:os';
 import {promisify} from 'node:util';
 import {execFile,spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -57,17 +58,20 @@ export async function targetViews({python,targets}:ReceiverSettings){
     profiles.set(profile,{dates:[],inputs:[],fee:'',latencyNs:0,nameCount:0,revision,error:'STRATEGY_TARGET_CONFIG'});
     if(revision)pending.push(profile);
   }));
-  if(pending.length){
-    const rows=await inspect(python,[receiver,'--describe',...pending],{
+  // Cold profiles can contain years of daily selectors. Read independent files concurrently.
+  const batches=Array.from({length:Math.min(pending.length,availableParallelism(),4)},():string[]=>[]);
+  pending.forEach((profile,i)=>batches[i%batches.length].push(profile));
+  await Promise.all(batches.map(async batch=>{
+    const rows=await inspect(python,[receiver,'--describe',...batch],{
       maxBuffer:16*1024*1024,timeout:30000,env:{PATH:process.env.PATH,LANG:'C.UTF-8'},
     }).then(({stdout})=>JSON.parse(stdout) as TargetSummary[]).catch(()=>[]);
-    for(const [i,profile] of pending.entries()){
+    for(const [i,profile] of batch.entries()){
       const summary=profiles.get(profile)!;
       if(rows[i]?.revision!==summary.revision)continue;
       Object.assign(summary,{error:undefined},rows[i]);
       if(!summary.error||summary.error==='STRATEGY_PLAN_INVALID')summaries.set(key(profile),{stamp,summary});
     }
-  }
+  }));
   return targets.map(({id,label,roles,profile})=>({id,label,roles,summary:profiles.get(profile)!}));
 }
 

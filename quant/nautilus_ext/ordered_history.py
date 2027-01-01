@@ -4,8 +4,7 @@ import json
 from itertools import groupby
 from operator import attrgetter
 
-from nautilus_trader.model.data import OrderBookDelta, OrderBookDeltas, TradeTick
-from nautilus_trader.model.enums import BookAction, RecordFlag
+from nautilus_trader.model import BookAction, OrderBookDelta, OrderBookDeltas, RecordFlag, TradeTick
 
 
 MAX_INDEX_BYTES = 256 * 1024 * 1024
@@ -14,7 +13,7 @@ MAX_TIED_ROWS = 65_536
 
 
 def book_batch_digest(deltas):
-    columns = [OrderBookDelta.to_dict(d) for d in deltas]
+    columns = [d.to_dict() for d in deltas]
     return sha256(json.dumps(columns, separators=(",", ":"), sort_keys=True).encode()).hexdigest()
 
 

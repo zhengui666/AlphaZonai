@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
+from nautilus_trader.persistence import ParquetDataCatalog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from sip_trade_bars import import_months, update_lines
@@ -73,25 +73,25 @@ class SIPTradeBarsTest(unittest.TestCase):
         receipt.write_text(str(path.stat().st_size))
         summary = import_daily([self.inputs], self.output, *bounds)
         self.assertEqual((summary["bars"], summary["empty_rows"]), (2, 1))
-        bars = ParquetDataCatalog(str(self.output)).bars()
+        bars = ParquetDataCatalog(str(self.output)).query_bars()
         self.assertEqual([float(b.low) for b in bars], [0.74665, 0.74665])
         self.assertEqual([int(b.volume) for b in bars], [2, 7])
         self.assertEqual([datetime.fromtimestamp(b.ts_init // 10**9, timezone.utc) for b in bars],
                          [datetime(2019, 11, 1, 4, tzinfo=timezone.utc), datetime(2019, 11, 5, 5, tzinfo=timezone.utc)])
 
     def test_cap_uses_the_exact_previous_session_and_known_shares(self):
-        from nautilus_trader.model.data import Bar, BarType
-        from nautilus_trader.model.objects import Price, Quantity
+        from nautilus_trader.model import Bar, BarType, Price, Quantity
 
         def utc(day, hour):
             return int(datetime(2019, 11, day, hour, tzinfo=timezone.utc).timestamp()) * 10**9
 
         days = [dict(source_date=f"2019-11-{d:02}", recorded_ts_init_ns=utc(d+1, 5)) for d in (4, 5, 6)]
+        self.output.mkdir()
         catalog = ParquetDataCatalog(str(self.output))
         kind = BarType.from_str("ABC.SIP-1-DAY-LAST-EXTERNAL")
         for d, value in [(5, "1.50"), (7, "9.99")]:
             price, t = Price.from_str(value), utc(d, 5)
-            catalog.write_data([Bar(kind, price, price, price, price, Quantity.from_int(5), t, t)])
+            catalog.write_bars([Bar(kind, price, price, price, price, Quantity.from_int(5), t, t)])
         r = dict(instrument_id="ABC.SIP", prior_instrument_id="ABC.SIP", formation_ns=utc(5, 14),
                  prior_release_ns=utc(5, 5), prior_date="2019-11-04", available_ns=utc(5, 13),
                  shares="100", as_of="2019-11-01", status="ready")
@@ -99,18 +99,19 @@ class SIPTradeBarsTest(unittest.TestCase):
                     dict(r, prior_instrument_id="OLD.SIP"), dict(r, as_of="2019-01-01"),
                     dict(r, formation_ns=utc(6, 14)), dict(r, formation_ns=utc(6, 14),
                                                          prior_date="2019-11-05", prior_release_ns=utc(6, 5))]
-        result = list(classify(catalog, days, requests, 100, 150, 1, 180))
+        result = list(classify(self.output, days, requests, 100, 150, 1, 180))
         self.assertEqual([x["eligibility"] for x in result],
                          ["in_range", "outside_range", "unavailable", "unresolved",
                           "issue_change", "stale_shares", "calendar_mismatch", "missing_close"])
         self.assertEqual(result[0]["market_cap"], 150)
         self.assertNotIn("market_cap", result[-1])
-        self.assertEqual(next(classify(catalog, days, [r], 100, 150, 2, 180))["eligibility"], "incomplete_history")
+        self.assertEqual(next(classify(self.output, days, [r], 100, 150, 2, 180))["eligibility"], "incomplete_history")
 
         days.append(dict(source_date="2019-11-07", recorded_ts_init_ns=utc(8, 5)))
         later = dict(r, formation_ns=utc(7, 14), prior_date="2019-11-06", prior_release_ns=utc(7, 5))
-        with patch.object(catalog, "query", wraps=catalog.query) as query:
-            early, missing, late = classify(catalog, days, [later, r, requests[-1]], 100, 150, 2, 180)
+        from nautilus_ext.catalog_window import read_data
+        with patch("nautilus_ext.capitalization.read_data", wraps=read_data) as query:
+            early, missing, late = classify(self.output, days, [later, r, requests[-1]], 100, 150, 2, 180)
         query.assert_called_once()
         self.assertEqual([x["observed_sessions"] for x in (early, missing, late)], [1, 1, 1])
         self.assertEqual([x["eligibility"] for x in (early, missing, late)],
@@ -119,22 +120,22 @@ class SIPTradeBarsTest(unittest.TestCase):
 
         split = dict(instrument_id="ABC.SIP", effective_date="2019-11-06", available_ns=utc(5, 12))
         fresh = dict(later, as_of="2019-11-06", available_ns=utc(7, 13), shares="12")
-        pre, ex, old, new = classify(catalog, days, [r, requests[-1], later, fresh], 100, 150, 1, 180, [split])
+        pre, ex, old, new = classify(self.output, days, [r, requests[-1], later, fresh], 100, 150, 1, 180, [split])
         self.assertEqual([x["eligibility"] for x in (pre, ex, old, new)],
                          ["in_range", "share_basis_change", "share_basis_change", "in_range"])
         self.assertNotIn("market_cap", old)
         self.assertEqual(new["basis_from"], "2019-11-06")
         same_time = dict(split, available_ns=later["formation_ns"])
-        [unknown] = classify(catalog, days, [later], 100, 150, 1, 180, [same_time])
+        [unknown] = classify(self.output, days, [later], 100, 150, 1, 180, [same_time])
         self.assertEqual(unknown["eligibility"], "outside_range")
-        [short] = classify(catalog, days, [fresh], 100, 150, 3, 180, [split])
+        [short] = classify(self.output, days, [fresh], 100, 150, 3, 180, [split])
         self.assertEqual((short["observed_sessions"], short["eligibility"]), (1, "incomplete_history"))
         spin = dict(split, basis_kind="price")
-        ex, old = classify(catalog, days, [requests[-1], later], 100, 150, 1, 180, [spin])
+        ex, old = classify(self.output, days, [requests[-1], later], 100, 150, 1, 180, [spin])
         self.assertEqual((ex["eligibility"], old["market_cap"]), ("price_basis_change", 999))
-        [short] = classify(catalog, days, [later], 100, 150, 3, 180, [spin])
+        [short] = classify(self.output, days, [later], 100, 150, 3, 180, [spin])
         self.assertEqual((short["observed_sessions"], short["eligibility"]), (1, "incomplete_history"))
-        [old] = classify(catalog, days, [later], 100, 150, 1, 180,
+        [old] = classify(self.output, days, [later], 100, 150, 1, 180,
                          [dict(split, effective_date="2019-11-05"), spin])
         self.assertEqual(old["eligibility"], "share_basis_change")
 
@@ -170,7 +171,7 @@ class SIPTradeBarsTest(unittest.TestCase):
         [summary] = self.load(quote_snapshots=True)
         self.assertEqual((summary["raw_quotes"], summary["invalid_minutes"], summary["quotes"]), (8, 2, 3))
         self.assertEqual((summary["size_unit"], summary["missing_days"]), ("round_lots", 1))
-        ticks = ParquetDataCatalog(str(self.output)).quote_ticks()
+        ticks = ParquetDataCatalog(str(self.output)).query_quotes()
         self.assertEqual([float(q.bid_price) for q in ticks], [10, 11, 10.15])
         self.assertEqual([q.ts_init - q.ts_event for q in ticks], [1, 60_000_000_000, 48_977_000_000])
         self.assertEqual([int(q.ask_size) for q in ticks], [5, 5, 5])
@@ -192,7 +193,7 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual((summary["raw_quotes"], summary["quotes"]), (7, 7))
         self.assertEqual(summary["withdrawn_or_crossed"], 3)
         self.assertEqual((summary["size_unit"], summary["missing_days"]), ("round_lots", 1))
-        ticks = ParquetDataCatalog(str(self.output)).quote_ticks()
+        ticks = ParquetDataCatalog(str(self.output)).query_quotes()
         self.assertEqual([float(q.bid_price) for q in ticks], [8, 9, 10, 0, 12, 11, 9])
         self.assertEqual([int(q.bid_size) for q in ticks], [3, 3, 3, 0, 3, 3, 0])
         self.assertEqual([int(q.ask_size) for q in ticks], [5, 5, 5, 5, 5, 5, 0])
@@ -234,7 +235,7 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.assertEqual(report["missing"], [["MISSING", "2019-11-29"]])
         [resumed] = self.load()
         self.assertEqual((resumed["resumed"], resumed["missing_days"], resumed["empty_days"]), (True, 1, 1))
-        bars = ParquetDataCatalog(str(self.output)).bars()
+        bars = ParquetDataCatalog(str(self.output)).query_bars()
         self.assertEqual(str(bars[0].bar_type), "ABC.SIP-1-MINUTE-LAST-EXTERNAL")
         self.assertEqual([str(getattr(bars[0], field)) for field in ("open", "high", "low", "close")],
                          ["10.00100000", "11.00000000", "9.50000000", "10.99999999"])
@@ -265,10 +266,11 @@ class SIPTradeBarsTest(unittest.TestCase):
                                      ("original", [18, 9], [200, 100]),
                                      ("revised", [11], [200])]:
             self.output = self.source.parent / view
-            [result] = self.load(trade_updates=view)
+            with patch("sip_trade_bars.TICK_BATCH", 2):
+                [result] = self.load(trade_updates=view)
             self.assertEqual(result["eligible_updates"], {"incorrect": 1, "corrected": 1, "canceled": 1})
             self.assertEqual(result["trade_updates"], view)
-            bars = ParquetDataCatalog(str(self.output)).bars()
+            bars = ParquetDataCatalog(str(self.output)).query_bars()
             self.assertEqual([float(b.close) for b in bars], prices)
             self.assertEqual([int(b.volume) for b in bars], shares)
         with self.assertRaisesRegex(ValueError, "Different import"):
@@ -332,7 +334,7 @@ class SIPTradeBarsTest(unittest.TestCase):
         first, last = self.load("2019-10", "2019-11")
         self.assertTrue(first["resumed"])
         self.assertEqual(last["accepted_trades"], 2)
-        self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 3)
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).query_bars()), 3)
         self.plan("2019-11-29", ["ABC", "NEW"])
         with self.assertRaisesRegex(ValueError, "Different import"):
             self.load()
@@ -362,13 +364,13 @@ class SIPTradeBarsTest(unittest.TestCase):
         self.block("ABC", "20191129T1430-20191129T1800", [sale(day + "T14:30:00")], [day])
         self.load()
         report = self.output / "sip-trade-bars/2019-11.json"
-        partition = next(self.output.glob("data/bar/*/*.parquet"))
+        partition = next(self.output.glob("data/bars/*/*.parquet"))
         report.write_bytes(b"")
         partition.write_bytes(b"")
         self.assertEqual(self.load()[0]["bars"], 1)
-        self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 1)
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).query_bars()), 1)
         self.assertTrue(self.load()[0]["resumed"])
-        self.assertEqual(len(ParquetDataCatalog(str(self.output)).bars()), 1)
+        self.assertEqual(len(ParquetDataCatalog(str(self.output)).query_bars()), 1)
 
     def test_receipt_count_mismatch_and_absent_payload(self):
         day = "2019-11-29"

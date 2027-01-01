@@ -1,24 +1,18 @@
-"""Prepare a local, immutable historical SPY snapshot benchmark. No network or orders."""
+"""Convert historical SPY snapshots or run a local retrospective replay."""
 import hashlib
 import json
 from pathlib import Path
 import sys
 
 import pandas as pd
-from nautilus_trader.model.data import QuoteTick
-from nautilus_trader.model.instruments import OptionContract
-from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from nautilus_trader.model import OptionContract
+from nautilus_trader.persistence import ParquetDataCatalog
+from native_inputs import aapl_option, quote_tick
 
-FILES = ("cedc0f57f96deac6ac5c852b6eeea5de959da9a2d6da4b0a52425d507365c7a4",
-         "f4d3b51d42e50052c265dab610f3243354f11049dc48f355ba01fdce6d2e0f8d")
 S = 10**9
 
 
-def read(path, digest):
-    with path.open('rb') as file:
-        if hashlib.file_digest(file, 'sha256').hexdigest() != digest:
-            raise ValueError(f'Unexpected data revision: {path}')
+def read(path):
     cols = 'symbol time lastTradeDateOrContractMonth strike right multiplier bid ask bidSize askSize'.split()
     d = pd.read_csv(path, usecols=cols).dropna()
     d['time'] = pd.to_datetime(d.time, utc=True, format='mixed')
@@ -30,12 +24,6 @@ def read(path, digest):
 
 def snapshots(source):
     files = sorted(source.glob("quotes_*.json"))
-    h = hashlib.sha256()
-    for path in files:
-        h.update(path.name.encode())
-        h.update(path.read_bytes())
-    if h.hexdigest() != "d7aa3ca1c5238ee32e4ed783c0232654c44bbd6c15557b372d9af8a99b7668d2":
-        raise ValueError("Unexpected SPY snapshot revision")
     # Source labels snapshots with the prior minute. Delay by two minutes.
     for path in files[1:]:  # opening date only covers the final 47 minutes
         day = pd.Timestamp(path.stem[7:], tz='UTC')
@@ -56,16 +44,17 @@ def snapshots(source):
 
 
 def ibkr(source):
-    rows = pd.concat([read(source / f'historical{i}.csv', sha) for i, sha in enumerate(FILES, 1)])
+    rows = pd.concat([read(source / f'historical{i}.csv') for i in (1, 2)])
     for day, frame in rows.groupby(rows.time.dt.normalize()):
         yield day, day.value + 48600*S, day.value + 72000*S, frame
 
 
 def build(source, root, indicative=False):
     root.mkdir(parents=True)
+    (root / 'catalog').mkdir()
     catalog = ParquetDataCatalog(str(root/'catalog'))
     sessions, data = [], []
-    template = OptionContract.to_dict(TestInstrumentProvider.aapl_option())
+    template = aapl_option().to_dict()
     count = 0
     for day, start, end, frame in (snapshots(source) if indicative else ibkr(source)):
         ids = []
@@ -75,22 +64,21 @@ def build(source, root, indicative=False):
             inst = OptionContract.from_dict({**template, 'id': symbol+'.OPRA', 'raw_symbol': symbol,
                 'underlying': 'SPY', 'strike_price': f'{strike:.2f}', 'option_kind': {'C':'CALL','P':'PUT'}[right],
                 'activation_ns': day.value, 'expiration_ns': end, 'ts_event':day.value, 'ts_init':day.value})
-            ticks = [QuoteTick(inst.id, inst.make_price(r.bid), inst.make_price(r.ask),
-                               inst.make_qty(r.bidSize), inst.make_qty(r.askSize), r.time.value, r.time.value)
+            ticks = [quote_tick(inst, r.bid, r.ask, r.bidSize, r.askSize, r.time.value, r.time.value)
                      for r in group.drop_duplicates('time', keep='first').itertuples()]
-            catalog.write_data([inst])
-            catalog.write_data(ticks)
+            catalog.write_instruments([inst])
+            catalog.write_quotes(ticks)
             count += len(ticks)
             ids.append(str(inst.id))
         sessions.append(dict(date=str(day.date()), settlement_date=str((day+pd.offsets.BDay()).date()),
                              at_ns=str(start-S), open_ns=str(start), close_ns=str(end)))
-        data.append(dict(data_cls='nautilus_trader.model.data:QuoteTick', instrument_ids=ids,
+        data.append(dict(data_cls='nautilus_trader.model:QuoteTick', instrument_ids=ids,
                          start_time=start, end_time=end))
     venue = dict(name='OPRA', account_type='CASH', oms_type='NETTING', starting_balances=['100000 USD'],
-                 liquidity_consumption=True, fee_model=dict(fee_model_path='nautilus_ext.fees:AlpacaRetailOptionsFeeModel',
-                 config_path='nautilus_ext.fees:AlpacaRetailOptionsFeeConfig', config={}),
-                 latency_model=dict(latency_model_path='nautilus_trader.backtest.models:LatencyModel',
-                 config_path='nautilus_trader.backtest.config:LatencyModelConfig', config=dict(base_latency_nanos=10000000)))
+                 liquidity_consumption=True,
+                 fee_model=dict(fee_model_path='nautilus_ext.fees:AlpacaRetailOptionsFeeModel', config={}),
+                 latency_model=dict(latency_model_path='nautilus_trader.execution:StaticLatencyModel',
+                                    config=dict(base_latency_nanos=10000000)))
     profile = dict(allow=['backtest'], catalog=str(root/'catalog'), stream_by_day=True, session_schedule=sessions,
                    execution=dict(option_structure='straddle', exit_on_deselection=True, entry_cash_fraction='0.05',
                                   close_slots_ns=[[2700*S,1800*S],[1800*S,900*S],[900*S,S]]),

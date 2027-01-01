@@ -5,12 +5,18 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
-from nautilus_trader.backtest.config import FeeModelConfig
-from nautilus_trader.backtest.models.fee import FeeModel
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
-from nautilus_trader.model.objects import Money
+from nautilus_trader.execution import FeeModel
+from nautilus_trader.model import BinaryOption, Currency, Equity, Money, OptionContract, OrderSide
+
+from .actor import callback
+
+
+USD = Currency.from_str("USD")
+
+
+def notional(instrument, quantity, price):
+    """Keep the native fill's sub-cent value until the fee component rounds it."""
+    return quantity.as_decimal() * price.as_decimal() * instrument.multiplier.as_decimal()
 
 
 def affordable_contracts(limit, budget, required):
@@ -78,14 +84,11 @@ class WeatherTakerRule(PurchaseFeeRule):
         return {"kind": "polymarket_weather_taker", "rate": "0.01", "exponent": 1}
 
 
-class WeatherTakerFeeConfig(FeeModelConfig, frozen=True):
-    pass
-
-
 class WeatherTakerFeeModel(FeeModel):
-    def __init__(self, config):
+    def __init__(self):
         self.rule = WeatherTakerRule()
 
+    @callback
     def get_commission(self, order, fill_qty, fill_px, instrument):
         if not isinstance(instrument, BinaryOption) or instrument.quote_currency.code != "pUSD":
             raise ValueError("Weather taker fees require a pUSD binary option")
@@ -93,28 +96,22 @@ class WeatherTakerFeeModel(FeeModel):
         return Money(self.rule.charge(qty, qty * fill_px.as_decimal()), instrument.quote_currency)
 
 
-class PerShareBaseFeeConfig(FeeModelConfig, frozen=True):
-    rate: str
-    minimum: str
-    cap_fraction: str
-
-
 class PerShareBaseFeeModel(FeeModel):
-    def __init__(self, config):
-        self.rule = PerShareRule.from_fields({"rate": config.rate, "minimum": config.minimum,
-                                             "cap_fraction": config.cap_fraction})
+    def __init__(self, *, rate, minimum, cap_fraction):
+        self.rule = PerShareRule.from_fields(dict(rate=rate, minimum=minimum, cap_fraction=cap_fraction))
         self._partial = {}
 
+    @callback
     def get_commission(self, order, fill_qty, fill_px, instrument):
         if not isinstance(instrument, Equity) or instrument.quote_currency != USD:
             raise ValueError("The per-share fee model requires a USD equity")
         key = order.client_order_id
-        shares, notional, charged = self._partial.get(key, (0, Decimal(0), Decimal(0)))
+        shares, gross, charged = self._partial.get(key, (0, Decimal(0), Decimal(0)))
         shares += int(fill_qty)
-        notional += instrument.notional_value(fill_qty, fill_px).as_decimal()
-        total = self.rule.charge(shares, notional)
+        gross += notional(instrument, fill_qty, fill_px)
+        total = self.rule.charge(shares, gross)
         if shares < int(order.quantity):
-            self._partial[key] = shares, notional, total
+            self._partial[key] = shares, gross, total
         else:
             self._partial.pop(key, None)
         return Money(total-charged, USD)
@@ -169,20 +166,16 @@ class DailyEquityAssessment:
 
     def fill(self, event, instrument):
         # The strategy and both account observers consume the same fill event.
-        if event.id in self._fill_deltas:
-            return self._fill_deltas[event.id]
+        if event.event_id in self._fill_deltas:
+            return self._fill_deltas[event.event_id]
         sale, shares = self.sale, self.shares
         if event.order_side == OrderSide.SELL:
-            self.sale += instrument.notional_value(event.last_qty, event.last_px).as_decimal() * self.active[0]
+            self.sale += notional(instrument, event.last_qty, event.last_px) * self.active[0]
         self.shares += event.last_qty.as_decimal() * self.active[1]
         delta = self.cents(self.sale) - self.cents(sale) + self.cents(self.shares) - self.cents(shares)
         self.total += delta
-        self._fill_deltas[event.id] = delta
+        self._fill_deltas[event.event_id] = delta
         return delta
-
-
-class AlpacaRetailNmsFeeConfig(FeeModelConfig, frozen=True):
-    """Apply Alpaca's December 11, 2026 retail NMS equity rates to replay sessions."""
 
 
 class AlpacaRetailNmsRule(PurchaseFeeRule):
@@ -202,10 +195,11 @@ class AlpacaRetailNmsRule(PurchaseFeeRule):
 class AlpacaRetailNmsFeeModel(FeeModel):
     _ny = ZoneInfo("America/New_York")
 
-    def __init__(self, config):
+    def __init__(self):
         self.rule = AlpacaRetailNmsRule()
         self._day = None
 
+    @callback
     def get_commission(self, order, fill_qty, fill_px, instrument):
         if not isinstance(instrument, Equity) or instrument.quote_currency != USD:
             raise ValueError("Alpaca retail NMS fees require a USD equity")
@@ -245,17 +239,14 @@ class AlpacaRetailOptionsRule:
                     aggregation="account_day_ceiling_per_component")
 
 
-class AlpacaRetailOptionsFeeConfig(FeeModelConfig, frozen=True):
-    """Alpaca retail equity-option schedule revised December 11, 2026."""
-
-
 class AlpacaRetailOptionsFeeModel(FeeModel):
     _ny = ZoneInfo("America/New_York")
 
-    def __init__(self, config):
+    def __init__(self):
         self.rule = AlpacaRetailOptionsRule()
         self._start = self._end = 0
 
+    @callback
     def get_commission(self, order, fill_qty, fill_px, instrument):
         if not isinstance(instrument, OptionContract) or instrument.quote_currency != USD:
             raise ValueError("Alpaca retail option fees require a USD option")
@@ -271,7 +262,7 @@ class AlpacaRetailOptionsFeeModel(FeeModel):
         prior = self._billed
         quantity = fill_qty.as_decimal()
         if order.side == OrderSide.SELL:
-            self._sec += instrument.notional_value(fill_qty, fill_px).as_decimal() * self.rule.sec
+            self._sec += notional(instrument, fill_qty, fill_px) * self.rule.sec
         self._cat += quantity * instrument.multiplier.as_decimal() * self.rule.cat
         self._orf += quantity * self.rule.orf
         self._occ += quantity * self.rule.occ

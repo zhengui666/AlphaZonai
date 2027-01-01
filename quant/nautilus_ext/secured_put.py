@@ -2,11 +2,10 @@
 from dataclasses import replace
 from decimal import Decimal
 
-from nautilus_trader.model.enums import OptionKind, OrderSide, TimeInForce
-from nautilus_trader.model.instruments import OptionContract
+from nautilus_trader.model import OptionContract, OptionKind, OrderSide, TimeInForce
 
 from .execution import CashExecution
-from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment, affordable_contracts
+from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment, affordable_contracts, notional
 
 
 class CashSecuredPutExecution(CashExecution):
@@ -22,14 +21,14 @@ class CashSecuredPutExecution(CashExecution):
     def _decision(self, decision):
         ids = []
         now = self.clock.timestamp_ns()
-        held = {p.instrument_id: p for p in self.cache.positions_open(strategy_id=self.id)}
+        held = {p.instrument_id: p for p in self.cache.positions_open(strategy_id=self.strategy_id)}
         pending = {o.instrument_id for o, _ in self._pending.values()}
         if (self._signal_exits and self._terminal_invalid is None and now == decision.at_ns
                 and self._open <= now < self._close - self._slots[0][0]):
             for iid, position in held.items():
                 if iid in decision.selected or iid not in decision.quotes or iid in pending:
                     continue
-                quote = self.cache.quote_tick(iid)
+                quote = self.cache.quote(iid)
                 at = self._watched[iid]
                 if self._fresh(quote, now, selling=True) and quote.ts_init > at:
                     self._send_limit(self.cache.instrument(iid), int(position.quantity), quote, position, at)
@@ -48,7 +47,7 @@ class CashSecuredPutExecution(CashExecution):
         cover = self._buy_cost(instrument, quantity, strike)
         if self._fee_rule is None:
             return cover + self._fee
-        proceeds = instrument.notional_value(instrument.make_qty(quantity), premium).as_decimal()
+        proceeds = notional(instrument, instrument.make_qty(quantity), premium)
         if isinstance(self._fee_rule, AlpacaRetailOptionsRule):
             # Same per-contract components on both legs. SEC applies only to the sale.
             sale_fee = cover - strike + DailyEquityAssessment.cents(proceeds * self._fee_rule.sec)
@@ -64,7 +63,7 @@ class CashSecuredPutExecution(CashExecution):
         # A fill can change both the remaining size and average opening price.
         for iid in self._dirty:
             instrument = self.cache.instrument(iid)
-            positions = self.cache.positions_open(strategy_id=self.id, instrument_id=iid)
+            positions = self.cache.positions_open(strategy_id=self.strategy_id, instrument_id=iid)
             if positions:
                 self._held[iid] = sum(self._collateral(instrument, int(p.quantity),
                                       instrument.make_price(p.avg_px_open)) for p in positions)
@@ -130,7 +129,7 @@ class CashSecuredPutExecution(CashExecution):
     def _reserved_collateral(self):
         return self._held_collateral() + sum(reserved for _, reserved in self._pending.values())
 
-    def on_quote_tick(self, quote):
+    def on_quote(self, quote):
         if quote.ts_init < self._first_slot:
             return
         iid = quote.instrument_id
@@ -143,7 +142,7 @@ class CashSecuredPutExecution(CashExecution):
         for slot, (start, end) in enumerate(self._slots):
             if (self._close - start <= now < self._close - end and (iid, slot) not in self._used_slots
                     and quote.ts_init > self._used_through.get((iid, OrderSide.BUY), -1)):
-                positions = self.cache.positions_open(strategy_id=self.id, instrument_id=iid)
+                positions = self.cache.positions_open(strategy_id=self.strategy_id, instrument_id=iid)
                 if positions:
                     self._used_slots.add((iid, slot))
                     self._slot_attempts[slot] += 1
@@ -156,9 +155,9 @@ class CashSecuredPutExecution(CashExecution):
         self._used_through[event.instrument_id, event.order_side] = event.ts_event
         if entry:
             instrument = self.cache.instrument(event.instrument_id)
-            premium = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
+            premium = notional(instrument, event.last_qty, event.last_px)
             self._unsettled[self._due] += max(0, premium - event.commission.as_decimal())
-            order, _ = self._pending[event.client_order_id]
+            order = self.cache.order(event.client_order_id)
             remaining = int(order.leaves_qty)
             self._pending[event.client_order_id] = (
                 order, self._collateral(instrument, remaining, order.price) if remaining else 0,

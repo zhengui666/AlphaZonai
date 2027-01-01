@@ -7,10 +7,10 @@ from math import isfinite
 from sys import maxsize
 from types import MappingProxyType
 
-from nautilus_trader.common.actor import Actor
-from nautilus_trader.common.config import ActorConfig
-from nautilus_trader.model.data import QuoteTick
-from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model import InstrumentId, OptionContract, QuoteTick
+
+from .actor import Actor, callback
+
 
 def quote_key(q):
     if q is None:
@@ -65,7 +65,7 @@ class Factor(Actor):
     def __init__(self, *, offset_ns, horizon_ns, max_age_ns, top=1, min_names=1,
                  interval_ns=0, end_buffer_ns=0, max_decisions_per_session=None,
                  component_id=None, topic="factor.decision"):
-        super().__init__(ActorConfig(component_id=component_id))
+        super().__init__()
         if top is None:
             top = maxsize  # Explicitly keep all scored names, including in an ensemble.
         if any(type(n) is not int for n in (offset_ns, horizon_ns, max_age_ns, top, min_names,
@@ -89,22 +89,22 @@ class Factor(Actor):
         raise NotImplementedError
 
     def on_start(self):
-        self.msgbus.subscribe(topic="alphazonai.session", handler=self._session)
+        self.subscribe_topic("alphazonai.session", self._session)
 
     def on_stop(self):
-        self.msgbus.unsubscribe(topic="alphazonai.session", handler=self._session)
+        self.unsubscribe_topic("alphazonai.session", self._session)
         if not self._shared_feed:
             for iid in self._members:
-                self.unsubscribe_quote_ticks(iid)
+                self.unsubscribe_quotes(iid)
         self._members.clear()
 
-    def register_indicator_for_quote_ticks(self, instrument_id, indicator):
-        super().register_indicator_for_quote_ticks(instrument_id, indicator)
+    def register_indicator_for_quotes(self, instrument_id, indicator):
+        super().register_indicator_for_quotes(instrument_id, indicator)
         # A component may first register an indicator during score().
         if self._shared_feed:
             self._shared_feed = False
             for iid in self._members:
-                self.subscribe_quote_ticks(iid)
+                self.subscribe_quotes(iid)
 
     def _session(self, row):
         self._option_prints = None
@@ -113,9 +113,9 @@ class Factor(Actor):
         members = dict.fromkeys(map(InstrumentId.from_str, row["instrument_ids"]))
         if not self._shared_feed:
             for iid in self._members.keys() - members.keys():
-                self.unsubscribe_quote_ticks(iid)
+                self.unsubscribe_quotes(iid)
             for iid in members.keys() - self._members.keys():
-                self.subscribe_quote_ticks(iid)
+                self.subscribe_quotes(iid)
         self._members = members
         opened, closed = int(row["open_ns"]), int(row["close_ns"])
         first = (opened if self.offset_ns >= 0 else closed) + self.offset_ns
@@ -132,10 +132,10 @@ class Factor(Actor):
     def option_chains(self):
         """Immutable current roster by underlying, expiry, multiplier and kind."""
         if self._chains is None:
-            from nautilus_trader.model.instruments import OptionContract
             chains = {}
+            instrument = self.cache.instrument
             for iid in self._members:
-                leg = self.cache.instrument(iid)
+                leg = instrument(iid)
                 if isinstance(leg, OptionContract):
                     key = leg.underlying, leg.expiration_ns, leg.multiplier, leg.option_kind
                     chains.setdefault(key, []).append((leg.strike_price, iid))
@@ -153,13 +153,15 @@ class Factor(Actor):
         self._report["optionPrintsConsumed"] += len(rows)
         return rows
 
+    @callback
     def _decide(self, event):
         # Nautilus runs the cutoff timer after the aligned group of equal ts_init events.
         at = event.ts_event
         opened = int(self.session["open_ns"])
+        quote = self.cache.quote
         quotes = MappingProxyType({
             iid: q for iid in self._members
-            if fresh_quote(q := self.cache.quote_tick(iid), at, self.max_age_ns, open_ns=opened)
+            if fresh_quote(q := quote(iid), at, self.max_age_ns, open_ns=opened)
         })
         self.emit(at, quotes, self.score(quotes))
 
@@ -214,7 +216,7 @@ class Factor(Actor):
             examples = report.setdefault("entryWeightExamples", [])
             if len(examples) < 5:
                 examples.append(dict(atNs=str(at_ns), weights={str(i): str(w) for i, w in weights.items()}))
-        self.msgbus.publish(topic=self.topic, msg=decision)
+        self.publish_message(self.topic, decision)
         return decision
 
     def report(self):

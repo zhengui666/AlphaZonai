@@ -5,27 +5,25 @@ from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
 
-from nautilus_trader.backtest.config import BacktestEngineConfig
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.common.actor import Actor
-from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.enums import AccountType, OmsType
-from nautilus_trader.model.objects import Money
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel
+from nautilus_trader.model import AccountType, Money, OmsType
+
+from native_inputs import equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from nautilus_ext.actor import Actor, callback, check_callbacks
 from nautilus_ext.factor import Decision
 from nautilus_ext.rank import RankIC, ranks
 
 
-A, B, C, D = [TestInstrumentProvider.equity(symbol=s, venue="XSIM") for s in "ABCD"]
+A, B, C, D = [equity(symbol=s, venue="XSIM") for s in "ABCD"]
 T = 1_700_000_000_000_000_000
 S = 1_000_000_000
 
 
 def quote(stock, at, bid, ask, event=None):
-    return TestDataStubs.quote_tick(stock, bid, ask, ts_init=at, ts_event=at if event is None else event)
+    return quote_tick(stock, bid, ask, ts_init=at, ts_event=at if event is None else event)
 
 
 class NativeRankTest(unittest.TestCase):
@@ -33,25 +31,27 @@ class NativeRankTest(unittest.TestCase):
         class Publisher(Actor):
             def on_start(self):
                 for stock in scores:
-                    self.subscribe_quote_ticks(stock.id)
+                    self.subscribe_quotes(stock.id)
                 for t in times:
                     self.clock.set_time_alert_ns(str(t), t, self.publish)
 
+            @callback
             def publish(self, event):
                 t = event.ts_event
                 d = Decision(t, t + S, tuple(s.id for s in selected),
-                             {s.id: self.cache.quote_tick(s.id) for s in scores},
+                             {s.id: self.cache.quote(s.id) for s in scores},
                              {s.id: v for s, v in scores.items()})
                 if split:
                     d = Decision(d.at_ns, d.exit_ns, d.selected,
                                  {s.id: quote(s, t, 4, 5) for s in scores}, d.scores,
-                                 {A.id: self.cache.quote_tick(A.id)})
+                                 {A.id: self.cache.quote(A.id)})
                 for _ in range(2):  # The same notification must not double-count a decision.
-                    self.msgbus.publish(topic="factor.decision", msg=d)
+                    self.publish_message("factor.decision", d)
 
-        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True), run_analysis=False))
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
         self.addCleanup(engine.dispose)
-        engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("6000 USD")])
+        engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("6000 USD")],
+                         fee_model=FixedFeeModel(Money.from_str("0 USD")))
         for stock in scores:
             engine.add_instrument(stock)
         engine.add_data(sorted(data, key=lambda q: q.ts_init))
@@ -59,6 +59,7 @@ class NativeRankTest(unittest.TestCase):
         engine.add_actor(actor)
         engine.add_actor(Publisher())
         engine.run(start=T - S, end=end)
+        check_callbacks()
         self.samples = actor.ic_samples()
         return json.loads(json.dumps(actor.report(), allow_nan=False))
 

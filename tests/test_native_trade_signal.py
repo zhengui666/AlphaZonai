@@ -6,11 +6,10 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from nautilus_trader.model.data import TradeTick
-from nautilus_trader.model.enums import AggressorSide
-from nautilus_trader.model.identifiers import TradeId
-from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
+from nautilus_trader.model import AggressorSide, TradeId, TradeTick
+from nautilus_trader.persistence import ParquetDataCatalog
+
+from native_inputs import equity
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from strategy_receiver import ReceiverError, describe, receive
@@ -19,34 +18,34 @@ OPEN = 1704205800000000000
 S = 1_000_000_000
 SIGNAL = """
 from nautilus_ext.factor import Factor
-from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model import InstrumentId
 
 class Signal(Factor):
     def on_start(self):
         self.trades = 0
         self.members = set()
-        self.msgbus.subscribe("alphazonai.session", self.subscribe_session)
+        self.subscribe_topic("alphazonai.session", self.subscribe_session)
 
     def subscribe_session(self, row):
         self.session = row
         self.signal_inputs = row.get("signal_inputs")
         current = {InstrumentId.from_str(i) for i in row["instrument_ids"]}
         for i in self.members - current:
-            self.unsubscribe_trade_ticks(i)
+            self.unsubscribe_trades(i)
         for i in current - self.members:
-            self.subscribe_trade_ticks(i)
+            self.subscribe_trades(i)
         self.members = current
 
-    def on_trade_tick(self, trade):
+    def on_trade(self, trade):
         if trade.instrument_id in self.members and (
             int(self.session["open_ns"]) <= trade.ts_event <= trade.ts_init < int(self.session["close_ns"])
         ):
             self.trades += 1
 
     def on_stop(self):
-        self.msgbus.unsubscribe("alphazonai.session", self.subscribe_session)
+        self.unsubscribe_topic("alphazonai.session", self.subscribe_session)
         for i in self.members:
-            self.unsubscribe_trade_ticks(i)
+            self.unsubscribe_trades(i)
 
     def report(self):
         return {**super().report(), "diagnostics": {"trades": self.trades, "inputsPresent": self.signal_inputs is not None},
@@ -112,11 +111,11 @@ class TradeSignalTest(unittest.TestCase):
     @unittest.skipUnless(os.getenv("ALPHA_TEST_NATIVE") == "1", "Native sandbox required")
     def test_observes_real_native_events_without_marks_or_orders(self):
         with TemporaryDirectory() as root:
-            inst = TestInstrumentProvider.equity(symbol="AAA", venue="XSIM")
+            inst = equity(symbol="AAA", venue="XSIM")
             catalog = ParquetDataCatalog(root)
-            catalog.write_data([inst])
-            catalog.write_data([TradeTick(inst.id, inst.make_price(11), inst.make_qty(100),
-                                          AggressorSide.BUYER, TradeId("1"), OPEN + S, OPEN + S)])
+            catalog.write_instruments([inst])
+            catalog.write_trades([TradeTick(inst.id, inst.make_price(11), inst.make_qty(100),
+                                            AggressorSide.BUY, TradeId("1"), OPEN + S, OPEN + S)])
             profile = self.profile(root)
             unchanged = receive(profile, self.request())["metrics"]
             self.assertIsNone(unchanged["study"]["factor"]["signal_inputs"])

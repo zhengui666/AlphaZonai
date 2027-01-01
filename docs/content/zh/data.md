@@ -36,17 +36,15 @@
       "starting_balances": ["6000 USD"], "liquidity_consumption": true,
       "fee_model": {
         "fee_model_path": "nautilus_ext.fees:PerShareBaseFeeModel",
-        "config_path": "nautilus_ext.fees:PerShareBaseFeeConfig",
         "config": {"rate":"0", "minimum":"0", "cap_fraction":"1"}
       },
       "latency_model": {
-        "latency_model_path": "nautilus_trader.backtest.models:LatencyModel",
-        "config_path": "nautilus_trader.backtest.config:LatencyModelConfig",
+        "latency_model_path": "nautilus_trader.execution:StaticLatencyModel",
         "config": {"base_latency_nanos": 10000000}
       }
     }],
     "data": [{
-      "data_cls": "nautilus_trader.model.data:QuoteTick",
+      "data_cls": "nautilus_trader.model:QuoteTick",
       "instrument_ids": ["AAA.XSIM", "BBB.XSIM"],
       "start_time": 1704205800000000000,
       "end_time": 1704206040000000000
@@ -61,7 +59,9 @@
 
 `session_schedule` 的 `date`、`settlement_date` 是交易日和结算日；`at_ns`、`open_ns`、`close_ns` 使用字符串形式 UTC 纳秒，避免 JavaScript 数字精度丢失。研究窗口为 UTC 开始包含、结束不包含。成员由真实选择器及日程决定，不凭下载列表推断历史资格。
 
-可选 `signal_inputs`：`{"available_ns":"1704205798000000000","payload":{"values":{}}}`。它必须在会话发布时刻前或等于该时刻已经可用。运营者仍需核实发布时刻和含义。可选 `benchmark` 用 `instrument_id`、`threshold` 指定对照；基准的实际市场状态在资金账户运行后由第二个原生引擎计算，不给因子作为未来信号。
+可选的 `signal_inputs` 如 `{"available_ns":"1704205798000000000","payload":{"values":{}}}` 应在会话发布时已经可用。运营者仍需核实发布时间和含义。可选的 `benchmark` 用 `instrument_id` 和 `threshold` 指定对照。账户回放结束后才用 Nautilus 的 `RateOfChange` 计算基准每日涨跌，因子看不到这项结果。
+
+回放选择器可以读取 1.x 和 2.x 行情。需要提前加载历史 K 线时，在 2.x 格式目录上设置 `run.engine.catalogs` 为 `[{}]`。接收器只读挂载当前目标的目录。`request_bars` 的结束时刻应早于回放起点，因子在 `on_historical_bars` 接收数据后检查覆盖范围。原生历史请求无法直接读取 1.x 目录。
 
 `stream_by_day: true` 配正的 `run.chunk_size` 可按 UTC 日读取大目录，同时维持同一引擎和账户。同接收时间的事件先于相同时钟的决策，在跨块时也保持顺序。L1 可用 `opening_snapshot: true` 每日首次有效报价原生重置流动性，而非每个报价都虚构补充深度。
 

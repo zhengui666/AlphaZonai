@@ -685,7 +685,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
         }
       }catch(e){
         if(api.signal.aborted)throw e;
-        const error=e instanceof Error&&/^(STUDY|STRATEGY|MODEL)_[A-Z_]+$/.test(e.message)?e.message:
+        const error=e instanceof Error&&/^((STUDY|STRATEGY|MODEL)_[A-Z_]+|SANDBOX_UNAVAILABLE|CODEX_BINARY_UNAVAILABLE)$/.test(e.message)?e.message:
           root.status==='generating'?'STUDY_FACTOR_INVALID':'STRATEGY_BACKTEST_FAILED';
         update={status:'failed',error,detail:error==='STRATEGY_FACTOR_ERROR'?(e as StudyRecord).detail:undefined};
       }

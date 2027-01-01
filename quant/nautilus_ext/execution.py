@@ -1,30 +1,30 @@
 """Execute dated selections on a single native cash or margin account."""
 from collections import defaultdict
-from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
-from nautilus_trader.accounting.accounts.cash import CashAccount
-from nautilus_trader.accounting.accounts.margin import MarginAccount
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OrderSide, TimeInForce
-from nautilus_trader.model.events import OrderDenied, OrderRejected
-from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
-from nautilus_trader.trading.strategy import Strategy
+from nautilus_trader.model import (BinaryOption, CashAccount, Equity, MarginAccount, OptionContract,
+                                   OrderDenied, OrderRejected, OrderSide, TimeInForce)
+from nautilus_trader.trading import Strategy
 
+from .actor import Callbacks, callback
 from .factor import fresh_quote, quote_key
-from .fees import AlpacaRetailOptionsRule
+from .fees import USD, AlpacaRetailOptionsRule, notional
 
 
-class CashExecution(Strategy):
+class CashExecution(Callbacks, Strategy):
     """Whole-unit IOC exits and optional resting bid entries with the venue's commission."""
 
-    def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
+    def __new__(cls, **settings):
+        return super().__new__(cls)
+
+    def __init__(self, *, venue=None, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
                  entry_cash_fraction="1", max_entry_spread_bp=None, max_entry_side_spread_bp=None,
                  min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None,
                  two_sided_entry_depth=False, reuse_unsettled_proceeds=False, minimum_quantity=1):
         super().__init__()
+        self._venue = venue
         self._fee = Decimal(str(fee_usd))
         self._fee_rule = fee_rule
         self._assessments = assessments
@@ -97,30 +97,30 @@ class CashExecution(Strategy):
             "sellMissed", "sellPartial", "exitRetries"), 0)
 
     def on_start(self):
-        accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)):
+        account = self.cache.account_for_venue(self._venue)
+        if not isinstance(account, (CashAccount, MarginAccount)):
             raise ValueError("CashExecution needs one native cash or margin account")
-        currencies = tuple(accounts[0].balances())
+        currencies = tuple(account.balances())
         if len(currencies) != 1:
             raise ValueError("CashExecution needs one account currency")
         self._currency, = currencies
-        self._binary = self._currency.code == "pUSD" and isinstance(accounts[0], CashAccount)
+        self._binary = self._currency.code == "pUSD" and isinstance(account, CashAccount)
         if self._binary and (self._post_bid or self._assessments):
             raise ValueError("Binary option execution requires IOC entries and native venue fees")
         if not self._binary and self._currency != USD:
             raise ValueError("CashExecution needs USD or a native pUSD cash account")
         if self._binary:
             self._reuse_proceeds = True
-        self._account = accounts[0]
-        self._margin = isinstance(self._account, MarginAccount)
-        self._leverage = self._account.default_leverage if self._margin else Decimal(1)
+        self._account_id = account.id
+        self._margin = isinstance(account, MarginAccount)
+        self._leverage = account.default_leverage if self._margin else Decimal(1)
         self._peak_budget = Decimal(0)
-        self.msgbus.subscribe("alphazonai.session", self._session)
-        self.msgbus.subscribe("factor.decision", self._decision)
+        self.subscribe_topic("alphazonai.session", self._session)
+        self.subscribe_topic("factor.decision", self._decision)
 
     def on_stop(self):
-        self.msgbus.unsubscribe("alphazonai.session", self._session)
-        self.msgbus.unsubscribe("factor.decision", self._decision)
+        self.unsubscribe_topic("alphazonai.session", self._session)
+        self.unsubscribe_topic("factor.decision", self._decision)
         self._unwatch()
 
     def _session(self, row):
@@ -139,15 +139,17 @@ class CashExecution(Strategy):
 
     def _unwatch(self):
         for iid in self._watched:
-            self.unsubscribe_quote_ticks(iid)
+            self.unsubscribe_quotes(iid)
         self._watched.clear()
 
+    @callback
     def _check_close(self, event):
-        if self._pending or self.cache.positions_open(strategy_id=self.id):
+        if self._pending or self.cache.positions_open_count(strategy_id=self.strategy_id):
             # TradingSessions retains the actual unresolved account and records invalidity.
             self._terminal_invalid = self._terminal_invalid or self._day
         self._unwatch()
 
+    @callback
     def _settle(self, event):
         for due in tuple(self._unsettled):
             if due < self._day or (due == self._day and self._release == "open"):
@@ -160,14 +162,16 @@ class CashExecution(Strategy):
     def _cash_state(self):
         if not self._binary and self.clock.timestamp_ns() == self._open:
             self._settle(None)  # An open decision may fire before the open alert.
-        balance = self._account.balance(self._currency)
+        # The Rust cache returns a snapshot, so read current cash at the decision.
+        account = self.cache.account(self._account_id)
+        balance = account.balance(self._currency)
         assessment_total = self._assessments.total if self._assessments else 0
         total = balance.total.as_decimal() - assessment_total
         reserved = sum(cost for _, cost in self._pending.values())
         if self._margin:
             # Native free balance already deducts initial and maintenance margin.
             # Reserve submitted orders only to the extent not already locked.
-            initial = self._account.total_margin_init(USD).as_decimal()
+            initial = account.total_initial_margin(USD).as_decimal()
             available = (balance.free.as_decimal() - assessment_total) * self._leverage
             available -= max(0, reserved - initial * self._leverage)
             self._peak_budget = max(self._peak_budget, available)
@@ -187,8 +191,7 @@ class CashExecution(Strategy):
         """Cash required for a long entry at the current execution price."""
         instrument = self.cache.instrument(quote.instrument_id)
         price, _ = self._entry_book(quote)
-        notional = instrument.notional_value(instrument.make_qty(quantity), price).as_decimal()
-        return self._buy_cost(instrument, quantity, notional)
+        return self._buy_cost(instrument, quantity, notional(instrument, instrument.make_qty(quantity), price))
 
     def _spread_exceeded(self, ask, bid, *, at_bid):
         if self._max_entry_spread is None:
@@ -214,7 +217,7 @@ class CashExecution(Strategy):
         if (self._signal_exits and self._terminal_invalid is None and now == decision.at_ns
                 and self._open <= now < self._close - self._slots[0][0]):
             held = set()
-            for position in self.cache.positions_open(strategy_id=self.id):
+            for position in self.cache.positions_open(strategy_id=self.strategy_id):
                 iid = position.instrument_id
                 held.add(iid)
                 # An excluded quote (e.g. a locked book) conveys no deselection signal.
@@ -222,7 +225,7 @@ class CashExecution(Strategy):
                     continue
                 if iid in ids or self._selling(iid) or not position.is_long:
                     continue
-                quote = self.cache.quote_tick(iid)
+                quote = self.cache.quote(iid)
                 at = self._watched[iid]
                 if self._fresh(quote, now, selling=True) and quote.ts_init > at:
                     quantity = position.quantity.as_decimal() if self._binary else int(position.quantity)
@@ -256,7 +259,7 @@ class CashExecution(Strategy):
                 self._counts["ineligible"] += 1
                 continue
             quote = decision.pricing_quotes.get(iid)
-            if (not self._fresh(quote, now) or quote.instrument_id != iid or quote_key(quote) != quote_key(self.cache.quote_tick(iid))):
+            if (not self._fresh(quote, now) or quote.instrument_id != iid or quote_key(quote) != quote_key(self.cache.quote(iid))):
                 self._counts["invalidEntryQuote"] += 1
                 continue
             price = quote.ask_price.as_decimal()
@@ -295,7 +298,7 @@ class CashExecution(Strategy):
             self._send_limit(instrument, qty, quote, tags=tags)
             if self._slots:
                 if instrument.id not in self._watched:
-                    self.subscribe_quote_ticks(instrument.id)
+                    self.subscribe_quotes(instrument.id)
                 self._watched[instrument.id] = now
         if not self._slots:
             self.clock.set_time_alert_ns(f"liquidate-{now}", decision.exit_ns, self._liquidate, allow_past=False)
@@ -326,8 +329,7 @@ class CashExecution(Strategy):
                 low, high = quantities[i], max(0, int(budget // price))
                 while low < high:
                     mid = (low + high + 1) // 2
-                    notional = instrument.notional_value(instrument.make_qty(mid), limit).as_decimal()
-                    if self._buy_cost(instrument, mid, notional) <= budget:
+                    if self._buy_cost(instrument, mid, mid * price) <= budget:
                         low = mid
                     else:
                         high = mid - 1
@@ -345,8 +347,7 @@ class CashExecution(Strategy):
                     self._counts["entryDepthLimited"] += 1
                 qty = min(low, depth)
                 if qty >= self._minimum_quantity and qty > quantities[i]:
-                    notional = instrument.notional_value(instrument.make_qty(qty), limit).as_decimal()
-                    cost = self._buy_cost(instrument, qty, notional)
+                    cost = self._buy_cost(instrument, qty, qty * price)
                     cash -= cost - costs[i]
                     quantities[i], costs[i] = qty, cost
         if bid_limited:
@@ -389,10 +390,7 @@ class CashExecution(Strategy):
             self._counts["exitRetries"] += 1
         self._used_through[key] = quote.ts_init
         passive = buy and self._post_bid
-        expiry = None
-        if passive:
-            seconds, ns = divmod(self._expiry(quote), 1_000_000_000)
-            expiry = datetime.fromtimestamp(seconds, timezone.utc).replace(microsecond=ns // 1000)
+        expiry = self._expiry(quote) if passive else None
         order = self.order_factory.limit(
             instrument.id, side, instrument.make_qty(qty), price,
             time_in_force=TimeInForce.GTD if passive else TimeInForce.IOC,
@@ -400,8 +398,7 @@ class CashExecution(Strategy):
             tags=tags if buy or self._slots else [f"decision:{at}"])
         reserved = 0
         if buy:
-            notional = instrument.notional_value(order.quantity, price).as_decimal()
-            reserved = self._buy_cost(instrument, qty, notional)
+            reserved = self._buy_cost(instrument, qty, notional(instrument, order.quantity, price))
         self._pending[order.client_order_id] = (order, reserved)
         self._counts["buyOrders" if buy else "sellOrders"] += 1
         self.submit_order(order, position_id=None if buy else position.id)
@@ -412,11 +409,13 @@ class CashExecution(Strategy):
             self.clock.set_time_alert_ns(str(order.client_order_id), at_ns,
                                          lambda _: self._cancel_bid(order), allow_past=False)
 
+    @callback
     def _cancel_bid(self, order):
-        if order.is_open and not order.is_pending_cancel:
-            self.cancel_order(order)
+        latest = self.cache.order(order.client_order_id)
+        if latest.is_open and not latest.is_pending_cancel:
+            self.cancel_order(order.client_order_id)
 
-    def on_quote_tick(self, quote):
+    def on_quote(self, quote):
         if quote.ts_init < self._first_slot:
             return
         iid = quote.instrument_id
@@ -431,7 +430,7 @@ class CashExecution(Strategy):
                      if self._close - start <= now < self._close - end), None)
         if slot is None or (iid, slot) in self._used_slots or self._selling(iid):
             return
-        positions = self.cache.positions_open(strategy_id=self.id, instrument_id=iid)
+        positions = self.cache.positions_open(strategy_id=self.strategy_id, instrument_id=iid)
         if not positions or not positions[0].is_long or quote.ts_init <= self._used_through.get((iid, OrderSide.SELL), -1):
             return
         self._used_slots.add((iid, slot))
@@ -443,17 +442,18 @@ class CashExecution(Strategy):
     def _selling(self, iid):
         return any(o.instrument_id == iid and o.side == OrderSide.SELL for o, _ in self._pending.values())
 
+    @callback
     def _liquidate(self, event):
         now = self.clock.timestamp_ns()
         last = self._close - self._latency - 1
         at = int(event.name.split("-")[-1])
         batch = self._batches[at]
-        for position in self.cache.positions_open(strategy_id=self.id):
+        for position in self.cache.positions_open(strategy_id=self.strategy_id):
             iid = position.instrument_id
             qty = batch.get(iid)
             if not qty or not position.is_long or self._selling(iid):
                 continue
-            quote = self.cache.quote_tick(iid)
+            quote = self.cache.quote(iid)
             if not self._fresh(quote, now, selling=True) or quote.ts_init <= at:
                 self._counts["invalidExitQuote"] += 1
                 continue
@@ -476,16 +476,23 @@ class CashExecution(Strategy):
         instrument = self.cache.instrument(event.instrument_id)
         assessment = self._assessments.fill(event, instrument) if self._assessments else 0
         if not self._binary and not self._margin and event.order_side == OrderSide.SELL:
-            credit = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
+            credit = notional(instrument, event.last_qty, event.last_px)
             net = credit - event.commission.as_decimal() - assessment
             if net > 0:
                 self._unsettled[self._due] += net
 
     def on_order_event(self, event):
-        pending = self._pending.get(event.client_order_id)
-        if not pending or not pending[0].is_closed:
+        self.publish_message("alphazonai.order", event)
+        key = event.client_order_id
+        if key not in self._pending or not self.cache.is_order_closed(key):
             return
-        order, _ = self._pending.pop(event.client_order_id)
+        order = self.cache.order(key)
+        # A queued acceptance can already see a filled cache snapshot.
+        if order.last_event.event_id == event.event_id:
+            self._order_closed(order, event)
+
+    def _order_closed(self, order, event):
+        del self._pending[event.client_order_id]
         side = "buy" if order.side == OrderSide.BUY else "sell"
         if isinstance(event, (OrderDenied, OrderRejected)):
             self._counts[side + "Rejected"] += 1
@@ -515,4 +522,4 @@ class CashExecution(Strategy):
                 "unsettledUsd": str(sum(self._unsettled.values())),
                 "pendingOrders": len(self._pending),
                 "reservedUsd": str(sum(reserved for _, reserved in self._pending.values())),
-                "openPositions": len(self.cache.positions_open(strategy_id=self.id))}
+                "openPositions": self.cache.positions_open_count(strategy_id=self.strategy_id)}

@@ -1,8 +1,14 @@
-# AlphaZonai 0.11 performance checks
+# AlphaZonai performance benchmarks
+
+The current scripts use Python 3.14 and NautilusTrader 2.0.0rc12 from `quant/requirements.txt`.
+Rebuild the benchmark catalogs in a fresh local directory. Compare checkouts that
+use the same Nautilus API. The 0.11 and 0.12 results below retain their original
+runtime, datasets and research assumptions. Rerun those revisions in their own
+environments to reproduce the historical numbers.
 
 ## Historical option signal replay
 
-Run `python tests/bench_options.py` in the Python 3.12 environment from quant/requirements.txt. Set QUANT_ROOT to the absolute quant directory from 6862ae3 for comparison with the original code. Each workload uses one warmup and five measured BacktestEngine runs. Times are median process CPU seconds in engine.run, excluding catalog preparation and engine construction. The synthetic contracts cover both calls and puts and a snapshot spread signal. The workload shortens the session as the chain grows.
+Run `python tests/bench_options.py`. For a second checkout, set `QUANT_ROOT` to its absolute `quant` directory. Each workload uses one warmup and five measured BacktestEngine runs. Times are median process CPU seconds in engine.run, excluding catalog preparation and engine construction. The synthetic contracts cover both calls and puts and a snapshot spread signal. The workload shortens the session as the chain grows.
 
 | Contracts | Quotes | 6862ae3 | 0.11 | Speedup |
 |---:|---:|---:|---:|---:|
@@ -26,11 +32,11 @@ No production chain or configured AlphaZonai model profiles were available for t
 
 ## Multi-leg execution against v0.11.0
 
-Run `python -W ignore tests/bench_option_execution.py /path/to/v0.11.0` and
-`python -W ignore tests/bench_option_execution.py` from the same environment.
+Run `python tests/bench_option_execution.py /path/to/baseline` and
+`python tests/bench_option_execution.py` from the same environment.
 Use baseline, candidate, candidate, baseline order. Each process warms once and
-collects nine process CPU samples per workload. Compare the printed hashes
-before timing. Each row below had the same hash in all four runs. Each candidate
+collects nine process CPU samples per workload, comparing each result directly
+with the warmup. In the historical experiment each row below had the same hash in all four runs. Each candidate
 batch median was lower than both baseline batch medians.
 
 | Workload | Baseline median ms | Candidate median ms | Speedup |
@@ -52,7 +58,7 @@ while holding inventory. They do not imply the same gain on sparse snapshots.
 ## SPY portfolio study
 
 The benchmark reads the public [IBKR snapshot archive](https://github.com/GimmeDatKnowledge/options-data/tree/5041b92b4c97ec93de38a9803f8dd99781554238).
-Use a new local data directory. The converter checks both SHA-256 digests.
+Use a new local data directory for both historical CSV files.
 No market data or model weights are included in the repository.
 
 ```sh
@@ -63,7 +69,7 @@ done
 python tests/bench_spy.py . state/spy
 ```
 
-Use Python 3.12 with NautilusTrader 1.231.0, Node 24 and bubblewrap.
+The original run used Python 3.12 with NautilusTrader 1.231.0, Node 24 and bubblewrap.
 To exercise configured Codex roles and their full Skills with the historical
 receiver, run `node tests/bench-spy.mjs state/spy/profile.json STATE_DIR`.
 This uses one fixed literature note and real isolated backtests. The in-memory
@@ -171,7 +177,7 @@ distribution. No OpenAI provider cache or billing data was available.
 The new [SPY archive](https://github.com/ishmael07/spy0dte-bots/tree/8c76c1c2a757f96a5db63f04a24f09c473d3a5e3/alpaca/runtime/data/live)
 contains Alpaca indicative snapshots and some delayed trade closes recorded as
 equal bids and asks. Download only historical quote JSON, never bot code or
-orders. The loader verifies an aggregate SHA-256 over filenames and bytes.
+orders. This historical benchmark assumes quantities and is unsuitable for execution research.
 Use a dedicated path outside the account state and sandbox runtime.
 
 ```sh
@@ -354,9 +360,9 @@ bench_option_execution.py 每组一次预热、九次计时，单位为 CPU 毫�
 
 中位耗时减少 26.6%。十二次运行的十份 study 指标合并摘要均为 `6879c11d1b565832424bcc5b6268afeefd0ec8b5620fc6c22fc3e81abb3fce0e`。接收器实际执行减少 20%。并行度是重要变量。早期两槽对照中，去重后的中位墙钟时间只从 10.250 秒降至 10.013 秒，该轮早于最终的整数转换优化。不能将 26.6% 全部归因于 Rust，也不能外推至更大目录或真实模型服务。
 
-### 复现
+### 在当前版本执行性能测试
 
-使用 Linux、Node 24、Python 3.12、Bubblewrap、Rust stable。Python 虚拟环境需位于沙箱临时挂载点 /tmp 之外。先按项目锁文件安装 npm 包和 quant/requirements.txt。以下命令在仓库根目录执行。默认 Docker 构建包含 Rust 库。本地 Linux 环境可用下列命令安装。部署时替换整个镜像，旧任务的引擎指纹发生变化后应新建研究。
+使用 Linux、Node 24、Python 3.14、NautilusTrader 2.0.0rc12、Bubblewrap、Rust stable。Python 虚拟环境需位于沙箱临时挂载点 /tmp 之外。先按项目锁文件安装 npm 包和 quant/requirements.txt。以下命令在仓库根目录执行。默认 Docker 构建包含 Rust 库。本地 Linux 环境可用下列命令安装。将 `BASELINE` 指向已安装依赖、使用相同 Nautilus 接口的对照检出目录。上表的 203d0a8 使用旧接口，复查原始测量时应使用该版本的运行环境和脚本。
 
 ```sh
 cargo build --release --locked --manifest-path native/Cargo.toml
@@ -365,18 +371,14 @@ export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 ALPHA_TEST_NATIVE=1 npm test
 python tests/bench_rank_kernel.py
 
-old=$(mktemp -d)
-git archive 203d0a8 src skills quant tests package.json | tar -x -C "$old"
-ln -s "$PWD/node_modules" "$old/node_modules"
-cp tests/bench-research.mjs "$old/tests/"
 fixture=$(mktemp -d)
 python tests/bench_research_fixture.py "$fixture"
-python tests/compare_research.py "$old" "$fixture/profile.json"
+python tests/compare_research.py "$BASELINE" "$fixture/profile.json"
 
-QUANT_ROOT="$old/quant" python tests/bench_options.py
+QUANT_ROOT="$BASELINE/quant" python tests/bench_options.py
 python tests/bench_options.py
-python -W ignore tests/bench_option_execution.py "$old"
-python -W ignore tests/bench_option_execution.py
+python tests/bench_option_execution.py "$BASELINE"
+python tests/bench_option_execution.py
 ```
 
 研究对照每次启动新的 Node 进程，按轮次交替先后顺序。比较程序只用于合成目录，不能传入生产配置。输出的 receiverMs 是各接收器耗时之和，包含并行重叠时间。cpu 取自操作系统对子进程累计 CPU 的统计，不能代替对每个沙箱的独立资源测量。正式结论采用 ms 墙钟时间和实际调用数。部署时使用 ALPHA_BACKTEST_CONCURRENCY 指定并发上限，默认根据 CPU 和可用内存选择 1–4，密集行情应另测内存峰值。

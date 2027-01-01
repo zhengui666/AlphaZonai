@@ -7,21 +7,21 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from nautilus_trader.model.data import Bar, QuoteTick
-from nautilus_trader.model.identifiers import InstrumentId
-from nautilus_trader.model.instruments import Equity
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
-from nautilus_trader.persistence.catalog.parquet import _timestamps_to_filename
+from nautilus_trader.model import Bar, Equity, InstrumentId, QuoteTick
+from nautilus_trader.persistence import ParquetDataCatalog
 
-from equity_quotes import LOT_COVERAGE, sip_size_unit, write_lot_coverage
+from equity_quotes import LOT_COVERAGE, native_table, partition_name, sip_size_unit, write_lot_coverage
+from nautilus_ext.catalog_window import parquet_files, read_instruments
 from sip_trade_bars import NY
 
 
 def split_file(path, catalog, original, segments, spec, units):
-    table = pq.read_table(path)
-    info = table.schema.metadata
+    with pq.ParquetFile(path) as reader:
+        table = native_table(reader)
+        info = reader.schema_arrow.metadata
     if info[b"instrument_id"].decode() != original or (spec and info[b"bar_type"].decode() != original + spec):
         raise ValueError(f"Unexpected instrument in {path}")
     # SIP daily Bars put both clocks at midnight *after* the source session.
@@ -31,7 +31,7 @@ def split_file(path, catalog, original, segments, spec, units):
         if unit:
             info.setdefault(b"sip_source_size_unit", unit.encode())
     offset = 1 if spec == "-1-DAY-LAST-EXTERNAL" else 0
-    stamp = table["ts_event"]
+    stamp = table["ts_event"].cast(pa.int64())
     for (start, key), (end, _) in zip(segments, segments[1:] + [(None, None)]):
         mask = pc.greater_equal(stamp, start + offset) if start else None
         if end is not None:
@@ -40,13 +40,13 @@ def split_file(path, catalog, original, segments, spec, units):
         part = table.filter(mask) if mask is not None else table
         if not len(part):
             continue
-        meta = {**info, b"instrument_id": key.encode()}
+        meta = {**info, b"instrument_id": key.encode(), b"type_name": b"Bar" if spec else b"QuoteTick"}
         if spec:
             meta[b"bar_type"] = (key + spec).encode()
-        folder = Path(catalog._make_path(Bar if spec else QuoteTick, key + spec))
+        folder = catalog / "data" / ("bars" if spec else "quotes") / (key + spec).replace("/", "")
         folder.mkdir(parents=True, exist_ok=True)
-        ticks = part["ts_init"]
-        target = folder / _timestamps_to_filename(ticks[0].as_py(), ticks[-1].as_py())
+        ticks = part["ts_init"].cast(pa.int64())
+        target = folder / partition_name(ticks[0].as_py(), ticks[-1].as_py())
         with target.open("xb") as stream:
             pq.write_table(part.replace_schema_metadata(meta), stream, compression="zstd")
         yield key, len(part)
@@ -58,10 +58,11 @@ def split_catalog(source, output, breaks):
     if output.exists() or source in output.parents or not breaks:
         raise ValueError("Supply dated breaks and a new catalog outside the source")
     output.parent.mkdir(parents=True, exist_ok=True)
-    stocks = {str(x.id): x for x in ParquetDataCatalog(str(source)).instruments(Equity)}
+    stocks = {str(x.id): x for x in read_instruments(source) if isinstance(x, Equity)}
     counts, mapping, units = Counter(), {}, {}
     with TemporaryDirectory(dir=output.parent) as work:
         dest = Path(work) / "catalog"
+        dest.mkdir()
         main = ParquetDataCatalog(str(dest))
         for original, dates in breaks.items():
             key = InstrumentId.from_str(original)
@@ -81,12 +82,9 @@ def split_catalog(source, output, breaks):
             for root in (Path("."), Path("history")):
                 if not (source / root / "data").is_dir():
                     continue
-                src = ParquetDataCatalog(str(source / root))
-                target = ParquetDataCatalog(str(dest / root))
                 for spec in ("", "-1-MINUTE-LAST-EXTERNAL", "-1-DAY-LAST-EXTERNAL"):
-                    directory = Path(src._make_path(Bar if spec else QuoteTick, original + spec))
-                    for f in directory.glob("*.parquet"):
-                        for name, rows in split_file(f, target, original, segments, spec, units):
+                    for f in parquet_files(source / root, Bar if spec else QuoteTick, original + spec):
+                        for name, rows in split_file(Path(f), dest / root, original, segments, spec, units):
                             counts[str(root / (spec.lstrip("-") or "QuoteTick"))] += rows
                             found.add(name)
             if not found:
@@ -95,7 +93,7 @@ def split_catalog(source, output, breaks):
                 stock = stocks[original]
                 if (stock.info or {}).get("source") != "assumed_from_quotes":
                     raise ValueError(f"Cannot transfer actual instrument terms to a different issue: {original}")
-                main.write_data([Equity.from_dict(dict(Equity.to_dict(stock), id=name)) for name in sorted(found)])
+                main.write_instruments([Equity.from_dict(dict(stock.to_dict(), id=name)) for name in sorted(found)])
         source_units = source / "sip-quote-units.json"
         if source_units.exists():
             sizes = json.loads(source_units.read_bytes())

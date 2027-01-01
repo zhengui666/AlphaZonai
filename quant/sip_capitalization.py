@@ -7,8 +7,6 @@ import gzip
 import json
 from pathlib import Path
 
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
-
 from nautilus_ext.capitalization import classify
 
 
@@ -28,7 +26,7 @@ if __name__ == "__main__":
     parser.add_argument("--share-basis-changes", type=Path, help="CSV with instrument_id,effective_date,available_ns and optional basis_kind (shares or price)")
     args = parser.parse_args()
     requests = records(args.requests)
-    rows = classify(ParquetDataCatalog(str(args.catalog.resolve())), records(args.sessions), requests,
+    rows = classify(args.catalog.resolve(), records(args.sessions), requests,
                     args.min_cap, args.max_cap, args.history_sessions, args.max_share_age_days,
                     records(args.share_basis_changes) if args.share_basis_changes else ())
     fields = [*requests[0], "eligibility", "observed_sessions", "prior_close", "market_cap"]

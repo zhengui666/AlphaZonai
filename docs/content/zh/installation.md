@@ -6,7 +6,7 @@
 - Linux Docker 主机、支持隔离执行所需的用户命名空间与 Bubblewrap；研究前先确认环境可用。
 - 与历史数据规模相匹配的 CPU、RAM、磁盘；回测并发不是越多越快。
 - Codex 和文献检索所需的网络。历史回放读取本地数据。
-- 若在宿主机使用源码 CLI，需要 Node.js 24+。发行构建使用 Python 3.12、NautilusTrader 1.231.0。
+- 若在宿主机使用源码 CLI，需要 Node.js 24+。发行构建使用 Python 3.14、NautilusTrader 2.0.0rc12 候选版。
 
 ## 运行发行镜像
 

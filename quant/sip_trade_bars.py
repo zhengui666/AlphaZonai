@@ -17,14 +17,16 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 import msgspec
-from nautilus_trader.core.datetime import dt_to_unix_nanos
-from nautilus_trader.data.aggregation import BarBuilder
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.data import BarSpecification, BarType, QuoteTick
-from nautilus_trader.model.identifiers import InstrumentId
-from nautilus_trader.model.instruments import Equity
-from nautilus_trader.model.objects import Price, Quantity
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.core import dt_to_unix_nanos
+from nautilus_trader.data import DataEngineConfig
+from nautilus_trader.execution import FixedFeeModel
+from nautilus_trader.model import (AccountType, AggressorSide, AggregationSource, Bar, BarIntervalType,
+                                   BarSpecification, BarType, Currency, Equity, InstrumentId, Money, OmsType,
+                                   Price, Quantity, QuoteTick, TradeId, TradeTick)
+from nautilus_trader.persistence import ParquetDataCatalog
+
+from nautilus_ext.actor import Actor, check_callbacks
 
 
 NY = ZoneInfo("America/New_York")
@@ -116,6 +118,51 @@ def update_lines(stream, path, expected):
         raise ValueError(f"Block report counts disagree with receipt: {path}")
 
 
+def timestamp_ns(stamp, end):
+    time = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:([0-5]\d)(?:\.(\d{1,9}))?Z", stamp)
+    if not time:
+        raise ValueError(f"Invalid UTC report timestamp: {stamp}")
+    return end - (60 - int(time[1])) * 1_000_000_000 + int((time[2] or "").ljust(9, "0"))
+
+
+class _MinuteBars(Actor):
+    def __init__(self, instrument_id):
+        super().__init__()
+        self.kind = BarType(instrument_id, MINUTE)
+        self.bars = []
+
+    def on_start(self):
+        self.subscribe_bars(BarType(self.kind.instrument_id, MINUTE, AggregationSource.INTERNAL))
+
+    def on_bar(self, bar):
+        self.bars.append(Bar(self.kind, bar.open, bar.high, bar.low, bar.close,
+                             bar.volume, bar.ts_event, bar.ts_init))
+
+
+def build_minutes(trades, end):
+    """Nautilus 2 exposes the time-bar builder through internal subscriptions."""
+    key = trades[0].instrument_id
+    usd = Currency.from_str("USD")
+    actor = _MinuteBars(key)
+    config = DataEngineConfig(time_bars_build_with_no_updates=False, time_bars_timestamp_on_close=True,
+                              time_bars_interval_type=BarIntervalType.RIGHT_OPEN)
+    engine = BacktestEngine(BacktestEngineConfig(data_engine=config, bypass_logging=True, run_analysis=False))
+    try:
+        # A venue registers the instrument for aggregation. No strategy or orders.
+        zero = Money.from_str("0 USD")
+        engine.add_venue(key.venue, OmsType.NETTING, AccountType.CASH, [zero], usd,
+                         fee_model=FixedFeeModel(zero), bar_execution=False, trade_execution=False)
+        engine.add_instrument(Equity(key, key.symbol, usd, 8, Price.from_str("0.00000001"),
+                                     0, 0, lot_size=Quantity.from_int(1)))
+        engine.add_actor(actor)
+        engine.add_data(trades)
+        engine.run(start=trades[0].ts_event, end=end)
+    finally:
+        engine.dispose()
+        check_callbacks()
+    return actor.bars
+
+
 def quote_tick(identifier, minute, row, *, snapshot):
     bid, ask, bid_size, ask_size = row["bp"], row["ap"], row["bs"], row["as"]
     if snapshot and (not 0 < bid <= ask or min(bid_size, ask_size) <= 0):
@@ -129,11 +176,7 @@ def quote_tick(identifier, minute, row, *, snapshot):
             isinstance(x, Decimal) and x.as_tuple().exponent < -8 for x in (bid, ask)):
         raise ValueError(f"Unsupported quote precision at {row['t']}")
     end = endpoint(minute)
-    stamp = row["t"]
-    time = re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:([0-5]\d)(?:\.(\d{1,9}))?Z", stamp)
-    if not time:
-        raise ValueError(f"Invalid UTC quote timestamp: {stamp}")
-    event = end - (60 - int(time[1])) * 1_000_000_000 + int((time[2] or "").ljust(9, "0"))
+    event = timestamp_ns(row["t"], end)
     return QuoteTick(identifier, Price.from_str(f"{bid:.8f}"), Price.from_str(f"{ask:.8f}"),
                      Quantity.from_int(int(bid_size)), Quantity.from_int(int(ask_size)), event, end if snapshot else event)
 
@@ -148,14 +191,10 @@ def import_symbol(task):
     exclude = EXCLUDED_UPDATES[trade_updates]
     key = InstrumentId.from_str(f"{symbol}.SIP")
     minutes = {}
+    ticks, bars = [], []
+    last_end = None
     if quotes:
-        ticks = []
         catalog = ParquetDataCatalog(str(destination))
-    elif not audit:
-        # Only the builder uses this instrument's precision. No listing metadata is published.
-        instrument = Equity(key, key.symbol, USD, 8, Price.from_str("0.00000001"), Quantity.from_int(1), 0, 0)
-        kind = BarType(key, MINUTE)
-        minutes = defaultdict(lambda: BarBuilder(instrument, kind))
     populated = set()
     for path, windows in sorted(blocks.items()):
         counts = Counter()
@@ -190,7 +229,7 @@ def import_symbol(task):
                     tick = quote_tick(key, minute, row, snapshot=False)
                     # Keep equal event times together, even across a batch boundary.
                     if len(ticks) >= TICK_BATCH and ticks[-1].ts_init < tick.ts_init:
-                        catalog.write_data(ticks)
+                        catalog.write_quotes(ticks)
                         ticks.clear()
                     ticks.append(tick)
                     populated.add(day)
@@ -216,12 +255,19 @@ def import_symbol(task):
                     continue
                 accepted += 1
                 populated.add(day)
-                minutes[minute].update(Price.from_str(f"{price:.8f}"), Quantity.from_int(int(size)),
-                                       dt_to_unix_nanos(stamp))
+                end = endpoint(minute)
+                event = timestamp_ns(stamp, end)
+                # Keep each minute in one native aggregation batch, including ties.
+                if len(ticks) >= TICK_BATCH and end != last_end:
+                    bars.extend(build_minutes(ticks, last_end))
+                    ticks.clear()
+                last_end = end
+                ticks.append(TradeTick(key, Price.from_str(f"{price:.8f}"), Quantity.from_int(int(size)),
+                                       AggressorSide.NO_AGGRESSOR, TradeId(str(row.get("i", accepted))), event, event))
         if not audit and any(counts[d] != expected for d, (_, _, expected) in windows.items()):
             raise ValueError(f"Daily report counts disagree with receipt: {path}")
         if quotes == "ticks" and ticks:
-            catalog.write_data(ticks)
+            catalog.write_quotes(ticks)
             ticks.clear()
     if audit:
         return symbol, sum(block_rows[p] for p in blocks), minutes, missing, updates
@@ -237,13 +283,11 @@ def import_symbol(task):
                 populated.add(minute[:4] + "-" + minute[4:6] + "-" + minute[6:8])
         accepted, count = len(minutes) - len(ticks), len(ticks)
         if ticks:
-            catalog.write_data(ticks)
-    elif minutes:
-        bars = []
-        for minute, builder in sorted(minutes.items()):
-            end = endpoint(minute)
-            bars.append(builder.build(end, end))
-        ParquetDataCatalog(str(destination)).write_data(bars)
+            catalog.write_quotes(ticks)
+    elif ticks:
+        bars.extend(build_minutes(ticks, last_end))
+        ParquetDataCatalog(str(destination)).write_bars(bars)
+        count = len(bars)
     empty = sorted(set(sessions) - populated - set(missing))
     return symbol, raw, accepted, count, missing, empty, updates
 
@@ -280,7 +324,7 @@ def import_months(source_root, output_catalog, start_month, end_month, manifest=
     source, output = source_root.resolve(), output_catalog.resolve()
     reports = output / ("sip-trade-updates" if audit_trade_updates else
                         f"sip-quote-{quotes}" if quotes else "sip-trade-bars")
-    kind = "quote_tick" if quotes else "bar"
+    kind = "quotes" if quotes else "bars"
     fields = (("raw_quotes", "withdrawn_or_crossed" if quote_ticks else "invalid_minutes", "quotes")
               if quotes else ("raw_trades", "accepted_trades", "bars"))
     count_field = fields[-1]

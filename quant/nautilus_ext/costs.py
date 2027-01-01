@@ -3,15 +3,12 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from nautilus_trader.accounting.accounts.cash import CashAccount
-from nautilus_trader.accounting.accounts.margin import MarginAccount
-from nautilus_trader.common.actor import Actor
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.events import OrderFilled, OrderSubmitted
-from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
+from nautilus_trader.model import BinaryOption, OptionContract, OrderFilled, OrderSide, OrderSubmitted
 
+from .actor import Actor
 from .factor import fresh_quote
+from .fees import USD, notional
+from .sessions import fill_instrument, opening_account
 
 
 def _book(q):
@@ -30,8 +27,9 @@ class Basket:
 class ExecutionCosts(Actor):
     """Positive costs reduce P&L. Only fully attributed flat accounts report a decomposition."""
 
-    def __init__(self, max_age_ns, assessments=None, *, short_put=False, vertical_credit=False):
+    def __init__(self, max_age_ns, assessments=None, *, venue, short_put=False, vertical_credit=False):
         super().__init__()
+        self._venue = venue
         if type(max_age_ns) is not int or max_age_ns < 0:
             raise ValueError("Expected nonnegative integer max_age_ns")
         self.max_age_ns = max_age_ns
@@ -40,22 +38,10 @@ class ExecutionCosts(Actor):
         self._vertical_credit = vertical_credit
 
     def on_start(self):
-        accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)):
-            raise ValueError("ExecutionCosts requires one historical account")
-        balances = accounts[0].balances()
-        if len(balances) != 1:
-            raise ValueError("ExecutionCosts requires one account currency")
-        self._currency = next(iter(balances))
-        if self._currency != USD and (self._currency.code.lower() != "pusd" or not isinstance(accounts[0], CashAccount)):
-            raise ValueError("Expected a USD account or a pUSD cash account")
-        if self.cache.positions_open():
-            raise ValueError("ExecutionCosts requires a flat opening account")
-        self._account = accounts[0]
+        self._account_id, self._currency, self._opening, _ = opening_account(self.cache, self._venue)
         if self._currency != USD:
             self._assessments = None
         self._money_unit = Decimal(1).scaleb(-self._currency.precision)
-        self._opening = self._account.balance(self._currency).total.as_decimal()
         self._pending = {}
         self._counts = dict.fromkeys(("submissions", "unfilledOrders", "partialOrders", "fills",
                                       "matchedFills", "expiredFills", "missingSubmissionFills"), 0)
@@ -70,10 +56,10 @@ class ExecutionCosts(Actor):
         self._examples = []
         self._fill_times = defaultdict(list)
         self._missing_examples = []
-        self.msgbus.subscribe("events.order.*", self._order)
+        self.subscribe_topic("alphazonai.order", self._order)
 
     def on_stop(self):
-        self.msgbus.unsubscribe("events.order.*", self._order)
+        self.unsubscribe_topic("alphazonai.order", self._order)
 
     def selected_marks(self, at_ns, marks):
         """Match only funded names, but require the whole original selection for a paid mark."""
@@ -89,7 +75,7 @@ class ExecutionCosts(Actor):
                 missing = [i for i, mark in marks.items() if mark is None]
                 basket.missing = dict(decisionNs=str(at_ns), plannedExitNs=str(self.clock.timestamp_ns()),
                                      missing=[dict(instrument=str(i), **{"sold" if self._short_put else "bought": str(basket.opened[i])},
-                                                   latestQuote=_book(self.cache.quote_tick(i))) for i in missing[:4]])
+                                                   latestQuote=_book(self.cache.quote(i))) for i in missing[:4]])
                 self._missing_examples.append(basket.missing)
         else:
             basket.group = "fullyPriced"
@@ -117,13 +103,13 @@ class ExecutionCosts(Actor):
             raise ValueError("Selection groups do not reconcile to fill cash")
         return {key: self._summary(g) for key, g in self._groups.items()}
 
-    def _quote(self, event, selling, group):
-        q = self.cache.quote_tick(event.instrument_id)
+    def _quote(self, event, order, group):
+        q = self.cache.quote(event.instrument_id)
         now = event.ts_event
+        exit_order = order.is_reduce_only if self._vertical_credit else (order.side == OrderSide.SELL) != self._short_put
         if q is None:
             status = "missing"
-        elif fresh_quote(q, now, self.max_age_ns, allow_locked=(self.cache.order(event.client_order_id).is_reduce_only
-                                                               if self._vertical_credit else selling != self._short_put)):
+        elif fresh_quote(q, now, self.max_age_ns, allow_locked=exit_order):
             status = "fresh"
         elif q.ts_event <= q.ts_init <= now and now - q.ts_event > self.max_age_ns:
             status = "stale"
@@ -134,38 +120,35 @@ class ExecutionCosts(Actor):
 
     def _order(self, event):
         key = event.client_order_id
+        if key not in self._pending and not isinstance(event, (OrderSubmitted, OrderFilled)):
+            return
+        order = self.cache.order(key)
         if isinstance(event, OrderSubmitted):
             self._counts["submissions"] += 1
-            selling = self.cache.order(key).side == OrderSide.SELL
-            self._pending[key] = event.ts_event, *self._quote(event, selling, "submissionQuotes")
+            self._pending[key] = event.ts_event, *self._quote(event, order, "submissionQuotes")
             return
         if isinstance(event, OrderFilled):
-            self._fill(event, *self._pending.get(key, (None, None, "unknown")))
-        if key in self._pending:
-            order = self.cache.order(key)
-            if order.is_closed:
-                submitted, reference, status = self._pending.pop(key)
-                if order.filled_qty < order.quantity:
-                    price = getattr(order, "price", None)
-                    self._fill_times["incompleteOrders"].append(dict(
-                        orderId=str(key), instrument=str(order.instrument_id), side=order.side.name,
-                        quantity=str(order.quantity), filledQuantity=str(order.filled_qty),
-                        limitPrice=str(price) if price is not None else None, status=order.status.name,
-                        submitNs=str(submitted), closedNs=str(event.ts_event),
-                        submissionStatus=status, submissionQuote=_book(reference),
-                        closingQuote=_book(self.cache.quote_tick(order.instrument_id))))
-                self._counts["unfilledOrders"] += order.filled_qty == 0
-                self._counts["partialOrders"] += 0 < order.filled_qty < order.quantity
+            self._fill(event, order, *self._pending.get(key, (None, None, "unknown")))
+        # Queued callbacks can see FILLED in the cache while delivering OrderAccepted.
+        if key not in self._pending or not order.is_closed or order.last_event.event_id != event.event_id:
+            return
+        submitted, reference, status = self._pending.pop(key)
+        if order.filled_qty < order.quantity:
+            price = getattr(order, "price", None)
+            self._fill_times["incompleteOrders"].append(dict(
+                orderId=str(key), instrument=str(order.instrument_id), side=order.side.name,
+                quantity=str(order.quantity), filledQuantity=str(order.filled_qty),
+                limitPrice=str(price) if price is not None else None, status=order.status.name,
+                submitNs=str(submitted), closedNs=str(event.ts_event),
+                submissionStatus=status, submissionQuote=_book(reference),
+                closingQuote=_book(self.cache.quote(order.instrument_id))))
+            self._counts["unfilledOrders" if order.filled_qty == 0 else "partialOrders"] += 1
 
-    def _fill(self, event, submitted, reference, status):
-        instrument = self.cache.instrument(event.instrument_id)
-        instruments = (Equity, OptionContract) if self._currency == USD else (BinaryOption,)
-        if (event.account_id != self._account.id or not isinstance(instrument, instruments)
-                or event.currency != self._currency or event.commission.currency != self._currency):
-            raise ValueError("Unexpected fill instrument, currency or account")
-        tags = self.cache.order(event.client_order_id).tags or ()
+    def _fill(self, event, order, submitted, reference, status):
+        instrument = fill_instrument(self.cache, event, self._account_id, self._currency)
+        tags = order.tags or ()
         sell = event.order_side == OrderSide.SELL
-        current, quality = self._quote(event, sell, "fillQuotes")
+        current, quality = self._quote(event, order, "fillQuotes")
         now = event.ts_event
         expired = status == "fresh" and now - reference.ts_event > self.max_age_ns
         matched = status == quality == "fresh" and submitted <= now and not expired
@@ -178,7 +161,7 @@ class ExecutionCosts(Actor):
         fee = event.commission.as_decimal()
         if self._assessments:
             fee += self._assessments.fill(event, instrument)
-        amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
+        amount = notional(instrument, event.last_qty, event.last_px)
         cash_effect = amount if sell else -amount
         self._effect += cash_effect - fee
         self._totals["commission"] += fee
@@ -186,7 +169,7 @@ class ExecutionCosts(Actor):
         lots = self._lots[iid]
         entry = sell == self._short_put
         if self._vertical_credit:
-            entry = not self.cache.order(event.client_order_id).is_reduce_only
+            entry = not order.is_reduce_only
         if entry:
             basket = self._baskets[submitted]
             lots[submitted] = lots.get(submitted, 0) + qty
@@ -212,7 +195,7 @@ class ExecutionCosts(Actor):
                     break
                 basket = self._baskets[at]
                 part = min(remaining, lots[at])
-                cash = close_cash if part == remaining else (close_cash * part / remaining).quantize(self._money_unit)
+                cash = close_cash if part == remaining else close_cash * part / remaining
                 cost = charges if part == remaining else (charges * part / remaining).quantize(self._money_unit)
                 basket.totals["fills"] += 1
                 basket.totals["beforeFees"] += cash
@@ -250,7 +233,7 @@ class ExecutionCosts(Actor):
             units = qty if isinstance(instrument, BinaryOption) else qty * instrument.multiplier.as_decimal()
             signed = -units if sell else units
             # A resting post-only fill earns its own side of the submission spread.
-            passive = self.cache.order(event.client_order_id).is_post_only
+            passive = order.is_post_only
             side = bid if sell != passive else ask
             self._totals["quoteSidePnl"] -= signed * side
             # Signed half-width is descriptive only. Executable sides already include the spread.
@@ -259,11 +242,11 @@ class ExecutionCosts(Actor):
             self._totals["roundingCost"] += (amount - units * price) * (-1 if sell else 1)
 
     def report(self):
-        closing = self._account.balance(self._currency).total.as_decimal()
+        closing = self.cache.account(self._account_id).balance(self._currency).total.as_decimal()
         if self._assessments:
             closing -= self._assessments.total
         reconciled = closing - self._opening == self._effect
-        positions = len(self.cache.positions_open())
+        positions = self.cache.positions_open_count()
         pnl = None
         if not reconciled:
             status = "cash_mismatch"

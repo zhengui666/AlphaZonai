@@ -15,12 +15,12 @@ aliases = {n.asname or n.name for s in module.body if isinstance(s, ast.ImportFr
 ok = any((isinstance(b, ast.Name) and b.id in aliases) or (isinstance(b, ast.Attribute) and b.attr == parent)
          for b in signal.bases)
 if mode in {"trade", "book"}:
-    ok &= {"on_start", "on_stop", "on_trade_tick", "report"} <= methods.keys()
-    if mode == "book": ok &= "on_order_book_deltas" in methods
+    ok &= {"on_start", "on_stop", "on_trade", "report"} <= methods.keys()
+    if mode == "book": ok &= "on_book_deltas" in methods
 else:
     score = methods.get("score")
     ok &= bool(score and any(isinstance(n, ast.Return) and n.value for n in ast.walk(score)))
-    if mode == "sampled": ok &= "on_quote_tick" not in methods
+    if mode == "sampled": ok &= "on_quote" not in methods
 sys.exit(0 if ok else 1)
 `;
 

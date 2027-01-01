@@ -6,14 +6,14 @@ from datetime import date
 from math import isfinite, prod
 from pathlib import Path
 
-from nautilus_trader.indicators import RateOfChange
+from nautilus_trader.indicators import RateOfChange, RateOfChangeMode
 
 
 def performance_benchmark(sessions, rule, observations):
     """Match daily returns. Never compare a partial reference with the full account."""
     dates = sorted(observations)
     rows = sessions["daily"]
-    roc = RateOfChange(2)
+    roc = RateOfChange(1, mode=RateOfChangeMode.Fraction)
     matched = []
     for row in rows:
         day = row["date"]

@@ -9,7 +9,7 @@ Before making a change, read `AGENTS.md` and the relevant native or research Ski
 
 ## Development loop
 
-Node.js 24+, Python 3.12 and pinned dependencies are used for development; the Docker build uses a native Rust extension for rank computation.
+Node.js 24+, Python 3.14 and pinned dependencies are used for development; the Docker build uses a native Rust extension for rank computation.
 
 ```sh
 npm ci --ignore-scripts

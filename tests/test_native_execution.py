@@ -7,19 +7,16 @@ import json
 import sys
 import unittest
 
-from nautilus_trader.accounting.margin_models import StandardMarginModel
-from nautilus_trader.backtest.config import BacktestEngineConfig
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.backtest.models import FixedFeeModel, LatencyModel
-from nautilus_trader.common.actor import Actor
-from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.data import QuoteTick
-from nautilus_trader.model.enums import AccountType, OmsType, OrderSide, TimeInForce
-from nautilus_trader.model.objects import Money
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel, StaticLatencyModel
+from nautilus_trader.model import (AccountType, AssetClass, BinaryOption, BookType, Currency, InstrumentId,
+                                   Money, OmsType, OptionContract, OrderSide, Price, Quantity, QuoteTick,
+                                   StandardMarginModel, Symbol, TimeInForce)
+
+from native_inputs import aapl_option, equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from nautilus_ext.actor import Actor, callback, check_callbacks
 from nautilus_ext.execution import CashExecution
 from nautilus_ext.vertical import VerticalCreditExecution
 from nautilus_ext.paired_options import LongStraddleExecution
@@ -27,20 +24,19 @@ from nautilus_ext.secured_put import CashSecuredPutExecution
 from nautilus_ext.factor import Decision, fresh_quote
 from nautilus_ext.costs import ExecutionCosts
 from nautilus_ext.sessions import TradingSessions
-from nautilus_ext.fees import (AlpacaRetailNmsFeeConfig, AlpacaRetailNmsFeeModel, DailyEquityAssessment,
-                                PerShareBaseFeeConfig, PerShareBaseFeeModel)
+from nautilus_ext.fees import (AlpacaRetailNmsFeeModel, AlpacaRetailOptionsFeeModel, AlpacaRetailOptionsRule,
+                                DailyEquityAssessment, PerShareBaseFeeModel, WeatherTakerFeeModel)
 from nautilus_ext.opening_book import OpeningBooks
 from strategy_backtest import SessionSchedule, VenueClock
 
 S = 1_000_000_000
 DAY = 86_400 * S
 T = int(datetime(2024, 1, 2, 14, 30, tzinfo=timezone.utc).timestamp()) * S
-A, B = [TestInstrumentProvider.equity(symbol=s, venue="XSIM") for s in ("TESTA", "TESTB")]
+A, B = [equity(symbol=s, venue="XSIM") for s in ("TESTA", "TESTB")]
 
 
 def tick(offset, instrument=A, bid=9.99, ask=10, bid_size=100, ask_size=100, age=0):
-    return TestDataStubs.quote_tick(instrument, bid, ask, bid_size, ask_size,
-                                   ts_event=T + offset - age, ts_init=T + offset)
+    return quote_tick(instrument, bid, ask, bid_size, ask_size, ts_event=T + offset - age, ts_init=T + offset)
 
 
 class Publisher(Actor):
@@ -53,29 +49,32 @@ class Publisher(Actor):
         for i, (offset, exit_offset, ids) in enumerate(self.selections):
             self.clock.set_time_alert_ns(str(i), T + offset, self.publish)
 
+    @callback
     def publish(self, event):
         offset, exit_offset, ids = self.selections[int(event.name)]
         weights = ids if isinstance(ids, dict) else None
         ids = tuple(ids)
-        quotes = {iid: self.cache.quote_tick(iid) for iid in ids}
-        if not ids and fresh_quote(q := self.cache.quote_tick(A.id), T + offset, S):
+        quotes = {iid: self.cache.quote(iid) for iid in ids}
+        if not ids and fresh_quote(q := self.cache.quote(A.id), T + offset, S):
             quotes[A.id] = q
         venue = None if self.venue_scope is None else {i: q for i, q in quotes.items() if i in self.venue_scope}
         if venue is not None:
             quotes = {i: tick(offset, A if i == A.id else B, bid=4, ask=5) for i in ids}
         self.budgets.append(self.entry_cash_available_usd())
-        self.msgbus.publish("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}, venue, weights))
+        self.publish_message("factor.decision", Decision(T + offset, T + exit_offset, ids, quotes, {}, venue, weights))
 
 
 class CashExecutionTest(unittest.TestCase):
     def replay(self, ticks, selections, *, days=1, close=6*S, liquidity_consumption=True,
                opening_snapshot=False, fee_model=None, observe=False, venue_scope=None, instruments=(A, B), cash="101 USD",
                executor=CashExecution, margin=False, **execution):
-        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
         self.addCleanup(engine.dispose)
-        delay = LatencyModel(base_latency_nanos=10_000_000)
+        latency = 10_000_000
+        delay = StaticLatencyModel(base_latency_nanos=latency)
         first = instruments[0]
         engine.add_venue(first.id.venue, OmsType.NETTING, AccountType.MARGIN if margin else AccountType.CASH, [Money.from_str(cash)],
+                         book_type=BookType.L2_MBP if opening_snapshot else BookType.L1_MBP,
                          default_leverage=Decimal(4 if margin else 1), margin_model=StandardMarginModel() if margin else None,
                          fee_model=fee_model or FixedFeeModel(Money.from_str("1 USD"), charge_commission_once=True),
                          liquidity_consumption=liquidity_consumption, latency_model=delay)
@@ -95,22 +94,24 @@ class CashExecutionTest(unittest.TestCase):
             self.assertEqual(books.count, days)
         engine.add_data(events, validate=False)
         engine.add_actor(calendar)
-        engine.add_actor(VenueClock({first.id.venue.value: delay}, end))
+        engine.add_actor(VenueClock(latency, latency, latency, end))
         publisher = Publisher(selections, venue_scope)
         engine.add_actor(publisher)
-        strategy = executor(allocation_divisor=3, retry_ns=S, **execution)
+        strategy = executor(venue=first.id.venue, allocation_divisor=3, retry_ns=S, **execution)
         publisher.entry_cash_available_usd = strategy.entry_cash_available_usd
         publisher.budgets = self.budgets = []
         if observe:
             assessments = execution.get("assessments")
             short = executor is CashSecuredPutExecution
             vertical = executor is VerticalCreditExecution
-            sessions = TradingSessions(assessments, short_put=short, vertical_credit=vertical)
-            costs = ExecutionCosts(60*S, assessments, short_put=short, vertical_credit=vertical)
+            sessions = TradingSessions(assessments, short_put=short, vertical_credit=vertical,
+                                       venue=first.id.venue, portfolio=engine.portfolio)
+            costs = ExecutionCosts(60*S, assessments, short_put=short, vertical_credit=vertical, venue=first.id.venue)
             engine.add_actor(sessions)
             engine.add_actor(costs)
         engine.add_strategy(strategy)
         engine.run(start=start, end=end)
+        check_callbacks()
         orders = sorted(engine.cache.orders(), key=lambda o: (o.ts_init, str(o.instrument_id)))
         report = strategy.report()
         if observe:
@@ -118,16 +119,10 @@ class CashExecutionTest(unittest.TestCase):
         return orders, json.loads(json.dumps(report))
 
     def test_weather_binary_taker_and_minimum(self):
-        from nautilus_trader.model.enums import AssetClass
-        from nautilus_trader.model.identifiers import InstrumentId, Symbol
-        from nautilus_trader.model.instruments import BinaryOption
-        from nautilus_trader.model.objects import Currency, Price, Quantity
-        from nautilus_ext.fees import WeatherTakerFeeModel, WeatherTakerFeeConfig
-
         token = BinaryOption(InstrumentId.from_str("123.POLYMARKET"), Symbol("123"), AssetClass.ALTERNATIVE,
-                             Currency.from_str("pUSD"), 4, 6, Price.from_str("0.0001"),
-                             Quantity.from_str("0.000001"), T-DAY, T+DAY, T-DAY, T-DAY)
-        model = WeatherTakerFeeModel(WeatherTakerFeeConfig())
+                             Currency.from_str("pUSD"), T-DAY, T+DAY, 4, 6, Price.from_str("0.0001"),
+                             Quantity.from_str("0.000001"), T-DAY, T-DAY)
+        model = WeatherTakerFeeModel()
         def quote(at, size):
             return tick(at, token, bid=0.45, ask=0.50, ask_size=size)
         orders, report = self.replay([quote(S, 4), quote(2*S, 10), quote(4*S, 10)],
@@ -140,7 +135,7 @@ class CashExecutionTest(unittest.TestCase):
         self.assertFalse(report["sessionReport"]["invalidSessions"])
 
     def test_native_equity_margin_round_trip(self):
-        stock = type(A).from_dict(dict(type(A).to_dict(A), margin_init="0.25", margin_maint="0.25"))
+        stock = type(A).from_dict(dict(A.to_dict(), margin_init="0.25", margin_maint="0.25"))
         orders, report = self.replay(
             [tick(S, stock, ask_size=2000), tick(3*S, stock, bid_size=2000)],
             [(S, 3*S, {stock.id: Decimal("0.75")}), (2*S, 3*S, ())], instruments=(stock,),
@@ -151,6 +146,14 @@ class CashExecutionTest(unittest.TestCase):
         self.assertGreater(self.budgets[1], Decimal(5900))
         self.assertEqual([int(o.filled_qty) for o in orders], [1799, 1799])
         self.assertEqual(report["costReport"]["status"], "reconciled")
+
+    def test_subcent_entry_reservation_and_unsettled_credit(self):
+        stock = type(A).from_dict(dict(A.to_dict(), price_precision=4, price_increment="0.0001"))
+        quotes = [tick(t, stock, bid=9.9906, ask=10.0004) for t in (S, 3*S)]
+        orders, report = self.replay(quotes, [(S, 3*S, (stock.id,))], instruments=(stock,), cash="101 USD")
+        # Ten shares plus the one-dollar commission require 101.004 USD.
+        self.assertEqual([int(o.filled_qty) for o in orders], [9, 9])
+        self.assertEqual(Decimal(report["unsettledUsd"]), Decimal("88.9154"))
 
     def test_entry_weights_reserve_cash_without_redistribution(self):
         orders, report = self.replay([tick(S), tick(S, B), tick(3*S), tick(3*S, B)],
@@ -183,18 +186,15 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual((report["zeroWeight"], report["weightBelowUnit"], report["unfunded"]), (1, 1, 0))
 
     def test_option_orders_and_costs_use_contract_multiplier(self):
-        from nautilus_trader.model.instruments import OptionContract
-        from nautilus_ext.fees import AlpacaRetailOptionsFeeConfig, AlpacaRetailOptionsFeeModel, AlpacaRetailOptionsRule
-
-        template = TestInstrumentProvider.aapl_option()
+        template = aapl_option()
         option = OptionContract.from_dict({
-            **OptionContract.to_dict(template), "activation_ns": T - DAY, "expiration_ns": T + DAY,
+            **template.to_dict(), "activation_ns": T - DAY, "expiration_ns": T + DAY,
         })
         orders, report = self.replay(
             [tick(S, option, bid=1.99, ask=2), tick(3*S, option, bid=2.10, ask=2.11)],
             [(S, 3*S, (option.id,))], instruments=(option,), cash="6000 USD",
             min_entry_depth_usd="10000", observe=True,
-            fee_model=AlpacaRetailOptionsFeeModel(AlpacaRetailOptionsFeeConfig()),
+            fee_model=AlpacaRetailOptionsFeeModel(),
             fee_rule=AlpacaRetailOptionsRule(),
         )
         self.assertEqual([int(o.filled_qty) for o in orders], [29, 29])
@@ -206,10 +206,9 @@ class CashExecutionTest(unittest.TestCase):
 
     @staticmethod
     def option(kind):
-        from nautilus_trader.model.instruments import OptionContract
         symbol = f"AAPL240103{kind[0]}00050000"
         return OptionContract.from_dict({
-            **OptionContract.to_dict(TestInstrumentProvider.aapl_option()),
+            **aapl_option().to_dict(),
             "id": symbol + ".OPRA", "raw_symbol": symbol, "strike_price": "50.00",
             "option_kind": kind, "activation_ns": T - DAY, "expiration_ns": T + DAY,
         })
@@ -233,10 +232,9 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(report["entrySpreadSkipped"], 1)
 
     def test_vertical_shares_entry_decision_across_legs(self):
-        from nautilus_trader.model.instruments import OptionContract
         short = self.option("CALL")
         symbol = "AAPL240103C00051000"
-        hedge = OptionContract.from_dict({**OptionContract.to_dict(short), "id": symbol + ".OPRA",
+        hedge = OptionContract.from_dict({**short.to_dict(), "id": symbol + ".OPRA",
                                           "raw_symbol": symbol, "strike_price": "51.00"})
         ticks = [tick(t*S, leg, bid=b, ask=b+0.01) for t in range(1, 6)
                  for leg, b in [(short, 2.0), (hedge, 1.5)]]
@@ -343,7 +341,7 @@ class CashExecutionTest(unittest.TestCase):
             post_only_entry=True, exit_on_deselection=True, close_slots_ns=[[S, S//2]], observe=True)
         self.assertEqual(len(orders), 2)
         self.assertTrue(orders[0].is_post_only)
-        self.assertEqual(orders[0].avg_px, 9.99)
+        self.assertEqual(orders[0].avg_px, Decimal("9.99"))
         self.assertEqual(orders[0].ts_last, T + 3*S)
         self.assertEqual(report["openPositions"], 0)
         self.assertEqual(report["costReport"]["status"], "reconciled")
@@ -401,7 +399,7 @@ class CashExecutionTest(unittest.TestCase):
         orders, report = self.replay(ticks, signals, days=2, release="open",
                                      close_slots_ns=[[3*S, 2*S], [S, S//2]], observe=True,
                                      opening_snapshot=True, max_age_ns=S,
-                                     fee_model=PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0", minimum="0", cap_fraction="1")),
+                                     fee_model=PerShareBaseFeeModel(rate="0", minimum="0", cap_fraction="1"),
                                      fee_usd="0", assessments=assessments)
         self.assertEqual([int(o.filled_qty) for o in orders], [3, 1, 2]*2)
         self.assertEqual(report["dailyEquityAssessmentsUsd"], "0.04")
@@ -415,7 +413,7 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(Decimal(report["costReport"]["baseCommissionUsd"]), 0)
 
     def test_alpaca_retail_fees_post_to_native_cash_and_reset_by_day(self):
-        model = AlpacaRetailNmsFeeModel(AlpacaRetailNmsFeeConfig())
+        model = AlpacaRetailNmsFeeModel()
         ticks = []
         for d in (0, DAY):
             ticks.extend([tick(d+S, ask_size=3), tick(d+3*S, bid_size=4), tick(d+3*S+5_000_000, bid_size=1),
@@ -434,16 +432,21 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(report["feeSchedule"]["kind"], "alpaca_retail_nms")
 
     def test_per_share_base_fee_changes_affordable_quantity_and_native_commission(self):
-        model = PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0.25", minimum="1", cap_fraction="0.5"))
+        model = PerShareBaseFeeModel(rate="0.25", minimum="1", cap_fraction="0.5")
         orders, report = self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))],
                                      fee_model=model, fee_rule=model.rule)
         self.assertEqual([int(o.filled_qty) for o in orders], [9, 9])
-        self.assertEqual([o.commissions()[0].as_decimal() for o in orders], [Decimal("2.25")]*2)
+        self.assertEqual([o.ts_last - o.ts_init for o in orders], [10_000_000] * 2)
+        self.assertEqual([o.commission(A.quote_currency).as_decimal() for o in orders], [Decimal("2.25")]*2)
         self.assertEqual(report["feeSchedule"]["kind"], "per_share_base")
         self.assertEqual(report["reservedUsd"], "0")
 
+    def test_fee_callback_failure_reaches_the_receiver(self):
+        with self.assertRaisesRegex(ValueError, "pUSD binary option"):
+            self.replay([tick(S), tick(3*S)], [(S, 3*S, (A.id,))], fee_model=WeatherTakerFeeModel())
+
     def test_per_share_minimum_and_cap_accrue_across_fills_only_within_one_order(self):
-        model = PerShareBaseFeeModel(PerShareBaseFeeConfig(rate="0.005", minimum="1", cap_fraction="0.01"))
+        model = PerShareBaseFeeModel(rate="0.005", minimum="1", cap_fraction="0.01")
         order = SimpleNamespace(client_order_id="order-a", quantity=A.make_qty(300))
         one = A.make_qty(1)
         units = [one, A.make_qty(99), A.make_qty(200)]
@@ -497,9 +500,12 @@ class CashExecutionTest(unittest.TestCase):
     def test_withdrawal_during_order_latency_clears_the_side_until_requoted(self):
         ticks = [tick(S), tick(S + 5_000_000, ask_size=0), tick(2*S),
                  tick(3*S), tick(3*S + 5_000_000, bid_size=0), tick(4*S)]
-        orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (2*S, 3*S, (A.id,))])
-        self.assertEqual([int(o.filled_qty) for o in orders], [0, 10, 0, 10])
-        self.assertEqual(report["openPositions"], 0)
+        for opening in (False, True):
+            with self.subTest(opening=opening):
+                orders, report = self.replay(ticks, [(S, 3*S, (A.id,)), (2*S, 3*S, (A.id,))],
+                                             opening_snapshot=opening, max_age_ns=60*S)
+                self.assertEqual([int(o.filled_qty) for o in orders], [0, 10, 0, 10])
+                self.assertEqual(report["openPositions"], 0)
 
     def test_close_slots_use_only_actual_residual_or_stop_on_unflat_close(self):
         for has_second_slot in (True, False):

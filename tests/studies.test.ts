@@ -333,6 +333,11 @@ test('automatic research searches before every generation and reuses only earlie
   }
 });
 
+test('a missing Codex executable keeps its startup error on the factor',async t=>{
+  const app=service(t,async()=>{throw Error('CODEX_BINARY_UNAVAILABLE');},assert.fail);
+  assert.equal((await app.finish(generate('A'))).error,'CODEX_BINARY_UNAVAILABLE');
+});
+
 test('missing literature stops the workflow before calling the model or receiver',async t=>{
   const app=service(t,assert.fail,assert.fail,async()=>{throw Error('STUDY_LITERATURE_UNAVAILABLE');});
   const item=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,

@@ -37,17 +37,15 @@ Save an absolute profile path such as `/catalog/profiles/example.json`. The foll
       "liquidity_consumption": true,
       "fee_model": {
         "fee_model_path": "nautilus_ext.fees:PerShareBaseFeeModel",
-        "config_path": "nautilus_ext.fees:PerShareBaseFeeConfig",
         "config": {"rate":"0", "minimum":"0", "cap_fraction":"1"}
       },
       "latency_model": {
-        "latency_model_path": "nautilus_trader.backtest.models:LatencyModel",
-        "config_path": "nautilus_trader.backtest.config:LatencyModelConfig",
+        "latency_model_path": "nautilus_trader.execution:StaticLatencyModel",
         "config": {"base_latency_nanos": 10000000}
       }
     }],
     "data": [{
-      "data_cls": "nautilus_trader.model.data:QuoteTick",
+      "data_cls": "nautilus_trader.model:QuoteTick",
       "instrument_ids": ["AAA.XSIM", "BBB.XSIM"],
       "start_time": 1704205800000000000,
       "end_time": 1704206040000000000
@@ -73,7 +71,9 @@ Optional causal features:
 }
 ```
 
-The availability timestamp cannot exceed the session release. Establish the actual publication time and payload units independently. A benchmark may specify `instrument_id` and fractional `threshold`; a second native engine describes the benchmark's daily regime after account replay, outside signal inputs. Do not send final realized regimes or outcomes to the factor.
+The availability timestamp cannot exceed the session release. Establish the actual publication time and payload units independently. A benchmark may specify `instrument_id` and fractional `threshold`. After the account replay, Nautilus `RateOfChange` measures each day's benchmark return outside the signal inputs. Do not send realized regimes or outcomes to the factor.
+
+Replay selectors read 1.x and 2.x files. For earlier bars, set `run.engine.catalogs` to `[{}]` on a 2.x catalog. The receiver mounts the target's catalog read-only. End `request_bars` strictly before the replay starts and check coverage in `on_historical_bars`. Native history requests cannot read 1.x catalogs directly.
 
 ## Large input and ordered history
 

@@ -8,10 +8,9 @@ import sys
 from tempfile import TemporaryDirectory
 import unittest
 
-from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.persistence.catalog.parquet import ParquetDataCatalog
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.model import Bar, BarType
+from nautilus_trader.persistence import ParquetDataCatalog
+from native_inputs import equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from strategy_receiver import ReceiverError, describe, receive
@@ -34,7 +33,7 @@ class Signal(Factor):
 class NativeStudyTest(unittest.TestCase):
     def test_ensemble_preserves_unallocated_cash(self):
         signal = EqualRanks(3, offset_ns=0, horizon_ns=SECOND, max_age_ns=SECOND)
-        a, b = [TestInstrumentProvider.equity(symbol=x, venue="XSIM").id for x in ("AAA", "BBB")]
+        a, b = [equity(symbol=x, venue="XSIM").id for x in ("AAA", "BBB")]
         for weights in ({a: Decimal("0.2"), b: Decimal("0.3")}, {a: Decimal("0.4")}, None):
             signal.pending.append(Decision(OPEN, OPEN + SECOND, (a, b), {}, {}, entry_weights=weights))
         self.assertEqual(signal.entry_weights((a, b), {}, {}), {a: Decimal("0.3"), b: Decimal("0.15")})
@@ -57,31 +56,31 @@ class NativeStudyTest(unittest.TestCase):
             catalog = ParquetDataCatalog(root)
             ids = []
             for symbol, price in (("AAA", 11), ("BBB", 9)):
-                inst = TestInstrumentProvider.equity(symbol=symbol, venue="XSIM")
+                inst = equity(symbol=symbol, venue="XSIM")
                 ids.append(str(inst.id))
-                catalog.write_data([inst])
-                catalog.write_data([TestDataStubs.quote_tick(inst, price, price + 0.01,
+                catalog.write_instruments([inst])
+                catalog.write_quotes([quote_tick(inst, price, price + 0.01,
                                     ts_event=t-1, ts_init=t)
                                     for t in (OPEN + SECOND, OPEN + 4*SECOND, OPEN + 6*SECOND)])
                 kind = BarType.from_str(f"{inst.id}-1-MINUTE-LAST-EXTERNAL")
                 p = inst.make_price(100)
-                catalog.write_data([Bar(kind, p, p, p, p, inst.make_qty(price),
-                                        OPEN + SECOND, OPEN + SECOND)])
+                catalog.write_bars([Bar(kind, p, p, p, p, inst.make_qty(price), t, t)
+                                    for t in (OPEN - 86400*SECOND, OPEN + SECOND)])
             venue = dict(name="XSIM", account_type="CASH", oms_type="NETTING",
                          starting_balances=["6000 USD"], liquidity_consumption=True,
-                         fee_model=dict(fee_model_path="nautilus_trader.backtest.models:FixedFeeModel",
-                                        config_path="nautilus_trader.backtest.config:FixedFeeModelConfig",
+                         fee_model=dict(fee_model_path="nautilus_trader.execution:FixedFeeModel",
                                         config=dict(commission="1 USD")),
-                         latency_model=dict(latency_model_path="nautilus_trader.backtest.models:LatencyModel",
-                                            config_path="nautilus_trader.backtest.config:LatencyModelConfig",
+                         latency_model=dict(latency_model_path="nautilus_trader.execution:StaticLatencyModel",
                                             config=dict(base_latency_nanos=10_000_000)))
-            data = dict(data_cls="nautilus_trader.model.data:QuoteTick", instrument_ids=ids,
+            data = dict(data_cls="nautilus_trader.model:QuoteTick", instrument_ids=ids,
                         start_time=OPEN, end_time=OPEN + 6*SECOND)
             session = dict(date="2024-01-02", settlement_date="2024-01-04", at_ns=str(OPEN-SECOND),
                            regime="bad", outcome=1,
                            open_ns=str(OPEN), close_ns=str(OPEN+6*SECOND))
             profile = dict(allow=["backtest"], catalog=root, stream_by_day=True, session_schedule=[session],
-                           run=dict(venues=[venue], data=[data], chunk_size=1))
+                           run=dict(venues=[venue], data=[data], chunk_size=1,
+                                    engine=dict(logging=dict(bypass_logging=True),
+                                                cache=dict(tick_capacity=4, bar_capacity=260))))
             study = dict(windowed=True, config=dict(offset_ns=SECOND, horizon_ns=3*SECOND, max_age_ns=SECOND,
                                      end_buffer_ns=SECOND), execute=False, factors=[])
             request = dict(schema=3, kind="backtest", id="2b26314a-cbc9-412c-8fc0-c5099214eadb",
@@ -195,7 +194,7 @@ class NativeStudyTest(unittest.TestCase):
             study["config"] = original
             del study["pairedObservation"]
             study["execute"] = True
-            profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model.data:Bar",
+            profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model:Bar",
                                                bar_spec="1-MINUTE-LAST"))
             path = Path(root) / "profile.json"
             path.write_text(json.dumps(profile))
@@ -210,10 +209,54 @@ class NativeStudyTest(unittest.TestCase):
             with self.assertRaises(ReceiverError):
                 replay()
             venue["bar_execution"] = False
-            study["factors"] = [dict(source="from nautilus_trader.model.data import BarType\n" + SCORE.replace(
+            study["factors"] = [dict(source="from nautilus_trader.model import BarType\n" + SCORE.replace(
                 "VALUE", 'int(self.cache.bar(BarType.from_str(f"{i}-1-MINUTE-LAST-EXTERNAL")).volume)'))]
             observed = replay()
             self.assertFalse(observed["market"]["barExecution"])
             self.assertEqual(observed["market"]["openingSnapshots"], 2)
             self.assertEqual(observed["factor"]["examples"][0]["selected"], ["AAA.XSIM"])
             self.assertEqual(observed["costs"], account["costs"])
+            profile["run"]["engine"]["catalogs"] = [dict(path=root)]
+            study["factors"] = [dict(source="""
+from datetime import datetime, timezone
+from nautilus_ext.factor import Factor
+from nautilus_trader.model.identifiers import InstrumentId
+from nautilus_trader.model import BarType
+
+TOPIC = "data.bars.*"
+
+class Signal(Factor):
+    def on_start(self):
+        super().on_start()
+        self.bars = []
+        self.msgbus.subscribe(topic=TOPIC, handler=self.bars.append)
+        self.request_bars(BarType.from_str('AAA.XSIM-1-MINUTE-LAST-EXTERNAL'),
+                          start=datetime(2024, 1, 1, 14, 30, tzinfo=timezone.utc),
+                          end=datetime(2024, 1, 1, 15, tzinfo=timezone.utc))
+
+    def on_historical_bars(self, bars):
+        self.history = bars
+
+    def on_stop(self):
+        self.msgbus.unsubscribe(TOPIC, self.bars.append)
+        super().on_stop()
+
+    def on_quote_tick(self, tick):
+        super().on_quote_tick(tick)
+        self.received = tick
+
+    def score(self, quotes):
+        cache = self.cache
+        assert len(self.history) == 1 and self.history[0].ts_init < self.bars[0].ts_init
+        assert len(self.bars) == len(cache.bar_types()) == 2
+        assert isinstance(self.received.instrument_id, InstrumentId)
+        assert cache.quote_tick(self.received.instrument_id) == self.received
+        return {i: int(cache.bar(cache.bar_types(i)[0]).volume) for i in quotes}
+""")]
+            archived = replay()
+            del profile["run"]["engine"]["catalogs"]
+            self.assertEqual(archived["factor"], observed["factor"])
+            self.assertEqual(archived["market"]["adaptedSignalAPIs"]["signal_0"], [
+                "bar_types", "data.bars.*", "msgbus.subscribe", "msgbus.unsubscribe",
+                "nautilus_trader.model.identifiers", "on_quote_tick", "quote_tick",
+            ])

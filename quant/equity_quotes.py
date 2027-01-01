@@ -3,20 +3,26 @@ import argparse
 from collections import defaultdict
 import csv
 from datetime import date
+from itertools import chain
 import json
 from pathlib import Path
-import shutil
 from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from nautilus_trader.model.data import QuoteTick
-from nautilus_trader.model.identifiers import InstrumentId
-from nautilus_trader.model.instruments import Equity
-from nautilus_trader.model.objects import Currency, FIXED_PRECISION, Price, Quantity
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
-from nautilus_trader.persistence.catalog.parquet import _timestamps_to_filename
+from nautilus_trader.model import Currency, Equity, FIXED_PRECISION, InstrumentId, Price, Quantity, QuoteTick
+from nautilus_trader.persistence import ParquetDataCatalog
+
+from nautilus_ext.catalog_window import TAPE, _stamp, native_batch, parquet_files, read_instruments
+
+
+def partition_name(start, end):
+    return f"{_stamp(start)}_{_stamp(end)}.parquet"
+
+
+def native_table(reader):
+    return pa.Table.from_batches(native_batch(b) for b in reader.iter_batches(use_threads=False))
 
 
 def read_lot_sizes(path):
@@ -82,8 +88,8 @@ def whole_sizes(column, side, path):
 
 def convert_snapshot_days(quotes, path, directory, metadata, days, previous_end):
     # A symbol's SIP partition can cover several days in the same month.
-    table = quotes.read(use_threads=False)
-    events = table["ts_event"].combine_chunks().view(pa.timestamp("ns")).cast(pa.date32())
+    table = native_table(quotes)
+    events = table["ts_event"].cast(pa.date32())
     # Nautilus merges partition metadata per instrument. Keep varying sizes in the dated coverage CSV.
     metadata.update({b"sip_output_size_unit": b"shares", b"sip_lot_conversion": b"dated"})
     count = 0
@@ -91,7 +97,7 @@ def convert_snapshot_days(quotes, path, directory, metadata, days, previous_end)
         part = table.filter(pc.equal(events, day))
         if not len(part):
             continue
-        bounds = pc.min_max(part["ts_init"])
+        bounds = pc.min_max(part["ts_init"].cast(pa.int64()))
         start, end = bounds["min"].as_py(), bounds["max"].as_py()
         if start <= previous_end:
             raise ValueError(f"Overlapping quote partitions for {row['instrument_id']}: {path}")
@@ -101,7 +107,7 @@ def convert_snapshot_days(quotes, path, directory, metadata, days, previous_end)
             lots = whole_sizes(column, side, path).cast(pa.int64())
             shares = pc.multiply_checked(lots, size).cast(pa.decimal128(38, FIXED_PRECISION))
             part = part.set_column(part.schema.get_field_index(side), part.schema.field(side), shares.view(column.type))
-        with (directory / _timestamps_to_filename(start, end)).open("xb") as stream:
+        with (directory / partition_name(start, end)).open("xb") as stream:
             pq.write_table(part.replace_schema_metadata(metadata), stream, compression="zstd")
         previous_end = end
         row["quotes"] += len(part)
@@ -117,7 +123,7 @@ def copy_quotes(path, destination, identifier, previous_end, units, one_share_pe
         if schema.metadata[b"instrument_id"].decode() != identifier:
             raise ValueError(f"Expected {identifier} in {path}")
         size_unit = sip_size_unit(path, units, schema.metadata)
-        metadata = {**schema.metadata, b"size_precision": b"0"}
+        metadata = {**schema.metadata, b"size_precision": b"0", b"type_name": b"QuoteTick"}
         if size_unit:
             metadata.setdefault(b"sip_source_size_unit", size_unit.encode())
         if days is not None:
@@ -129,19 +135,20 @@ def copy_quotes(path, destination, identifier, previous_end, units, one_share_pe
                 raise ValueError(f"SIP round lots are not shares: {path}. Supply --lot-sizes "
                                  "or use --one-share-per-lot for sensitivity only")
             metadata[b"assumed_shares_per_round_lot"] = b"1"
-        schema = schema.with_metadata(metadata)
+        batches = map(native_batch, quotes.iter_batches(use_threads=False))
+        first = next(batches, None)
+        if first is None:
+            raise ValueError(f"Empty quote partition: {path}")
         end = previous_end
-        with pq.ParquetWriter(destination, schema, compression="zstd") as writer:
-            for batch in quotes.iter_batches(use_threads=False):
-                bounds = pc.min_max(batch.column("ts_init"))
+        with pq.ParquetWriter(destination, first.schema.with_metadata(metadata), compression="zstd") as writer:
+            for batch in chain((first,), batches):
+                bounds = pc.min_max(batch.column("ts_init").cast(pa.int64()))
                 if bounds["min"].as_py() <= previous_end:
                     raise ValueError(f"Overlapping quote partitions for {identifier}: {path}")
                 end = max(end, bounds["max"].as_py())
                 for side in ("bid_size", "ask_size"):
                     whole_sizes(batch.column(side), side, path)
                 writer.write_batch(batch)
-        if end == previous_end:
-            raise ValueError(f"Empty quote partition: {path}")
         return quotes.metadata.num_rows, end, int(schema.metadata[b"price_precision"])
 
 
@@ -154,15 +161,15 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
         raise ValueError("Choose either dated lot sizes or one-share sensitivity")
     lots = read_lot_sizes(lot_sizes) if lot_sizes is not None else {}
     requested = {key for key, _ in lots}
-    catalog = ParquetDataCatalog(str(source))
-    instruments = {str(item.id) for item in catalog.instruments(Equity)}
+    equities = [inst for inst in read_instruments(source) if isinstance(inst, Equity)]
+    instruments = {str(inst.id) for inst in equities}
     if assume_equities is not None:
         if instruments or quote_root:
             raise ValueError("Assumed equities require a quote-only source without a separate quote root")
         currency = Currency.from_str(assume_equities, strict=True)
         if currency is None:
             raise ValueError(f"Unknown currency: {assume_equities}")
-        instruments = requested or {p.parent.name for p in source.glob("data/quote_tick/*/*.parquet")}
+        instruments = requested or {p.parent.name for kind in TAPE[QuoteTick] for p in source.glob(f"data/{kind}/*/*.parquet")}
         if not instruments:
             raise ValueError("No QuoteTick files in source catalog")
     if not instruments:
@@ -171,27 +178,25 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
         instruments &= requested
     partitions = defaultdict(list)
     if quote_root:
-        for path in quote_root.rglob("data/quote_tick/*/*.parquet"):
-            if not lots or (path.parent.name, path.name[:7]) in lots:
-                partitions[path.parent.name].append(path)
+        for kind in TAPE[QuoteTick]:
+            for path in quote_root.rglob(f"data/{kind}/*/*.parquet"):
+                if not lots or (path.parent.name, path.name[:7]) in lots:
+                    partitions[path.parent.name].append(path)
     output.parent.mkdir(parents=True, exist_ok=True)
-    rows = covered = 0
+    rows = 0
     units = {}
     with TemporaryDirectory(dir=output.parent) as work:
         target = Path(work) / "catalog"
-        if assume_equities is None and not lots:
-            shutil.copytree(source / "data/equity", target / "data/equity")
-        definitions = []
+        definitions, covered_ids = [], set()
         for identifier in sorted(instruments):
-            directory = Path(catalog._make_path(QuoteTick, identifier))
-            files = partitions[directory.name] if quote_root else list(directory.glob("*.parquet"))
+            files = partitions[identifier] if quote_root else list(map(Path, parquet_files(source, QuoteTick, identifier)))
             if lots and not quote_root:
                 files = [f for f in files if (identifier, f.name[:7]) in lots]
             if not files:
                 if lots:
                     continue
                 raise ValueError(f"No quotes for {identifier}")
-            destination = target / directory.relative_to(source)
+            destination = target / "data/quotes" / files[0].parent.name
             destination.mkdir(parents=True)
             previous_end = -1
             precision = None
@@ -208,20 +213,17 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
             if precision is None:
                 destination.rmdir()
                 continue
-            covered += 1
+            covered_ids.add(identifier)
             if assume_equities is not None:
                 key = InstrumentId.from_str(identifier)
                 # Represent stored prices exactly. This is not a historical exchange tick rule.
                 tick = Price.from_raw(10 ** (FIXED_PRECISION - precision), precision)
-                definitions.append(Equity(key, key.symbol, currency, precision, tick,
-                                          Quantity.from_int(1), 0, 0, info={"source": "assumed_from_quotes"}))
-            elif lots:
-                equity = Path(catalog._make_path(Equity, identifier))
-                shutil.copytree(equity, target / equity.relative_to(source))
-        if not covered:
+                definitions.append(Equity(key, key.symbol, currency, precision, tick, 0, 0,
+                                          lot_size=Quantity.from_int(1), info={"source": "assumed_from_quotes"}))
+        if not covered_ids:
             raise ValueError("No matching dated SIP snapshots")
-        if definitions:
-            ParquetDataCatalog(str(target)).write_data(definitions)
+        ParquetDataCatalog(str(target)).write_instruments(
+            definitions or [item for item in equities if str(item.id) in covered_ids])
         if units:
             sizes = {"sourceUnits": sorted(set(units.values())), "outputUnit": "shares"}
             if lots:
@@ -231,7 +233,7 @@ def import_equity_quotes(source, output, quote_root=None, *, assume_equities=Non
                 sizes["assumedSharesPerRoundLot"] = 1
             (target / "sip-quote-units.json").write_text(json.dumps(sizes))
         target.rename(output)
-    result = {"instruments": covered, "quotes": rows}
+    result = {"instruments": len(covered_ids), "quotes": rows}
     if units:
         result["sipQuoteUnits"] = sizes
     if definitions:

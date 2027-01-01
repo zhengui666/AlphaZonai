@@ -6,14 +6,14 @@ from math import isfinite
 from uuid import uuid4
 
 import pandas as pd
-from nautilus_trader.analysis import ProfitFactor, ReportProvider, WinRate
-from nautilus_trader.core.datetime import unix_nanos_to_dt
-from nautilus_trader.model.enums import OrderSide
-from nautilus_trader.model.identifiers import AccountId, StrategyId
+from nautilus_trader.analysis import ProfitFactor, WinRate
+from nautilus_trader.analysis.reporter import ReportProvider
+from nautilus_trader.core import unix_nanos_to_iso8601
+from nautilus_trader.model import AccountId, OrderSide, StrategyId
 
 
 def timestamp(ns):
-    return unix_nanos_to_dt(ns).isoformat(timespec="nanoseconds")
+    return unix_nanos_to_iso8601(ns)
 
 
 class PerformanceReports(ReportProvider):
@@ -71,7 +71,7 @@ class PerformanceReports(ReportProvider):
         if since is not None:
             # A late earlier-dated event can move a native order's ts_last backwards.
             orders = [o for o in orders if o.filled_qty > 0 and (
-                o.ts_last >= since or any(event.ts_event >= since for event in o.events)
+                o.ts_last >= since or any(event.ts_event >= since for event in o.events())
             )]
         fill_report = cls.generate_fills_report(orders)
         for fill in fill_report.itertuples():
@@ -84,7 +84,7 @@ class PerformanceReports(ReportProvider):
                 amount, currency = commission.rsplit(" ", 1)
                 fees[currency] += Decimal(amount)
             fills.append({
-                "time": fill.ts_event.isoformat(timespec="nanoseconds"), "tradeId": fill.trade_id,
+                "time": timestamp(fill.ts_event.value), "tradeId": fill.trade_id,
                 "orderId": fill.Index, "positionId": None if pd.isna(fill.position_id) else fill.position_id,
                 "instrument": fill.instrument_id,
                 "side": fill.order_side, "quantity": fill.last_qty, "price": fill.last_px,
@@ -105,7 +105,7 @@ class PerformanceReports(ReportProvider):
             if since is not None and position.ts_closed and position.ts_closed < since:
                 continue
             position_id = str(position.id)
-            # v1.231 appends "-<uuid>" to a NETTING snapshot's original ID.
+            # Nautilus appends "-<uuid>" to a NETTING snapshot's original ID.
             cycle = (position_id[:-37] if snapshot else position_id, position.ts_opened, str(position.opening_order_id))
             if cycle in seen:
                 continue
@@ -117,15 +117,16 @@ class PerformanceReports(ReportProvider):
             if position.ts_closed and realized is not None:
                 closed[currency].append((position.ts_closed, realized.as_decimal()))
             instrument = str(position.instrument_id)
-            trade_ids = position.trade_ids
+            # trade_ids() is unordered in 2.0. The opening fill must survive a coverage cutoff.
+            trade_ids = [str(event.trade_id) for event in position.events()]
             positions.append({
                 "id": position_id, "instrument": instrument,
                 "side": "LONG" if position.entry == OrderSide.BUY else "SHORT",
                 "opened": timestamp(position.ts_opened), "closed": timestamp(position.ts_closed) if position.ts_closed else None,
                 "quantity": str(position.quantity), "peakQuantity": str(position.peak_qty),
                 "realizedPnl": str(realized) if realized is not None else None,
-                "tradeIds": [tid for tid in map(str, trade_ids) if included_trades is None or (instrument, tid) in included_trades],
-                **({"openingTradeId": str(trade_ids[0])} if since is not None and trade_ids else {}),
+                "tradeIds": [tid for tid in trade_ids if included_trades is None or (instrument, tid) in included_trades],
+                **({"openingTradeId": trade_ids[0]} if since is not None and trade_ids else {}),
             })
         positions.sort(key=lambda position: (position["opened"], position["id"]))
         balances = []

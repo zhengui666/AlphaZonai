@@ -1,5 +1,5 @@
 import {spawn,execFileSync} from 'node:child_process';
-import {mkdirSync,chmodSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,chmodSync,writeFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 import pkg from '../../package.json' with {type:'json'};
 
@@ -43,8 +43,11 @@ ${disabled.map(key=>key+' = false').join('\n')}
   let version:string;
   try{
     version=execFileSync('bwrap',[...args,'/bin/codex','--version'],{encoding:'utf8',timeout:10000,stdio:'pipe'}).trim();
-  }catch{throw Error('SANDBOX_UNAVAILABLE');}
-  if(version!=='codex-cli '+pkg.dependencies['@openai/codex'])throw new Error('Codex binary version mismatch');
+  }catch{
+    if(!existsSync(binary)||!existsSync(binary+'-code-mode-host'))throw Error('CODEX_BINARY_UNAVAILABLE');
+    throw Error('SANDBOX_UNAVAILABLE');
+  }
+  if(version!=='codex-cli '+pkg.dependencies['@openai/codex'])throw Error('CODEX_BINARY_UNAVAILABLE');
   return [...args,'/bin/codex','app-server','--listen','stdio://','--strict-config'];
 }
 

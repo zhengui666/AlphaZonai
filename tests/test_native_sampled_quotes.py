@@ -2,25 +2,25 @@ import sys
 import unittest
 from pathlib import Path
 
-from nautilus_trader.backtest.config import BacktestDataConfig, BacktestEngineConfig
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.enums import AccountType, OmsType
-from nautilus_trader.model.objects import Money
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel
+from nautilus_trader.model import AccountType, Money, OmsType
+
+from native_inputs import equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from nautilus_ext.actor import check_callbacks
+from nautilus_ext.catalog_window import select_data
 from nautilus_ext.sampled_quotes import MINUTE_NS as M, SampledQuoteFactor
 from strategy_backtest import SessionSchedule
 
 
-A = TestInstrumentProvider.equity(symbol="A", venue="XSIM")
+A = equity(symbol="A", venue="XSIM")
 T = 1_700_000_000_000_000_000
 
 
 def q(t, bid, ask):
-    return TestDataStubs.quote_tick(A, bid, ask, ts_init=t, ts_event=t)
+    return quote_tick(A, bid, ask, ts_init=t, ts_event=t)
 
 
 class Probe(SampledQuoteFactor):
@@ -37,22 +37,23 @@ class Probe(SampledQuoteFactor):
 
 class NativeSampledQuoteTest(unittest.TestCase):
     def replay(self, events):
-        en = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
+        en = BacktestEngine(BacktestEngineConfig(bypass_logging=True))
         self.addCleanup(en.dispose)
-        en.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("6000 USD")])
+        en.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("6000 USD")],
+                     fee_model=FixedFeeModel(Money.from_str("0 USD")))
         en.add_instrument(A)
         en.add_data(events)
         end=T+4*M
         row = dict(date="2024-01-02", settlement_date="2024-01-03", at_ns=str(T-1),
                    open_ns=str(T), close_ns=str(end))
-        en.add_actor(SessionSchedule([row], [BacktestDataConfig(catalog_path="/unused",
-                      data_cls="nautilus_trader.model.data:QuoteTick", instrument_ids=[str(A.id)],
-                      start_time=T, end_time=end)], T-2, end))
+        data = [dict(data_cls="nautilus_trader.model:QuoteTick", instrument_ids=[str(A.id)], start_time=T, end_time=end)]
+        en.add_actor(SessionSchedule([row], select_data(data, T-2, end), T-2, end))
         factor=Probe()
         en.add_actor(factor)
         decisions=[]
-        en.kernel.msgbus.subscribe("factor.decision", decisions.append)
+        factor.subscribe_topic("factor.decision", decisions.append)
         en.run(start=T-2,end=end)
+        check_callbacks()
         self.assertEqual(len(decisions),1)
         return factor.samples, decisions[0]
 

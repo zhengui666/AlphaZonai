@@ -16,6 +16,7 @@ const missingHistory=/no rollout found|(?:thread|rollout).*?(?:not found|no such
 function classify(error:unknown){
   const code=error instanceof TurnError?error.code:'';
   const detail=code+' '+(error instanceof Error?error.message:'');
+  if(error instanceof Error&&error.message==='CODEX_BINARY_UNAVAILABLE')return error.message;
   if(/unauthorized|authenticat|login required|invalid api key|401/i.test(detail))return 'MODEL_AUTH_REQUIRED';
   if(/usageLimitExceeded|spendLimitExceeded|quota|credits exhausted/i.test(detail))return 'MODEL_QUOTA';
   if(/rateLimit|rate limit|429/i.test(detail))return 'MODEL_RATE_LIMIT';

@@ -1,8 +1,9 @@
 """Provide minute observations from the venue tape without sending them to the venue."""
 from types import MappingProxyType
 
-from nautilus_trader.model.data import QuoteTick
+from nautilus_trader.model import QuoteTick
 
+from .actor import callback
 from .factor import Factor, fresh_quote, quote_key
 
 
@@ -31,7 +32,7 @@ class SampledQuoteFactor(Factor):
                                     closed - 1, self._sample_event, allow_past=False,
                                     fire_immediately=True)
 
-    def on_quote_tick(self, tick):
+    def on_quote(self, tick):
         if tick.instrument_id not in self._members:
             return
         rows = self._source.setdefault(tick.instrument_id, [])
@@ -45,6 +46,7 @@ class SampledQuoteFactor(Factor):
     def on_sampled_quote(self, tick):
         """Consume a derived observation; do not override the raw quote callback."""
 
+    @callback
     def _sample_event(self, event):
         self._sample(event.ts_event)
 
@@ -64,6 +66,7 @@ class SampledQuoteFactor(Factor):
                     self.on_sampled_quote(sample)
                 break
 
+    @callback
     def _decide(self, event):
         at = event.ts_event
         opened = int(self.session["open_ns"])
@@ -72,8 +75,9 @@ class SampledQuoteFactor(Factor):
         self._sample(at)
         features = MappingProxyType(dict(self._sampled))
         venue = {}
+        quote = self.cache.quote
         for iid in features:
-            q = self.cache.quote_tick(iid)
+            q = quote(iid)
             rows = self._source.get(iid, ())
             if q is not None and rows and not rows[-1][1] and quote_key(q) == quote_key(rows[-1][0]):
                 venue[iid] = q

@@ -5,25 +5,25 @@ from pathlib import Path
 import sys
 import unittest
 
-from nautilus_trader.backtest.config import BacktestDataConfig, BacktestEngineConfig
-from nautilus_trader.backtest.engine import BacktestEngine
-from nautilus_trader.config import LoggingConfig
-from nautilus_trader.model.enums import AccountType, OmsType
-from nautilus_trader.model.objects import Money
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
-from nautilus_trader.test_kit.stubs.data import TestDataStubs
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel
+from nautilus_trader.model import AccountType, Money, OmsType
+
+from native_inputs import equity, quote_tick
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
+from nautilus_ext.actor import check_callbacks
+from nautilus_ext.catalog_window import select_data
 from nautilus_ext.factor import Factor, fresh_quote
 from strategy_backtest import SessionSchedule, report_number
 
 T = 1_700_000_000_000_000_000
 DAY = 86_400_000_000_000
-A, B, C = [TestInstrumentProvider.equity(symbol=s, venue="XSIM") for s in ("AAA", "BBB", "CCC")]
+A, B, C = [equity(symbol=s, venue="XSIM") for s in ("AAA", "BBB", "CCC")]
 
 
 def tick(instrument, receipt, bid=10, ask=10.01, lag=0):
-    return TestDataStubs.quote_tick(instrument, bid, ask, ts_event=T+receipt-lag, ts_init=T+receipt)
+    return quote_tick(instrument, bid, ask, ts_event=T+receipt-lag, ts_init=T+receipt)
 
 
 class Signal(Factor):
@@ -38,9 +38,10 @@ class FactorTest(unittest.TestCase):
             report_number(Decimal("NaN"))
 
     def replay(self, factor, ticks, sessions=((100, (A, B)),), others=()):
-        engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
+        engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True))
         self.addCleanup(engine.dispose)
-        engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("6000 USD")])
+        engine.add_venue(A.id.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("6000 USD")],
+                         fee_model=FixedFeeModel(Money.from_str("0 USD")))
         for inst in (A, B, C):
             engine.add_instrument(inst)
         engine.add_data(ticks)
@@ -50,15 +51,24 @@ class FactorTest(unittest.TestCase):
             end = start + length
             rows.append(dict(date=f"2023-11-{14+day}", at_ns=str(start-5), open_ns=str(start),
                              close_ns=str(end), roster_value={str(i.id): day for i in members}))
-            configs.append(BacktestDataConfig(catalog_path="/empty", data_cls="nautilus_trader.model.data:QuoteTick",
-                                              instrument_ids=[str(i.id) for i in members], start_time=start, end_time=end))
-        engine.add_actor(SessionSchedule(rows, configs, T-10, end))
+            configs.append(dict(data_cls="nautilus_trader.model:QuoteTick", instrument_ids=[str(i.id) for i in members],
+                                start_time=start, end_time=end))
+        engine.add_actor(SessionSchedule(rows, select_data(configs, T-10, end), T-10, end))
         engine.add_actor(factor)
         for actor in others:
             engine.add_actor(actor)
-        engine.kernel.msgbus.subscribe(topic="factor.decision", handler=emitted.append)
+        factor.subscribe_topic("factor.decision", emitted.append)
         engine.run(start=T-10, end=end)
+        check_callbacks()
         return emitted
+
+    def test_signal_failure_reaches_the_receiver(self):
+        class Invalid(Factor):
+            def score(self, quotes):
+                raise ValueError("invalid signal")
+
+        with self.assertRaisesRegex(ValueError, "invalid signal"):
+            self.replay(Invalid(offset_ns=0, horizon_ns=1, max_age_ns=0), [tick(A, 0)])
 
     def test_signal_exit_clock_includes_last_second(self):
         second = 1_000_000_000

@@ -1,13 +1,11 @@
 """Leg into and out of one intraday vertical using native IOC orders."""
 from decimal import Decimal
 
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OptionKind, OrderSide, TimeInForce
-from nautilus_trader.model.instruments import OptionContract
+from nautilus_trader.model import OptionContract, OptionKind, OrderSide, TimeInForce
 
 from .execution import CashExecution
 from .factor import quote_key
-from .fees import AlpacaRetailOptionsRule, DailyEquityAssessment, affordable_contracts
+from .fees import USD, AlpacaRetailOptionsRule, DailyEquityAssessment, affordable_contracts
 
 
 class VerticalCreditExecution(CashExecution):
@@ -22,7 +20,7 @@ class VerticalCreditExecution(CashExecution):
                             incompleteSelections=0, nonCreditSelections=0)
 
     def entry_cash_available_usd(self):
-        if self._legs and (self._pending or self.cache.positions_open(strategy_id=self.id)):
+        if self._legs and (self._pending or self.cache.positions_open(strategy_id=self.strategy_id)):
             return Decimal(0)
         return super().entry_cash_available_usd()
 
@@ -36,7 +34,7 @@ class VerticalCreditExecution(CashExecution):
             return
         if self._terminal_invalid is not None:
             return
-        if self._legs and not self._pending and not self.cache.positions_open(strategy_id=self.id):
+        if self._legs and not self._pending and not self.cache.positions_open(strategy_id=self.strategy_id):
             self._reset_pair()
         if self._legs:
             if (all(leg.id in decision.quotes for leg in self._legs)
@@ -108,7 +106,7 @@ class VerticalCreditExecution(CashExecution):
         self._counts["pairedContractsRequested"] += qty
         for leg in self._legs:
             self._watched[leg.id] = now
-            self.subscribe_quote_ticks(leg.id)
+            self.subscribe_quotes(leg.id)
         self._send_leg(hedge, OrderSide.BUY, qty, hedge_quote)
 
     @property
@@ -118,7 +116,7 @@ class VerticalCreditExecution(CashExecution):
     def _entry_quote(self, leg, decision, now, *, selling=False):
         quote = decision.pricing_quotes.get(leg.id)
         if (not self._fresh(quote, now) or quote.instrument_id != leg.id
-                or quote_key(quote) != quote_key(self.cache.quote_tick(leg.id))):
+                or quote_key(quote) != quote_key(self.cache.quote(leg.id))):
             self._counts["invalidEntryQuote"] += 1
             return None
         ask, bid = quote.ask_price.as_decimal(), quote.bid_price.as_decimal()
@@ -138,7 +136,7 @@ class VerticalCreditExecution(CashExecution):
         return fee
 
     def _position(self, leg):
-        positions = self.cache.positions_open(strategy_id=self.id, instrument_id=leg.id)
+        positions = self.cache.positions_open(strategy_id=self.strategy_id, instrument_id=leg.id)
         return positions[0] if positions else None
 
     def _send_leg(self, leg, side, requested, quote, position=None):
@@ -167,7 +165,7 @@ class VerticalCreditExecution(CashExecution):
         self.submit_order(order, position_id=None if entry else position.id)
         return True
 
-    def on_quote_tick(self, quote):
+    def on_quote(self, quote):
         # No action while both legs are held outside the liquidation windows.
         if self._phase == "held" and quote.ts_init < self._first_slot:
             return
@@ -194,7 +192,7 @@ class VerticalCreditExecution(CashExecution):
         if slot is not None or (self._phase == "short" and now >= self._entry_end):
             self._phase = "unwind"
         if self._phase == "short":
-            quote = self.cache.quote_tick(short.id)
+            quote = self.cache.quote(short.id)
             if not self._fresh(quote, now):
                 self._phase = "unwind"
                 return
@@ -213,18 +211,16 @@ class VerticalCreditExecution(CashExecution):
         if self._phase == "unwind":
             leg, side, position = ((short, OrderSide.BUY, short_position) if short_position
                                    else (hedge, OrderSide.SELL, long_position))
-            quote = self.cache.quote_tick(leg.id)
+            quote = self.cache.quote(leg.id)
             if self._fresh(quote, now, selling=side == OrderSide.SELL) and quote.ts_init > self._watched[leg.id]:
                 if self._send_leg(leg, side, int(position.quantity), quote, position) and slot is not None:
                     self._slot_attempts[slot] += 1
 
-    def on_order_event(self, event):
-        pending = self._pending.get(event.client_order_id)
-        super().on_order_event(event)
-        if pending is None or event.client_order_id in self._pending or self._phase == "unwind":
+    def _order_closed(self, order, event):
+        super()._order_closed(order, event)
+        if self._phase == "unwind":
             return
-        order, _ = pending
-        if self._phase == "hedge" and order.filled_qty:
+        if self._phase == "hedge" and not order.filled_qty.is_zero():
             self._phase = "short"
         elif self._phase == "short":
             hedge = self._position(self._legs[0])

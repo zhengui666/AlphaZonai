@@ -1,6 +1,6 @@
 # Ordered native L2 history
 
-An isolated historical profile can set `"ordered_history": true` for native `OrderBookDelta` and `TradeTick` input on an L2 venue. Use one singular `instrument_id` per book selector with Nautilus 1.231 and `run.chunk_size` from 1 to 65536. This path is for observation only: do not enable execution, quote synthesis, separate engine-managed catalogs, or day-streamed queries.
+An isolated historical profile can set `"ordered_history": true` for native `OrderBookDelta` and `TradeTick` input on an L2 venue. Use one singular `instrument_id` per book selector and `run.chunk_size` from 1 to 65536. This path is for observation only: do not enable execution, quote synthesis, separate engine-managed catalogs, or day-streamed queries.
 
 Place `history-order.jsonl` at the catalog root (up to 256 MiB total; up to 4 MiB per receipt group). The receiver streams one receipt group at a time without retaining the whole index. Each line is `[ts_init_ns, events]` for a receipt timestamp with **more than one** native row, including a single snapshot whose rows have the same receipt time:
 

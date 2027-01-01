@@ -21,7 +21,7 @@ FACTOR_ERRORS = {"AttributeError", "KeyError", "NameError", "TypeError", "IndexE
                  "UnboundLocalError", "OverflowError", "AssertionError", "RuntimeError"}
 
 SCHEMA = 3
-NAUTILUS = "1.231.0"
+NAUTILUS = "2.0.0rc12"
 WORKER = Path(__file__).with_name("strategy_backtest.py")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
@@ -321,14 +321,16 @@ def describe(path):
         venue, = profile["run"]["venues"]
         data = profile["run"]["data"]
         kinds = {d["data_cls"].split(":")[-1] for d in data}
-        bar_specs = set()
+        bar_specs, bar_types = set(), set()
         for d in data:
             if d["data_cls"].split(":")[-1] != "Bar":
                 continue
             if d.get("bar_types"):
-                bar_specs.update("-".join(name.rsplit("-", 4)[1:]) for name in d["bar_types"] if name.count("-") >= 4)
+                bar_types.update(d["bar_types"])
             elif d.get("bar_spec") and (d.get("instrument_id") or d.get("instrument_ids")):
                 bar_specs.add(f'{d["bar_spec"]}-EXTERNAL')
+        # A daily selector can repeat the same BarType over thousands of sessions.
+        bar_specs.update("-".join(name.rsplit("-", 4)[1:]) for name in bar_types if name.count("-") >= 4)
         try:
             chosen = validate_ordered_profile(profile, data, kinds) if ordered else roster_kinds(kinds)
             if ordered:

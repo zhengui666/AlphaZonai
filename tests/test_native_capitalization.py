@@ -5,9 +5,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.objects import Price, Quantity
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
+from nautilus_trader.model import Bar, BarType, Price, Quantity
+from nautilus_trader.persistence import ParquetDataCatalog
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.capitalization import Capitalization
@@ -26,7 +25,7 @@ class NativeCapitalizationTest(unittest.TestCase):
     def setUp(self):
         root = TemporaryDirectory()
         self.addCleanup(root.cleanup)
-        self.catalog = ParquetDataCatalog(root.name)
+        self.catalog = Path(root.name)
 
     def test_release_is_causal_with_one_nanosecond_between_formations(self):
         events = []
@@ -42,7 +41,7 @@ class NativeCapitalizationTest(unittest.TestCase):
 
         kind = BarType.from_str("ABC.SIP-1-DAY-LAST-EXTERNAL")
         price = Price.from_str("1.50")
-        self.catalog.write_data([Bar(kind, price, price, price, price, Quantity.from_int(5), T-10, T)])
+        ParquetDataCatalog(str(self.catalog)).write_bars([Bar(kind, price, price, price, price, Quantity.from_int(5), T-10, T)])
         with patch("nautilus_ext.capitalization.Capitalization", Observer):
             before, after = classify(self.catalog, SESSIONS, [REQUEST, dict(REQUEST, formation_ns=T)],
                                      100, 150, 1, 180)
@@ -50,6 +49,14 @@ class NativeCapitalizationTest(unittest.TestCase):
         self.assertEqual(before["eligibility"], "unavailable")
         self.assertNotIn("market_cap", before)
         self.assertEqual(after["market_cap"], 150)
+
+    def test_duplicate_release_error_reaches_the_importer(self):
+        kind = BarType.from_str("ABC.SIP-1-DAY-LAST-EXTERNAL")
+        price = Price.from_str("1.50")
+        bar = Bar(kind, price, price, price, price, Quantity.from_int(5), T-10, T)
+        ParquetDataCatalog(str(self.catalog)).write_bars([bar, bar])
+        with self.assertRaisesRegex(ValueError, "Duplicate daily Bar"):
+            list(classify(self.catalog, SESSIONS, [REQUEST], 100, 150, 1, 180))
 
     def test_all_empty_sessions_preserve_requests_without_prices(self):
         missing, unresolved = classify(self.catalog, SESSIONS, [REQUEST, dict(REQUEST, status="unknown")],

@@ -6,23 +6,68 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from nautilus_trader.model.data import BookOrder, OrderBookDelta, TradeTick
-from nautilus_trader.model.enums import AggressorSide, BookAction, OrderSide, RecordFlag
-from nautilus_trader.model.identifiers import InstrumentId, TradeId
-from nautilus_trader.model.objects import Price, Quantity
+from nautilus_trader.backtest import BacktestEngine, BacktestEngineConfig
+from nautilus_trader.execution import FixedFeeModel
+from nautilus_trader.model import (AccountType, AggressorSide, BookAction, BookOrder, BookType, InstrumentId,
+                                   Money, OmsType, OrderBookDelta, OrderSide, Price, Quantity, RecordFlag,
+                                   TradeId, TradeTick)
+from nautilus_trader.persistence import ParquetDataCatalog
+from native_inputs import equity
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.ordered_history import OrderedHistory, book_batch_digest
-from strategy_backtest import AlignedCatalogNode, BacktestNode
+from nautilus_ext.actor import Actor
+from nautilus_ext.catalog_window import add_instruments, aligned_chunks, replay_data, select_data
 
 
 class OrderedHistoryTest(unittest.TestCase):
+    def test_native_callbacks_keep_recorder_order_across_chunks(self):
+        inst = equity("AAA", "XSIM")
+        iid = inst.id
+
+        class Watch(Actor):
+            def on_start(self):
+                self.seen = []
+                self.subscribe_book_deltas(iid, BookType.L2_MBP)
+                self.subscribe_trades(iid)
+
+            def on_book_deltas(self, deltas):
+                self.seen.append(("book", deltas.ts_init))
+
+            def on_trade(self, trade):
+                self.seen.append(("trade", trade.ts_init))
+
+        with TemporaryDirectory() as root:
+            catalog = ParquetDataCatalog(root)
+            catalog.write_instruments([inst])
+            order = BookOrder(OrderSide.BUY, inst.make_price(10), inst.make_qty(3), 0)
+            catalog.write_order_book_deltas([
+                OrderBookDelta(iid, action, order, RecordFlag.F_LAST.value, i, t-1, t)
+                for i, t, action in ((2, 10, BookAction.ADD), (3, 20, BookAction.UPDATE))])
+            catalog.write_trades([TradeTick(iid, order.price, order.size, AggressorSide.BUY, TradeId(str(t)), t-1, t)
+                                  for t in (10, 20)])
+            path = Path(root) / "history-order.jsonl"
+            path.write_text('[10,[[1,"trade","AAA.XSIM","10"],[2,"book","AAA.XSIM"]]]\n'
+                            '[20,[[3,"book","AAA.XSIM"],[4,"trade","AAA.XSIM","20"]]]\n')
+            engine = BacktestEngine(BacktestEngineConfig(bypass_logging=True, run_analysis=False))
+            self.addCleanup(engine.dispose)
+            engine.add_venue(iid.venue, OmsType.NETTING, AccountType.CASH, [Money.from_str("1000 USD")],
+                             book_type=BookType.L2_MBP, bar_execution=False, trade_execution=False,
+                             fee_model=FixedFeeModel(Money.from_str("1 USD")))
+            data = select_data([dict(data_cls=name, instrument_id=str(iid), catalog_path=root)
+                                for name in ("OrderBookDelta", "TradeTick")], 1, 30)
+            add_instruments(engine, data, [dict(name="XSIM")])
+            actor = Watch()
+            engine.add_actor(actor)
+            replay_data(engine, data, 1, 30, 1, ordered_history=OrderedHistory(path, 1, 30))
+            self.assertEqual(actor.seen, [("trade", 10), ("book", 10), ("book", 20), ("trade", 20)])
+
     def test_native_order_and_fail_closed_ties(self):
         a, b = map(InstrumentId.from_str, ("A.TEST", "B.TEST"))
         price, size = Price.from_str("0.55"), Quantity.from_str("10")
         # The backend emits a native trade before a simultaneously observed book
         # snapshot and intermixes flat delta rows for two different books.
-        trade = TradeTick(a, price, size, AggressorSide.BUYER, TradeId("trade"), 9, 10)
+        trade = TradeTick(a, price, size, AggressorSide.BUY, TradeId("trade"), 9, 10)
         clear = OrderBookDelta.clear(b, 1, 9, 10)
         level = BookOrder(OrderSide.SELL, price, size, 0)
         snapshot = OrderBookDelta(b, BookAction.ADD, level, RecordFlag.F_LAST.value, 1, 9, 10)
@@ -78,16 +123,9 @@ class OrderedHistoryTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mismatched ordered history book digest"):
                 index().apply([clear, b, a, tail])
 
-            def backend(node, run, stream, data, size, start, end):
-                stream.add_data(rows[:2])
-                stream.add_data(rows[2:])
-
-            node = AlignedCatalogNode([])
-            node.ordered_history = index()
-            with (patch.object(BacktestNode, "_run_streaming", backend),
-                  patch("nautilus_ext.ordered_history.MAX_TIED_ROWS", 3),
+            with (patch("nautilus_ext.ordered_history.MAX_TIED_ROWS", 3),
                   self.assertRaisesRegex(ValueError, "equal-receipt group exceeds")):
-                node._run_streaming(None, None, [], 2)
+                list(aligned_chunks(iter(rows), 2, index()))
 
 
     def test_streams_real_native_groups_across_old_index_limit(self):

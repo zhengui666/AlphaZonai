@@ -6,7 +6,7 @@ Install the released Docker image for a self-hosted instance. AlphaZonai's appli
 - Linux Docker host with usable user namespaces for the isolated Codex / native replay workers. The shipped image uses Bubblewrap. On restricted platforms, check isolation support before launching research.
 - Sufficient CPU, RAM and disk for the real catalog and concurrent replay workers. The default replay concurrency is based on available memory and CPU, not the theoretical CPU count alone.
 - Internet access for the model connection and requested literature sources. Native historical replay uses local catalog files.
-- If you use the host CLI from the checkout: Node.js 24 or newer. Release builds use Python 3.12 and NautilusTrader 1.231.0.
+- If you use the host CLI from the checkout: Node.js 24 or newer. Release builds use Python 3.14 and NautilusTrader 2.0.0rc12 (release candidate).
 
 ## Start the released container
 
@@ -65,4 +65,4 @@ git checkout v{{VERSION}}
 docker build -t alphazonai:local .
 ```
 
-The Docker build compiles the web bundle and native Rust rank extension, installs pinned Codex/Nautilus packages, and runs the application as a non-root user. For source development without Docker, install Node 24+, Python 3.12, dependencies from `quant/requirements.txt`, Bubblewrap, Poppler and util-linux, and follow the [contribution workflow](/contributing/). A source checkout alone is not a ready deployment.
+The Docker build compiles the web bundle and native Rust rank extension, installs pinned Codex/Nautilus packages, and runs the application as a non-root user. For source development without Docker, install Node 24+, Python 3.14, dependencies from `quant/requirements.txt`, Bubblewrap, Poppler and util-linux, and follow the [contribution workflow](/contributing/). A source checkout alone is not a ready deployment.

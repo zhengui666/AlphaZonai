@@ -40,11 +40,14 @@ test('receiver issues are limited to structured codes for the expected operation
 
 test('targets sharing a profile keep their own labels and report missing calendars',async()=>{
   const profile=new URL('../package.json',import.meta.url).pathname;
-  const targets=validateTargets(['one','two'].map(id=>({id,label:id,kind:'local',roles:['backtest'],profile})));
+  const targets=validateTargets(['one','two','three'].map(id=>({id,label:id,kind:'local',roles:['backtest'],
+    profile:id==='three'?new URL('../package-lock.json',import.meta.url).pathname:profile})));
   const views=await targetViews({python:'python3',targets});
-  assert.deepEqual(views.map(v=>v.label),['one','two']);
+  assert.deepEqual(views.map(v=>v.label),['one','two','three']);
   assert.equal(views[0].summary.error,'STRATEGY_PLAN_INVALID');
   assert.deepEqual(views[0].summary,views[1].summary);
+  assert.equal(views[2].summary.error,'STRATEGY_PLAN_INVALID');
+  assert.notEqual(views[0].summary.revision,views[2].summary.revision);
   assert.equal((await targetViews({python:'/missing/python',targets}))[0].summary.error,'STRATEGY_TARGET_CONFIG');
 });
 

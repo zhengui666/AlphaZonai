@@ -9,9 +9,8 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from nautilus_trader.model.data import Bar, BarType
-from nautilus_trader.model.objects import Price, Quantity
-from nautilus_trader.persistence.catalog import ParquetDataCatalog
+from nautilus_trader.model import Bar, BarType, Price, Quantity
+from nautilus_trader.persistence import ParquetDataCatalog
 
 from sip_trade_bars import DECODE, NY
 
@@ -67,6 +66,7 @@ def import_daily(input_dirs, output_catalog, start, end, block_size=30, symbols_
     empty = blocks = 0
     with TemporaryDirectory(dir=output.parent) as tmp:
         target = Path(tmp) / "catalog"
+        target.mkdir()
         catalog = ParquetDataCatalog(str(target))
         for root in input_dirs:
             names = json.loads((root / "candidate-symbols.json").read_bytes())
@@ -82,7 +82,7 @@ def import_daily(input_dirs, output_catalog, start, end, block_size=30, symbols_
                     blocks += 1
                     empty += excluded
                     for symbol, bars in grouped.items():
-                        catalog.write_data(bars)
+                        catalog.write_bars(bars)
                         counts[symbol] += len(bars)
                 if (root / f"{year}-{n+1:03d}.jsonl.gz").exists():
                     raise ValueError(f"Unexpected extra daily block in {root} for {year}. Check --block-size")

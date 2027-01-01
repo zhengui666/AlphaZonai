@@ -4,15 +4,13 @@ from datetime import date
 from decimal import Decimal
 from math import isfinite
 
-from nautilus_trader.accounting.accounts.cash import CashAccount
-from nautilus_trader.accounting.accounts.margin import MarginAccount
 from nautilus_trader.analysis import MaxDrawdown, ReturnsAverage, ReturnsVolatility, SharpeRatio
-from nautilus_trader.common.actor import Actor
-from nautilus_trader.indicators import RateOfChange
-from nautilus_trader.model.currencies import USD
-from nautilus_trader.model.enums import OptionKind, OrderSide
-from nautilus_trader.model.events import OrderFilled
-from nautilus_trader.model.instruments import BinaryOption, Equity, OptionContract
+from nautilus_trader.indicators import RateOfChange, RateOfChangeMode
+from nautilus_trader.model import (BinaryOption, CashAccount, Equity, MarginAccount, OptionContract,
+                                  OptionKind, OrderFilled, OrderSide, PositionSide)
+
+from .actor import Actor, callback
+from .fees import USD, notional
 
 
 def stability(daily, opening):
@@ -63,11 +61,38 @@ def _monthly(daily, opening):
             for m in months.values()]
 
 
+def opening_account(cache, venue):
+    account = cache.account_for_venue(venue)
+    if not isinstance(account, (CashAccount, MarginAccount)):
+        raise ValueError("Expected one historical account")
+    balances = account.balances()
+    if len(balances) != 1:
+        raise ValueError("Expected one account currency")
+    currency, = balances
+    if currency != USD and (currency.code.lower() != "pusd" or not isinstance(account, CashAccount)):
+        raise ValueError("Expected a USD account or a pUSD cash account")
+    opening = balances[currency].total.as_decimal()
+    if opening <= 0 or cache.positions_open_count():
+        raise ValueError("Expected positive starting cash and no inventory")
+    return account.id, currency, opening, isinstance(account, MarginAccount)
+
+
+def fill_instrument(cache, event, account_id, currency):
+    instrument = cache.instrument(event.instrument_id)
+    instruments = (Equity, OptionContract) if currency == USD else (BinaryOption,)
+    if (event.account_id != account_id or not isinstance(instrument, instruments)
+            or event.currency != currency or event.commission.currency != currency):
+        raise ValueError("Unexpected fill instrument, currency or account")
+    return instrument
+
+
 class TradingSessions(Actor):
     """Observe session messages, native fills and cash without changing order flow."""
 
-    def __init__(self, assessments=None, *, short_put=False, vertical_credit=False):
+    def __init__(self, assessments=None, *, venue, portfolio, short_put=False, vertical_credit=False):
         super().__init__()
+        self._venue = venue
+        self._portfolio = portfolio
         self._assessments = assessments
         self._short_put = short_put
         self._vertical_credit = vertical_credit
@@ -78,28 +103,16 @@ class TradingSessions(Actor):
         self._errors = defaultdict(set)
         self._outside = 0
         self._peak = Decimal(0)
-        accounts = self.cache.accounts()
-        if len(accounts) != 1 or not isinstance(accounts[0], (CashAccount, MarginAccount)):
-            raise ValueError("TradingSessions requires one historical account")
-        balances = accounts[0].balances()
-        if len(balances) != 1:
-            raise ValueError("TradingSessions requires one account currency")
-        self._currency = next(iter(balances))
-        if self._currency != USD and (self._currency.code.lower() != "pusd" or not isinstance(accounts[0], CashAccount)):
-            raise ValueError("Expected a USD account or a pUSD cash account")
-        self._account = accounts[0]
+        self._account_id, self._currency, self._opening, self._margin = opening_account(self.cache, self._venue)
+        self._ledger = self._opening
         if self._currency != USD:
             self._assessments = None
-        self._margin = isinstance(self._account, MarginAccount)
-        self._opening = self._ledger = self._account.balance(self._currency).total.as_decimal()
-        if self._opening <= 0 or self.cache.positions_open():
-            raise ValueError("Expected positive starting cash and no inventory")
-        self.msgbus.subscribe(topic="alphazonai.session", handler=self._session)
-        self.msgbus.subscribe(topic="events.order.*", handler=self._order)
+        self.subscribe_topic("alphazonai.session", self._session)
+        self.subscribe_topic("alphazonai.order", self._order)
 
     def on_stop(self):
-        self.msgbus.unsubscribe(topic="alphazonai.session", handler=self._session)
-        self.msgbus.unsubscribe(topic="events.order.*", handler=self._order)
+        self.unsubscribe_topic("alphazonai.session", self._session)
+        self.unsubscribe_topic("alphazonai.order", self._order)
         if not self._rows:
             self._invalid("no_sessions")
         elif self._rows[-1]["balance"] is None:
@@ -131,18 +144,14 @@ class TradingSessions(Actor):
         else:
             self._rows[-1]["fills"] += 1
 
-        instrument = self.cache.instrument(event.instrument_id)
-        instruments = (Equity, OptionContract) if self._currency == USD else (BinaryOption,)
-        if (event.account_id != self._account.id or not isinstance(instrument, instruments)
-                or event.currency != self._currency or event.commission.currency != self._currency):
-            raise ValueError("Unexpected fill instrument, currency or account")
-        amount = instrument.notional_value(event.last_qty, event.last_px).as_decimal()
+        instrument = fill_instrument(self.cache, event, self._account_id, self._currency)
+        amount = notional(instrument, event.last_qty, event.last_px)
         self._ledger += (amount if event.order_side == OrderSide.SELL else -amount) - event.commission.as_decimal()
         if self._assessments:
             self._ledger -= self._assessments.fill(event, instrument)
         if not self._margin and self._ledger < 0:
             self._invalid("negative_cash")
-        positions = self.cache.positions_open()
+        positions = self.cache.positions_open_count()
         if self._vertical_credit:
             chain = (instrument.underlying, instrument.expiration_ns, instrument.option_kind, instrument.multiplier)
             legs = self._hedges[chain]
@@ -154,15 +163,16 @@ class TradingSessions(Actor):
                 cover += legs[k]
                 if cover < 0:
                     self._invalid("uncovered_short_leg")
-        elif not self._short_put and any(position.is_short for position in positions):
+        elif not self._short_put and self.cache.positions_open_count(side=PositionSide.SHORT):
             self._invalid("short_position")
         if positions and self._peak is not None:
             # Exposure at fills only. A missing market price cannot establish zero exposure.
-            marks = self.portfolio.net_exposures(account_id=self._account.id)
+            marks = self._portfolio.net_exposures(account_id=self._account_id)
             self._peak = max(self._peak, abs(marks[self._currency].as_decimal())) if marks and self._currency in marks else None
 
+    @callback
     def _close(self, event):
-        balance = self._account.balance(self._currency)
+        balance = self.cache.account(self._account_id).balance(self._currency)
         cash = balance.total.as_decimal()
         locked = balance.locked.as_decimal()
         if cash != balance.free.as_decimal() + locked:
@@ -173,11 +183,11 @@ class TradingSessions(Actor):
             self._invalid("cash_mismatch")
         if locked:
             self._invalid("locked_cash_at_close")
-        if self.cache.orders_open():
+        if self.cache.orders_open_count():
             self._invalid("open_orders_at_close")
-        if self.cache.orders_inflight():
+        if self.cache.orders_inflight_count():
             self._invalid("inflight_orders_at_close")
-        if self.cache.positions_open():
+        if self.cache.positions_open_count():
             self._invalid("open_at_close")
         if cash <= 0:
             self._invalid("nonpositive_balance")
@@ -186,7 +196,7 @@ class TradingSessions(Actor):
     def report(self, observations=None):
         """Use actual closing timestamps, including idle sessions and early closes."""
         samples, groups, daily = {}, defaultdict(dict), []
-        roc = RateOfChange(2)
+        roc = RateOfChange(1, mode=RateOfChangeMode.Fraction)
         roc.update_raw(float(self._opening))
         for saved in self._rows:
             row = saved.copy()

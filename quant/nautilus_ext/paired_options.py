@@ -2,8 +2,7 @@
 from collections import defaultdict
 from dataclasses import replace
 
-from nautilus_trader.model.enums import OptionKind, OrderSide
-from nautilus_trader.model.instruments import OptionContract
+from nautilus_trader.model import OptionContract, OptionKind, OrderSide
 
 from .execution import CashExecution
 from .fees import affordable_contracts
@@ -47,7 +46,7 @@ class LongStraddleExecution(CashExecution):
                             imbalancedPairs=0, incompleteSelections=0)
 
     def _decision(self, decision):
-        held = {p.instrument_id: int(p.quantity) for p in self.cache.positions_open(strategy_id=self.id)}
+        held = {p.instrument_id: int(p.quantity) for p in self.cache.positions_open(strategy_id=self.strategy_id)}
         pending = {order.instrument_id for order, _ in self._pending.values()}
         selected = set(decision.selected)
         for key, legs in list(self._pairs.items()):
