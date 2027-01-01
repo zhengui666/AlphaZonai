@@ -158,7 +158,9 @@ only to ranking. All components returning None retains the fixed allocation cont
 
 Update totals, extrema and rolling windows incrementally. Avoid scanning
 all prior events per match. Use stable instrument order for examples and ties.
-score and on_sampled_quote receive filtered quotes. The callback
+The score input is already filtered by fresh_quote. Apply only
+additional conditions there and reuse converted prices and sizes in helpers.
+on_sampled_quote also receives filtered quotes. The callback
 on_quote(self, tick) sees raw quotes. Use self.cache.quote(iid) for the latest
 receipt. The base Factor subscribes on roster changes. Before updating history,
 require open_ns <= tick.ts_event <= tick.ts_init < close_ns. For eligible
