@@ -3,6 +3,9 @@ import {fileURLToPath} from 'node:url';
 import type {StudyReceipt} from './strategy.ts';
 
 type Day={date:string;deltaBp:number};
+type WorstDay={date:string;baselineBp:number;candidateBp:number};
+type FillGroups={baselineGroups:number;candidateGroups:number;bothGroups:number;sameQuantity:number};
+type BuyAmounts={groups:number;totalUsd:string;sharedUsd:string};
 type ICSample={status:'different'|'unknown';differences:('clockCount'|'utcDays'|'firstAtNs'|'lastAtNs'|'firstHorizonNs'|'pricedPairs')[]};
 export type Comparison={
   askToBidSample?:ICSample;bidToAskSample?:ICSample;
@@ -10,6 +13,17 @@ export type Comparison={
   scoredDelta:number|null;pricedDelta:number|null;selectedMeasuredDelta:number|null;
   netDelta:string|null;quoteSidePnlDelta?:string|null;spreadCostDelta:string|null;commissionDelta:string|null;
   meanDeltaBp:number|null;maxGapDays:number|null;extremeDay:Day|null;daily:Day[];excludedDays:number;
+  risk?:{
+    pairedDays:number;baselineLossDays:number;candidateLossDays:number;bothLossDays:number;lossOverlap:number|null;
+    baselineWorst:WorstDay;candidateWorst:WorstDay;baselineMaxDrawdown:number|null;candidateMaxDrawdown:number|null;
+  };
+  pickCoverage?:{
+    both:number;baselineOnly:number;candidateOnly:number;neither:number;missingBaseline:number;missingCandidate:number;
+    baselineTies:number;candidateTies:number;
+  };
+  // Only submissions that actually filled are represented in the native fill ledger.
+  fillOverlap?:{identical:boolean|null;bySubmission:FillGroups|null;byFill:FillGroups|null;
+    equityBuys?:{sharedGroups:number;baseline:BuyAmounts;candidate:BuyAmounts}|null}|null;
 };
 const script=fileURLToPath(new URL('../quant/nautilus_ext/comparison.py',import.meta.url));
 

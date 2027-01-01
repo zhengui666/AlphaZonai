@@ -32,26 +32,25 @@ alphazonai strategies targets --target YOUR_TARGET --format text
 `brief.md`：
 
 ```text
-研究短期相对盘口强度是否能预测随后5分钟的有符号收益。
-只用决策时刻已知信息，得分越大越优，无法定义的标的不参与。
-在相同标的、时钟、窗口下比较基准，分别报告中间价与买卖价结果、
-覆盖率和缺失退出。只使用历史回放，不下实际订单。
+在卖一不变时，挂量下降和挂量恢复对下一秒买一报价有何不同？
+每秒用已收到且有深度的真实报价决定是否入选。缺失时放弃。
+同股同刻从当前卖一到下一秒买一计量，另报两组覆盖率和缺失退出。
+仅做历史观察，报价差不代表成交。
 ```
 
 `factor-config.json`：
 
 ```json
 {
-  "offset_ns": 60000000000,
-  "horizon_ns": 300000000000,
+  "offset_ns": 0,
+  "horizon_ns": 1000000000,
   "max_age_ns": 1000000000,
-  "top": 5,
-  "min_names": 20,
-  "interval_ns": 60000000000
+  "top": null,
+  "interval_ns": 1000000000
 }
 ```
 
-所有时长使用整数纳秒：开盘一分钟首次决策，每分钟一次，持有观察五分钟，报价新鲜度一秒。参数是演示，不是收益保证。
+时长使用整数纳秒。此例从开盘起每秒决策，观察一秒，报价新鲜度上限一秒，保留所有有分数的标的。
 
 ## 4. 提交研究
 
@@ -66,7 +65,7 @@ ID=$(alphazonai id --format text)
 alphazonai studies research --id "$ID" \
   --brief-file brief.md --config-file factor-config.json \
   --target "$TARGET" --start "$START" --end "$END" \
-  --query "intraday equity relative strength bid ask" \
+  --query "order book imbalance trading" \
   --token-file "$TOKEN_FILE" --dry-run
 ```
 
@@ -82,7 +81,7 @@ alphazonai factors list --format text
 
 ## 5. 判断结果并独立回测
 
-先看 `metrics.study.coverage`、`factor`、`rank.midpoint` 与 `rank.askToBid`，再看本轮候选、基准和诊断。中间价表现不能等同于实际可成交利润。
+先看 `metrics.study.coverage`、`factor` 和 `rank.askToBid`，再看本轮候选、基准和诊断。账户净额以含费用的实际回放成交为准。
 
 审核保存的因子源码，选择研究截止日期之后、此前未查看的时间窗。兼容资金账户目标还需要真实报价、手续费、延迟、交易与结算日历。
 

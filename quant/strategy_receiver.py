@@ -137,6 +137,12 @@ def run_backtest(profile, request):
         raise ReceiverError("STRATEGY_PLAN_INVALID", "Expected a scheduled native factor study")
     schedule = profile["session_schedule"]
     validate_signal_inputs(schedule)
+    paired = study.get("pairedObservation", False)
+    if type(paired) is not bool or paired and (
+            study["execute"] or len(study["factors"]) != 2 or study.get("rankWeights") is not None
+            or profile.get("ordered_history")
+            or not any(d["data_cls"].split(":")[-1] == "QuoteTick" for d in profile["run"]["data"])):
+        raise ReceiverError("STRATEGY_PLAN_INVALID", "Paired observation requires two uncombined signals on a quote tape without execution")
     if profile.get("ordered_history") is True:
         if study["execute"]:
             raise ReceiverError("STRATEGY_PLAN_INVALID", "Ordered history is observation only")
@@ -162,7 +168,7 @@ def run_backtest(profile, request):
         raise ReceiverError("STRATEGY_BACKTEST_DATES", "Use a later, non-overlapping backtest interval")
     sources = {f"signal_{i}": item["source"] for i, item in enumerate(study["factors"])}
     native = {"modules": list(sources), "rank_weights": study.get("rankWeights"), "config": study["config"], "execute": study["execute"],
-              "execution": profile.get("execution", {}), "retrospective": retrospective,
+              "execution": profile.get("execution", {}), "retrospective": retrospective, "paired_observation": paired,
               "benchmark": profile.get("benchmark"),
               "ordered_history": profile.get("ordered_history") is True,
               "opening_snapshot": profile.get("opening_snapshot") is True,
@@ -184,7 +190,11 @@ def run_backtest(profile, request):
                 from functools import partial
                 source_root, catalog = catalog, temp / "visible"
                 catalog.mkdir()
-                prepare = partial(populate_catalog, source_root, catalog, end)
+                run = profile["run"]
+                daily = profile.get("stream_by_day") is True and not run.get("engine", {}).get("catalogs")
+                prepare = partial(populate_catalog, source_root, catalog, end,
+                                  start=start if daily else None, streams=run["data"] if daily else None,
+                                  benchmark=profile.get("benchmark") if study["execute"] else None)
             schedule = [row for row in schedule if release_date(row) < end]
         source_binds = []
         for module, text in sources.items():
@@ -311,6 +321,14 @@ def describe(path):
         venue, = profile["run"]["venues"]
         data = profile["run"]["data"]
         kinds = {d["data_cls"].split(":")[-1] for d in data}
+        bar_specs = set()
+        for d in data:
+            if d["data_cls"].split(":")[-1] != "Bar":
+                continue
+            if d.get("bar_types"):
+                bar_specs.update("-".join(name.rsplit("-", 4)[1:]) for name in d["bar_types"] if name.count("-") >= 4)
+            elif d.get("bar_spec") and (d.get("instrument_id") or d.get("instrument_ids")):
+                bar_specs.add(f'{d["bar_spec"]}-EXTERNAL')
         try:
             chosen = validate_ordered_profile(profile, data, kinds) if ordered else roster_kinds(kinds)
             if ordered:
@@ -342,9 +360,17 @@ def describe(path):
                 code.update(file.name.encode())
                 code.update(file.read_bytes())
             cache.update(catalogDigest=digest, engineDigest=code.hexdigest())
-        return dict(revision=rev, dates=dates, **cache,
-                    **({"optionStructure": profile["execution"]["option_structure"]}
-                       if profile.get("execution", {}).get("option_structure") else {}), inputs=sorted({d["data_cls"].split(":")[-1] for d in data}),
+        execution = profile.get("execution", {})
+        account = {}
+        if "QuoteTick" in kinds and not ordered:
+            account["exitRule"] = ("deselection" if execution.get("exit_on_deselection")
+                                   else "close" if execution.get("close_slots_ns") else "horizon")
+            if execution.get("post_only_entry"):
+                account["postOnlyEntry"] = True
+        return dict(revision=rev, dates=dates, **cache, **account,
+                    **({"barSpecs": sorted(bar_specs)} if bar_specs else {}),
+                    **({"optionStructure": execution["option_structure"]} if execution.get("option_structure") else {}),
+                    inputs=sorted(kinds),
                     fee=fee, latencyNs=delay.get("base_latency_nanos", 0) + delay.get("insert_latency_nanos", 0),
                     nameCount=len(names), nautilus=NAUTILUS,
                     **({"observationOnly": True} if ordered else {}),

@@ -4,13 +4,16 @@ import {outputContract} from '../src/output-contract.ts';
 
 test('diagnosis quotes numeric fields from this request with the original units',()=>{
   const {decode}=outputContract('study-diagnosis',JSON.stringify({
-    feedback:[{factor:{count:0},icSamples:{askToBid:{firstAtNs:'1481461200000000001'}}},{factor:{count:37},id:'12345',costs:{pnl:{net:'9007199254740993.00'}}}],
-    comparison:{delta:-0.0123,netDelta:'-6.00'},
+    feedback:[{factor:{count:0,probe:{mean:'-0.001315308666554282000612100087'}},coverage:{firstScheduled:'2026-12-09'},icSamples:{askToBid:{firstAtNs:'1481461200000000001'}}},{factor:{count:37},id:'12345',costs:{pnl:{net:'9007199254740993.00'}}}],
+    comparison:{delta:-0.0123,netDelta:'-6.00',fillOverlap:{equityBuys:{baseline:{sharedUsd:'133.00'}}}},
   }));
   const quote=(diagnosis:string)=>JSON.parse(decode(JSON.stringify({diagnosis,action:'stop',topic:'missing data'}))).diagnosis;
   assert.equal(quote('{{/feedback/0/factor/count}} vs {{/feedback/1/factor/count}}'), '0 vs 37');
   assert.equal(quote('{{/feedback/0/icSamples/askToBid/firstAtNs}}'),'1481461200000000001');
+  assert.equal(quote('On {{/feedback/0/coverage/firstScheduled}}'),'On 2026-12-09');
   assert.equal(quote('Delta {{/comparison/delta}}.'),'Delta -0.0123.');
+  assert.equal(quote('{{/feedback/0/factor/probe/mean}}'),'-0.001315308666554282000612100087');
+  assert.equal(quote('{{/comparison/fillOverlap/equityBuys/baseline/sharedUsd}}'),'133.00');
   assert.equal(quote('{{/feedback/1/costs/pnl/net}} ({{/comparison/netDelta}})'), '9007199254740993.00 (-6.00)');
   assert.equal(quote('{{/feedback/1/id}} or {{/feedback/2/factor/count}}'),'unavailable or unavailable');
   assert.equal(quote('No comparison.'),'No comparison.');
@@ -42,9 +45,35 @@ test('diagnosis preserves execution units and actor scores without copying ident
   assert.equal(JSON.parse(reply).diagnosis,'19 1726000200012345678 7/13 0.00350 31000000000 unavailable unavailable');
 });
 
+test('diagnosis uses the actual short-side marks, contract fees and collateral',()=>{
+  const rank={examples:[{marks:[{entryBid:'1.40',exitAsk:'1.37'}]}]};
+  const execution={entryCashFraction:'0.3',peakCollateralUsd:'5000.00',
+    feeSchedule:{catPerEquivalentShare:'0.00001',orfPerContract:'0.02',occPerContract:'0.03'}};
+  const {decode}=outputContract('study-diagnosis',JSON.stringify({feedback:[{rank,execution}]}));
+  const paths=['rank/examples/0/marks/0/entryBid','rank/examples/0/marks/0/exitAsk',
+    'execution/entryCashFraction','execution/peakCollateralUsd',...Object.keys(execution.feeSchedule).map(k=>'execution/feeSchedule/'+k)];
+  const diagnosis=paths.map(path=>'{{/feedback/0/'+path+'}}').join(' ');
+  assert.equal(JSON.parse(decode(JSON.stringify({action:'stop',topic:'liquidity',diagnosis}))).diagnosis,
+    '1.40 1.37 0.3 5000.00 0.00001 0.02 0.03');
+});
+
 test('a missing plan cannot become the fixed context for later generations',()=>{
   const {decode}=outputContract('study-plan');
   assert.throws(()=>decode(JSON.stringify({plan:'  '})));
+});
+
+test('native cash strings survive diagnosis and only open calls can ask for more input',()=>{
+  const sessions={netPnl:'32.1300',stability:{blocks:[{netPnl:'-0.007'}],worstBlockNet:'-0.007',netExBestDay:'0.00'}};
+  const request=JSON.stringify({canInspect:true,feedback:[{role:'candidate',sessions}]});
+  const first=outputContract('study-diagnosis',request);
+  const diagnosis=['netPnl','stability/blocks/0/netPnl','stability/worstBlockNet','stability/netExBestDay']
+    .map(p=>'{{/feedback/0/sessions/'+p+'}}').join(' ');
+  const answer={action:'stop',diagnosis,topic:'liquidity',inspect:'candidate'};
+  assert.equal(JSON.parse(first.decode(JSON.stringify(answer))).diagnosis,'32.1300 -0.007 -0.007 0.00');
+  assert.throws(()=>first.decode(JSON.stringify({...answer,inspect:'baseline'})));
+  assert.throws(()=>first.decode(JSON.stringify({...answer,action:'keep'})));
+  assert.deepEqual(outputContract('study-plan','{"canConclude":true}').schema.required,['plan','next']);
+  assert.deepEqual(outputContract('study-plan','{}').schema.required,['plan']);
 });
 
 test('structured replies declare every field and reject changes to the agreed factor contract',()=>{

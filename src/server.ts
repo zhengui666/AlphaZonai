@@ -16,6 +16,7 @@ import {z} from 'zod';
 import {lookupPaper,searchLiterature} from './literature.ts';
 import {factorLibrary} from './factor-library.ts';
 import {getStudy,listStudies,portfolioLibrary,submitStudy} from './studies.ts';
+import {basisSummary,studyIndex} from './study-basis.ts';
 import {routeChoice,choice,inheritedProfiles,type ModelChoice,type ResearchProfile} from './model-settings.ts';
 import {applySettings,cloudflareSettingsAccess,localSettingsRequest,settingsStore,type Settings} from './settings.ts';
 import {isDeepStrictEqual} from 'node:util';
@@ -185,7 +186,7 @@ const server=createServer(async (req,res)=>{
       if(!page){res.writeHead(304);res.end();return;}
       const {studies,next}=page;
       if(url.searchParams.get('compact')!=='1')return send(res,200,{studies,next});
-      return send(res,200,{next,studies:studies.map(({config,references,diagnosis,hypothesis,newPaperIds,followupPaperIds,environment,rounds,...s})=>({
+      return send(res,200,{next,studies:studies.map(({config,basis,references,diagnosis,hypothesis,newPaperIds,followupPaperIds,environment,rounds,...s})=>({
         ...s,rounds:rounds?.map(({factor,replay,baselineReplay,decision,selectedFactor})=>({factor,replay,baselineReplay,decision,selectedFactor})),
       }))});
     }
@@ -194,9 +195,12 @@ const server=createServer(async (req,res)=>{
       if(ids.length!==2||ids[0]===ids[1]||!ids.every(id=>strategyId.test(id)))throw Error('BAD_REQUEST');
       const [a,b]=await root.commit(tx=>ids.map(id=>getStudy(tx,id)),ctx);
       if(!a||!b)return send(res,404,{code:'STUDY_NOT_FOUND'});
-      if(a.status!=='completed'||b.status!=='completed'||!a.receipt||!b.receipt||
+      if(a.status!=='completed'||b.status!=='completed'||!a.receipt||!b.receipt||a.pairedObservation||b.pairedObservation||
         a.target!==b.target||a.start!==b.start||a.end!==b.end||a.execute!==b.execute||
-        (a.environment&&b.environment&&!isDeepStrictEqual(a.environment,b.environment)))
+        (a.environment&&b.environment&&!isDeepStrictEqual(
+          // Profile revision already covers these derived labels, absent on older receipts.
+          {...a.environment,barSpecs:undefined,exitRule:undefined,postOnlyEntry:undefined},
+          {...b.environment,barSpecs:undefined,exitRule:undefined,postOnlyEntry:undefined})))
         throw Error('STUDY_COMPARISON_MISMATCH');
       const comparison=await compareReceipts((await nautilusSettings()).python,a.receipt,b.receipt);
       return send(res,200,{comparison,environmentKnown:!!(a.environment&&b.environment),sameConfig:isDeepStrictEqual(a.config,b.config)});
@@ -205,7 +209,10 @@ const server=createServer(async (req,res)=>{
       const id=path.slice('/api/studies/'.length);
       const record=strategyId.test(id)&&await root.commit(tx=>{
         const study=getStudy(tx,id);
-        return study?.task?{...study,usage:studyUsage(tx,study.task)}:study;
+        if(!study)return;
+        const read=studyIndex(tx),holdout=study.holdoutReplay&&read(study.holdoutReplay);
+        return {...study,basisSummary:basisSummary(study,read),holdoutBasis:holdout&&basisSummary(holdout,read),
+          usage:study.task?studyUsage(tx,study.task):undefined};
       },ctx);
       return record?send(res,200,record):send(res,404,{code:'NOT_FOUND'});
     }

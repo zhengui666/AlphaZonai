@@ -7,6 +7,7 @@ import {allowReauth,modelRoutes} from '../src/model-routes.ts';
 import {ctx,Store,withAbortSignal} from '../src/store.ts';
 import {createStudyTask,getStudy,listStudies,submitStudy} from '../src/studies.ts';
 import {listPapers} from '../src/papers.ts';
+import {basisSummary,studyIndex} from '../src/study-basis.ts';
 import {until} from './workflow-fixture.ts';
 import {measurePromptCache} from './bench-prompt-cache.mjs';
 
@@ -16,7 +17,7 @@ const replay=(...factors:string[])=>({action:'replay',id:randomUUID(),factors,ta
   start:'2016-12-01',end:'2026-12-01',execute:false});
 function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'excerpt'},{kind:'report',text:'analysis'}],
   reconcile=async()=>null){
-  const diagnoses=[],readings=[],actions=[],plans=[];
+  const diagnoses=[],readings=[],actions=[],plans=[],next=[],inspect=[];
   async function execute(request){
     const input=JSON.parse(request.prompt);
     const fields=request.outputSchema.required;
@@ -27,11 +28,11 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
       if(fields.includes("hypotheses"))return reply({hypotheses:Array.from({length:input.count},(_,i)=>"test "+i)});
       if(fields.includes("outcome"))return reply({outcome:'insufficient',reason:'small sample'});
       if(fields.includes("selected"))return reply({selected:0,reason:"full basket"});
-      if(fields.includes('plan')){plans.push(input);return reply({plan:'Compare spreads'});}
+      if(fields.includes('plan')){plans.push(input);return reply({plan:'Compare spreads',next:fields.includes('next')?next.shift()??'generate':undefined});}
       if(fields.includes('topic')){
         diagnoses.push(input);
         const action=fields.includes('action')?actions.shift()??'improve':undefined;
-        return reply({action,diagnosis:'Check spread drag',topic:'bid ask spread'});
+        return reply({action,diagnosis:'Check spread drag',topic:'bid ask spread',inspect:fields.includes('inspect')?inspect.shift()??'none':undefined});
       }
       readings.push(input);
       assert.ok(fields.includes('relevance'));
@@ -66,7 +67,7 @@ function service(t,generateTurn,receive,search=async()=>[{kind:'paper',text:'exc
     await root.waitForJob((await read(raw.id)).task,withAbortSignal(AbortSignal.timeout(5000)));
     return read(raw.id);
   }
-  return {root,submit,read,finish,target,diagnoses,readings,actions,plans};
+  return {root,submit,read,finish,target,diagnoses,readings,actions,plans,next,inspect};
 }
 
 test('native replays reuse the same source and calendar without another model turn',async t=>{
@@ -160,14 +161,40 @@ test('a history timeout retries the original turn lookup without resending',asyn
   assert.equal(factor.title,'Recovered');
 });
 
+test('a manual definition can see the target contract without scheduling any replay',async t=>{
+  let context;
+  const app=service(t,async({prompt,onTurn})=>{
+    context=JSON.parse(prompt);
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    return {turnId,retryCount:0,text:JSON.stringify({title:'Volume',source:'code'})};
+  },assert.fail);
+  const raw={...generate('A'),target:'history',execute:true};
+  for(const summary of [{inputs:['TradeTick']},{inputs:['QuoteTick'],observationOnly:true}])
+    assert.equal((await app.submit(raw,async()=>summary)).body.code,'STRATEGY_PLAN_INVALID');
+  const environment={inputs:['QuoteTick','Bar'],barSpecs:['1-SECOND-LAST-EXTERNAL']};
+  const x=await app.finish(raw,async()=>({...environment,nameCount:300,revision:'local',dates:['2019-01-03']}));
+  assert.equal(x.status,'ready');
+  for(const prompt of [app.plans[0],context]){
+    assert.deepEqual(prompt.environment,environment);
+    assert.equal(prompt.execute,true);
+    assert.equal(prompt.development,undefined);
+  }
+  assert.equal((await app.submit(raw,async()=>({inputs:['TradeTick']}))).status,200);
+  assert.equal((await app.submit({...raw,target:undefined})).body.code,'STUDY_ID_CONFLICT');
+});
+
 test('descendants use selected parents and completed native feedback only through the cutoff',async t=>{
   const prompts=[];
+  const events=Array.from({length:500},(_,at)=>({at,observed:[at]}));
+  const bySymbol=Object.fromEntries(Array.from({length:9},(_,i)=>['s'+i,i===1
+    ?{measuredObservations:0}:{netChange:i===0?null:i,measuredObservations:i}]));
   const app=service(t,async({prompt,onTurn})=>{
     const turnId=randomUUID();
     await onTurn(turnId);
     prompts.push(JSON.parse(prompt));
     return {turnId,retryCount:0,text:JSON.stringify({title:'A',source:'parent code'})};
-  },async()=>({metrics:{study:{rank:{askToBid:{rankIC:0.1},midpoint:{rankIC:0.9},
+  },async()=>({metrics:{study:{factor:{events,bySymbol},rank:{askToBid:{rankIC:0.1},midpoint:{rankIC:0.9},
     examples:[{marks:[{midpoint:12,askToBid:-0.01}]}]},icSamples:{midpoint:{}},costs:{pnl:{midpoint:"15",net:"-2"}}}}}));
   const a=await app.finish(generate('A')),b=await app.finish(generate('B'));
   const r=await app.finish(replay(a.id));
@@ -181,11 +208,19 @@ test('descendants use selected parents and completed native feedback only throug
   assert.deepEqual(descendant.parents,[a.id,b.id]);
   assert.deepEqual(descendant.feedback,[r.id]);
   for(const input of [app.diagnoses[0],prompts[2]]){
+    assert.deepEqual(input.feedback[0].factor.events,{rowCount:events.length,firstRows:events.slice(0,3)});
+    const table=input.feedback[0].factor.bySymbol;
+    assert.deepEqual(table.columns,['netChange','measuredObservations']);
+    assert.deepEqual(table.byKey.s0,[null,0]);
+    assert.deepEqual(table.byKey.s1,[[],0]);
+    assert.deepEqual(table.byKey.s8,[8,8]);
     assert.deepEqual(input.feedback[0].parentIndices,[0]);
     assert.equal(input.feedback[0].factorCount,1);
     for(const id of [a.id,b.id,r.id])assert.ok(!JSON.stringify(input).includes(id));
   }
   assert.equal(prompts[2].parents[0].source,a.source);
+  assert.equal((await app.read(r.id)).receipt.metrics.study.factor.events.length,events.length);
+  assert.deepEqual((await app.read(r.id)).receipt.metrics.study.factor.bySymbol,bySymbol);
   assert.equal(prompts[2].feedback[0].rank.askToBid.rankIC,0.1);
   assert.doesNotMatch(JSON.stringify(prompts[2].feedback),/midpoint/);
   assert.equal(prompts[2].feedback[0].costs.pnl.net,'-2');
@@ -220,21 +255,26 @@ test('automatic research searches before every generation and reuses only earlie
   assert.equal(queries.length,0);
   const plan=await app.finish(request,async()=>({dates:['2016-12-01','2016-12-11','2016-12-21'],revision:'file-123',inputs:['quotes']}));
   assert.deepEqual(app.plans[0].environment,{inputs:['quotes']});
+  assert.deepEqual(app.plans[0].development,{start:request.start,end:request.end,rounds:[
+    {start:request.start,end:'2016-12-11',sessions:1},
+    {start:'2016-12-11',end:'2016-12-21',sessions:1},
+    {start:'2016-12-21',end:request.end,sessions:1},
+  ]});
   assert.equal(requests[0].profileRevision,'file-123');
   assert.equal(plan.status,'completed');
   assert.equal(plan.plan,'Compare spreads');
   const {overall,groups}=measurePromptCache(app.root.db,plan.id);
   assert.equal(overall.succeeded,10);
-  assert.deepEqual(groups.filter(g=>g.continuedTurns).map(g=>[g.purpose,g.continuedTurns]),[
-    ['study-diagnosis',2],['factor',1],
+  assert.deepEqual(groups.filter(g=>g.continuedTurns).map(g=>[g.purpose,g.continuedTurns]).sort(),[
+    ['factor',2],['study-diagnosis',2],['study-literature',2],
   ]);
   assert.deepEqual(app.diagnoses.map(d=>d.plan),[plan.plan,undefined,undefined]);
   const calls=await app.root.commit(tx=>listCalls(tx));
   assert.deepEqual(calls.map(c=>c.model).sort(),['diagnostic','diagnostic','diagnostic','planner','reader','reader','reader','writer','writer','writer']);
   assert.equal((await app.submit(request)).status,200);
   assert.equal(plan.rounds.length,3);
-  assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['bid ask spread','2016-12-11'],
-    ['liquidity','2016-12-21'],['bid ask spread','2016-12-21']]);
+  assert.deepEqual(queries,[['liquidity','2016-12-01'],['liquidity','2016-12-11'],['liquidity bid ask spread','2016-12-11'],
+    ['liquidity','2016-12-21'],['liquidity bid ask spread','2016-12-21']]);
   assert.deepEqual(plan.rounds.map(r=>r.replay),[requests[0].id,requests[1].id,requests[3].id]);
   assert.deepEqual(plan.rounds.slice(1).map(r=>r.baselineReplay),[requests[2].id,requests[4].id]);
   assert.ok(app.diagnoses.every(d=>d.feedback.every(row=>!('id' in row)&&!('factors' in row))));
@@ -262,14 +302,16 @@ test('automatic research searches before every generation and reuses only earlie
     assert.equal(factor.researchId,plan.id);
     assert.equal(factor.hypothesis,'Test a reversal');
     assert.equal(factor.references.length,i?3:2);
-    assert.equal(prompts[i].plan,i===2?undefined:plan.plan);
+    assert.equal(prompts[i].plan,i?undefined:plan.plan);
     assert.deepEqual(prompts[i].evaluation,{start:run.start,end:run.end});
     assert.equal(prompts[i].synthesis,['Depth may explain spreads',...prompts[i].literature.map(p=>'['+p.id+'] '+p.kind)].join('\n'));
     assert.ok(prompts[i].literature.every(p=>p.notes&&!p.text));
     assert.equal(app.readings[i].literature.filter(p=>p.text).length,[2,1,0][i]);
+    assert.equal(app.readings[i].literature.filter(p=>p.notes==='unchanged').length,[0,2,3][i]);
+    assert.equal(prompts[i].literature.filter(p=>p.notes==='unchanged').length,[0,2,3][i]);
     if(i){
       assert.equal(factor.diagnosis,'Check spread drag');
-      assert.equal(prompts[i].followupQuery,'bid ask spread');
+      assert.equal(prompts[i].followupQuery,'liquidity bid ask spread');
       assert.ok(prompts[i].literature.some(p=>p.notes&&!p.text));
     }
     const candidate=requests.find(r=>r.id===run.id);
@@ -356,7 +398,7 @@ test('missing supplemental sources keep the baseline and invalid citations canno
     return {turnId,retryCount:0,text:JSON.stringify({title:brief,source:'code',
       ...(brief==='bad'?{references:[null,{section:'1',application:'test'}]}:{})})};
   },async()=>({metrics:{study:{rank:{}}}}),async query=>{
-    if(query==='bid ask spread')throw Error('STUDY_LITERATURE_UNAVAILABLE');
+    if(query.endsWith('bid ask spread'))throw Error('STUDY_LITERATURE_UNAVAILABLE');
     return [{kind:'paper',text:'paper'},{kind:'report',text:'report'}];
   });
   const a=await app.finish(generate('a')),r=await app.finish(replay(a.id));
@@ -412,7 +454,7 @@ test('fixed rounds honor retained baseline and refresh context after three gener
   const result=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
     target:'history',start:'2016-12-01',end:'2016-12-31',fixedGenerations:true,generations:4,execute:false});
   assert.equal(result.rounds.length,4);
-  assert.deepEqual(plans,[result.plan,result.plan,undefined,result.plan]);
+  assert.deepEqual(plans,[result.plan,undefined,undefined,result.plan]);
   assert.deepEqual(app.diagnoses.map(d=>d.plan),[result.plan,undefined,undefined,result.plan]);
   assert.deepEqual((await app.read(result.rounds[2].baselineReplay)).factors,[result.rounds[0].factor]);
   assert.deepEqual((await app.read(result.rounds[2].factor)).parents,[result.rounds[0].factor]);
@@ -673,7 +715,7 @@ test('duplicate retained source never silently substitutes a different branch in
     const turnId=randomUUID();
     await onTurn(turnId);
     const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
-    return {turnId,retryCount:0,text:JSON.stringify({title,source:title==='test 2'?'code test 0':'code '+title})};
+    return {turnId,retryCount:0,text:JSON.stringify({title:'same title',source:title==='test 2'?'code test 0':'code '+title})};
   },async()=>({metrics:{study:{rank:{}}}}));
   const request={action:'research',id:randomUUID(),brief:'test',query:'options',config,
     target:'history',start:'2016-12-01',end:'2016-12-11',execute:false,generations:1,
@@ -682,4 +724,134 @@ test('duplicate retained source never silently substitutes a different branch in
   const plan=await app.finish(request,async()=>({dates,inputs:['QuoteTick']}));
   assert.equal(plan.validationIds.length,7);
   assert.deepEqual(plan.skippedGroups.map(g=>g.branches),[[3,4]]);
+  const call=app.root.db.prepare("SELECT request_json FROM model_calls WHERE owner_id=? AND request_key='study:selection'").get(plan.id);
+  const {reports}=JSON.parse(JSON.parse(call.request_json).prompt);
+  assert.deepEqual(reports.map(r=>r.branches),[[1,2,4],[1],[2],[4],[2,4],[1,4],[1,2]]);
+});
+
+test('holdout controls preserve relative ranks and skip an identical equal-weight basket',async()=>{
+  const {holdoutGroups}=await import('../src/windows.ts');
+  const ids=['a','b','c'];
+  assert.deepEqual(holdoutGroups(ids,[4,2,7],['leaveOneOut','equalWeight']),[
+    {factors:['b','c'],rankWeights:[2,7],roles:['leaveOneOut:1']},
+    {factors:['a','c'],rankWeights:[4,7],roles:['leaveOneOut:2']},
+    {factors:['a','b'],rankWeights:[4,2],roles:['leaveOneOut:3']},
+    {factors:ids,roles:['equalWeight']},
+  ]);
+  assert.deepEqual(holdoutGroups(ids,[3,3,3],['equalWeight']),[]);
+  assert.deepEqual(holdoutGroups(ids,undefined,['equalWeight']),[]);
+});
+
+test('one holdout handles shared control roles, failed replays and incompatible receipts independently',async t=>{
+  const runs=[];
+  const app=service(t,async({prompt,onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    const title=JSON.parse(JSON.parse(prompt).brief).branchHypothesis;
+    return {turnId,retryCount:0,text:JSON.stringify({title,source:'code '+title})};
+  },async(_settings,_target,input)=>{
+    const {factors,rankWeights}=input.study;
+    const holdout=input.start.startsWith('2016-12-09');
+    if(holdout)runs.push(input.id);
+    if(holdout&&factors.length===1&&factors[0].title==='test 0')throw Error('STRATEGY_RECEIVER_TIMEOUT');
+    const net=rankWeights?'7':'2';
+    return {nautilus:holdout&&factors.length===1?'other':'current',metrics:{study:{rank:{},
+      costs:{status:'reconciled',pnl:{net}},sessions:{invalidSessions:[],openingBalance:'1000',currency:'USD',
+        daily:[{date:'2016-12-09',return:Number(net)/1000}]}}}};
+  });
+  const request={action:'research',id:randomUUID(),brief:'fees',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-11',execute:true,generations:1,
+    search:{objective:'Net versus controls',branches:2,rankWeights:[4,2],
+      holdoutControls:['members','leaveOneOut','equalWeight']}};
+  const dates=Array.from({length:10},(_,i)=>'2016-12-'+String(i+1).padStart(2,'0'));
+  const plan=await app.finish(request,async()=>({dates,inputs:['QuoteTick']}));
+  assert.equal(plan.status,'completed',plan.error);
+  assert.deepEqual(runs.sort(),[plan.holdoutReplay,...plan.holdoutControlIds].sort());
+  const [a,b,equal]=plan.holdoutControlIds.map(id=>plan.holdoutComparisons[id]);
+  assert.deepEqual(a,{roles:['member:1','leaveOneOut:2'],error:'STRATEGY_RECEIVER_TIMEOUT'});
+  assert.deepEqual(b,{roles:['member:2','leaveOneOut:1'],error:'STUDY_COMPARISON_MISMATCH'});
+  assert.deepEqual(equal.roles,['equalWeight']);
+  assert.equal(equal.comparison.netDelta,'5');
+  assert.equal(equal.comparison.pairedDays,1);
+  assert.equal(equal.measured.netPnl,'2');
+  assert.equal(plan.holdoutMeasured.netPnl,'7');
+  const call=app.root.db.prepare("SELECT request_json FROM model_calls WHERE owner_id=? AND request_key='study:verdict'").get(plan.id);
+  const prompt=JSON.parse(JSON.parse(call.request_json).prompt);
+  assert.equal(prompt.holdoutReplay,plan.holdoutReplay);
+  assert.deepEqual(prompt.selectionHistory,{end:'2016-12-09',incomplete:true,retrospective:false});
+  assert.deepEqual(prompt.controls.map(c=>c.id),plan.holdoutControlIds);
+  assert.equal(prompt.controls[0].error,a.error);
+  assert.equal(prompt.controls[2].comparison.pairedDays,1);
+  assert.ok(!('daily' in prompt.controls[2].comparison));
+  assert.equal((await app.submit(request)).status,200);
+  assert.equal(runs.length,4);
+});
+
+test('an open plan may finish after reading, without making a factor or a replay',async t=>{
+  const app=service(t,assert.fail,assert.fail);
+  app.next.push('conclude');
+  const root=await app.finish({action:'research',id:randomUUID(),brief:'private',query:'liquidity',config,
+    target:'history',start:'2016-12-01',end:'2016-12-31',execute:false});
+  assert.equal(root.status,'completed');
+  assert.equal(root.rounds.length,1);
+  assert.equal(root.rounds[0].decision,'stop');
+  assert.equal(root.rounds[0].replay,undefined);
+  assert.equal(root.rounds[0].selectedFactor,undefined);
+  const placeholder=await app.read(root.rounds[0].factor);
+  assert.equal(placeholder.status,'completed');
+  assert.ok(placeholder.synthesis);
+  assert.equal(placeholder.source,undefined);
+  assert.equal((await app.submit(replay(placeholder.id))).body.code,'STUDY_FACTOR_NOT_READY');
+  const papers=await app.root.commit(tx=>listPapers(tx));
+  assert.ok(papers.every(p=>p.notes&&!p.factors.length));
+});
+
+test('source review uses this round and its final decision, while background examples obey the cutoff',async t=>{
+  let version=0;
+  const app=service(t,async({onTurn})=>{
+    const turnId=randomUUID();
+    await onTurn(turnId);
+    return {turnId,retryCount:0,text:JSON.stringify({title:'title',source:'v'+(++version)})};
+  },async()=>({metrics:{study:{factor:{selected:1},rank:{askToBid:{rankIC:0.1}}}}}));
+  app.inspect.push('none','both');
+  app.actions.push('improve','stop','keep');
+  const request={action:'research',id:randomUUID(),brief:'private',query:'stock liquidity',config,generations:2,basis:{},
+    target:'history',start:'2016-12-01',end:'2016-12-31',execute:false};
+  const item=await app.finish(request),[a,b]=item.rounds;
+  assert.equal(item.status,'completed');
+  assert.equal(b.decision,'keep');
+  assert.equal(b.selectedFactor,a.factor);
+  assert.equal(app.diagnoses.length,3);
+  assert.deepEqual(app.diagnoses[2].sources,{candidate:'v2',baseline:'v1'});
+  assert.equal(app.diagnoses[2].feedback,undefined);
+  const next={...generate('next'),researchEnd:item.end,
+    basis:{contextReplays:[b.baselineReplay,b.baselineReplay],selectedBy:[b.replay],externalEnd:'2017-01-02'}};
+  assert.equal((await app.submit({...next,researchEnd:'2016-12-30'})).body.code,'STUDY_LINEAGE_DATES');
+  assert.equal((await app.submit({...next,basis:{selectedBy:[a.factor]}})).body.code,'STUDY_BASIS_INVALID');
+  const child=await app.finish(next);
+  assert.equal(child.status,'ready');
+  assert.equal((await app.submit(next)).status,200);
+  assert.equal((await app.submit({...next,basis:undefined})).status,409);
+  const context=app.plans.at(-1).contextReplays;
+  assert.deepEqual(app.plans.at(-1).selectionHistory,{end:'2017-01-02',incomplete:false,retrospective:true});
+  assert.equal(context.length,1);
+  assert.equal(context[0].role,'baseline');
+  assert.equal(context[0].diagnosis,undefined);
+  assert.equal(context[0].measured.selected,1);
+  assert.doesNotMatch(JSON.stringify(app.plans.at(-1)),new RegExp(b.replay));
+  const summary=await app.root.commit(tx=>basisSummary(child,studyIndex(tx)));
+  assert.equal(summary.end,'2017-01-02');
+  assert.equal(summary.retrospective,true);
+  assert.equal(summary.incomplete,false);
+  assert.deepEqual(new Set(summary.selectedBy),new Set([a.replay,b.replay,b.baselineReplay]));
+  assert.equal((await app.root.commit(tx=>basisSummary(getStudy(tx,a.factor),studyIndex(tx)))).end,request.start);
+
+  const later=await app.finish({...replay(a.factor),end:item.end,basis:{externalEnd:summary.end}});
+  const revision={...generate('revision'),researchEnd:item.end,parents:[a.factor],feedback:[later.id]};
+  assert.equal((await app.submit({...revision,parents:[child.id],feedback:undefined})).body.code,'STUDY_LINEAGE_DATES');
+  assert.equal((await app.submit(revision)).body.code,'STUDY_LINEAGE_DATES');
+  const admitted={...revision,researchEnd:summary.end,basis:{selectedBy:[later.id],externalEnd:'2017-01-03'}};
+  assert.equal((await app.finish(admitted)).status,'ready');
+  assert.equal(app.plans.at(-1).selectionHistory.retrospective,true);
+  assert.equal((await app.submit(admitted)).status,200);
 });

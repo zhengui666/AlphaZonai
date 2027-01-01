@@ -30,7 +30,7 @@ alphazonai studies wait --id "$PORTFOLIO" --format text
 
 网页研究表单有组合目标时支持该模式。资金收益目标应搭配兼容现金报价目标和 `--execute`；仅观察的目标用原单因子工作流。
 
-## 开发、验证、盲测
+## 开发、验证、留出期
 
 默认按准入会话 60%、80% 的位置划分三个时间段；可通过 `validationStart` 和 `holdoutStart` 指定实际 UTC 会话日期。每个开发轮次和后两个窗口至少需要一个会话；真正有效性需要更多独立样本。
 
@@ -39,10 +39,14 @@ alphazonai studies wait --id "$PORTFOLIO" --format text
                  ↓
 验证集：全组合、单因子、逐一剔除、额外组
                  ↓
-盲测集：仅对最终入选组合评估一次
+留出期  入选组合及请求的同期对照
 ```
 
-初次文献共享，各分支独立演化。验证阶段先全组合，再独立单因子，三个及以上分支时逐一去除一个分支，最后附加组；两个分支时单因子等同剔除控制。无组合满足条件可以不选获胜者；盲测结果不反向喂给同一开发任务。
+初次文献共享，各分支独立演化。验证阶段先全组合，再独立单因子，三个及以上分支时逐一去除一个分支，最后附加组；两个分支时单因子等同剔除控制。无组合满足条件可以不选获胜者；留出期结果不反向喂给同一开发任务。
+
+需要衡量边际贡献时，在 `search.json` 中加入 `"holdoutControls":["members","leaveOneOut","equalWeight"]` 的必要子集。默认只跑入选组合。分别比较单体、逐一去成员及等权排名。两成员的单体与去一共用回放。已等权时无需再跑等权组。查看 `holdoutControlIds` 和 `holdoutComparisons`，差额按主组减对照计算。缺失对照时相应问题仍未解决。
+
+在目标里分开写验证期的选择条件和留出期要回答的问题。`holdoutControls` 仅在选择后运行。根任务的 `basisSummary` 记录发起时的输入，`holdoutBasis` 还包括影响最终选择的开发和验证回放。
 
 ## 可选稳定性条件
 
@@ -57,7 +61,7 @@ alphazonai studies wait --id "$PORTFOLIO" --format text
 }
 ```
 
-验证和盲测各划分为3段连续会话。`minActiveDaysPerBlock` 默认1，`minPositiveBlocks` 默认0（存在 stability 配置时）。`beatSinglesBy` 可选 `netPnl`、`worstBlockNet`、`netExBestDay`，要求严格胜过各单因子验证对照。`holdoutProfit` 的 `positiveNet` / `positiveExBestDay` 分别是净收益为正与剔除表现最佳一日后净收益为正。现金和结算跨区块连续。缺失、不对齐或不能对账的证据不能当通过。
+验证和留出期各划分为3段连续会话。`minActiveDaysPerBlock` 默认1，`minPositiveBlocks` 默认0（存在 stability 配置时）。`beatSinglesBy` 可选 `netPnl`、`worstBlockNet`、`netExBestDay`，要求严格胜过各单因子验证对照。`holdoutProfit` 的 `positiveNet` / `positiveExBestDay` 分别是净收益为正与剔除表现最佳一日后净收益为正。现金和结算跨区块连续。缺失、不对齐或不能对账的证据不能当通过。
 
 ## 查看结果及手动组合
 

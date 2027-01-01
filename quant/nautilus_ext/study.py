@@ -1,9 +1,10 @@
 """Register a set of native signals and their observers on one BacktestEngine."""
+from collections import Counter
 from decimal import Decimal
 from fractions import Fraction
 from importlib import import_module
 from itertools import combinations
-from statistics import StatisticsError, correlation
+from statistics import StatisticsError, correlation, fmean
 
 from nautilus_trader.common.actor import Actor
 from nautilus_trader.model.currencies import USD
@@ -11,10 +12,20 @@ from nautilus_trader.model.identifiers import InstrumentId
 from nautilus_trader.model.objects import Money
 
 from .execution import CashExecution
-from .factor import Factor, quote_key
+from .factor import Factor, fresh_prices, quote_key
 from .rank import RankIC, _double_ranks
 from .sampled_quotes import SampledQuoteFactor
 from .sessions import TradingSessions
+
+
+def _aligned(first, second, *, paired=False):
+    if first.at_ns != second.at_ns or paired and first.exit_ns != second.exit_ns:
+        raise ValueError("Components have different decision clocks")
+    a, b = ((first.pricing_quotes, second.pricing_quotes) if paired
+            else (first.venue_quotes, second.venue_quotes))
+    if (a is None) != (b is None) or (a is not None and (
+            a.keys() != b.keys() or any(q is not b[i] and quote_key(q) != quote_key(b[i]) for i, q in a.items()))):
+        raise ValueError("Components have different execution quote inputs")
 
 
 class EqualRanks(Factor):
@@ -41,13 +52,7 @@ class EqualRanks(Factor):
 
     def collect(self, decision):
         if self.pending:
-            first = self.pending[0]
-            if first.at_ns != decision.at_ns:
-                raise ValueError("Components have different decision clocks")
-            a, b = first.venue_quotes, decision.venue_quotes
-            if (a is None) != (b is None) or (a is not None and (
-                    a.keys() != b.keys() or any(quote_key(q) != quote_key(b[i]) for i, q in a.items()))):
-                raise ValueError("Components have different execution quote inputs")
+            _aligned(self.pending[0], decision)
         self.pending.append(decision)
         if len(self.pending) == self.count:
             self.pending.sort(key=lambda d: d.component)
@@ -77,6 +82,123 @@ class EqualRanks(Factor):
         return {**super().report(), "commonScores": self._common,
                 "rankCorrelations": [dict(left=a, right=b, clocks=count, mean=total/count)
                                      for (a, b), (total, count) in self._pairs.items()]}
+
+
+class PairedObservation(RankIC):
+    """Keep the candidate's native rank report and compare full selections on its exit clock."""
+
+    def __init__(self, age, *, short_put, top, vertical=False):
+        # A credit spread requires opposite directions. There is no joint quote label yet.
+        super().__init__(age, short_put=short_put, selection_only=vertical)
+        self.top = top
+
+    def on_reset(self):
+        super().on_reset()
+        self._first = None
+        self._baseline = {}
+        self._daily = {}
+
+    def on_start(self):
+        self.msgbus.subscribe("alphazonai.session", self._open)
+        self.msgbus.subscribe("factor.component.*", self.collect)
+
+    def on_stop(self):
+        self.msgbus.unsubscribe("alphazonai.session", self._open)
+        self.msgbus.unsubscribe("factor.component.*", self.collect)
+
+    def _open(self, row):
+        self._row = self._daily.setdefault(row["date"], Counter())
+
+    def collect(self, decision):
+        if self._first is None:
+            self._first = decision
+            return
+        base, cand = sorted((self._first, decision), key=lambda d: d.component)
+        self._first = None
+        _aligned(base, cand, paired=True)
+        if (base.component, cand.component) != (0, 1):
+            raise ValueError("Expected one baseline and one candidate decision")
+        row = self._row
+        a, b = base.selected, cand.selected
+        row["decisions"] += 1
+        if not base.quotes or not cand.quotes:
+            row["noQuotes"] += 1
+        elif a and b:
+            row["both"] += 1
+            row["samePicks"] += set(a) == set(b)
+            row["sameOrder"] += a == b
+            left, right = base.entry_weights, cand.entry_weights
+            if left is not None and right is not None:
+                row["bothSized"] += 1
+                row["sameWeights"] += all(left.get(i, 0) == right.get(i, 0) for i in left.keys() | right.keys())
+        else:
+            row["baselineOnly" if a else "candidateOnly" if b else "neither"] += 1
+        row["baselineTies"] += len(a) > self.top
+        row["candidateTies"] += len(b) > self.top
+        if not self.selection_only:
+            self._baseline[cand.at_ns] = a, row
+        self._decision(cand)
+
+    def _measure(self, d, marks, example):
+        super()._measure(d, marks, example)
+        base, row = self._baseline.pop(d.at_ns)
+        if not base and not d.selected:
+            return
+        # A baseline pick can be absent from candidate scores. It must not enter candidate IC.
+        marks.update(self._marks(d, (i for i in base if i not in d.scores), Counter()))
+
+        def bp(side, picks):
+            if not picks:
+                return None
+            missing = [i for i in picks if i not in marks]
+            if missing:
+                # Count the first incomplete stage once per basket, never as a zero mark.
+                entry = any(fresh_prices(d.pricing_quotes.get(i), d.at_ns, self.max_age_ns) is None for i in missing)
+                row[side + ("MissingEntry" if entry else "MissingExit")] += 1
+                return None
+            return 10_000 * fmean(Fraction(*marks[i][-1]) for i in picks)
+
+        a, b = bp("baseline", base), bp("candidate", d.selected)
+        if a is not None and b is not None:
+            row["pairedPriced"] += 1
+            row["sumDeltaBp"] += b - a
+            row["pairedBaseline"] += a
+            row["pairedCandidate"] += b
+        elif a is not None and not d.selected:
+            row["baselineOnlyPriced"] += 1
+            row["baselineOnlyBp"] += a
+        elif b is not None and not base:
+            row["candidateOnlyPriced"] += 1
+            row["candidateOnlyBp"] += b
+
+    def paired_report(self):
+        if self._first is not None:
+            raise ValueError("Unmatched component decision")
+
+        def summary(c):
+            counts = ("decisions", "noQuotes", "both", "baselineOnly", "candidateOnly", "neither", "samePicks",
+                      "sameOrder", "bothSized", "sameWeights", "baselineTies", "candidateTies")
+            if self.selection_only:
+                return {k: c[k] for k in counts}
+            counts += ("pairedPriced", "baselineOnlyPriced", "candidateOnlyPriced", "baselineMissingEntry",
+                       "baselineMissingExit", "candidateMissingEntry", "candidateMissingExit")
+            n = c["pairedPriced"]
+            return dict({k: c[k] for k in counts}, sumDeltaBp=c["sumDeltaBp"] if n else None,
+                        meanDeltaBp=c["sumDeltaBp"] / n if n else None,
+                        pairedBaselineMeanBp=c["pairedBaseline"] / n if n else None,
+                        pairedCandidateMeanBp=c["pairedCandidate"] / n if n else None,
+                        **{k + "MeanBp": c[k + "Bp"] / c[k + "Priced"] if c[k + "Priced"] else None
+                           for k in ("baselineOnly", "candidateOnly")})
+
+        total, daily = Counter(), []
+        for date, row in self._daily.items():
+            total.update(row)
+            daily.append(dict(date=date, **summary(row)))
+        if self.selection_only:
+            return dict(summary(total), mark="selectionOnly", scope="vertical_credit", daily=daily)
+        means = [row["meanDeltaBp"] for row in daily if row["pairedPriced"]]
+        return dict(summary(total), mark="bidToAsk" if self.short_put else "askToBid", daily=daily,
+                    meanDailyDeltaBp=fmean(means) if means else None)
 
 
 class QuoteCoverage(Actor):
@@ -137,6 +259,7 @@ def register(engine, study, venues, latency, calendar):
     if sampling is not None:
         age = sampling["execution_max_age_ns"]
     modules = study["modules"]
+    paired = study.get("paired_observation")
     components = []
     weights = study.get("rank_weights") or [1] * len(modules)
     if len(weights) != len(modules) or any(type(w) is not int or not 1 <= w <= 10000 for w in weights):
@@ -161,13 +284,14 @@ def register(engine, study, venues, latency, calendar):
         # of actor subscriptions. Only register callbacks if the actor needs them.
         signal._shared_feed = snapshot_only(cls)
         engine.add_actor(signal)
-    if len(modules) > 1:
+    if len(modules) > 1 and not paired:
         signal = EqualRanks(len(modules), **config)
         engine.add_actor(signal)
     structure = execution.pop("option_structure", None)
     short_put = structure == "secured_put"
     vertical = structure == "vertical_credit"
-    observer = RankIC(age, short_put=short_put)
+    observer = (PairedObservation(age, short_put=short_put, top=signal.top, vertical=vertical) if paired
+                else RankIC(age, short_put=short_put))
     engine.add_actor(observer)
     coverage = QuoteCoverage(calendar)
     engine.add_actor(coverage)
@@ -257,7 +381,10 @@ def results(observers, study, config, sessions):
     report = {key: actor.report() for key, actor in observers.items() if key != "sessions"}
     venue, = config.venues
     report["icSamples"] = observers["rank"].ic_samples()
-    if report.get("execution", {}).get("direction") == "vertical_credit":
+    if study.get("paired_observation"):
+        report["factor"] = dict(report["factor"], scope="candidate", pairedObservation=observers["rank"].paired_report())
+        report["rank"].setdefault("scope", "candidate")
+    elif study.get("execution", {}).get("option_structure") == "vertical_credit":
         report["rank"]["scope"] = "individual_long_leg_marks_only"
         report["icSamples"] = {}
     report["retrospective"] = study.get("retrospective", False)

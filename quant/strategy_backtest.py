@@ -12,6 +12,7 @@ from functools import cache
 from itertools import pairwise
 from operator import attrgetter
 from pathlib import Path
+from time import perf_counter_ns
 from types import SimpleNamespace
 
 from msgspec.structs import replace
@@ -338,6 +339,9 @@ def main():
     engine = raw.setdefault("engine", {})
     study = request["study"]
     engine["strategies"] = []
+    # Study receipts use the native account and observers below. The end-of-run
+    # Analyzer would also build a per-trade pandas series which we never export.
+    engine["run_analysis"] = False
     engine.setdefault("logging", {})["bypass_logging"] = True
     sys.path.insert(0, "/work")
     config = BacktestRunConfig.parse(json.dumps(raw, allow_nan=False).encode())
@@ -407,7 +411,9 @@ def main():
             metrics["replayMs"] = (report.run_finished - report.run_started) / 1_000_000
         from nautilus_ext.study import results
 
+        reporting = perf_counter_ns()
         metrics["study"] = results(observers, study, config, calendar.sessions)
+        metrics["reportMs"] = (perf_counter_ns() - reporting) / 1_000_000
         if node.ordered_history is not None:
             metrics["study"]["market"]["orderedReceiptGroups"] = node.ordered_history.ordered_groups
         if node.opening_books is not None:
@@ -432,11 +438,17 @@ def factor_error(exc):
                         field=field if isinstance(field, str) else None)
 
 
+def report_number(value):
+    if isinstance(value, Decimal) and value.is_finite():
+        return str(value)
+    raise TypeError(type(value).__name__)
+
+
 if __name__ == "__main__":
     try:
         with contextlib.redirect_stdout(sys.stderr):
             result = main()
-        print(json.dumps(result, allow_nan=False, separators=(",", ":")))
+        print(json.dumps(result, default=report_number, allow_nan=False, separators=(",", ":")))
     except Exception as exc:
         print(json.dumps({"detail": factor_error(exc)}))
         raise SystemExit(1)

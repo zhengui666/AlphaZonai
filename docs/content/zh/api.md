@@ -25,7 +25,7 @@ curl -fsS 'http://127.0.0.1:8787/api/studies?limit=20&compact=1'
   "id":"00000000-0000-0000-0000-000000000001",
   "query":"intraday liquidity",
   "brief":"Test a causal mechanism with a baseline.",
-  "config":{"offset_ns":60000000000,"horizon_ns":300000000000,"max_age_ns":1000000000},
+  "config":{"offset_ns":0,"horizon_ns":1000000000,"max_age_ns":1000000000,"interval_ns":1000000000,"top":null},
   "target":"YOUR_TARGET",
   "start":"2026-01-02","end":"2026-02-01",
   "execute":false,"generations":3

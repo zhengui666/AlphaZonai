@@ -11,7 +11,7 @@ AlphaZonai is an open-source, self-hosted quantitative research workbench. It co
 |---|---|
 | Literature-driven research | Dated papers, sources and falsifiable hypotheses |
 | Generate or import factors | Reusable Python definitions, configuration, references and lineage |
-| Historical signal replay | Native decision counts, coverage, bid/ask and midpoint marks, rank IC |
+| Historical signal replay | Native decision counts, coverage, executable-side quote marks, rank IC |
 | Historical account replay | Native orders, fills, commissions, cash, positions and performance statistics |
 | Portfolio research | Independent branches, validation controls, ranked combinations and a sealed holdout |
 | Performance review | Read-only snapshots of existing paper or live accounts and structured AI review |

@@ -41,7 +41,7 @@ class CashSecuredPutExecution(CashExecution):
                 self._counts["selected"] += 1
             elif iid not in held and iid not in pending:
                 ids.append(iid)
-        super()._decision(replace(decision, selected=tuple(ids)))
+        super()._decision(replace(decision, selected=tuple(ids)), selling=True)
 
     def _collateral(self, instrument, quantity, premium):
         strike = instrument.strike_price.as_decimal() * 100 * quantity

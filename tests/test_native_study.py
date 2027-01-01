@@ -1,6 +1,7 @@
 """An isolated Nautilus study reuses one set of factors with and without a cash account."""
 from datetime import datetime, timezone
 from decimal import Decimal
+import json
 import os
 from pathlib import Path
 import sys
@@ -13,7 +14,7 @@ from nautilus_trader.test_kit.providers import TestInstrumentProvider
 from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
-from strategy_receiver import ReceiverError, receive
+from strategy_receiver import ReceiverError, describe, receive
 from nautilus_ext.factor import Decision
 from nautilus_ext.study import EqualRanks
 
@@ -140,9 +141,72 @@ class NativeStudyTest(unittest.TestCase):
             weighted = replay()
             self.assertEqual(weighted["factor"]["examples"][0]["selected"], ["AAA.XSIM"])
             self.assertEqual(weighted["sessions"]["netPnl"], account["sessions"]["netPnl"])
+            study["pairedObservation"] = True
             del study["rankWeights"]
+            with self.assertRaises(ReceiverError):
+                replay()
+            study["execute"] = False
+            study["factors"][1]["source"] = study["factors"][1]["source"].replace(
+                "quotes.items()", "quotes.items() if str(i) == 'BBB.XSIM'")
+            observation = replay()
+            self.assertNotIn("execution", observation)
+            self.assertEqual(observation["rank"]["scored"], 1)
+            self.assertEqual(observation["factor"]["examples"][0]["selected"], ["BBB.XSIM"])
+            pair = observation["factor"]["pairedObservation"]
+            self.assertEqual((pair["decisions"], pair["both"], pair["samePicks"], pair["pairedPriced"]), (1, 1, 0, 1))
+            self.assertAlmostEqual(pair["meanDeltaBp"], 10_000 * (9/9.01 - 11/11.01))
+            self.assertEqual(pair["daily"][0]["date"], session["date"])
+            self.assertEqual(pair["meanDailyDeltaBp"], pair["meanDeltaBp"])
+            self.assertIsNone(pair["candidateOnlyMeanBp"])
+            study["config"]["top"] = None
+            all_picks = replay()["factor"]["pairedObservation"]
+            self.assertEqual(all_picks["baselineTies"], 0)
+            self.assertNotEqual(all_picks["meanDeltaBp"], pair["meanDeltaBp"])
+            original_pair = study["factors"]
+            study["factors"] = [dict(source=original_pair[0]["source"] +
+                                     "\n    def entry_weights(self, selected, quotes, scores): return " + weights)
+                                for weights in ("{selected[0]: 1}", "{selected[0]: 1, selected[1]: 0}")]
+            profile["execution"] = dict(option_structure="vertical_credit")
+            vertical = replay()
+            picks = vertical["factor"]["pairedObservation"]
+            self.assertEqual((picks["mark"], picks["scope"]), ("selectionOnly", "vertical_credit"))
+            self.assertEqual((picks["both"], picks["bothSized"], picks["sameWeights"]), (1, 1, 1))
+            self.assertNotIn("meanDeltaBp", picks)
+            self.assertNotIn("pairedPriced", picks["daily"][0])
+            self.assertEqual(vertical["rank"]["scope"], "selection_only")
+            self.assertEqual(vertical["rank"]["selected"], 2)
+            self.assertIsNone(vertical["rank"]["askToBid"]["selectedMean"])
+            self.assertEqual(vertical["icSamples"], {})
+            study["factors"] = original_pair
+            del profile["execution"]
+            del study["config"]["top"]
+            original = study["config"]
+            study["config"] = dict(offset_ns=0, interval_ns=SECOND, horizon_ns=2*SECOND, max_age_ns=3*SECOND)
+            for factor, skip in zip(study["factors"], (3, 2)):
+                factor["source"] = factor["source"].replace(
+                    "return {i:", f"if self.clock.timestamp_ns() == {OPEN + skip*SECOND}: return {{}}\n        return {{i:")
+            sparse = replay()["factor"]["pairedObservation"]
+            self.assertEqual((sparse["decisions"], sparse["noQuotes"], sparse["both"]), (4, 1, 1))
+            self.assertEqual((sparse["baselineOnlyPriced"], sparse["candidateOnlyPriced"]), (1, 1))
+            self.assertEqual((sparse["baselineMissingExit"], sparse["candidateMissingExit"]), (1, 1))
+            self.assertEqual(sparse["pairedPriced"], 0)
+            self.assertIsNone(sparse["meanDailyDeltaBp"])
+            self.assertIsNone(sparse["meanDeltaBp"])
+            study["config"] = original
+            del study["pairedObservation"]
+            study["execute"] = True
             profile["run"]["data"].append(dict(data, data_cls="nautilus_trader.model.data:Bar",
                                                bar_spec="1-MINUTE-LAST"))
+            path = Path(root) / "profile.json"
+            path.write_text(json.dumps(profile))
+            self.assertEqual(describe(path)["barSpecs"], ["1-MINUTE-LAST-EXTERNAL"])
+            self.assertEqual(describe(path)["exitRule"], "horizon")
+            close = dict(close_slots_ns=[[2*SECOND, SECOND]])
+            path.write_text(json.dumps(dict(profile, execution=close)))
+            self.assertEqual(describe(path)["exitRule"], "close")
+            path.write_text(json.dumps(dict(profile, execution=dict(close, exit_on_deselection=True, post_only_entry=True))))
+            self.assertEqual(describe(path)["exitRule"], "deselection")
+            self.assertTrue(describe(path)["postOnlyEntry"])
             with self.assertRaises(ReceiverError):
                 replay()
             venue["bar_execution"] = False

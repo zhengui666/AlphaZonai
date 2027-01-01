@@ -78,12 +78,13 @@ def _python_ranks(values):
 class RankIC(Actor):
     """Equal-weight clocks. Selected means require marks for the entire selection."""
 
-    def __init__(self, max_age_ns=60_000_000_000, *, short_put=False):
+    def __init__(self, max_age_ns=60_000_000_000, *, short_put=False, selection_only=False):
         super().__init__()
         if type(max_age_ns) is not int or max_age_ns < 0:
             raise ValueError("Expected nonnegative integer max_age_ns")
         self.max_age_ns = max_age_ns
         self.short_put = short_put
+        self.selection_only = selection_only
         self.selected_marks = None
         self.on_reset()
 
@@ -117,6 +118,8 @@ class RankIC(Actor):
         c["scored"] += len(decision.scores)
         c["selectedDecisions"] += bool(decision.selected)
         c["selected"] += len(decision.selected)
+        if self.selection_only:
+            return
         example = None
         if len(self._examples) < 3:
             counts = Counter(decision.scores.values())
@@ -133,11 +136,13 @@ class RankIC(Actor):
     def _exit(self, event):
         d, example = self._pending.pop(event.name)
         self._free_names.append(event.name)
-        c = self._counts
-        c["exits"] += 1
+        self._counts["exits"] += 1
+        self._measure(d, self._marks(d, d.scores, self._counts), example)
+
+    def _marks(self, d, ids, c):
         marks = {}
         entry_quotes = d.pricing_quotes
-        for iid in d.scores:
+        for iid in ids:
             entry = entry_quotes.get(iid)
             start_prices = fresh_prices(entry, d.at_ns, self.max_age_ns)
             if start_prices is None:
@@ -154,6 +159,11 @@ class RankIC(Actor):
             marks[iid] = ((bid - ask, ask),)
             if self.short_put:
                 marks[iid] += ((entry_bid - exit_ask, entry_bid),)
+        return marks
+
+    def _measure(self, d, marks, example):
+        c = self._counts
+        entry_quotes = d.pricing_quotes
         selected = [marks[i] for i in d.selected if i in marks]
         complete = bool(selected) and len(selected) == len(d.selected)
         c["priced"] += len(marks)
@@ -161,11 +171,11 @@ class RankIC(Actor):
         c["selectedUnpriced"] += len(d.selected) - len(selected)
         c["selectedMeasured"] += complete
         if self.selected_marks and d.selected:
-            self.selected_marks(d.at_ns, {
-                i: (entry_quotes[i].bid_price.as_decimal() - self.cache.quote_tick(i).ask_price.as_decimal()
+            self.selected_marks(d.at_ns, (
+                (i, (entry_quotes[i].bid_price.as_decimal() - self.cache.quote_tick(i).ask_price.as_decimal()
                     if self.short_put else self.cache.quote_tick(i).bid_price.as_decimal() - entry_quotes[i].ask_price.as_decimal())
-                if i in marks else None for i in d.selected
-            })
+                if i in marks else None) for i in d.selected
+            ))
         if example is not None:
             example["priced"] = len(marks)
             for item, iid in zip(example["marks"], d.selected):
@@ -201,6 +211,9 @@ class RankIC(Actor):
                 for key, t in self._totals.items() if t["n"]}
 
     def report(self):
+        if self.selection_only:
+            return dict(scope="selection_only", askToBid=dict(rankIC=None, selectedMean=None),
+                        **{k: self._counts[k] for k in ("decisions", "scored", "selected", "selectedDecisions")})
         measured = self._counts["selectedMeasured"]
         return dict(self._counts, pending=len(self._pending), examples=self._examples,
                     pendingScored=sum(len(d.scores) for d, _ in self._pending.values()),

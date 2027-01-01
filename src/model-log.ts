@@ -240,6 +240,7 @@ export function studyUsage(tx:Tx,task:string){
   return tx.db.prepare(`
     SELECT purpose,coalesce(json_extract(timing_json,'$.model'),c.model) model,coalesce(json_extract(timing_json,'$.connection'),c.connection) connection,count(*) attempts,
       count(json_extract(usage_json,'$.cachedInputTokens')) measured,
+      sum(CASE WHEN json_extract(usage_json,'$.cachedInputTokens') IS NOT NULL THEN json_extract(usage_json,'$.inputTokens') ELSE 0 END) measuredInputTokens,
       sum(coalesce(json_extract(usage_json,'$.cachedInputTokens'),0)>0) hits,
       count(json_extract(usage_json,'$.totalTokens')) recorded,
       count(json_extract(timing_json,'$.durationMs')) timed,

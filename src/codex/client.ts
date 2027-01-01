@@ -4,7 +4,7 @@ import {Rpc,RpcError} from './rpc.ts';
 import type {TokenUsageBreakdown} from './TokenUsageBreakdown.ts';
 export type {Connection};
 
-export type TurnResult={turnId:string;text:string;usage?:TokenUsageBreakdown;retryCount:number;
+export type TurnResult={turnId:string;text:string;usage?:TokenUsageBreakdown;retryCount:number;contextRemaining?:number;
   firstTextMs?:number;firstEventMs?:number;replyKind?:'multiple'|'conflict'|'invalid'|'empty'};
 export type ThreadRequest={model:string;instructions:string;baseInstructions?:string};
 export type TurnRequest={threadId:string;attemptId:string;prompt:string;model:string;effort:string;
@@ -18,6 +18,7 @@ const restrictions={approvalPolicy:'never',sandbox:'read-only',cwd:'/workspace'}
 export class TurnError extends Error {
   code:string;
   usage?:TokenUsageBreakdown;
+  failedTurnId?:string;
   constructor(code:string,message=code){super(message);this.code=code;}
 }
 
@@ -28,13 +29,21 @@ function nativeError(error:Turn['error'],status:string){
   return new TurnError(code,[error?.message,error?.additionalDetails,http].filter(Boolean).join(' ')||code);
 }
 function answer(turn:Turn,items:Item[],decode?:TurnRequest['decode']):TurnResult{
-  if(turn.status!=='completed')throw nativeError(turn.error,turn.status);
+  if(turn.status!=='completed'){
+    const error=nativeError(turn.error,turn.status);
+    if(turn.status==='failed')error.failedTurnId=turn.id;
+    throw error;
+  }
   const messages=new Map<string,Item>();
-  for(const item of [...items,...turn.items??[]])if(item.type==='agentMessage')messages.set(item.id,item);
+  const result:TurnResult={turnId:turn.id,text:'',retryCount:0};
+  for(const item of [...items,...turn.items??[]]){
+    if(item.type==='agentMessage')messages.set(item.id,item);
+    if(item.type==='contextCompaction')result.contextRemaining=0;
+  }
   const finals=[...messages.values()].filter(x=>x.phase==='final_answer');
   const answers=finals.length?finals:[...messages.values()].filter(x=>x.phase==null);
   const texts=answers.map(x=>x.text??'').filter(x=>x.trim());
-  const result:TurnResult={turnId:turn.id,text:texts[0]??'',retryCount:0};
+  result.text=texts[0]??'';
   if(!texts.length)return {...result,replyKind:'empty'};
   if(texts.length===1)return result;
   // Keep the wire text for replay. Some contracts transform the decoded object.
@@ -113,9 +122,12 @@ export class Client extends Rpc {
         if(method.startsWith('item/')||method==='thread/tokenUsage/updated')lastProgress=Date.now();
         timings.firstEventMs??=elapsed;
         if(method==='item/agentMessage/delta'&&p.delta?.trim())timings.firstTextMs??=elapsed;
-        if(method==='item/completed'&&p.item.type==='agentMessage')items.push(p.item);
-        if(method==='thread/tokenUsage/updated'&&p.tokenUsage.total.totalTokens>=(timings.usage?.totalTokens??0))
-          timings.usage=p.tokenUsage.total;
+        if(method==='item/completed'&&['agentMessage','contextCompaction'].includes(p.item.type))items.push(p.item);
+        if(method==='thread/tokenUsage/updated'&&p.tokenUsage.total.totalTokens>=(timings.usage?.totalTokens??0)){
+          const {total,last,modelContextWindow}=p.tokenUsage;
+          timings.usage=total;
+          if(modelContextWindow&&last)timings.contextRemaining=modelContextWindow-last.totalTokens;
+        }
         if(method==='error'&&p.willRetry){
           retryCount++;
           request.onRetry?.(nativeError(p.error,'retry'));
@@ -132,7 +144,7 @@ export class Client extends Rpc {
     limit.addEventListener('abort',abort,{once:true});
     try{
       const [,turn]=await Promise.all([id,done.promise]);
-      return {...answer(turn,items,request.decode),...timings,retryCount};
+      return {...timings,...answer(turn,items,request.decode),retryCount};
     }catch(error){
       if(error instanceof TurnError)error.usage=timings.usage;
       throw error;

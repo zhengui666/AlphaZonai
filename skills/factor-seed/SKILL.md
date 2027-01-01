@@ -2,4 +2,7 @@
 name: factor-seed
 description: Design a first-generation Nautilus signal from literature.
 ---
-Choose a falsifiable hypothesis informed by the supplied literature. It may combine mechanisms, use interactions or condition on an observable regime. Explain its observable proxy and specify a simple baseline that later generations can challenge.
+Implement the planned hypothesis. For open questions, use the literature to
+choose a falsifiable mechanism or interaction. Explain what you measure,
+the simplest competing rule and when their predictions or actions diverge.
+Identify any separate control still needed.

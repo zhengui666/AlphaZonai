@@ -41,6 +41,10 @@ The default chronological split reserves the last two windows for validation and
 
 Initial literature is shared, but each branch gets its own development history and retained definition. Validation runs full portfolio, each single factor, leave-one-out controls for three or more factors, then additional eligible groups. With two factors the single-factor controls already are both omissions. The selected portfolio is evaluated once on the holdout. A failed validation may select no portfolio; a holdout never feeds back into that development study.
 
+For incremental claims, add the relevant subset of `"holdoutControls":["members","leaveOneOut","equalWeight"]` to `search.json`. The default runs only the selection. Compare each member, each omission and equal ranking weights on the same dates. Two-member omissions reuse the standalone runs. An equal ranking needs no second copy. Inspect `holdoutControlIds` and `holdoutComparisons`. Deltas are selection minus control. Missing controls leave the corresponding claim unresolved.
+
+Specify the selection criteria for validation separately from the questions for holdout. The requested `holdoutControls` only run after selection. The root’s `basisSummary` covers launch inputs. Its `holdoutBasis` also includes the development and validation results used for selection.
+
 ## Optional stability checks
 
 Only add constraints that are useful to the experiment. Example:
@@ -76,4 +80,4 @@ Default weighting is equal. Missing coverage excludes a name from the common com
 
 ## Replay reuse and performance
 
-Portfolio replay uses a read-only view through the exclusive end, including earlier history for warm-up. Set `immutable_catalog_sha256` only for immutable catalogs with an operator-verified manifest covering every input; it permits identical automatic tasks to reuse native receipts. Manual replay still runs. Change the digest on any input change. Optionally set `window_cache` to a dedicated owner-only local directory with that immutable digest; complete views can hard-link inputs, and old views must be cleared only when jobs are stopped. Do not set a digest on a mutable live catalog.
+Portfolio replay uses a read-only view through the exclusive end. Daily streams without an engine catalog can load just the declared partitions for those dates. History catalogs retain earlier inputs for warm-up. Set `immutable_catalog_sha256` only for immutable catalogs with an operator-verified manifest covering every input; it permits identical automatic tasks to reuse native receipts. Manual replay still runs. Change the digest on any input change. Optionally set `window_cache` to a dedicated owner-only local directory with that immutable digest; complete views can hard-link inputs, and old views must be cleared only when jobs are stopped. Do not set a digest on a mutable live catalog.

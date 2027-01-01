@@ -1,9 +1,13 @@
 # 研究工作流
-自动研究以文献和机制假设为输入，保存可独立复用的因子并使用原生回放对照。评价依据是可查的因子与回执，而不是生成文字本身。
+自动研究从公开文献出发，记录研究问题、因子版本和原生回放。
 
-## 研究前冻结条件
+## 提出研究问题
 
-明确目标市场、真实行情源、可用时段、方向、持有时间、基准、测量指标与费用假设。公开英文搜索词和私有 brief 分开。不要把已经见过的末端数据填进事前信号。一次自动研究默认三个连续研究轮次，各需至少一个有效会话；`--generations N` 改轮数，`--fixed-generations` 显式要求继续指定轮次。多运行几轮不等于更加可信。
+先写清想改变的决策、可见数据、市场、时钟、成本和主要结果。公开检索词与私有简报分开。开放任务默认最多三轮，使用 `--generations N` 修改上限。`--fixed-generations` 显式要求跑完指定轮次。
+
+开放题由规划者提出可互相区分的解释，复现任务保留指定表达式。用 `studies schedule` 预览各轮实际交易日期。若缺必要输入，规划可以直接结束。第一轮 `decision=stop` 且无回放时查看计划中的原因。需要核查实现时，诊断可回读该轮对应的源码。
+
+用 `--basis-file` 传 JSON。`contextReplays` 列出可供研究参考的早期回放 ID。`selectedBy` 列出影响本次选择的全部回放 ID。`externalEnd` 是外部资料的 UTC 日期上界，不含当日。`incomplete` 表示历史不完整。手工回放支持后三项。同题修订仍使用 `--parents` 和 `--feedback`。详情中的 `basisSummary` 只追溯本次决策输入。已用于选题的时段按回顾性解释，缺少历史时无法确认独立性。
 
 ## 文献服务
 
@@ -44,7 +48,7 @@ alphazonai studies research --id "$ID" --brief-file brief.md \
 alphazonai studies wait --id "$ID" --format text
 ```
 
-默认信号观察。只有 compatible 原生现金账户目标需要执行结果时才加 `--execute`；多分支用 `--search-file`，见[组合研究](/zh/portfolio/)。
+默认只观察信号。需要账户结果时，选择支持成交的历史报价目标并加 `--execute`。多分支用 `--search-file`，见[组合研究](/zh/portfolio/)。
 
 三个完整单因子轮次通常产生五次原生回放：首轮一份，之后每轮相同窗口的候选/基准两份。读取 `rounds`、`baselineReplay`、`selectedFactor`、诊断与每份实际回执；improve 保留候选，keep 保留基准，stop 可无获胜因子。对保留因子安排此前未查看的时间窗测试，不将连续分轮独立资金账户曲线直接拼接。
 
@@ -52,4 +56,6 @@ alphazonai studies wait --id "$ID" --format text
 
 受理 HTTP202 不是完成。`studies get` 或 `studies wait` 始终沿用原始 ID；本地等待超时不停止后台研究。恢复时复用已完成记录。模型调用不确定需按[运维](/zh/operations/)检查，不因网络错误盲重试。
 
-使用根任务 `usage` 查看相关模型调用的输入、非缓存输入、输出等真实提供数据。平台不会给每一场研究自动提供固定模型 token/费用预算上限，需要结合账户和并发设置合理安排。
+在根任务读取一次 `usage`。按有计量的输入汇总，缓存占比为 `sum(cachedInputTokens) / sum(measuredInputTokens)`，请求命中率为 `sum(hits) / sum(measured)`。同时比较未缓存输入、输出与缺失次数。
+
+新回执的 `receipt.metrics.receiverMs` 是接收器总耗时，含原生回放 `replayMs` 和报告 `reportMs`，不含排队。复用同一回执时按 `reusedReplay` 找到原任务，耗时只计一次。

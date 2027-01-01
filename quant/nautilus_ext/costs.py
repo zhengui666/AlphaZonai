@@ -78,7 +78,10 @@ class ExecutionCosts(Actor):
     def selected_marks(self, at_ns, marks):
         """Match only funded names, but require the whole original selection for a paid mark."""
         basket = self._baskets.get(at_ns)
-        if not basket or not basket.opened.keys() <= marks.keys():
+        if not basket:
+            return
+        marks = dict(marks)  # Materialize exact prices only for decisions that actually filled.
+        if not basket.opened.keys() <= marks.keys():
             return
         if None in marks.values():
             basket.group = "missingMarks"

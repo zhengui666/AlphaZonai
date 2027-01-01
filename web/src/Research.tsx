@@ -5,7 +5,7 @@ import {
 } from 'lucide-react'
 import type {StudySummary, portfolioLibrary} from '../../src/studies'
 import {readyFactor, type factorLibrary} from '../../src/factor-library'
-import {validAccount, running, hasRunning, dates, filterStudies, inWorkspace} from './BacktestsData'
+import {validAccount, running, hasRunning, dates, filterStudies, inWorkspace, planningStopped} from './BacktestsData'
 import {fmt, pct, short, link, stamp, type PageProps} from './client'
 import {Feedback, PageTitle, StudyStatus, useLang, useResource, useTranslation} from './shared'
 import {templates} from './ideas'
@@ -68,7 +68,7 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
     research: t('自动研究','Research'), replay: t('回测','Backtest'),
   }
   const items = studies.map(s => {
-    const related = s.factors?.map(id=>titles.get(id)).filter(Boolean).join(' + ')
+    const related = s.factors?.map(id=>titles.get(id)).filter(Boolean).join(s.pairedObservation?' → ':' + ')
     const latest = s.rounds?.at(-1)?.factor
     const topic = ideas.find(i => s.query === i.query)?.title
     const title = s.title || s.search?.objective || related || topic || (latest && titles.get(latest)) ||
@@ -109,8 +109,10 @@ function Records({studies,feedback,loaded,backtests,titles}: {backtests:boolean;
           <span className="record-symbol"><Icon size={18}/></span>
           <span className="record-name">{item.title}
             {item.search&&<small className="muted">{t('多因子组合','Portfolio')} · {item.search.branches} {t('分支','branches')} · {item.target}</small>}
-            {!item.search && item.rounds && <small className="muted">{t('轮次','Round')} {item.rounds.length} / {item.generations} · {item.target}</small>}
-            {backtests && <small className="muted">{item.retrospective && <span className="badge warn">{t('回顾性','Retrospective')}</span>} {dates(item)} · {item.execute ? t('账户','Account') : t('信号','Signals')}</small>}
+            {!item.search && item.rounds && <small className="muted">
+              {planningStopped(item) ? t('规划结束，未生成信号','Planning concluded without a signal') :
+                t('轮次','Round')+' '+item.rounds.length+' / '+item.generations} · {item.target}</small>}
+            {backtests && <small className="muted">{item.retrospective && <span className="badge warn">{t('回顾性','Retrospective')}</span>} {dates(item)} · {item.pairedObservation ? t('配对观察','Paired observation') : item.execute ? t('账户','Account') : t('信号','Signals')}</small>}
           </span>
           <span className="record-type small muted">{backtests ? item.target : types[item.action]}</span>
           <span className="record-time small muted">{stamp(item.createdAt)}</span>
@@ -192,7 +194,7 @@ function Portfolios() {
   const q=search.trim().toLowerCase()
   const groups=list.data?.filter(({signals,runs})=>
     signals.some(s=>[s.id,s.title].some(v=>v?.toLowerCase().includes(q))) ||
-    runs.some(r=>[r.id,r.target].some(v=>v?.toLowerCase().includes(q))))
+    runs.some(r=>[r.id,r.target,r.researchId].some(v=>v?.toLowerCase().includes(q))))
   return <div className="stack">
     <PageTitle title={t('组合库','Portfolios')}>
       <a className="btn primary" href={link('new','replay')}><Plus/>{t('新建组合回测','New portfolio backtest')}</a>
@@ -210,12 +212,16 @@ function Portfolios() {
       </div>
       {signals.map(s=><a key={s.id} href={link('signals',s.id)}><span className="badge">{short(s.id)}</span> {s.title}</a>)}
       <div className="table-wrap"><table>
-        <thead><tr><th>{t('回测区间','Period')}</th><th>{t('标的','Target')}</th><th>{t('状态','Status')}</th>
+        <thead><tr><th>{t('回测区间','Period')}</th><th>{t('来源','Source')}</th><th>{t('标的','Target')}</th><th>{t('状态','Status')}</th>
           <th>{t('净损益','Net P&L')} · USD</th><th>{t('超额收益','Excess return')}</th><th>{t('年化夏普','Ann. Sharpe')}</th><th>{t('最大回撤','Max drawdown')}</th></tr></thead>
         <tbody>{runs.map(r=>{
           const a=validAccount(r.account)?r.account:undefined
           return <tr key={r.id}>
             <td><a href={link('backtests',r.id)}>{dates(r)} ↗</a><div className="muted small">{short(r.id)} · {r.execute?t('账户','Account'):t('仅信号','Signals only')}{r.retrospective && t(' · 回顾性',' · Retrospective')}</div></td>
+            <td>{r.researchId ? <a href={link('research',r.researchId)} title={r.researchId}>
+              {r.role==='holdout'?t('留出主组','Holdout selection'):r.role==='control'?t('留出对照','Holdout control'):
+                r.role==='validation'?t('验证组','Validation'):t('自动研究','Research')} ↗
+            </a> : t('手工回测','Manual')}</td>
             <td>{r.target}</td><td><StudyStatus status={r.status}/>{r.account&&!a&&t(' 账户无效',' Invalid account')}</td>
             <td>{fmt(a?.netPnl,2)}</td><td>{pct(a?.benchmark?.excessReturn,2)}<div className="muted small">{a?.benchmark?.name}</div></td>
             <td>{fmt(a?.annualizedSharpe,2)}</td><td>{pct(a?.maxDrawdown,2)}</td>

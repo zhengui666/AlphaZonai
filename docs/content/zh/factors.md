@@ -27,13 +27,15 @@ class Signal(Factor):
 | 参数 | 含义 |
 |---|---|
 | `offset_ns` | 开盘后偏移，负值表示从收盘向前 |
-| `horizon_ns` | 正整数纳秒持有观察时长 |
+| `horizon_ns` | 正整数纳秒观察时长，决定当日最后一个可完整观察的决策时点 |
 | `max_age_ns` | 非负新鲜度 |
-| `top` / `min_names` | 正整数，均默认1 |
+| `top` / `min_names` | 正整数，均默认 1。显式设为 `"top":null` 保留所有有分数的标的 |
 | `interval_ns` | 默认0仅一次决策，正值周期决策 |
 | `end_buffer_ns` | 默认0，额外收盘前缓冲 |
 
-原生 `self.session` 是字典，用 `int(self.session["open_ns"])` 转为整数纳秒；`signal_inputs` 是会话发布前可用的外部已声明输入。分钟采样继承 `SampledQuoteFactor` 并用 `on_sampled_quote`；成交/有序盘口观察按原始输入回调，不假定存在报价排名。会话时间、字段和数据模式见[数据](/zh/data/)。
+用 `alphazonai strategies targets` 查看账户退出规则。日内信号研究选 `exitRule` 为 `deselection` 的环境，观察时长不规定持仓多久。旧环境中的 `close` 仅按收盘时段平仓，`horizon` 按观察时长安排退出。`postOnlyEntry` 表示入场只挂单，不能假定成交。
+
+原生 `self.session` 是字典，用 `int(self.session["open_ns"])` 转为整数纳秒。`signal_inputs` 是会话发布前可用的外部已声明输入。分钟采样继承 `SampledQuoteFactor` 并用 `on_sampled_quote`。成交或有序盘口观察按原始输入回调，不假定存在报价排名。会话时间、字段和数据模式见[数据](/zh/data/)。
 
 资金研究可实现 `entry_weights(self, selected, quotes, scores)` 返回所选标的占剩余可用于入场资金的比例，相关状态每次 `score` 都重新初始化，不因早退保留陈旧的权重。`entry_cash_available_usd()`、`entry_buy_cost_usd(quote, quantity)` 用于资金账户回放；观察模式无资金可用时返回 `None`。期权的组合、乘数和担保资金不同，不能套普通股票公式。详见[原生因子契约](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/skills/native-factor/SKILL.md)。
 
@@ -52,6 +54,8 @@ alphazonai studies get --id "$FACTOR"
 标题最多96字符、源码最多256000字节。无父因子的定义为第1代。ID 与相同定义关联，不可用旧 ID 覆盖其他定义。因子可以在多个独立回放 ID 中复用。
 
 ## 代际演化与组合
+
+手动生成时可加 `--target "$TARGET"`，让模型看到实际输入类型、外部 K 线规格、费用和延迟。准备做历史账户比较时加 `--for-account`。网页的“信号运行环境”和账户选项传递相同信息。这一步只生成代码，回测日期在提交回放时选择。
 
 ```sh
 CHILD=$(alphazonai id --format text)

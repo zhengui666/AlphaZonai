@@ -21,7 +21,7 @@ class CashExecution(Strategy):
     def __init__(self, *, fee_usd="1", allocation_divisor=None, max_age_ns=60_000_000_000,
                  retry_ns=60_000_000_000, release="after", order_latency_ns=10_000_000, fee_rule=None,
                  close_slots_ns=None, assessments=None, exit_on_deselection=False,
-                 entry_cash_fraction="1", max_entry_spread_bp=None,
+                 entry_cash_fraction="1", max_entry_spread_bp=None, max_entry_side_spread_bp=None,
                  min_entry_depth_usd=None, post_only_entry=False, cancel_latency_ns=None,
                  two_sided_entry_depth=False, reuse_unsettled_proceeds=False, minimum_quantity=1):
         super().__init__()
@@ -44,6 +44,11 @@ class CashExecution(Strategy):
         self._release = release
         self._reuse_proceeds = reuse_unsettled_proceeds
         self._minimum_quantity = minimum_quantity
+        self._side_spread = max_entry_side_spread_bp is not None
+        if self._side_spread:
+            if max_entry_spread_bp is not None:
+                raise ValueError("Choose one entry spread convention")
+            max_entry_spread_bp = max_entry_side_spread_bp
         try:
             self._max_entry_spread = None if max_entry_spread_bp is None else Decimal(str(max_entry_spread_bp))
             self._min_entry_depth = None if min_entry_depth_usd is None else Decimal(str(min_entry_depth_usd))
@@ -185,8 +190,16 @@ class CashExecution(Strategy):
         notional = instrument.notional_value(instrument.make_qty(quantity), price).as_decimal()
         return self._buy_cost(instrument, quantity, notional)
 
-    def _decision(self, decision):
-        ids = tuple(dict.fromkeys(decision.selected))
+    def _spread_exceeded(self, ask, bid, *, at_bid):
+        if self._max_entry_spread is None:
+            return False
+        if self._side_spread:
+            return 10_000 * (ask - bid) > self._max_entry_spread * (bid if at_bid else ask)
+        # Preserve the threshold units of legacy max_entry_spread_bp profiles.
+        return 20_000 * (ask - bid) > self._max_entry_spread * (ask + bid)
+
+    def _decision(self, decision, *, selling=False):
+        ids = dict.fromkeys(decision.selected)
         self._counts["decisions"] += 1
         self._counts["selected"] += len(ids)
         now = self.clock.timestamp_ns()
@@ -249,8 +262,7 @@ class CashExecution(Strategy):
             price = quote.ask_price.as_decimal()
             if self._max_entry_spread is not None or self._min_entry_depth is not None:
                 bid = quote.bid_price.as_decimal()
-                if (self._max_entry_spread is not None
-                        and 20_000 * (price - bid) > self._max_entry_spread * (price + bid)):
+                if self._spread_exceeded(price, bid, at_bid=selling or self._post_bid):
                     self._counts["entrySpreadSkipped"] += 1
                     continue
                 if self._min_entry_depth is not None and min(
@@ -492,7 +504,8 @@ class CashExecution(Strategy):
                 **({"postOnlyEntry": True} if self._post_bid else {}),
                 **({"feeSchedule": self._fee_rule.report()} if self._fee_rule else {"feeUsd": str(self._fee)}),
                 **({"dailyEquityAssessmentsUsd": str(self._assessments.total)} if self._assessments else {}),
-                **({"maxEntrySpreadBp": str(self._max_entry_spread)} if self._max_entry_spread is not None else {}),
+                **({"maxEntrySideSpreadBp" if self._side_spread else "maxEntrySpreadBp": str(self._max_entry_spread)}
+                   if self._max_entry_spread is not None else {}),
                 **({"minEntryDepthUsd": str(self._min_entry_depth)} if self._min_entry_depth is not None else {}),
                 "retryNs": str(self._retry),
                 **({"closeSlotsNs": [[str(n) for n in slot] for slot in self._slots],

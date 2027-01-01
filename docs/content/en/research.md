@@ -1,11 +1,15 @@
 # Research workflow
-AlphaZonai's automatic research repeatedly turns a published mechanism into a native factor and tests it against a baseline. The primary unit of evidence is the saved definition and native receipt, not a generated narrative.
+Automatic research starts with public sources and links the research question to each saved definition and native replay.
 
 ## Before running a study
 
-Establish the market universe, exact data source/version, session coverage, clock semantics and outcome. Keep public keywords separate from private brief text and account results. Choose a direction, horizon, baseline, eligibility, and cost/latency scenario. A good brief describes a falsifiable mechanism, not a requested profit number with no definition of how to measure it.
+Describe the decision, available inputs, clock, primary outcome, baseline and costs. Keep public keywords separate from private instructions and account results.
 
 The default automatic study has three consecutive development rounds, each with a scheduled session. Use `--generations N` for a different limit. `--fixed-generations` explicitly requests all rounds despite a stop recommendation. A longer run is not automatically more convincing.
+
+For open studies the planner looks for competing explanations that lead to different decisions. Replications preserve the specified expression. Preview dates with `studies schedule`. A planning conclusion can end the first round with `decision=stop` and no replay if a necessary input is missing. A diagnosis may request the precise code of either version under review.
+
+Pass JSON via `--basis-file`. Set `contextReplays` to earlier replay IDs for discussion, `selectedBy` to all replay IDs that informed the choice, `externalEnd` to the exclusive UTC date bound of external results and `incomplete` for gaps. Manual replays support the last three fields. Use `--parents` and `--feedback` for genuine revisions. Inspect `basisSummary` on the detail page. Overlap with previous choices makes results retrospective. Missing history leaves independence unknown.
 
 ## Literature
 
@@ -62,4 +66,6 @@ Compare on the same window. Read the complete child receipts, not just the top-l
 
 `studies get` and `studies wait` retrieve the original ID. An accepted 202 only means the job was admitted. A timeout from a CLI wait does not cancel work. Jobs can persist and resume after service restart. For a blocked model call use `calls list`, `calls show`, and intentionally resolve only the specified one. See [Operations](/operations/).
 
-Read `usage` on the root study when evaluating cost. It aggregates the relevant model calls: distinguish input tokens, non-cached input, output and actual provider reporting. The application does not impose a universal model-token or spend cap per study; provider limits and runtime queues matter. Do not treat an estimated budget as a hard cap unless you configure it elsewhere.
+Read root `usage` once. Divide summed `cachedInputTokens` by summed `measuredInputTokens` for the cached share of input. Divide summed `hits` by summed `measured` for the request hit rate. Also compare uncached inputs, outputs and missing measurements.
+
+On new replays, `receipt.metrics.receiverMs` includes native `replayMs` and `reportMs`. It excludes queue time. Follow `reusedReplay` to the original receipt and count its elapsed time once.

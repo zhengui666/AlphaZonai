@@ -27,14 +27,16 @@ The mapping is read-only and keyed by `InstrumentId`. Return a dict keyed by tho
 | Field | Rule |
 |---|---|
 | `offset_ns` | Signed integer offset from session open; negative counts from close |
-| `horizon_ns` | Positive integer duration to observation/planned exit |
+| `horizon_ns` | Positive observation duration in ns. Limits the last decision that can be observed within the session |
 | `max_age_ns` | Nonnegative freshness bound |
-| `top` | Positive selection count, default 1; ties may exceed it |
+| `top` | Positive count, default 1. Include ties or use `null` to keep every scored name |
 | `min_names` | Positive minimum coverage, default 1 |
 | `interval_ns` | 0 default for a single decision; positive for repeated native decisions |
 | `end_buffer_ns` | Nonnegative pre-close buffer, default 0 |
 
-Do not choose the horizon based on future results. For an account study, sizing can optionally implement `entry_weights(self, selected, quotes, scores)` to return fractions of remaining settled cash. Reset per-decision sizing inputs before any early return. `entry_cash_available_usd()` / `entry_buy_cost_usd(quote, quantity)` are account-replay helpers; long option structures and short-put collateral have distinct economics. Do not require a cash helper in observation-only mode; return `None` if unavailable.
+Check `alphazonai strategies targets` for account behavior. Choose `exitRule` of `deselection` for signal-driven exits and an intraday close. In this mode the horizon sets no holding period. Legacy targets exit in close windows only (`close`) or schedule exits at the horizon (`horizon`). With `postOnlyEntry`, resting orders may go unfilled.
+
+Do not choose the horizon based on future results. For an account study, sizing can optionally implement `entry_weights(self, selected, quotes, scores)` to return fractions of remaining settled cash. Reset per-decision sizing inputs before any early return. `entry_cash_available_usd()` and `entry_buy_cost_usd(quote, quantity)` are account-replay helpers. Long option structures and short-put collateral have distinct economics. In observation-only mode return `None` if cash helpers are unavailable.
 
 Native session metadata is `self.session`, a dict; use `int(self.session["open_ns"])` / `close_ns`. `signal_inputs` is an optional release-time payload whose availability is validated against the session clock. For original L1, use native quote callbacks where needed; for sampled quotes inherit `SampledQuoteFactor` and consume `on_sampled_quote`. For trade/ordered L2 observation, follow the target's documented input callback contract rather than assuming quote ranks exist. See [data modes](/data/) and the [native-factor skill](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/skills/native-factor/SKILL.md).
 
@@ -53,6 +55,8 @@ alphazonai studies get --id "$FACTOR"
 Import source is limited to 256,000 bytes, title to 96 characters; the first generation has no parents. Reusing an ID is allowed only for the same definition. A factor can be reused across independent replay IDs.
 
 ## Evolve, cross over and inspect lineage
+
+For manual generation, use `--target "$TARGET"` to share the input streams, external bar specifications, fees and latency with the model. Add `--for-account` to design for a historical account comparison. The signal environment and account options in the web form send the same information. Generation only writes code. Choose the dates when submitting a replay.
 
 ```sh
 CHILD=$(alphazonai id --format text)

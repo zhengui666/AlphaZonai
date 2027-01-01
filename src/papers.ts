@@ -40,11 +40,12 @@ export function readingList(papers:Reading[]){
 
 export function annotatedReading(papers:Reading[],notes:Factor['notes']){
   const fresh=new Set(papers.filter(p=>!p.notes).map(p=>p.id));
-  for(const note of notes){
-    if(!fresh.delete(note.paperId)||Object.values(note).some(s=>!s.trim()))throw Error('STUDY_NOTES_INVALID');
-  }
+  const byId=new Map(notes.map(({paperId,...note})=>{
+    if(!fresh.delete(paperId)||Object.values(note).some(s=>!s.trim()))throw Error('STUDY_NOTES_INVALID');
+    return [paperId,note];
+  }));
   if(fresh.size)throw Error('STUDY_NOTES_INVALID');
-  return readingList(papers.map(p=>({...p,notes:p.notes??notes.find(n=>n.paperId===p.id)})));
+  return readingList(papers.map(p=>({...p,notes:p.notes??byId.get(p.id)})));
 }
 
 export function checkResearch(papers:Reading[],factor:Factor){

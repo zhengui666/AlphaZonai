@@ -1,19 +1,20 @@
-import {type Search,validTitle,validSource,request,invalidInput} from './study-input.ts';
+import {type Search,type Basis,validTitle,validSource,request,invalidInput} from './study-input.ts';
 import {factorOperator,readyFactor} from './factor-library.ts';
+import {basisSummary,selectionHistory,studyIndex} from './study-basis.ts';
 import {availableParallelism,freemem} from 'node:os';
 import {readFileSync} from 'node:fs';
 import {hash,randomUUID} from 'node:crypto';
 import {searchLiterature} from './literature.ts';
 import {sharedReplay} from './shared-replay.ts';
 import {TurnQueue} from './provider-timings.ts';
-import {portfolioDates,researchWindow,windowError} from './windows.ts';
+import {portfolioDates,researchWindow,windowError,holdoutGroups,developmentWindow,signalsOnly} from './windows.ts';
 import {isDeepStrictEqual} from 'node:util';
 import {z,type JSONType} from 'zod';
 import {json,type Ask} from './agent.ts';
 
 import type {ModelChoice} from './model-settings.ts';
 import {type Factor,archivePapers,annotatedReading,paperId,readingList,checkResearch,linkResearch} from './papers.ts';
-import {verdict,selection,branches,nativeFactor,parentDiagnosis,studyDiagnosis,studyPlan,studyLiterature} from './output-contract.ts';
+import {verdict,selection,branches,nativeFactor,parentDiagnosis,diagnosticChoice,openPlan,studyLiterature} from './output-contract.ts';
 import {tableRecord,workflowJob,type Context,type JobId,type Store,type Tx} from './store.ts';
 import {compareReceipts,controlMask,type Comparison} from './comparison.ts';
 import {targetSummary,type TargetSummary,callTarget,type ReceiverSettings,type StudyReceipt} from './strategy.ts';
@@ -31,6 +32,10 @@ type Round={
 export type StudyRecord={
   verdict?:z.infer<typeof verdict>;fingerprint?:string;reusedReplay?:string;rankWeights?:number[];search?:Search;branchIds?:string[];validationIds?:string[];selectedReplay?:string;holdoutReplay?:string;
   validationIssues?:Record<string,string>;
+  basis?:Basis;pairedObservation?:boolean;
+  holdoutControlIds?:string[];holdoutMeasured?:ReturnType<typeof measured>;
+  holdoutComparisons?:Record<string,{roles:string[],measured?:ReturnType<typeof measured>,
+    comparison?:Omit<Comparison,'daily'>&{pairedDays:number},error?:string}>;
   split?:ReturnType<typeof portfolioDates>;branchHypothesis?:string;literatureLimit?:number;skippedGroups?:{branches:number[];reason:string}[];
   id:string;action:'generate'|'import'|'replay'|'research';task?:JobId<null>;createdAt:number;researchEnd:string;config:Record<string,JSONType>;
   status:'generating'|'ready'|'backtesting'|'completed'|'blocked'|'failed';error?:string;blockedCallId?:string;
@@ -61,27 +66,33 @@ export function listStudies(tx:Tx,limit=-1,before=Number.MAX_SAFE_INTEGER,query=
     .all(before,...(query?[query]:[]),limit).map(row=>{
       const item:StudySummary=JSON.parse(String(row.item));
       for(const round of item.rounds??[])delete round.comparison;
+      delete item.holdoutComparisons;
+      delete item.holdoutMeasured;
       return item;
     });
 }
 export function portfolioLibrary(tx:Tx){
   const studies=listStudies(tx);
   const titles=new Map(studies.map(s=>[s.id,s.title]));
+  const searches=new Map(studies.filter(s=>s.search).map(s=>[s.id,s]));
   const portfolios=new Map<string,ReturnType<typeof group>>();
   function group(signals:{id:string;weight:number;title?:string}[]){
     return {signals,runs:[] as ReturnType<typeof summary>[]};
   }
   function summary(s:StudySummary){
-    const {id,target,start,end,status,execute,createdAt,retrospective}=s;
+    const {id,target,start,end,status,execute,createdAt,retrospective,researchId}=s;
+    const root=researchId?searches.get(researchId):undefined;
+    const role=root?.holdoutReplay===id?'holdout':root?.holdoutControlIds?.includes(id)?'control':
+      root?.validationIds?.includes(id)?'validation':undefined;
     const account=execute&&status==='completed'?getStudy(tx,id)?.receipt?.metrics.study.sessions:undefined;
-    return {id,target,start,end,status,execute,createdAt,retrospective,account:account&&{
+    return {id,target,start,end,status,execute,createdAt,retrospective,researchId,role,account:account&&{
       sessions:account.sessions,latestBalance:account.latestBalance,invalidSessions:account.invalidSessions,
       netPnl:account.netPnl,annualizedSharpe:account.annualizedSharpe,maxDrawdown:account.maxDrawdown,
       benchmark:account.performanceBenchmark,
     }};
   }
   for(const s of studies){
-    if(s.action!=='replay'||!s.factors||s.factors.length<2)continue;
+    if(s.action!=='replay'||!s.factors||s.factors.length<2||s.pairedObservation)continue;
     const signals=s.factors.map((id,i)=>({id,weight:s.rankWeights?.[i]??1,title:titles.get(id)}))
       .sort((a,b)=>a.id.localeCompare(b.id));
     const key=JSON.stringify(signals.map(({id,weight})=>[id,weight]));
@@ -95,7 +106,8 @@ function destination(settings:ReceiverSettings,id:string){
   return target&&{python:settings.python,target};
 }
 type StudyModels={lead:ModelChoice;research:ModelChoice;coder:ModelChoice;diagnostician?:ModelChoice};
-type Input={id:string;portfolio?:boolean;dates?:string[];models?:StudyModels;destination?:NonNullable<ReturnType<typeof destination>>};
+type Input={id:string;portfolio?:boolean;dates?:string[];models?:StudyModels;destination?:NonNullable<ReturnType<typeof destination>>;
+  selectionHistory?:ReturnType<typeof selectionHistory>;contextReplays?:ReturnType<typeof contextReplay>[]};
 
 async function nextFactor(tx:Tx,root:StudyRecord){
   const rounds=root.rounds!,previous=rounds.at(-1);
@@ -116,20 +128,31 @@ function activeId(root:StudyRecord){
 }
 
 function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,parents?:string[]){
-  const {factor:{...factor}={},rank,icSamples,costs:rawCosts,sessions,coverage,execution}=receipt!.metrics.study;
+  const {factor:rawFactor,rank,icSamples,costs:rawCosts,sessions,coverage,execution}=receipt!.metrics.study;
+  const factor={...rawFactor};
   // Keep the full order ledger in the receipt. Feedback needs totals and examples.
   const costs=rawCosts&&{...rawCosts};
   if(costs){
-    delete (costs as Record<string,unknown>).equityFillTimes;
-    delete (costs as Record<string,unknown>).optionFillTimes;
+    delete costs.equityFillTimes;
+    delete costs.optionFillTimes;
+    delete costs.binaryFillTimes;
+    if(Array.isArray(costs.incompleteOrders)){
+      costs.incompleteOrderExamples=costs.incompleteOrders.slice(0,3);
+      delete costs.incompleteOrders;
+    }
   }
   for(const [key,rows] of Object.entries(factor)){
     if(key.endsWith('_audit_prefix')&&Array.isArray(rows)&&rows.length>3)
       (factor as Record<string,unknown>)[key]=rows.slice(0,3);
   }
   delete (factor as Record<string,unknown>).picks;
+  const paired=factor.pairedObservation as Record<string,unknown>|undefined;
+  if(paired){
+    const {daily,...summary}=paired;
+    factor.pairedObservation=summary;
+  }
   const {daily,...summary}=sessions??{};
-  const report={start,end,target,retrospective,factor,rank,icSamples,costs,coverage,execution,
+  const report={start,end,target,retrospective,factor:diagnosticTable(factor) as Record<string,unknown>,rank,icSamples,costs,coverage,execution,
     factorCount:factors!.length,parentIndices:parents?.flatMap((id,i)=>factors!.includes(id)?[i]:[]),
     sessions:sessions&&{...summary,invalidSessions:sessions.invalidSessions.length}};
   // Legacy receipts also include midpoint marks inside individual rank examples.
@@ -138,16 +161,50 @@ function feedback({factors,start,end,target,retrospective,receipt}:StudyRecord,p
   return report;
 }
 
-// Use a single header for long tables in diagnostic prompts. Receipts retain the original rows.
+function measured(receipt:StudyReceipt){
+  const {factor,rank,costs,sessions}=receipt.metrics.study;
+  return {decisions:factor?.decisions,selected:factor?.selected,scored:rank.scored,priced:rank.priced,
+    selectedMeasured:rank.selectedMeasured,askToBid:rank.askToBid,bidToAsk:rank.bidToAsk,
+    filledOrders:receipt.metrics.filledOrders,status:costs?.status,netPnl:sessions?.netPnl??costs?.pnl?.net,
+    invalidSessions:sessions?.invalidSessions.length,sessions:sessions?.sessions,zeroTradeDays:sessions?.zeroTradeDays,
+    maxDrawdown:sessions?.maxDrawdown};
+}
+
+function contextReplay(replay:StudyRecord,read:ReturnType<typeof studyIndex>){
+  const {id,start,end,researchId,target,execute,rankWeights}=replay;
+  const {daily,...pair}=replay.receipt!.metrics.study.factor?.pairedObservation as Record<string,unknown>??{};
+  const round=researchId?read(researchId)?.rounds?.find(r=>r.replay===id||r.baselineReplay===id):undefined;
+  const factors=replay.factors!.map(id=>{
+    const definition=read(id);
+    return {id,title:definition?.title,hypothesis:definition?.hypothesis};
+  });
+  return {id,start,end,researchId,target,execute,factors,rankWeights,
+    role:round&&(round.replay===id?'candidate':'baseline'),
+    measured:{...measured(replay.receipt!),pairedObservation:replay.pairedObservation?pair:undefined},
+    diagnosis:round?.replay===id?round.diagnosis:undefined};
+}
+
+// Keep compact tables intact. A custom per-event report can be much larger
+// than the model context. Keep the table in the receipt and label excerpts.
 function diagnosticTable(value:unknown):unknown{
   if(!value||typeof value!=='object')return value;
-  if(!Array.isArray(value))return Object.fromEntries(Object.entries(value)
-    .map(([key,item])=>[key,key==='examples'?item:diagnosticTable(item)]));
-  if(value.length<8||value.some(row=>!row||typeof row!=='object'||Array.isArray(row)))return value;
-  const columns=Object.keys(value[0]);
-  if(!columns.length||!value.every(row=>isDeepStrictEqual(Object.keys(row),columns)
-    &&Object.values(row).every(v=>v===null||typeof v!=='object')))return value;
-  return {columns,rows:value.map(row=>Object.values(row))};
+  const list=Array.isArray(value);
+  if(list&&value.length>3&&JSON.stringify(value).length>8192)
+    return {rowCount:value.length,firstRows:value.slice(0,3).map(diagnosticTable)};
+  const rows=list?value:Object.values(value);
+  if(rows.length>=8&&rows.every(r=>r&&typeof r==='object'&&!Array.isArray(r)
+      &&Object.values(r).every(v=>v===null||typeof v!=='object'))){
+    const columns=[...new Set(rows.flatMap(r=>Object.keys(r)))];
+    if(list&&rows.some(r=>!isDeepStrictEqual(Object.keys(r),columns)))return value;
+    const size=JSON.stringify(value).length;
+    // Even a single digit and separator per cell must fit. Avoid expanding sparse maps.
+    if(columns.length&&columns.length*rows.length*2<size){
+      const cells=rows.map(r=>columns.map(k=>Object.hasOwn(r,k)?r[k]:[]));
+      const table=list?{columns,rows:cells}:{columns,byKey:Object.fromEntries(Object.keys(value).map((k,i)=>[k,cells[i]]))};
+      if(JSON.stringify(table).length<size)return table;
+    }
+  }
+  return list?value.map(diagnosticTable):Object.fromEntries(Object.entries(value).map(([k,v])=>[k,diagnosticTable(v)]));
 }
 
 async function addReplay(tx:Tx,plan:StudyRecord,factorId:string,dates?:string[]){
@@ -226,15 +283,20 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
     },ctx),
     phases:{run:async({input,state},api,ctx)=>{
       const root=(await api.snapshot(StudyRecord,input.id,ctx))!;
+      const development=root.action==='research'?developmentWindow(root.start!,root.split?.validationStart??root.end!,root.generations!,input.dates):undefined;
+      // Catalog-wide counts can include future instruments. Only describe the interface.
+      const {nameCount,revision,catalogDigest,engineDigest,...interfaceFields}=root.environment??{};
+      const environment=root.environment&&interfaceFields;
       if(root.search){
         const {search:spec,split}=root;
         const contract={brief:root.brief,objective:spec.objective,stability:spec.stability,constraints:spec.constraints,
-          config:root.config,environment:root.environment,execute:root.execute,marketContext:input.destination?.target.marketContext};
+          config:root.config,environment,execute:root.execute,marketContext:input.destination?.target.marketContext,
+          holdoutControls:spec.holdoutControls,selectionHistory:input.selectionHistory};
         const wait=(on:string[])=>({status:'waiting',checkpoint:{phase:'run'},on,policy:'allSettled'} as const);
         const finish={status:'terminal',outcome:{status:'completed',result:null}} as const;
         try{
           if(!root.branchIds){
-            // Freeze one reading assignment before fan-out, including after a restart.
+            // Share the same reading assignment across branches and restarts.
             let shared=root.literature as Factor['papers'];
             if(!shared){
               const docs=await search(root.query!,api.signal,root.start!,undefined,false,root.literatureLimit);
@@ -248,7 +310,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               JSON.stringify({...contract,query:root.query,researchEnd:root.start,literature:readingList(shared)}),
               {ownerId:root.id,model:input.models!.research})));
             const annotated=annotatedReading(shared,reading.notes);
-            const plan=branches.parse(json(await ask(api,ctx,'study:branches',JSON.stringify({...contract,synthesis:reading.synthesis,literature:annotated,count:spec.branches}),
+            const plan=branches.parse(json(await ask(api,ctx,'study:branches',JSON.stringify({...contract,
+              development,contextReplays:input.contextReplays,synthesis:reading.synthesis,literature:annotated,count:spec.branches}),
               {ownerId:root.id,model:input.models!.lead})));
             if(new Set(plan.hypotheses).size!==spec.branches||plan.hypotheses.length!==spec.branches)
               throw Error('STUDY_BRANCHES_INVALID');
@@ -263,7 +326,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
                 jobs.push(job);
                 parent.branchIds.push(id);
                 const child=await tx.edit(StudyRecord,id,{...root,id,task:job,researchId:root.id,createdAt:Date.now(),
-                  search:undefined,split:undefined,branchHypothesis,rounds:[],end:split!.validationStart,
+                  search:undefined,split:undefined,basis:undefined,branchHypothesis,rounds:[],end:split!.validationStart,
                   brief:JSON.stringify({brief:root.brief,objective:spec.objective,constraints:spec.constraints,branchHypothesis})});
                 delete child.literature;
                 await nextFactor(tx,child);
@@ -276,7 +339,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             },ctx);
           }
           async function replay(tx:Tx,factors:string[],start:string,end:string,rankWeights?:number[]){
-            const id=randomUUID(),job=await tx.enqueue(task,{...input,id,portfolio:true},root.task);
+            const id=randomUUID(),job=await tx.enqueue(task,{id,portfolio:true,destination:input.destination},root.task);
             await tx.edit(StudyRecord,id,{id,action:'replay',task:job,researchId:root.id,createdAt:Date.now(),
               environment:root.environment,config:root.config,status:'backtesting',target:root.target,execute:root.execute,
               factors,rankWeights,researchEnd:start,start,end});
@@ -324,17 +387,20 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             },ctx);
           }
           if(!root.holdoutReplay){
+            const branchNumbers=new Map(root.branchIds.map((id,i)=>[id,i+1]));
             const reports=await api.transaction(tx=>root.validationIds!.map(key=>{
               const r=getStudy(tx,key)!;
-              const titles=r.factors!.map(k=>getStudy(tx,k)!.title);
-              if(!r.receipt)return {titles,error:r.error??'failed',ineligible:'Missing receipt.',costs:undefined,sessions:undefined};
+              const members=r.factors!.map(k=>getStudy(tx,k)!);
+              const titles=members.map(f=>f.title),branches=members.map(f=>branchNumbers.get(f.researchId!));
+              if(!r.receipt)return {titles,branches,error:r.error??'failed',ineligible:'Missing receipt.',costs:undefined,sessions:undefined};
               const f=feedback(r);
               // A losing single is still a valid control if coverage is adequate.
               const rule=spec.stability;
-              const issue=root.execute&&(!f.sessions||f.sessions.invalidSessions||f.costs?.status!=='reconciled')
+              const issue=root.execute&&f.costs?.status==='no_fills'&&!f.sessions?.invalidSessions?'No validation fills.':
+                root.execute&&(!f.sessions||f.sessions.invalidSessions||f.costs?.status!=='reconciled')
                 ?'Unreconciled or invalid validation account.'
                 :stabilityIssue(f.sessions,rule&&titles.length===1?{...rule,minPositiveBlocks:0}:rule);
-              return {titles,rankWeights:r.rankWeights,...f,factor:diagnosticTable(f.factor),
+              return {titles,branches,rankWeights:r.rankWeights,...f,
                 ...(issue?{ineligible:issue}:{})};
             }));
             if(spec.stability?.beatSinglesBy){
@@ -364,21 +430,55 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               parent.selectedReplay=selected.id;
               const run=await replay(tx,selected.factors,split!.holdoutStart,root.end!,selected.rankWeights);
               parent.holdoutReplay=run.id;
-              return wait([run.job]);
+              const jobs=[run.job];
+              if(spec.holdoutControls?.length){
+                parent.holdoutControlIds=[];
+                for(const group of holdoutGroups(selected.factors,selected.rankWeights,spec.holdoutControls)){
+                  const control=await replay(tx,group.factors,split!.holdoutStart,root.end!,group.rankWeights);
+                  parent.holdoutControlIds.push(control.id);
+                  jobs.push(control.job);
+                }
+              }
+              return wait(jobs);
             },ctx);
           }
           const result=await api.snapshot(StudyRecord,root.holdoutReplay);
           if(!result?.receipt)throw Error('STUDY_HOLDOUT_FAILED');
+          const comparisons:NonNullable<StudyRecord['holdoutComparisons']>=root.holdoutComparisons??{};
+          if(root.holdoutControlIds?.length&&!root.holdoutComparisons){
+            const groups=holdoutGroups(result.factors!,result.rankWeights,spec.holdoutControls!);
+            for(const [i,id] of root.holdoutControlIds.entries()){
+              const {roles}=groups[i];
+              const control=await api.snapshot(StudyRecord,id);
+              if(!control?.receipt){
+                comparisons[id]={roles,error:control?.error??'STUDY_HOLDOUT_CONTROL_FAILED'};
+                continue;
+              }
+              try{
+                const {daily,...summary}=await compareReceipts(input.destination!.python,control.receipt,result.receipt,api.signal);
+                comparisons[id]={roles,measured:measured(control.receipt),comparison:{...summary,pairedDays:daily.length}};
+              }catch(e){
+                if(api.signal.aborted)throw e;
+                comparisons[id]={roles,error:e instanceof Error?e.message:'STUDY_COMPARISON_FAILED'};
+              }
+            }
+            await api.transaction(async tx=>{(await tx.edit(StudyRecord,root.id,null)).holdoutComparisons=comparisons;});
+          }
+          const controls=root.holdoutControlIds?.map(id=>({id,...comparisons[id]}));
           const metrics=result.receipt.metrics.study;
+          const history=await api.transaction(tx=>selectionHistory(result,studyIndex(tx)));
           const invalid=root.execute&&(!metrics.sessions||metrics.sessions.invalidSessions.length||metrics.costs?.status!=='reconciled');
           const issue=holdoutIssue(metrics.sessions,spec.stability);
-          const assessment=invalid?{outcome:'insufficient' as const,reason:'Unreconciled or invalid holdout account.'}:
+          const assessment=invalid?{outcome:'insufficient' as const,reason:metrics.costs?.status==='no_fills'&&!metrics.sessions?.invalidSessions.length
+            ?'No holdout fills.':'Unreconciled or invalid holdout account.'}:
             issue??
-            verdict.parse(json(await ask(api,ctx,'study:verdict',JSON.stringify({...contract,holdout:feedback(result)}),
+            verdict.parse(json(await ask(api,ctx,'study:verdict',JSON.stringify({...contract,selectionHistory:history,holdout:feedback(result),
+              ...(controls&&{holdoutReplay:result.id,factors:result.factors,rankWeights:result.rankWeights,controls})}),
               {ownerId:root.id,model:input.models!.diagnostician!})));
           return await api.commit(async tx=>{
             const parent=await tx.edit(StudyRecord,root.id,null);
             parent.status='completed';
+            parent.holdoutMeasured=measured(result.receipt!);
             parent.verdict=assessment;
             return finish;
           },ctx);
@@ -392,9 +492,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
         }
       }
       let id=state.checkpoint.diagnose?root.id:activeId(root);
-      const market={fixedGenerations:root.fixedGenerations,target:root.target,marketContext:input.destination?.target.marketContext,
-        environment:root.environment&&{...root.environment,revision:undefined},
-        execute:root.execute,initialCutoff:root.researchEnd};
+      const market={fixedGenerations:root.fixedGenerations,target:root.target,marketContext:input.destination?.target.marketContext,environment,
+        execute:root.execute,initialCutoff:root.researchEnd,development,selectionHistory:input.selectionHistory,contextReplays:input.contextReplays};
       const current=root.rounds?.at(-1),previous=root.rounds?.at(-2);
       let conclusion:Partial<Round>|undefined;
       let update:Partial<StudyRecord>,research:Factor|undefined;
@@ -411,17 +510,36 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
             throw Object.assign(Error(failed.error??'STRATEGY_BACKTEST_FAILED'),{detail:failed.detail});
           }
           const comparison=baseline?await compareReceipts(input.destination!.python,baseline.receipt!,candidate.receipt!,api.signal):undefined;
-          const reports=await api.transaction(tx=>(baseline?[candidate,baseline]:[candidate]).map(replay=>{
-            const {hypothesis,title}=getStudy(tx,replay.factors![0])!;
-            const report=feedback(replay);
-            return {...report,factor:diagnosticTable(report.factor),role:replay===candidate?'candidate':'baseline',title,hypothesis};
-          }));
+          const reports=await api.transaction(tx=>{
+            const read=studyIndex(tx);
+            return (baseline?[candidate,baseline]:[candidate]).map(replay=>{
+              const {hypothesis,title}=read(replay.factors![0])!;
+              return {...feedback(replay),role:replay===candidate?'candidate':'baseline',title,hypothesis,
+                selectionHistory:selectionHistory(replay,read)};
+            });
+          });
           const {daily,...comparisonSummary}=comparison??{};
-          const continuation={researchEnd:candidate.end,feedback:reports,
+          const continuation={researchEnd:candidate.end,feedback:reports,canInspect:true,
             comparison:comparison&&{...comparisonSummary,days:daily?.length},final:root.rounds!.length===root.generations};
-          const prompt=JSON.stringify({...market,brief:root.brief,query:root.query,plan:root.plan,config,...continuation});
-          const {diagnosis,topic,action}=studyDiagnosis.parse(json(await ask(api,ctx,'study:diagnosis:'+candidate.id,
-            prompt,{ownerId:root.id,model:input.models!.diagnostician!,generation:root.rounds!.length,continuation})));
+          const diagnose=async(extra?:{question:string;sources:Record<string,string|null>})=>{
+            const turn=extra?{...continuation,canInspect:false,...extra}:continuation;
+            const prompt=JSON.stringify({...market,brief:root.brief,query:root.query,plan:root.plan,config,...turn});
+            const key='study:diagnosis:'+candidate.id+(extra?':source':'');
+            return diagnosticChoice.parse(json(await ask(api,ctx,key,prompt,
+              {ownerId:root.id,model:input.models!.diagnostician!,generation:root.rounds!.length,continuation:turn})));
+          };
+          let result=await diagnose();
+          const {inspect}=result;
+          if(inspect&&inspect!=='none'){
+            const sources=await api.transaction(tx=>{
+              const answer:Record<string,string|null>={};
+              if(inspect!=='baseline')answer.candidate=getStudy(tx,candidate.factors![0])?.source??null;
+              if(inspect!=='candidate'&&baseline)answer.baseline=getStudy(tx,baseline.factors![0])?.source??null;
+              return answer;
+            });
+            result=await diagnose({question:result.diagnosis,sources});
+          }
+          const {diagnosis,topic,action}=result;
           if(!diagnosis.trim())throw Error('STUDY_DIAGNOSIS_INVALID');
           conclusion={comparison,diagnosis,topic,decision:action,
             selectedFactor:action==='stop'?undefined:action==='keep'&&baseline?baseline.factors![0]:round.factor};
@@ -429,11 +547,15 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
         }else if(record.action==='generate'){
           const lineage=record.parents&&await api.transaction(tx=>({
             generation:record.generation,
+            previousDecision:previous?.decision,previousRetained:previous?.selectedFactor,
             parents:record.parents!.map(key=>{
               const {title,source,hypothesis,generation=1}=getStudy(tx,key)!;
               return {title,source,hypothesis,generation};
             }),
-            feedback:record.feedback?.map(key=>feedback(getStudy(tx,key)!,record.parents)),
+            feedback:record.feedback?.map(key=>{
+              const report=feedback(getStudy(tx,key)!,record.parents);
+              return {...report,role:previous&&(key===previous.replay?'candidate':'baseline')};
+            }),
           }));
           const models=input.models!;
           const owner=(model:ModelChoice)=>({ownerId:id,model});
@@ -441,10 +563,10 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           if(!query)throw Error('STUDY_QUERY_REQUIRED');
           let {diagnosis,followupQuery,followupError,followupPaperIds,literature}=record;
           const supplement=(topic:string)=>{
-            const asset=root.environment?.optionStructure||/\boptions?\b/i.test(query)?'option':
-              query.toLowerCase().match(/\b(stock|equity|futures|crypto|forex)\b/)?.[0];
-            const term=asset&&!topic.includes(asset)&&query.toLowerCase()!==asset+' '+topic?asset+' '+topic:topic;
-            return search(term,api.signal,researchEnd,undefined,true).then(
+            const keywords=query.toLowerCase().replace(/\boptions\b/g,'option').match(/[a-z0-9]+/g)??[];
+            const prefix=root.environment?.optionStructure?['option']:[];
+            const term=[...new Set([...prefix,...keywords,...topic.split(' ')])].join(' ');
+            return search(term,api.signal,researchEnd,undefined,topic).then(
               docs=>({term,docs}),error=>({term,error}));
           };
           // A previous round's public topic is already known. Overlap both lookups
@@ -494,13 +616,26 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const context={...market,brief,config,query,...window};
           let plan=root.plan;
           const repair=record.repairOf?await api.snapshot(StudyRecord,record.repairOf):undefined;
+          const reading={plan,literature:readingList(papers)};
           const {notes,synthesis}=record.synthesis&&!repair?{notes:[],synthesis:record.synthesis}:repair?{notes:[],synthesis:repair.synthesis}:
             studyLiterature.parse(json(await ask(api,ctx,'study:literature',
-              JSON.stringify({...context,plan,literature:readingList(papers)}),owner(models.research))));
+              JSON.stringify({...context,...reading}),{...owner(models.research),generation:record.generation,
+                continuation:root.rounds&&{...reading,...window}})));
           const annotated=repair?readingList(papers):annotatedReading(papers,notes);
           if(!plan){
-            const scope=JSON.stringify({synthesis,literature:annotated,...context,generations:root.generations});
-            plan=studyPlan.parse(json(await ask(api,ctx,'study:plan',scope,owner(models.lead)))).plan;
+            const canConclude=root.action==='research'&&!root.fixedGenerations;
+            const scope=JSON.stringify({synthesis,literature:annotated,...context,generations:root.generations,canConclude});
+            const choice=openPlan.partial({next:true}).parse(json(await ask(api,ctx,'study:plan',scope,owner(models.lead))));
+            plan=choice.plan;
+            if(canConclude&&choice.next==='conclude')return await api.commit(async tx=>{
+              await linkResearch(tx,id,{papers,notes,references:[],title:'',source:'',hypothesis:''});
+              const stopped=await tx.edit(StudyRecord,id,null),parent=await tx.edit(StudyRecord,root.id,null);
+              Object.assign(stopped,{status:'completed',synthesis,diagnosis:plan,
+                literature:papers.map(p=>({...p,notes:p.notes??notes.find(n=>n.paperId===p.id)}))});
+              Object.assign(parent,{status:'completed',plan,diagnosis:plan});
+              Object.assign(parent.rounds!.at(-1)!,{decision:'stop',diagnosis:plan});
+              return {status:'terminal',outcome:{status:'completed',result:null}};
+            },ctx);
             await api.transaction(async tx=>{(await tx.edit(StudyRecord,root.id,null)).plan=plan;});
           }
           const continuation={...window,synthesis,literature:annotated,...lineage,
@@ -526,7 +661,8 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
           const settings=await workers.nautilusSettings();
           if(!isDeepStrictEqual(destination(settings,record.target!),input.destination))throw Error('STRATEGY_TARGET_CHANGED');
           const payload={start:iso(record.start!),end:iso(record.end!),
-            research_end:iso(researchEnd),...(record.environment?{profileRevision:record.environment.revision}:{}),study:{config,execute:record.execute!,factors,...(record.rankWeights?{rankWeights:record.rankWeights}:{}),...(input.portfolio?{windowed:true}:{}),
+            research_end:iso(researchEnd),...(record.environment?{profileRevision:record.environment.revision}:{}),study:{config,execute:record.execute!,factors,...(record.rankWeights?{rankWeights:record.rankWeights}:{}),
+              ...(input.portfolio?{windowed:true}:{}),...(record.pairedObservation?{pairedObservation:true}:{}),
               ...(record.retrospective?{retrospective:true}:{})}};
           const env=record.environment;
           let fingerprint:string|undefined,prior:StudyRecord|undefined;
@@ -590,7 +726,7 @@ export function createStudyTask(workers:Workers,ask:Ask,receive=callTarget,searc
               round.baselineReplay=await addReplay(tx,plan,previous.selectedFactor??previous.factor,input.dates);
               const jobs=[];
               for(const replayId of [round.replay,round.baselineReplay]){
-                const job=await tx.enqueue(task,{...input,id:replayId},plan.task);
+                const job=await tx.enqueue(task,{id:replayId,destination:input.destination,portfolio:input.portfolio},plan.task);
                 (await tx.edit(StudyRecord,replayId,null)).task=job;
                 jobs.push(job);
               }
@@ -627,38 +763,40 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
     const item=getStudy(tx,id);
     if(!item)return;
     // Compare optional request fields even when omitted on retry.
-    const defaults={literatureLimit:undefined,rankWeights:undefined,search:undefined,retrospective:false,parents:undefined,feedback:undefined,fromReplay:undefined,fixedGenerations:false};
+    const defaults={basis:undefined,pairedObservation:false,literatureLimit:undefined,rankWeights:undefined,search:undefined,retrospective:false,parents:undefined,feedback:undefined,fromReplay:undefined,fixedGenerations:false,
+      ...(data.action==='generate'&&{target:undefined,execute:undefined})};
     return isDeepStrictEqual({...defaults,...item},{...item,...defaults,...data})?
       {status:200,body:{id,status:item.status}}:failure(409,'STUDY_ID_CONFLICT');
   }
   const existing=await root.commit(prior,ctx);
   if(existing)return existing;
-  const local='target' in data?destination(settings,data.target):undefined;
+  const local='target' in data&&data.target?destination(settings,data.target):undefined;
   let dates:string[]|undefined,environment:StudyRecord['environment'];
-  if(data.action==='research'||data.action==='replay'){
+  if('target' in data&&data.target){
     if(!local)return failure(404,'STRATEGY_TARGET_MISSING');
     const summary=await describe(settings,data.target);
     if(summary?.error)return failure(400,summary.error);
     if(summary){
-      const issue=windowError(summary,data.start,data.end,data.execute,data.action==='research'?data.generations:undefined);
-      if(issue)return failure(400,issue);
+      if(data.action==='generate'){
+        if(data.execute&&signalsOnly(summary))return failure(400,'STRATEGY_PLAN_INVALID');
+      }else{
+        const issue=windowError(summary,data.start,data.end,data.execute,data.action==='research'?data.generations:undefined);
+        if(issue)return failure(400,issue);
+      }
       ({dates,...environment}=summary);
     }else if(data.action==='research'){
       try{researchWindow(data.start,data.end,data.generations);}catch{return failure(400,'STUDY_RESEARCH_DATES');}
     }
   }
   let split:StudyRecord['split'];
+  if(data.action==='replay'&&data.pairedObservation&&
+    (data.execute||data.rankWeights||data.factors.length!==2||environment?.observationOnly||!environment?.inputs.includes('QuoteTick')))
+    return failure(400,'STRATEGY_PLAN_INVALID');
   if(data.action==='research'&&data.search){
-    if(environment?.observationOnly||!environment?.inputs.includes('QuoteTick'))return failure(400,'STRATEGY_PLAN_INVALID');
+    if(environment?.observationOnly||!environment?.inputs.includes('QuoteTick')||data.search.stability&&!data.execute)
+      return failure(400,'STRATEGY_PLAN_INVALID');
     try{split=portfolioDates(data.start,data.end,dates??[],data.generations,data.search);}
     catch{return failure(400,'STUDY_RESEARCH_DATES');}
-    if(data.search.stability){
-      if(!data.execute)return failure(400,'STRATEGY_PLAN_INVALID');
-      const required=data.search.stability.minActiveDaysPerBlock*3;
-      const {validationStart,holdoutStart}=split;
-      if([[validationStart,holdoutStart],[holdoutStart,data.end]].some(([a,b])=>
-        dates!.filter(day=>a<=day&&day<b).length<required))return failure(400,'STUDY_RESEARCH_DATES');
-    }
   }
   const selected=data.action==='generate'||data.action==='research'
     ?await models(data.action==='research'||!!data.feedback?.length):undefined;
@@ -671,9 +809,22 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
       await tx.edit(StudyRecord,id,{...data,operator:'import',createdAt,generation:1,status:'ready'});
       return {status:201,body:{id,status:'ready'}};
     }
+    const read=studyIndex(tx);
+    if(data.basis?.selectedBy?.some(key=>read(key)?.action!=='replay'))return failure(400,'STUDY_BASIS_INVALID');
+    let contextReplays:Input['contextReplays'];
+    if(data.action!=='replay'&&data.basis?.contextReplays?.length){
+      contextReplays=[];
+      for(const key of data.basis.contextReplays){
+        const replay=getStudy(tx,key);
+        if(replay?.action!=='replay'||replay.status!=='completed'||!replay.receipt)return failure(400,'STUDY_BASIS_INVALID');
+        const cutoff=data.action==='generate'?data.researchEnd:data.start;
+        if(replay.end!>cutoff||basisSummary(replay,read).end>cutoff)return failure(400,'STUDY_LINEAGE_DATES');
+        contextReplays.push(contextReplay(replay,read));
+      }
+    }
     if(data.action==='research'){
-      const task=await tx.enqueue(Study,{id,models:selected,destination:local,dates});
-      item={...data,environment,task,createdAt,status:'generating',researchEnd:data.start,rounds:[]};
+      item={...data,environment,createdAt,status:'generating',researchEnd:data.start,rounds:[]};
+      item.task=await tx.enqueue(Study,{id,models:selected,destination:local,dates,contextReplays,selectionHistory:selectionHistory(item,read)});
       if(data.search)item.split=split;
       else await nextFactor(tx,item);
     }else if(data.action==='generate'){
@@ -682,17 +833,17 @@ export async function submitStudy({root,ctx,raw,settings,models,Study,describe=t
         const parent=getStudy(tx,key);
         if(!parent||!readyFactor(parent))return failure(409,'STUDY_FACTOR_NOT_READY');
         if(!isDeepStrictEqual(parent.config,data.config))return failure(409,'STUDY_CONFIG_MISMATCH');
-        if(parent.researchEnd>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
+        if(basisSummary(parent,read).end>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
         generation=Math.max(generation,(parent.generation??1)+1);
       }
       for(const key of data.feedback??[]){
         const replay=getStudy(tx,key);
         if(replay?.action!=='replay'||replay.status!=='completed'||!replay.receipt||
           !replay.factors!.some(f=>data.parents?.includes(f)))return failure(409,'STUDY_FEEDBACK_INVALID');
-        if(replay.end!>data.researchEnd||replay.researchEnd>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
+        if(replay.end!>data.researchEnd||basisSummary(replay,read).end>data.researchEnd)return failure(400,'STUDY_LINEAGE_DATES');
       }
-      const task=await tx.enqueue(Study,{id,models:selected});
-      item={...data,...generationSkill(data),generation,task,createdAt,status:'generating'};
+      item={...data,...generationSkill(data),environment,generation,createdAt,status:'generating'};
+      item.task=await tx.enqueue(Study,{id,models:selected,destination:local,contextReplays,selectionHistory:selectionHistory(item,read)});
     }else{
       if(data.fromReplay&&getStudy(tx,data.fromReplay)?.action!=='replay')return failure(400,'STUDY_FEEDBACK_INVALID');
       const factors=data.factors.map(id=>getStudy(tx,id));

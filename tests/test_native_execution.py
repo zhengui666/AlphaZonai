@@ -225,6 +225,12 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual(Decimal(report["peakCollateralUsd"]), Decimal("5002"))
         self.assertEqual(Decimal(report["costReport"]["pnl"]["net"]), Decimal("48"))
         self.assertEqual(report["sessionReport"]["invalidSessions"], [])
+        orders, report = self.replay(
+            [tick(S, put, bid=2, ask=2.01)], [(S, 2*S, (put.id,))], instruments=(put,), cash="6000 USD",
+            executor=CashSecuredPutExecution, exit_on_deselection=True, close_slots_ns=[[S, S//2]],
+            max_entry_side_spread_bp="49.9")
+        self.assertEqual(orders, [])
+        self.assertEqual(report["entrySpreadSkipped"], 1)
 
     def test_vertical_shares_entry_decision_across_legs(self):
         from nautilus_trader.model.instruments import OptionContract
@@ -232,15 +238,21 @@ class CashExecutionTest(unittest.TestCase):
         symbol = "AAPL240103C00051000"
         hedge = OptionContract.from_dict({**OptionContract.to_dict(short), "id": symbol + ".OPRA",
                                           "raw_symbol": symbol, "strike_price": "51.00"})
-        _, report = self.replay(
-            [tick(t*S, leg, bid=b, ask=b+0.01) for t in range(1, 6)
-             for leg, b in [(short, 2.0), (hedge, 1.5)]],
-            [(S, 3*S, {hedge.id: Decimal("0.03"), short.id: Decimal("0.02")})],
-            instruments=(short, hedge), cash="6000 USD", observe=True,
-            executor=VerticalCreditExecution, exit_on_deselection=True, close_slots_ns=[[2*S, S], [S, S//2]])
+        ticks = [tick(t*S, leg, bid=b, ask=b+0.01) for t in range(1, 6)
+                 for leg, b in [(short, 2.0), (hedge, 1.5)]]
+        decisions = [(S, 3*S, {hedge.id: Decimal("0.03"), short.id: Decimal("0.02")})]
+        settings = dict(instruments=(short, hedge), cash="6000 USD", observe=True,
+                        executor=VerticalCreditExecution, exit_on_deselection=True, close_slots_ns=[[2*S, S], [S, S//2]])
+        _, report = self.replay(ticks, decisions, **settings)
         fills = report["costReport"]["optionFillTimes"]
         self.assertEqual([f.get("entryWeight") for f in fills], ["0.03", "0.02", None, None])
         self.assertEqual([f["entryDecisionNs"] for f in fills[:2]], [str(T+S)] * 2)
+        ticks[2] = tick(2*S, short, bid=2, ask=2.02)
+        orders, report = self.replay(ticks, decisions, max_entry_side_spread_bp="99.5", **settings)
+        self.assertEqual(report["entrySpreadSkipped"], 1)
+        self.assertEqual([(o.instrument_id, o.side) for o in orders],
+                         [(hedge.id, OrderSide.BUY), (hedge.id, OrderSide.SELL)])
+        self.assertEqual(report["sessionReport"]["invalidSessions"], [])
 
     def test_straddle_budget_uses_one_combined_weight(self):
         call, put = self.option("CALL"), self.option("PUT")
@@ -294,6 +306,16 @@ class CashExecutionTest(unittest.TestCase):
         self.assertEqual([int(o.filled_qty) for o in orders], [10, 10])
         self.assertEqual(report["entrySpreadSkipped"], 1)
         self.assertEqual(report["entryDepthSkipped"], 0)
+
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id,))], max_entry_side_spread_bp=10)
+        self.assertEqual(len(orders), 2)
+        self.assertEqual(report["maxEntrySideSpreadBp"], "10")
+        self.assertNotIn("maxEntrySpreadBp", report)
+        orders, report = self.replay(ticks, [(S, 3*S, (A.id,))], max_entry_spread_bp=10)
+        self.assertEqual(orders, [])
+        self.assertEqual(report["maxEntrySpreadBp"], "10")
+        with self.assertRaises(ValueError):
+            CashExecution(max_entry_spread_bp=10, max_entry_side_spread_bp=10)
 
         orders, report = self.replay([tick(S, bid_size=89)], [(S, 3*S, (A.id,))],
                                      min_entry_depth_usd=900)

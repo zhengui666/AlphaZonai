@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {factorLibrary} from '../src/factor-library.ts'
 import {highlightPython} from '../web/src/python.ts'
-import {accountCurve, pollStudy, hasRunning, differentSettings, lastDay, dayAfter, filterPapers, filterStudies, studyRequest, validAccount} from '../web/src/BacktestsData.ts'
+import {accountCurve, pollStudy, hasRunning, differentSettings, lastDay, dayAfter, filterPapers, filterStudies, studyRequest, validAccount, replayWeights} from '../web/src/BacktestsData.ts'
 
 test('source view highlights Python and keeps embedded markup inert across lines', () => {
   const {html, lines} = highlightPython('def f():\r\n    return """<img src=x>\n&"""')
@@ -84,4 +84,39 @@ test('portfolio search only sends chronological gates when enabled',()=>{
   form.set('literatureLimit','6')
   assert.deepEqual(input().search.additionalGroups,[[1,3],[2,4]])
   assert.equal(input().literatureLimit,6)
+  form.set('validationStart','2024-08-01')
+  form.set('holdoutStart','2024-09-01')
+  for(const w of ['1','2','3','1'])form.append('rankWeights',w)
+  for(const c of ['members','leaveOneOut','equalWeight'])form.append('holdoutControls',c)
+  assert.partialDeepStrictEqual(input(),{search:{validationStart:'2024-08-01',holdoutStart:'2024-09-01',
+    rankWeights:[1,2,3,1],holdoutControls:['members','leaveOneOut','equalWeight']}})
+})
+
+test('weights follow signal IDs and are omitted for separate and paired observations',()=>{
+  const form=new FormData()
+  form.set('fromReplay','origin')
+  form.set('sourceBasis','')
+  const weights=replayWeights({factors:['a','b','c'],rankWeights:[7,3,2]})
+  for(const id of ['c','a']) {
+    form.append('factors',id)
+    form.append('rankWeights',weights[id])
+  }
+  const input=()=>studyRequest('replay','new',form,[])
+  assert.partialDeepStrictEqual(input(),{factors:['c','a'],rankWeights:[2,7]})
+  assert.deepEqual(input().basis,{})
+  form.set('rankWeights','1')
+  form.append('rankWeights','1')
+  assert.partialDeepStrictEqual(input(),{rankWeights:[1,1]})
+  form.set('combination','separate')
+  assert.equal('rankWeights' in input(),false)
+  form.set('combination','paired')
+  form.set('pairedObservation','')
+  assert.partialDeepStrictEqual(input(),{pairedObservation:true,execute:false,factors:['c','a']})
+  assert.equal('rankWeights' in input(),false)
+  form.delete('pairedObservation')
+  form.delete('combination')
+  form.set('factors','c')
+  assert.equal('rankWeights' in input(),false)
+  form.set('rankWeights','2')
+  assert.partialDeepStrictEqual(input(),{rankWeights:[2]})
 })

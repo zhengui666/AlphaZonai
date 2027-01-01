@@ -29,7 +29,7 @@ export async function lookupPaper(doi:string,before?:string){
 
 const searches=new Map<string,{expires:number;result:Promise<Literature[]>}>();
 
-export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf,supplement=false,limit=2):Promise<Literature[]>{
+export async function searchLiterature(query:string,signal?:AbortSignal,before?:string,parse=readPdf,supplement:boolean|string=false,limit=2):Promise<Literature[]>{
   signal?.throwIfAborted();
   if(parse!==readPdf)return collectLiterature(query,signal,before,parse,supplement,limit);
   const key=JSON.stringify([query,before,supplement,limit]);
@@ -50,7 +50,8 @@ export async function searchLiterature(query:string,signal?:AbortSignal,before?:
   finally{signal.removeEventListener('abort',abort);}
 }
 
-async function collectLiterature(query:string,signal:AbortSignal|undefined,before:string|undefined,parse:typeof readPdf,supplement:boolean,limit:number):Promise<Literature[]>{
+async function collectLiterature(query:string,signal:AbortSignal|undefined,before:string|undefined,parse:typeof readPdf,supplement:boolean|string,limit:number):Promise<Literature[]>{
+  let answered=false;
   const until=before?new Date(Date.parse(before)-86400000).toISOString().slice(0,10):undefined;
   async function read(endpoint:string,params:Record<string,string>){
     const timeout=AbortSignal.timeout(18000);
@@ -59,7 +60,9 @@ async function collectLiterature(query:string,signal:AbortSignal|undefined,befor
       headers:{'User-Agent':'AlphaZonai (https://github.com/zhengui666/AlphaZonai)'},
     });
     if(!response.ok)throw Error('STUDY_LITERATURE_UNAVAILABLE');
-    return response.json();
+    const data=await response.json();
+    answered=true;
+    return data;
   }
   const terms=query.toLowerCase().match(/[a-z0-9]+/g)??[];
   const stocks=terms.some(t=>['equity','equities','stocks','stock','cap'].includes(t));
@@ -147,13 +150,15 @@ async function collectLiterature(query:string,signal:AbortSignal|undefined,befor
     const found=[...p,...reportsFound];
     if(!supplement&&p.length)return found;
     if(supplement){
-      // A generic market word alone cannot explain the diagnosed issue.
-      const topic=terms.filter(t=>!['stock','stocks','equity','market'].includes(t));
+      // Match the diagnosed issue and the public research context separately.
+      const topic=typeof supplement==='string'?supplement.split(' '):terms.filter(t=>!['stock','stocks','equity','market'].includes(t));
+      const context=terms.filter(t=>!topic.includes(t)&&t.length>2&&!['the','and','for','with','from','market'].includes(t));
       const related=found.filter(doc=>{
         const words=new Set((doc.title+' '+doc.text).toLowerCase().match(/[a-z0-9]+/g));
-        return topic.some(term=>words.has(term)||words.has(term.replace(/s$/,''))||words.has(term+'s'));
+        const has=(term:string)=>words.has(term)||words.has(term.replace(/s$/,''))||words.has(term+'s');
+        return topic.some(has)&&(!context.length||context.some(has));
       });
-      if(related.length)return related;
+      if(related.length||answered||found.length)return related;
     }
   }catch{signal?.throwIfAborted();}
   throw Error('STUDY_LITERATURE_UNAVAILABLE');

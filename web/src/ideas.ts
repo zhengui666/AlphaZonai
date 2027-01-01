@@ -2,19 +2,21 @@ import {translate, type Language} from './client.ts'
 
 const second = 1_000_000_000, minute = 60*second
 
-export function signalSettings(minutes = 30) {
-  return {offset_ns: 30*minute, horizon_ns: minutes*minute, max_age_ns: minute}
+export function signalSettings(minutes?:number, sampled=false):Record<string,number|null> {
+  const interval=sampled ? minute : second
+  return {offset_ns:sampled ? minute : 0, horizon_ns:minutes===undefined ? interval : minutes*minute,
+    max_age_ns:interval, interval_ns:interval, top:null}
 }
 
 export function signalFields(lang: Language) {
   const t = translate(lang)
   return [
     {key:'offset_ns', label:t('首次决策时间','First decision'), scale:minute, required:true},
-    {key:'horizon_ns', label:t('观察时长','Time window'), scale:minute, min:1, required:true},
+    {key:'horizon_ns', label:t('观察时长','Observation horizon'), scale:second, min:1, required:true},
     {key:'max_age_ns', label:t('报价有效期','Maximum quote age'), scale:second, min:0, required:true},
     {key:'top', label:t('选取数量','Top picks'), scale:1, min:1},
     {key:'min_names', label:t('最少标的数','Minimum instruments'), scale:1, min:1},
-    {key:'interval_ns', label:t('决策间隔','Decision interval'), scale:minute, min:0},
+    {key:'interval_ns', label:t('决策间隔','Decision interval'), scale:second, min:0},
     {key:'end_buffer_ns', label:t('收盘前预留时间','Buffer before close'), scale:second, min:0},
   ].map(field=>({...field, unit:field.scale===minute ? t('分钟','min') : field.scale===second ? t('秒','s') : ''}))
 }
@@ -22,7 +24,7 @@ export function signalFields(lang: Language) {
 export function jsonOnlyField(config:Record<string,unknown>, fields:ReturnType<typeof signalFields>) {
   return fields.find(({key,min})=>{
     const value = config[key]
-    if (value===undefined) return false
+    if (value===undefined || key==='top' && value===null) return false
     return typeof value!=='number' || !Number.isSafeInteger(value) || (min!==undefined && value<min)
   })?.key
 }

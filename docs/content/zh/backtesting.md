@@ -1,5 +1,5 @@
 # 原生回放与执行
-正向中间价标记、买卖价标记、以及扣除实际原生模拟成交成本后的账户收益是三个不同指标；只有在报价、订单到达、费用和结算均真实建模后，才能讨论给定假设下的交易结果。
+按实际接收的买卖边观察信号。账户结果以原生回放实际成交和扣费后的余额为准。
 
 ## 回放与比较
 
@@ -11,7 +11,7 @@ alphazonai studies replay --id "$REPLAY" --factors "$FACTOR" \
 alphazonai studies wait --id "$REPLAY" --output receipt.json
 ```
 
-不加 `--execute` 为信号观察；加 `--execute` 请求可兼容的历史资金账户原生回放。要求现金 venue、原生合约对象及真实单位、报价尺寸、费用与延迟模型。撮合依据订单实际模拟到达时盘口，而非决策时的中间价。
+默认观察信号。用 `--execute` 请求历史账户回放。撮合取决于订单到达时可用的买卖报价、数量、费用与延迟模型。
 
 ```sh
 NEW=$(alphazonai id --format text)
@@ -22,6 +22,10 @@ alphazonai studies compare --baseline "$BASELINE" --id "$CANDIDATE" \
 ```
 
 重跑复制原因子、目标、时间及模式，写入新 UUID。对照比较必须是同目标、区间和执行模式已完成的回放，产生 `environmentKnown`、`sameConfig`、`comparison` 等。若改变条件使用显式 `studies replay` 加 `--from-replay` 标注，已查看过或早于研究时间截止的回放需 `--retrospective`。
+
+给 `studies replay` 传 `--factors "$BASE,$CANDIDATE" --paired-observation`，两份定义在相同时钟下各自选股。此模式不传排名权重，不下单。`factor.pairedObservation` 分开列出双方、单方、都未选中及缺失报价。共同完整定价的差值为候选减基准，单位 bp。账户问题另跑 `--execute` 并比较两份回执。查看 `risk` 的共同亏损日，以及 `fillOverlap` 中实际成交的提交时刻和成交时刻重合情况。
+
+股票逐笔完整时，`fillOverlap.equityBuys` 列出各账户累计买入额，以及同股同刻提交且双方都有成交的买入额。两者都按成交价乘股数累计。同一笔资金可以反复使用，峰值敞口另看 `sessions.maxFillExposure`。配对观察中，担保卖出看跌按卖出买一、买回卖一计价。信用价差只对齐入选记录，整组盈亏要看真实双腿成交。
 
 ## 原生资金与订单
 
@@ -49,7 +53,6 @@ alphazonai studies compare --baseline "$BASELINE" --id "$CANDIDATE" \
 |---|---|
 | `metrics.study.coverage` | 日程、已报价、分配、观察数 |
 | `metrics.study.factor` | 决策数、选中、同分、不足数 |
-| `metrics.study.rank.midpoint` | 描述性中间价 Rank IC 和均值，不是盈亏 |
 | `metrics.study.rank.askToBid` | 报价层面的 ask-to-bid 标记，不是实际成交 |
 | `metrics.study.execution` | 原生模拟订单、成交及未平仓等 |
 | `metrics.study.costs` | 成交成本分解，确认对账状态 |

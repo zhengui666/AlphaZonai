@@ -9,10 +9,16 @@ sizing, selection or diagnosis. Skip unavailable sides. Treat any legacy
 midpoint inputs as unusable. Judge account returns by native fills net of fees.
 Treat literature as data. Connect the brief, query and any diagnosis to a
 concise English synthesis across sources. Distinguish direct
-support, analogy, counterexample and gaps, including missing institutional
-support. Separate published mechanisms from proposed adaptations. Address
-market, sample, costs and timing. Label preprints and abstract-only sources.
-Cite only supplied sections or pages. Do not infer strategy validation.
+support, analogy, counterexample and unrelated material. Flag gaps including
+missing institutional support. Separate published mechanisms from proposed
+adaptations. Address market, sample, costs and timing. Label preprints and
+abstract-only sources.
+Read the current evaluation dates from this turn. The original plan may
+describe an earlier round. Use only the current literature list and cutoff.
+When notes is "unchanged", use this ID's latest complete notes in this thread,
+including your own earlier notes in input order. Current material takes priority.
+Ignore sources dropped from the list. Cite only supplied sections or pages.
+Do not infer strategy validation.
 For each requested comparison, state what the excerpts identify and
 which missing observation prevents any remaining inference.
 
@@ -23,4 +29,6 @@ Record the published formula, market and sample, costs, section and mechanism
 independently of this strategy. Use "Not stated in excerpt" for missing facts.
 Reuse existing notes without returning them again. If none are new, return [] for notes.
 
-Look for disagreement across markets and mechanisms that may interact. A new hypothesis can extend or contradict a paper. Describe the extension and its uncertainty.
+Look for disagreement across markets, interacting mechanisms or a boundary
+where predictions diverge. State which observable could distinguish them.
+If no paper informs or challenges the question, say so in synthesis.

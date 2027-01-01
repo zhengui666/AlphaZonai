@@ -1,5 +1,6 @@
 import type {PaperEntry} from '../../src/papers.ts'
 import type {StudySummary} from '../../src/studies.ts'
+export {scheduledWindows} from '../../src/windows.ts'
 import {short, type translate} from './client.ts'
 
 export function inWorkspace(study: Pick<StudySummary,'action'|'researchId'>, backtests: boolean) {
@@ -32,6 +33,16 @@ export function dayAfter(iso:string) {
   return end.toISOString().slice(0,10)
 }
 
+export function replayWeights(source?:Pick<StudySummary,'factors'|'rankWeights'>):Record<string,string> {
+  const {factors,rankWeights}=source??{}
+  return factors && rankWeights ? Object.fromEntries(factors.map((id,i)=>[id,String(rankWeights[i])])) : {}
+}
+
+export function planningStopped(study:StudySummary) {
+  const first=study.rounds?.[0]
+  return study.status==='completed' && first?.decision==='stop' && !first.replay
+}
+
 export function parseSignalSettings(text:string):StudySummary['config'] {
   let config
   try { config = JSON.parse(text) }
@@ -42,14 +53,34 @@ export function parseSignalSettings(text:string):StudySummary['config'] {
 
 export function studyRequest(action:string,id:string,data:FormData,parents:string[]) {
   const replay = {target:data.get('target'),start:data.get('start'),end:data.get('end'),execute:data.has('execute')}
-  if (action==='replay') return {action,id,...replay,...(data.has('fromReplay') && {fromReplay:data.get('fromReplay')}),factors:data.getAll('factors'),retrospective:data.has('retrospective')}
+  const ids = (name:string)=>[...new Set(String(data.get(name)??'').split(/[\s,，]+/).filter(Boolean))]
+  const contextReplays = action==='replay' ? [] : ids('contextReplays')
+  const selectedBy = ids('selectedBy')
+  const basis = {
+    ...(contextReplays.length && {contextReplays}), ...(selectedBy.length && {selectedBy}),
+    ...(data.get('externalEnd') && {externalEnd:dayAfter(String(data.get('externalEnd')))}),
+    ...(data.has('incomplete') && {incomplete:true}),
+  }
+  const inputs = Object.keys(basis).length || data.has('sourceBasis') ? {basis} : {}
+  const rankWeights = data.getAll('rankWeights').map(Number)
+  const weights = rankWeights.length ? {rankWeights} : {}
+  if (action==='replay') {
+    const factors=data.getAll('factors')
+    return {action,id,...replay,...inputs,...(data.has('fromReplay') && {fromReplay:data.get('fromReplay')}),
+      factors,retrospective:data.has('retrospective'),
+      ...(data.has('pairedObservation') ? {pairedObservation:true} : (factors.length>1 || rankWeights.length===1) && data.get('combination')!=='separate' && weights)}
+  }
   const config = parseSignalSettings(String(data.get('config')))
   if (action==='import') return {action,id,title:data.get('title'),source:data.get('source'),config,researchEnd:data.get('researchEnd')}
   const query = String(data.get('query')).trim()
   if (!query) throw Error('STUDY_QUERY_REQUIRED')
-  const definition = {action,id,brief:data.get('brief'),config,query,...(data.get('literatureLimit')&&{literatureLimit:Number(data.get('literatureLimit'))})}
+  const definition = {action,id,...inputs,brief:data.get('brief'),config,query,...(data.get('literatureLimit')&&{literatureLimit:Number(data.get('literatureLimit'))})}
+  const holdoutControls=data.getAll('holdoutControls')
   if (action==='research') return {...definition,...replay,
     ...(String(data.get('objective')??'').trim()&&{search:{objective:data.get('objective'),branches:Number(data.get('branches')),
+      ...weights,...(holdoutControls.length&&{holdoutControls}),
+      ...(data.get('validationStart')&&{validationStart:data.get('validationStart')}),
+      ...(data.get('holdoutStart')&&{holdoutStart:data.get('holdoutStart')}),
       ...(data.get('additionalGroups')&&{additionalGroups:String(data.get('additionalGroups')).split('\n')
         .map(s=>s.trim()).filter(Boolean).map(line=>line.split(/[,，\s]+/).map(Number))}),
       ...(data.has('stability')&&{stability:{
@@ -57,7 +88,8 @@ export function studyRequest(action:string,id:string,data:FormData,parents:strin
         ...(data.get('beatSinglesBy')&&{beatSinglesBy:data.get('beatSinglesBy')}),minActiveDaysPerBlock:Number(data.get('activeDays')),minPositiveBlocks:Number(data.get('positiveBlocks'))}}),
       constraints:String(data.get('constraints')??'').split('\n').map(s=>s.trim()).filter(Boolean)}}),generations:Number(data.get('generations')),...(data.has('fixedGenerations')&&{fixedGenerations:true})}
   const feedback = data.getAll('feedback')
-  return {...definition,researchEnd:data.get('researchEnd'),...(parents.length && {parents}),...(feedback.length && {feedback})}
+  return {...definition,researchEnd:data.get('researchEnd'),...(replay.target && {target:replay.target}),
+    ...(replay.execute && {execute:true}),...(parents.length && {parents}),...(feedback.length && {feedback})}
 }
 
 export function filterPapers(papers:PaperEntry[],search:string,translations?:ReadonlyMap<string,string>) {
@@ -93,7 +125,7 @@ export function dates(study: Pick<StudySummary,'start'|'end'>) {
 }
 
 export function replayLabel(study: StudySummary, t: ReturnType<typeof translate>) {
-  return [dates(study), study.execute ? t('账户','Account') : t('信号','Signals'), short(study.id)].join(' · ')
+  return [dates(study), study.pairedObservation ? t('配对观察','Paired observation') : study.execute ? t('账户','Account') : t('信号','Signals'), short(study.id)].join(' · ')
 }
 
 export function hasRunning({studies}:{studies:StudySummary[]}) {

@@ -3,8 +3,8 @@ import {ArrowUpRight, ChevronDown, FileInput, FlaskConical, Play, Plus, SlidersH
 import type {StudySummary} from '../../src/studies'
 import {readyFactor} from '../../src/factor-library'
 import type {TargetSummary} from '../../src/strategy'
-import {signalsOnly,windowError,researchWindow} from '../../src/windows'
-import {dayAfter, lastDay, differentSettings, replayLabel, parseSignalSettings, studyRequest} from './BacktestsData'
+import {signalsOnly,windowError,holdoutGroups} from '../../src/windows'
+import {dayAfter, lastDay, differentSettings, replayLabel, parseSignalSettings, studyRequest, replayWeights, scheduledWindows} from './BacktestsData'
 import {errorText, link, newId, request, type PageProps} from './client'
 import {Feedback, PageTitle, TokenField, useLang, useResource, useTranslation} from './shared'
 import {jsonOnlyField, signalFields, signalSettings, templates} from './ideas'
@@ -39,7 +39,7 @@ export function Composer({parts,query}:PageProps) {
   const [signals,translation] = useTranslation(text => (list.data?.studies ?? [])
     .filter(s => readyFactor(s) && (!refine || selected.includes(s.id)))
     .map(s => ({...s,title:text(s.title) || s.id})))
-  const parents = refine ? signals : []
+  const parents = refine ? signals.sort((a,b)=>selected.indexOf(a.id)-selected.indexOf(b.id)) : []
   const back = action === 'import' || action === 'generate' ? link('signals') : link(action === 'replay' ? 'backtests' : 'research')
   const replaySourceMissing = action==='replay' && query.has('fromReplay') &&
     !list.data?.studies.some(s=>s.action==='replay' && s.id===query.get('fromReplay'))
@@ -88,10 +88,16 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   const [end,setEnd] = useState(source?.end ? lastDay(source.end) : undefined)
   const [rounds,setRounds] = useState(auto ? 3 : 1)
   const [robust,setRobust] = useState(false)
-  const [separate,setSeparate] = useState(false)
+  const [activeDays,setActiveDays] = useState('1')
+  const [combination,setCombination] = useState(source?.pairedObservation ? 'paired' : 'combined')
+  const originalWeights = replayWeights(source)
+  const [weights,setWeights] = useState(originalWeights)
+  const [portfolio,setPortfolio] = useState(false)
+  const [validationStart,setValidationStart] = useState('')
+  const [holdoutStart,setHoldoutStart] = useState('')
   const [execute,setExecute] = useState(source?.execute ?? false)
   const [retrospective,setRetrospective] = useState(source?.retrospective ?? false)
-  const [start,setStart] = useState(source?.start)
+  const [start,setStart] = useState(source?.start ?? (auto ? query.get('start') || undefined : undefined))
   const [busy,setBusy] = useState(false)
   const [error,setError] = useState<unknown>()
   const submission = useRef<{key:string; ids:string[]} | null>(null)
@@ -112,25 +118,41 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
     Boolean(source.execute)!==execute && t('模式','Mode'),
     Boolean(source.retrospective)!==retrospective && t('回顾性','Retrospective'),
     source.factors?.join()!==selected.join() && t('信号','Signals'),
+    combination!==(source.pairedObservation?'paired':'combined') && t('比较方式','Comparison'),
+    selected.some(id=>Number(weights[id]??1)!==Number(originalWeights[id]??1)) && t('排名权重','Rank weights'),
   ].filter(Boolean)
-  const options = backtest ? env.targets.map(target=>{
-    const days=target.summary.dates.filter(d=>d>=first && d<=until)
+  const options = env.targets.map(target=>{
+    const days=backtest ? target.summary.dates.filter(d=>d>=first && d<=until) : []
     return {...target,days}
-  }) : []
-  const selectedTarget = targetId ? options.find(x=>x.id===targetId) :
+  })
+  const selectedTarget = targetId || !backtest ? options.find(x=>x.id===targetId) :
     options.reduce<typeof options[number]|undefined>((best,x)=>!x.summary.error && (!best || x.days.length>best.days.length) ? x : best,undefined)
   const summary = selectedTarget?.summary
+  const accountRules = summary?.exitRule && [
+    summary.postOnlyEntry && t('只挂单入场','Post-only entry'),
+    summary.exitRule==='deselection' ? t('信号退出，日内平仓','Signal exits and intraday close')
+      : summary.exitRule==='close' ? t('仅收盘时段平仓','Close windows only') : t('按观察时长退出','Timed exit at horizon'),
+  ].filter(Boolean).join(' · ')
   const days = selectedTarget?.days ?? []
-  const issue = !summary ? 'STRATEGY_TARGET_MISSING' : summary.error ||
-    (!first || !until || until>='9999-12-31' ? 'INVALID_DATES' :
-      windowError(summary,first,dayAfter(until),execute,auto?rounds:undefined))
-  const enough = !issue
+  const endExclusive = until && until<'9999-12-31' ? dayAfter(until) : ''
+  let issue = !summary ? 'STRATEGY_TARGET_MISSING' : summary.error ||
+    (!first || !endExclusive ? 'INVALID_DATES' : windowError(summary,first,endExclusive,execute,auto?rounds:undefined))
   const restricted = summary && signalsOnly(summary)
   const [submitted,setSubmitted] = useState<string[]>([])
-  const windows = auto && enough && Number.isInteger(rounds) && until<'9999-12-31' ?
-    Array.from({length:rounds},(_,i)=>researchWindow(first,dayAfter(until),rounds,i,days)) : []
   const differences = differentSettings(replay ? chosen : parents)
-  const split = replay && selected.length>1 && (!!differences.length || separate)
+  const split = replay && selected.length>1 && (!!differences.length || combination==='separate')
+  const paired = replay && selected.length===2 && !split && combination==='paired'
+  const quoteTarget = summary?.inputs.includes('QuoteTick') && !summary.observationOnly
+  if (!issue && ((portfolio || paired) && !quoteTarget || paired && execute)) issue='STRATEGY_PLAN_INVALID'
+  let windows:ReturnType<typeof scheduledWindows>=[]
+  if (auto && !issue) {
+    try {
+      windows = scheduledWindows(first,endExclusive,rounds,days,
+        portfolio ? {validationStart:validationStart||undefined,holdoutStart:holdoutStart||undefined,
+          stability:execute && robust ? {minActiveDaysPerBlock:Number(activeDays)||1} : undefined} : undefined)
+    } catch { issue='STUDY_RESEARCH_DATES' }
+  }
+  const enough = !issue
   const incompatible = differences.length>0 && !split
   const needsTarget = backtest && !env.targets.length
   const setup = needsTarget || !env.enabled
@@ -147,7 +169,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
     setBusy(true)
     setError(undefined)
     try {
-      if (backtest) data.set('end',dayAfter(String(data.get('end'))))
+      if (backtest) data.set('end',endExclusive)
       if (replay) {
         data.delete('factors')
         for (const id of selected) data.append('factors',id)
@@ -193,25 +215,42 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
     {source && <div className="small stack">
       {!!changed?.length && <span className="muted">{t('已更改','Changed')} · {changed.join(' / ')}</span>}
       <input type="hidden" name="fromReplay" value={source.id}/>
+      {source.basis && <input type="hidden" name="sourceBasis"/>}
+      {source.factors?.length===1 && selected.length===1 && source.factors[0]===selected[0] && source.rankWeights &&
+        <input type="hidden" name="rankWeights" value={source.rankWeights[0]}/>}
       <a href={link('backtests',source.id)} title={source.id}>{t('原回测','Original backtest')} · {source.target} · {replayLabel(source,t)} {source.retrospective && t('回顾性','Retrospective')} ↗</a>
       {!source.environment ? t('原环境版本未知','Original environment revision unknown') :
         source.environment.revision!==summary?.revision && t('环境版本已变化','Environment revision changed')}
     </div>}
     {!!differences.length && <div className="badge warn" role="alert">{t('参数不同，无法合成','Incompatible settings')} · {differences.join(', ')}</div>}
-    {replay ? <fieldset className="signal-picker">
+    {replay ? <fieldset className="signal-picker stack">
       <legend>{t('选择信号','Choose signals')} · {selected.length}</legend>
 
       <div className="pick-list">{signals.map(signal=>
         <label className="row" key={signal.id}>
           <input type="checkbox" name="factors" value={signal.id} checked={selected.includes(signal.id)}
-            onChange={e => setSelected(e.target.checked ? [...selected,signal.id] : selected.filter(id=>id!==signal.id))}/>
+            onChange={e => {
+              if (paired) setCombination('combined')
+              setSelected(e.target.checked ? [...selected,signal.id] : selected.filter(id=>id!==signal.id))
+            }}/>
           <span>{signal.title}</span><span className="muted small">{signal.researchEnd}</span>
         </label>)}</div>
       {selected.length>1 && <div className="row segments">
-        <label><input type="radio" name="combination" checked={split} onChange={()=>setSeparate(true)}/>{t('分开比较','Run separately')}</label>
-        <label><input type="radio" name="combination" checked={!split} onChange={()=>setSeparate(false)} disabled={!!differences.length}/>{t('合成组合','Combine ranks')}</label>
+        <label><input type="radio" name="combination" value="separate" checked={split} onChange={()=>setCombination('separate')}/>{t('分开比较','Run separately')}</label>
+        <label><input type="radio" name="combination" value="combined" checked={!split && !paired} onChange={()=>setCombination('combined')} disabled={!!differences.length}/>{t('合成组合','Combine ranks')}</label>
+        {selected.length===2 && <label title={t('要求相同信号参数、仅信号模式和报价行情','Requires matching settings, signals-only mode and quote data')}><input type="radio" name="combination" value="paired" checked={paired}
+          disabled={!!differences.length || execute || !quoteTarget} onChange={()=>setCombination('paired')}/>{t('同刻配对观察','Paired observation')}</label>}
         {split && <span className="small muted">{t('基线','Baseline')} · {signals.find(s=>s.id===selected[0])?.title}</span>}
       </div>}
+      {paired ? <div className="stack">
+        <input type="hidden" name="pairedObservation"/>
+        <div className="split">
+          <div>{selected.map((id,i)=><div key={id}>{i?t('候选','Candidate'):t('基准','Baseline')} · {signals.find(s=>s.id===id)?.title}</div>)}</div>
+          <button className="btn compact" type="button" onClick={()=>setSelected([...selected].reverse())}>{t('交换顺序','Swap order')}</button>
+        </div>
+        <small>{t('在同一时钟上分别选股，比较候选与基准的报价回报。','Compare independent picks and quote returns on a shared clock.')}</small>
+      </div> : selected.length>1 && !split && <RankWeights ids={selected} values={weights} setValues={setWeights}
+        label={id=>signals.find(s=>s.id===id)?.title ?? id}/>}
     </fieldset> : importing ? <>
       <label className="field">{t('信号名称','Signal name')}<input name="title" maxLength={96} required/></label>
       <label className="field">{t('本地源代码','Local source code')} · Python
@@ -223,7 +262,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
       <label className="field">{t('研究想法','Research idea')}
         <textarea name="brief" required maxLength={8000} rows={3} value={brief ?? idea?.brief ?? preset ?? ''}
           onChange={e=>setBrief(e.target.value)}
-          placeholder={t('想验证什么？','What would you like to test?')}/>
+          placeholder={t('想改善哪项决定？现在怎么做，用什么结果判断？','Which decision should improve? Describe the current approach and the outcome to compare.')}/>
       </label>
     </>}
 
@@ -248,24 +287,45 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
       </label>}
       {summary && !summary.error && <div className="small muted">
         {summary.inputs.join(' / ')} · {summary.nameCount} {t('个标的','symbols')} · {summary.fee} · {summary.latencyNs/1e6} ms
+        {accountRules && <div>{accountRules}</div>}
         {windows.length>0 && <ol className="schedule">{windows.map((w,i)=>
-          <li key={w.start}><b>{t('第 '+(i+1)+' 轮','Round '+(i+1))}</b>
+          <li key={w.start} className={i>=rounds?'comparison-stage':undefined}>
+            <b>{i===rounds?t('验证期','Validation'):i>rounds?t('留出期','Holdout'):t('开发第 '+(i+1)+' 轮','Development '+(i+1))}</b>
             <span>{w.start} – {lastDay(w.end)}</span>
-            {days.filter(d=>d>=w.start && d<w.end).length}{t(' 个计划交易日',' scheduled sessions')}</li>)}</ol>}
+            {w.sessions}{t(' 个计划交易日',' scheduled sessions')}</li>)}</ol>}
       </div>}
       {summary && <div className="row segments">
         <label><input type="radio" name="mode" checked={!execute} onChange={()=>setExecute(false)}/>{t('仅信号','Signals only')}</label>
-        <label><input type="radio" name="mode" checked={execute} disabled={restricted} onChange={()=>setExecute(true)}/>{t('历史账户','Historical account')}</label>
+        <label><input type="radio" name="mode" checked={execute} disabled={restricted || paired} onChange={()=>setExecute(true)}/>{t('历史账户','Historical account')}</label>
         {execute && <input type="hidden" name="execute"/>}
         {restricted && <span className="small muted">{t('此环境仅支持信号观察','This target only supports observation')}</span>}
       </div>}
       {!needsTarget && issue && <div className="feedback" role="alert">
-        {issue==='STRATEGY_BACKTEST_DATES' && summary?.observationOnly ?
+        {issue==='STUDY_RESEARCH_DATES' && portfolio ?
+          execute && robust ?
+            t(`请检查分期日期。每轮开发至少一天，验证期和留出期各需至少 ${3*(Number(activeDays)||1)} 个交易日。`,`Check the split dates. Allow one day per round and at least ${3*(Number(activeDays)||1)} sessions each for validation and holdout.`) :
+            t('请检查验证期和留出期首日是否在日程内，并为每轮开发留出至少一个交易日。','Choose scheduled dates for validation and holdout and allow at least one development session per round.') :
+          issue==='STRATEGY_PLAN_INVALID' && (portfolio || paired) ?
+          t('组合搜索和配对观察需要支持报价的环境。','Portfolio search and paired observation require a quote target.') :
+          issue==='STRATEGY_BACKTEST_DATES' && summary?.observationOnly ?
           t('所选范围内每天都需要 UTC 日历记录','Every UTC date must be scheduled') : errorText(Error(issue),lang)}
       </div>}
     </> : <label className="field">{t('资料早于','Sources before')}
       <input type="date" name="researchEnd" required defaultValue={minDate && minDate>today ? minDate : today} min={minDate}/>
     </label>}
+    {action==='generate' && <>
+      <label className="field">{t('信号运行环境（可选）','Signal environment (optional)')}
+        <select name="target" value={targetId ?? ''} onChange={e=>setTarget(e.target.value)}>
+          <option value="">{t('仅按研究说明生成','Use brief only')}</option>
+          {options.map(({id,label,summary})=><option key={id} value={id} disabled={!!summary.error}>
+            {label} · {summary.inputs?.join(' / ')} {summary.barSpecs?.join(', ')}
+          </option>)}
+        </select>
+      </label>
+      {accountRules && <div className="small muted">{accountRules}</div>}
+      {!restricted && <label className="row"><input type="checkbox" name="execute"/>
+        {t('为历史账户设计信号，本次只生成代码','Design for historical account replay. Generate code only.')}</label>}
+    </>}
 
     {!!feedback.length && <fieldset className="signal-picker">
       <legend>{t('参考回测（可选）','Past backtests (optional)')}</legend>
@@ -275,9 +335,26 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
           <span>{run.target}</span><span className="muted small">{replayLabel(run,t)}</span>
         </label>)}</div>
     </fieldset>}
-    <details className="advanced" open={!!source || importing || (error instanceof Error && ['STUDY_CONFIG_INVALID','STUDY_RESEARCH_DATES'].includes(error.message)) || undefined}>
+    <details className="advanced" open={!!source || importing || query.has('contextReplays') || (error instanceof Error && ['STUDY_CONFIG_INVALID','STUDY_RESEARCH_DATES','STUDY_BASIS_INVALID','STUDY_LINEAGE_DATES'].includes(error.message)) || undefined}>
       <summary><SlidersHorizontal size={16}/>{t('高级设置','Advanced settings')}<ChevronDown size={16}/></summary>
       <div className="stack">
+        {!importing && <fieldset className="stack">
+          <legend>{t('研究依据（可选）','Research inputs (optional)')}</legend>
+          {!replay && <label className="field">{t('供模型参考的案例 · 回测 ID','Cases for the model · backtest IDs')}
+            <textarea name="contextReplays" rows={2} defaultValue={query.get('contextReplays')??''} placeholder={t('多个 ID 用逗号或换行分隔','Separate IDs with commas or line breaks')}/>
+            <small className="muted">{auto?t('案例及其上游资料须早于研究首日。','Cases and their inputs must predate the study start.'):
+              t('案例及其上游资料须早于资料截止日。','Cases and their inputs must predate the source cutoff.')}</small>
+          </label>}
+          <label className="field">{t('影响过选择的全部回测 ID','All backtest IDs used for selection')}
+            <textarea name="selectedBy" rows={2} defaultValue={source?.basis?.selectedBy?.join('\n')}
+              placeholder={t('包括未选中的结果，仅记录范围','Include rejected alternatives. Only the references are recorded.')}/>
+          </label>
+          <label className="field">{t('外部结果最晚日期（含）· UTC','Latest date in external results (inclusive) · UTC')}
+            <input name="externalEnd" type="date" max="9999-12-30" defaultValue={source?.basis?.externalEnd && lastDay(source.basis.externalEnd)}/>
+          </label>
+          <label className="row"><input type="checkbox" name="incomplete" defaultChecked={source?.basis?.incomplete}/>
+            {t('还有无法追溯的依据','Some inputs cannot be traced')}</label>
+        </fieldset>}
         {!replay && !importing && <label className="field">{t('资料关键词（英文）','Search keywords')}
           <input name="query" defaultValue={keywords} maxLength={300} required/>
         </label>}
@@ -286,7 +363,9 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
         </label>}
         {auto && <fieldset className="stack">
           <legend>{t('多因子组合研究（可选）','Portfolio search (optional)')}</legend>
-          <label className="field">{t('填写主指标和方向以启用','Enter metric and direction to enable')}<input name="objective" maxLength={1000}/></label>
+          <label className="field">{t('填写主指标和方向以启用','Enter metric and direction to enable')}<input name="objective" maxLength={1000} onChange={e=>setPortfolio(!!e.target.value.trim())}/></label>
+          <fieldset hidden={!portfolio} disabled={!portfolio}><div className="stack">
+          <PortfolioOptions/>
           <label className="field">{t('约束，每行一条','Constraints, one per line')}<textarea name="constraints"/></label>
           {execute && <>
             <label className="row"><input type="checkbox" checked={robust} name="stability" onChange={e=>setRobust(e.target.checked)}/>
@@ -307,15 +386,23 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
                   <option value="positiveExBestDay">{t('剔除最佳日后仍盈利','Profitable without the best day')}</option>
                 </select>
               </label>
-              <label className="field">{t('每段最少成交天数','Minimum active days per block')}<input type="number" name="activeDays" min="1" defaultValue="1" required/></label>
+              <label className="field">{t('每段最少成交天数','Minimum active days per block')}<input type="number" name="activeDays" min="1" value={activeDays} onChange={e=>setActiveDays(e.target.value)} required/></label>
               <label className="field">{t('三个时段中至少盈利几段','Minimum profitable blocks out of three')}<input type="number" name="positiveBlocks" min="0" max="3" defaultValue="0" required/></label>
             </>}
           </>}
           <label className="field">{t('额外组合，每行一组，分支从 1 开始','Extra groups, one per line, branches start at 1')}
             <textarea name="additionalGroups" placeholder={'1,3\n2,4'}/>
           </label>
-          <label className="field">{t('并行分支','Branches')}<input type="number" name="branches" min="2" max="8" defaultValue="4"/></label>
-          <small>{t('按交易日分为开发 60%、验证 20%、留出 20%。','Scheduled days split into 60% development, 20% validation and 20% holdout.')}</small>
+          <div className="form-pair">
+            <label className="field">{t('验证首日 · UTC','Validation starts · UTC')}
+              <input type="date" name="validationStart" value={validationStart} onChange={e=>setValidationStart(e.target.value)}/>
+            </label>
+            <label className="field">{t('留出首日 · UTC','Holdout starts · UTC')}
+              <input type="date" name="holdoutStart" value={holdoutStart} onChange={e=>setHoldoutStart(e.target.value)}/>
+            </label>
+          </div>
+          <small>{t('留空时按交易日分为开发 60%、验证 20%、留出 20%。','Leave blank to split scheduled days into 60% development, 20% validation and 20% holdout.')}</small>
+          </div></fieldset>
         </fieldset>}
         {auto && <label className="field">{t('研究轮数','Rounds')}
           <input name="generations" type="number" min="1" value={rounds || ''} onChange={e=>setRounds(Number(e.target.value))} required/>
@@ -326,7 +413,7 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
           {t('允许回看信号生成前的数据','Include dates before the signal cutoff')}
         </label>}
         {!replay && (parents.length ? <input type="hidden" name="config" value={JSON.stringify(parents[0].config)}/>
-          : <SignalOptions minutes={idea?.minutes}/>)}
+          : <SignalOptions minutes={idea?.minutes} sampled={!!selectedTarget?.summary.quoteSampling}/>)}
       </div>
     </details>
     {env.enabled && <TokenField/>}
@@ -344,9 +431,56 @@ function StudyForm({action,idea,env,signals,parents,studies,query}:FormProps) {
   </form>
 }
 
-function SignalOptions({minutes}: {minutes?:number}) {
+function RankWeights({ids,values,setValues,label}:{
+  ids:string[];values:Record<string,string>;setValues:(next:Record<string,string>)=>void;label:(id:string)=>string
+}) {
+  const {t}=useLang()
+  const explicit=ids.some(id=>values[id]!=null)
+  return <div>
+    <div className="split">
+      <b>{t('排名权重','Rank weights')}</b>
+      <button className="btn compact" type="button" onClick={()=>setValues(Object.fromEntries(ids.map(id=>[id,'1'])))}>
+        {t('设为等权','Set equal weights')}</button>
+    </div>
+    <div className="rank-fields">{ids.map(id=><label key={id} className="field">
+      <span title={label(id)}>{label(id)}</span>
+      <input type="number" min="1" max="10000" required name={explicit?'rankWeights':undefined} value={values[id]??'1'}
+        onChange={event=>setValues({...values,[id]:event.target.value})}/>
+    </label>)}</div>
+      <small className="muted">{t('默认等权。权重只影响排名，资金分配由策略决定。','Equal by default. The strategy controls capital allocation separately.')}</small>
+  </div>
+}
+
+function PortfolioOptions() {
+  const {t}=useLang()
+  const [branches,setBranches]=useState(4)
+  const [weights,setWeights]=useState<Record<string,string>>({})
+  const [controls,setControls]=useState<string[]>([])
+  const ids=Number.isInteger(branches) && branches>=2 && branches<=8 ? Array.from({length:branches},(_,i)=>String(i+1)) : []
+  const count=holdoutGroups(ids,ids.map(id=>Number(weights[id]??1)),controls).length
+  const labels={members:t('各成员','Members'),leaveOneOut:t('逐个去除','Leave one out'),equalWeight:t('等权','Equal weight')}
+  return <>
+    <label className="field">{t('分支数','Branches')}
+      <input type="number" name="branches" min="2" max="8" value={branches||''} required onChange={e=>setBranches(Number(e.target.value))}/>
+    </label>
+    {!!ids.length && <RankWeights ids={ids} values={weights} setValues={setWeights} label={i=>t('分支 ','Branch ')+i}/>}
+    <fieldset>
+      <legend>{t('留出期对照','Holdout controls')}</legend>
+      <div className="row segments">{Object.entries(labels).map(([key,label])=><label key={key}>
+        <input type="checkbox" name="holdoutControls" value={key} checked={controls.includes(key)}
+          onChange={e=>setControls(e.target.checked?[...controls,key]:controls.filter(c=>c!==key))}/>{label}
+      </label>)}</div>
+      {!!ids.length && <small className="muted" aria-live="polite">
+        {t('假设全部分支保留并入选，去重后预计新增 '+count+' 次历史回放。','Estimated additional backtests if all branches are retained and selected · '+count)}
+      </small>}
+    </fieldset>
+  </>
+}
+
+function SignalOptions({minutes,sampled}: {minutes?:number;sampled:boolean}) {
   const {lang,t} = useLang()
-  const [config,setConfig] = useState<StudySummary['config']>(()=>signalSettings(minutes))
+  const [edited,setConfig] = useState<StudySummary['config']>()
+  const config:StudySummary['config'] = edited ?? signalSettings(minutes,sampled)
   const [json,setJson] = useState<string>()
   const [error,setError] = useState<unknown>()
   const fields = signalFields(lang)
@@ -377,7 +511,7 @@ function SignalOptions({minutes}: {minutes?:number}) {
         : <Feedback error={error}/>}
     </> : <>
       <input type="hidden" name="config" value={JSON.stringify(config)}/>
-      <div className="form-pair">
+      <div className="form-pair" key={String(sampled)}>
         {fields.map(({key,label,scale,min,required,unit})=>{
           const value = config[key]
           return <label key={key} className="field">
@@ -387,14 +521,15 @@ function SignalOptions({minutes}: {minutes?:number}) {
               defaultValue={typeof value==='number' ? value/scale : ''}
               onChange={e=>{
                 const next = {...config}
-                if (!e.target.value) delete next[key]
+                if (!e.target.value && key==='top') next.top=null
+                else if (!e.target.value) delete next[key]
                 else next[key] = scale===1 ? e.target.valueAsNumber : Math.round(e.target.valueAsNumber*scale)
                 setConfig(next)
               }}/>
           </label>
         })}
       </div>
-      <div className="small muted">{t('首次决策从开盘起算，负数表示收盘前。决策间隔为 0 时每天决策一次。','The first decision is relative to the open. Negative values count back from the close. A zero interval schedules one decision per session.')}</div>
+      <div className="small muted">{t('首次决策从开盘起算，负数表示收盘前。决策间隔为 0 时每天决策一次。观察时长只用于计量，持仓由信号决定。','First decision is relative to the open. Negative values count back from the close. A zero interval schedules one decision per session. The observation horizon measures outcomes independently of exits.')}</div>
       {!!extra.length && <div className="small muted">{t('自定义参数','Custom settings')} · {extra.join(', ')}</div>}
     </>}
   </div>

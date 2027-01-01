@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {Store,Tx} from '../src/store.ts';
-import {reserveCall,beginDispatch,accept} from '../src/model-log.ts';
+import {reserveCall,beginDispatch,accept,accountDispatch,setCallRoute} from '../src/model-log.ts';
 import {measurePromptCache} from './bench-prompt-cache.mjs';
 
 test('the cache benchmark isolates tasks and splits new threads from later turns',async()=>{
@@ -32,4 +32,23 @@ test('the cache benchmark isolates tasks and splits new threads from later turns
     assert.equal(report.overall.cache.cachedInputTokens,15);
     assert.equal(JSON.stringify(report).includes('private'),false);
   }finally{await store.close();}
+});
+
+test('a fallback uses the actual model and price for each attempt',async t=>{
+  const store=new Store(':memory:'),tx=new Tx(store.db);
+  t.after(()=>store.close());
+  const first={model:'A',connection:'chatgpt',effort:'low',serviceTier:null} as const;
+  const next={...first,model:'B',connection:'api-key'} as const;
+  const call=reserveCall(tx,{ownerId:'owner',requestKey:'study:factor',sessionKey:'s',ownerType:'study',model:first,
+    taskId:'task',purpose:'factor',instructions:'fixed',prompt:'private',tools:[]});
+  const usage={inputTokens:10,cachedInputTokens:0,cacheWriteInputTokens:0,outputTokens:2,reasoningOutputTokens:0,totalTokens:12};
+  const failed=beginDispatch(tx,call.id,'one',0,1,'one',first);
+  failed.timing.status='failed';
+  accountDispatch(tx,'one',failed,usage);
+  setCallRoute(tx,call.id,next);
+  const completed=beginDispatch(tx,call.id,'two',0,2,'two',next);
+  accept(tx,call.id,'two',completed,{turnId:'answer',text:'private',retryCount:0,usage:{...usage,cachedInputTokens:8}});
+  const report=measurePromptCache(store.db,null,{'chatgpt/A':{input:1,cached:1,output:1},'api-key/B':{input:2,cached:1,output:2}});
+  assert.deepEqual(report.groups.map(g=>[g.connection,g.model,g.failed,g.succeeded]),[['chatgpt','A',1,0],['api-key','B',0,1]]);
+  assert.ok(Math.abs(report.cost.estimatedUsd-28/1e6)<1e-12);
 });

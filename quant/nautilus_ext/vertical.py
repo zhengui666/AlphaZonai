@@ -61,7 +61,7 @@ class VerticalCreditExecution(CashExecution):
         hedge, short = sorted(legs, key=lambda leg: leg.strike_price,
                               reverse=a.option_kind == OptionKind.CALL)
         hedge_quote = self._entry_quote(hedge, decision, now)
-        short_quote = self._entry_quote(short, decision, now)
+        short_quote = self._entry_quote(short, decision, now, selling=True)
         if hedge_quote is None or short_quote is None:
             return
         if hedge_quote.ts_init <= self._used_through.get((hedge.id, OrderSide.BUY), -1):
@@ -115,14 +115,14 @@ class VerticalCreditExecution(CashExecution):
     def _entry_end(self):
         return self._close - self._slots[0][0] - self._latency
 
-    def _entry_quote(self, leg, decision, now):
+    def _entry_quote(self, leg, decision, now, *, selling=False):
         quote = decision.pricing_quotes.get(leg.id)
         if (not self._fresh(quote, now) or quote.instrument_id != leg.id
                 or quote_key(quote) != quote_key(self.cache.quote_tick(leg.id))):
             self._counts["invalidEntryQuote"] += 1
             return None
         ask, bid = quote.ask_price.as_decimal(), quote.bid_price.as_decimal()
-        if self._max_entry_spread is not None and 20_000 * (ask - bid) > self._max_entry_spread * (ask + bid):
+        if self._spread_exceeded(ask, bid, at_bid=selling):
             self._counts["entrySpreadSkipped"] += 1
             return None
         if self._min_entry_depth is not None and min(
@@ -198,13 +198,17 @@ class VerticalCreditExecution(CashExecution):
             if not self._fresh(quote, now):
                 self._phase = "unwind"
                 return
-            qty = min(int(long_position.quantity), int(quote.bid_size))
-            proceeds = qty * quote.bid_price.as_decimal() * 100
-            debit = qty * Decimal(str(long_position.avg_px_open)) * 100
-            if (self._buy_cost(hedge, qty, debit) + self._sale_fee(short, qty, proceeds) < proceeds < debit + qty * self._width
-                    and self._send_leg(short, OrderSide.SELL, qty, quote)):
-                return
-            self._counts["nonCreditSelections"] += 1
+            # The short leg can see a different book after the hedge fills.
+            if self._side_spread and self._spread_exceeded(quote.ask_price.as_decimal(), quote.bid_price.as_decimal(), at_bid=True):
+                self._counts["entrySpreadSkipped"] += 1
+            else:
+                qty = min(int(long_position.quantity), int(quote.bid_size))
+                proceeds = qty * quote.bid_price.as_decimal() * 100
+                debit = qty * Decimal(str(long_position.avg_px_open)) * 100
+                if (self._buy_cost(hedge, qty, debit) + self._sale_fee(short, qty, proceeds) < proceeds < debit + qty * self._width
+                        and self._send_leg(short, OrderSide.SELL, qty, quote)):
+                    return
+                self._counts["nonCreditSelections"] += 1
             self._phase = "unwind"
         if self._phase == "unwind":
             leg, side, position = ((short, OrderSide.BUY, short_position) if short_position

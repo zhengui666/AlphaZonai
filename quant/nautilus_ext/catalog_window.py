@@ -50,7 +50,45 @@ def visible_catalog(root: Path, target: Path, end: datetime):
     return populate_catalog(root, target, end)
 
 
-def populate_catalog(root, target, end):
+def _partitions(data, first, cutoff, streams, benchmark):
+    if not streams:
+        yield from data.rglob('*.parquet')
+        return
+    # DailyCatalogNode reads exactly these native partitions. Only narrow
+    # explicit streams when there is no separate engine catalog for history.
+    from nautilus_trader.persistence.catalog.parquet import _parse_filename_timestamps
+    from nautilus_trader.persistence.funcs import urisafe_identifier
+
+    kinds = {"QuoteTick": ("quote_tick", "instrument_ids"), "Bar": ("bar", "bar_types")}
+    names = {"quote_tick": set(), "bar": set()}
+    if benchmark:
+        # Reporting reads this separately after execution. It is not a signal subscription.
+        names["bar"].add(urisafe_identifier(f'{benchmark["instrument_id"]}-1-DAY-LAST-EXTERNAL'))
+    for selector in streams:
+        kind = selector["data_cls"].split(":")[-1]
+        if kind not in kinds:
+            yield from data.rglob("*.parquet")
+            return
+        folder, field = kinds[kind]
+        ids = selector.get(field)
+        if not ids:
+            names.pop(folder, None)  # Wildcards and bar prefixes stay with Nautilus.
+        elif folder in names:
+            names[folder].update(map(urisafe_identifier, ids))
+    for folder in data.iterdir():
+        if folder.name not in ("quote_tick", "bar"):
+            yield from folder.rglob("*.parquet")
+            continue
+        for series in folder.iterdir():
+            if folder.name in names and series.name not in names[folder.name]:
+                continue
+            for path in series.rglob("*.parquet"):
+                bounds = _parse_filename_timestamps(str(path))
+                if not bounds or bounds[0] < cutoff and bounds[1] >= first:
+                    yield path
+
+
+def populate_catalog(root, target, end, *, start=None, streams=None, benchmark=None):
     """Populate a fresh directory before releasing the worker's request."""
     import pyarrow as pa
     import pyarrow.compute as pc
@@ -59,7 +97,8 @@ def populate_catalog(root, target, end):
     # Keep earlier bars for historical requests. Only dated time series and
     # native instrument definitions are visible in portfolio research.
     cutoff = int(end.timestamp()) * 1_000_000_000
-    for source in (root / 'data').rglob('*.parquet'):
+    first = int(start.timestamp()) * 1_000_000_000 if start else 0
+    for source in _partitions(root / 'data', first, cutoff, streams, benchmark):
         dest = target / source.relative_to(root)
         reader = pq.ParquetFile(source)
         if 'ts_init' not in reader.schema.names:
@@ -90,6 +129,7 @@ def populate_catalog(root, target, end):
             if writer:
                 writer.close()
     for source in (root / 'option_trades').glob('*.parquet'):
-        if datetime.strptime(source.stem,'%Y-%m-%d').replace(tzinfo=timezone.utc) < end:
+        day = datetime.strptime(source.stem,'%Y-%m-%d').replace(tzinfo=timezone.utc)
+        if day < end and (not start or day >= start):
             _copy(source, target / 'option_trades' / source.name)
     return target

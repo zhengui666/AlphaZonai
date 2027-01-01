@@ -28,7 +28,8 @@ export function authorizedStrategyWrite(header:string|undefined,token:string){
   return a.length===b.length&&timingSafeEqual(a,b);
 }
 
-export type TargetSummary={dates:string[];inputs:string[];fee:string;latencyNs:number;nameCount:number;
+export type TargetSummary={dates:string[];inputs:string[];barSpecs?:string[];fee:string;latencyNs:number;nameCount:number;
+  exitRule?:'deselection'|'close'|'horizon';postOnlyEntry?:true;
   revision:string;catalogDigest?:string;engineDigest?:string;optionStructure?:string;nautilus?:string;error?:string;observationOnly?:true;
   quoteSampling?:{seconds:number;executionMaxAgeNs:number}};
 const summaries=new Map<string,{stamp:string;summary:TargetSummary}>();
@@ -97,6 +98,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,reque
   const timeout=AbortSignal.timeout((seconds+5)*1000);
   const signal=AbortSignal.any([taskSignal,timeout]);
   const payload={...request,schema:3,kind:'backtest'};
+  const started=performance.now();
   return new Promise<StudyReceipt>((resolve,reject)=>{
     const p=spawn(settings.python,[receiver,'--profile',target.profile],{signal,stdio:['pipe','pipe','pipe'],
       env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1',
@@ -118,6 +120,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,reque
       try{
         const report=studyReceipt.parse(JSON.parse(Buffer.concat(out).toString('utf8')));
         if(report.id!==request.id)return fail('STRATEGY_RECEIPT_INVALID');
+        report.metrics.receiverMs=performance.now()-started;
         resolve(report);
       }catch{fail('STRATEGY_RECEIPT_INVALID');}
     });
@@ -132,6 +135,7 @@ const mark=z.looseObject({rankIC:z.number().nullable(),selectedMean:z.number().n
 const studyReceipt=z.object({
   schema:z.literal(3),kind:z.literal('backtest'),id:text,nautilus:text,
   metrics:z.looseObject({orders:count,filledOrders:count,positions:count,iterations:count,first:text,endExclusive:text,
+    replayMs:z.number().optional(),reportMs:z.number().optional(),receiverMs:z.number().optional(),
     study:z.looseObject({
       factor:z.looseObject({decisions:count,selected:count,ties:count,insufficient:count}),
       coverage:z.looseObject({scheduled:count,quotedDays:count,assigned:count,observed:count}).optional(),

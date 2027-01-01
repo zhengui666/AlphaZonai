@@ -87,9 +87,12 @@
 .idea { display:flex; align-items:center; justify-content:space-between; padding:16px 0; border-block-start:1px solid var(--line); color:var(--text) }
 .idea span { color:var(--muted); font-variant-numeric:tabular-nums }
 .idea svg { margin-left:8px; color:var(--accent) }
-.schedule { display:flex; overflow:auto; padding:0; gap:4px; list-style:none }
-.schedule li { flex:1 0 170px; display:grid; gap:4px; border-top:3px solid var(--coral); padding-top:8px }
+.schedule { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(168px,100%),1fr)); padding:0; gap:12px 4px; list-style:none }
+.schedule li { display:grid; gap:4px; border-top:3px solid var(--coral); padding-top:8px }
+.schedule .comparison-stage { border-color:var(--accent) }
 .schedule b { color:var(--text) }
+.rank-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(136px,100%),1fr)); gap:12px; margin-block:10px }
+.rank-fields span { white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 .segments label { display:flex; gap:8px; padding:8px 12px; align-items:center; border-radius:6px; border:1px solid var(--line) }
 .segments label:has(:checked) { border-color:var(--accent); background:var(--tint) }
 .batch-results .split { padding-block:16px; border-bottom:1px solid var(--line) }

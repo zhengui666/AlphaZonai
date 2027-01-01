@@ -1,5 +1,5 @@
 # Native replay & execution
-The native receipt separates observation from execution. A ranking with attractive midpoint marks can be untradable at actual bid/ask, and a historical account can have zero trades or invalid sessions. Preserve those differences when interpreting results.
+Observe the signal on received bid and ask quotes. Use the native account balance after fills and fees to evaluate returns.
 
 ## Replay and compare
 
@@ -11,7 +11,7 @@ alphazonai studies replay --id "$REPLAY" --factors "$FACTOR" \
 alphazonai studies wait --id "$REPLAY" --output receipt.json
 ```
 
-Without `--execute`, native factors measure signals and report coverage, rank IC and marks. `--execute` requests historical account simulation on the same decisions. Use one native cash venue, compatible instruments, source quote sizes and supported fee/latency models. Order arrival uses the native latency model; the book at that time, not the signal midpoint, determines matching.
+Signal observation is the default. Use `--execute` for historical account replay. Matching uses the displayed sides and quantities available at order arrival under the configured latency and fee models.
 
 To rerun or compare, retain original UUIDs and use new IDs for writes:
 
@@ -24,6 +24,10 @@ alphazonai studies compare --baseline "$BASELINE" --id "$CANDIDATE" \
 ```
 
 Comparison reads existing completed receipts on the same target, date interval and execution mode, rejects known mismatched environments, and reports `environmentKnown`, `sameConfig` and comparison metrics. Use `--from-replay` with explicit replay arguments when changing the experiment; `--retrospective` is required for a date before the saved research cutoff.
+
+Pass `--factors "$BASE,$CANDIDATE" --paired-observation` to `studies replay` for two independent selections on one clock. Omit ranking weights and execution. Inspect `factor.pairedObservation` for joint, one-sided and empty selections, missing quotes and candidate minus baseline in bp on fully priced pairs. For account questions run separate `--execute` replays. Compare shared loss days in `risk` and actual fills grouped by submission and fill time in `fillOverlap`.
+
+For complete equity fill ledgers, `fillOverlap.equityBuys` reports cumulative buy turnover and the subset filled on both sides for the same instrument and submission time. Turnover counts reused cash each time. See `sessions.maxFillExposure` for peak exposure. Paired observations mark secured puts from bid to ask. Vertical credit spreads compare selections only. Assess their cash result on actual fills for both legs.
 
 ## Cash execution mechanics
 
@@ -53,7 +57,6 @@ The release also includes optional `execution.option_structure` values `straddle
 |---|---|
 | `metrics.study.coverage` | Scheduled, quoted/assigned and observed counts; check denominator |
 | `metrics.study.factor` | Decisions, selected names, insufficient counts and selection ties |
-| `metrics.study.rank.midpoint` | Descriptive midpoint rank IC/mean, not profit |
 | `metrics.study.rank.askToBid` | Quote-mark ask-to-bid diagnostic, not actual fill cash |
 | `metrics.study.execution` | Native order/position counters, modeled execution and remaining positions |
 | `metrics.study.costs` | Native fill-based economic attribution; read reconciliation status |

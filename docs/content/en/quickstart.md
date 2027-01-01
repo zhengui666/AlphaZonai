@@ -32,27 +32,26 @@ Choose a target whose calendar admits at least three sessions in the planned win
 Save `brief.md` in your research directory:
 
 ```text
-Investigate whether a causally observable increase in short-term relative
-quote strength predicts the next 5 minutes of signed returns. Rank higher
-scores first; abstain when the score is undefined. Compare on identical
-instruments, timestamps and windows. Report midpoint and ask-to-bid outcomes
-separately, selection coverage and missing exits. No future data, no live orders.
+When the ask is unchanged, does the next bid differ after displayed
+ask size drops versus replenishes? Decide every second using received
+quotes with depth. Abstain on missing inputs. Compare the current ask
+to the next second's bid on matched instruments and clocks. Report
+coverage and missing exits in both groups. Historical observation only.
 ```
 
 Save `factor-config.json`:
 
 ```json
 {
-  "offset_ns": 60000000000,
-  "horizon_ns": 300000000000,
+  "offset_ns": 0,
+  "horizon_ns": 1000000000,
   "max_age_ns": 1000000000,
-  "top": 5,
-  "min_names": 20,
-  "interval_ns": 60000000000
+  "top": null,
+  "interval_ns": 1000000000
 }
 ```
 
-Nanoseconds are integers. This schedules the first decision one minute after the open, then every minute, with a five-minute horizon and a one-second quote age. These are example research parameters, not empirically validated defaults.
+This example uses integer nanoseconds. From the open it decides every second, observes the next second, accepts quotes at most one second old and keeps every scored name.
 
 ## 4. Submit a native study
 
@@ -67,7 +66,7 @@ ID=$(alphazonai id --format text)
 alphazonai studies research --id "$ID" \
   --brief-file brief.md --config-file factor-config.json \
   --target "$TARGET" --start "$START" --end "$END" \
-  --query "intraday equity relative strength bid ask" \
+  --query "order book imbalance trading" \
   --token-file "$TOKEN_FILE" --dry-run
 ```
 
@@ -83,7 +82,7 @@ A wait timeout stops the CLI polling, not the server-side study. Use the origina
 
 ## 5. Interpret the result
 
-Start with `metrics.study.coverage`, `factor`, and the separate `rank.midpoint` / `rank.askToBid`. Read the native receipts for every selected round, its paired baseline, and the diagnosis. A positive midpoint result is not a fill or profit after costs. The selected factor may still fail validation or have too little evidence. See [Native replay & execution](/backtesting/).
+Start with `metrics.study.coverage`, `factor` and `rank.askToBid`. Check the candidate, its baseline where available, and the diagnosis. Account results require native fills and fees. See [Native replay & execution](/backtesting/).
 
 ## 6. Replay independently
 

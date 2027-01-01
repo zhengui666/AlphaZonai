@@ -16,11 +16,12 @@ export function measurePromptCache(db,studyId=null,prices={}){
       SELECT json_extract(data,'$.task') FROM studies WHERE id=$study
     ))) ORDER BY a.rowid
   `).all({$study:studyId});
-  const samples=rows.map(row=>({
-    connection:row.connection,model:row.model,purpose:row.purpose,callId:row.call_id,
-    turn:row.continued?'later':'first',status:row.status,
-    timing:JSON.parse(row.timing_json),usage:row.usage_json?JSON.parse(row.usage_json):null,
-  }));
+  const samples=rows.map(row=>{
+    const timing=JSON.parse(row.timing_json);
+    return {connection:timing.connection??row.connection,model:timing.model??row.model,
+      purpose:row.purpose,callId:row.call_id,turn:row.continued?'later':'first',status:row.status,
+      timing,usage:row.usage_json?JSON.parse(row.usage_json):null};
+  });
   const report=summarizePromptCache(samples);
   let estimatedUsd=0,pricedAttempts=0;
   for(const {connection,model,usage} of samples){

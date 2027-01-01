@@ -2,7 +2,7 @@ import {hash} from 'node:crypto';
 import type {FactorSkill} from './studies.ts';
 import {readFile} from 'node:fs/promises';
 import {type Context,type JobRuntime} from './store.ts';
-import type {ModelChoice} from './model-settings.ts';
+import {routeCandidates,type ModelChoice} from './model-settings.ts';
 import {reserveCall,type Request} from './model-log.ts';
 import {connectModel} from './model-routes.ts';
 import {performTurn,type Connect} from './model-turn.ts';
@@ -51,6 +51,11 @@ function stableConfig(value:unknown):unknown{
   return value;
 }
 
+// Keep the study contract ahead of each round's synthesis, feedback and code.
+// Reading and planning can also share the exact same ordered paper list.
+const contextKeys=['config','environment','execute','fixedGenerations','marketContext','target',
+  'initialCutoff','development','selectionHistory','contextReplays','query','brief','plan'];
+
 export function createAgent(connect:Connect):Ask{
   return async(api,ctx,id,prompt,{ownerId,model,skill,generation,continuation})=>{
     const [scope,step]=id.split(':');
@@ -60,23 +65,32 @@ export function createAgent(connect:Connect):Ask{
       id==='review:question'?'review-question':
       id==='review:diagnosis'?'review-diagnosis':'review-decision');
     const study=purpose==='factor'||!!stage;
-    const instructions=purpose==='factor'?
-      await skillInstructions('native-factor')+(skill?'\n\n'+await skillInstructions(skill):''):
-      stage?await skillInstructions(stage):purpose==='translation'?translationInstructions:reviewInstructions;
+    let fixed;
     if(study){
       const data=JSON.parse(prompt);
-      if(data.config){data.config=stableConfig(data.config);prompt=JSON.stringify(data);}
+      if(data.config)data.config=stableConfig(data.config);
+      fixed=Object.fromEntries(contextKeys.filter(key=>key in data&&!(continuation&&key in continuation)).map(key=>[key,data[key]]));
+      const papers=stage==='study-literature'||stage==='study-plan'||stage==='study-branches';
+      prompt=JSON.stringify({...(papers&&{literature:data.literature}),...fixed,...data});
     }
-    // Never resume a different model's thread. Keep reading assignments separate.
-    const scopeId=purpose==='study-literature'?ownerId:api.taskId;
-    const scopeKey=scopeId+':'+(skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'');
-    // Hash the parts omitted from subsequent turns, so changing a contract
-    // restores the full prompt. Repair prompts intentionally inherit their original thread.
-    const fixed=continuation?Object.entries(JSON.parse(prompt))
-      .filter(([key])=>['target','marketContext','environment','execute','initialCutoff','brief','config','query','plan'].includes(key))
-      .sort(([a],[b])=>a.localeCompare(b)):undefined;
-    const identity=hash('sha256',JSON.stringify([instructions,model.connection,model.model,model.effort,model.serviceTier,fixed]),'base64url');
-    const sessionKey=continuation?scopeKey+':'+identity:scopeKey;
+    // Never resume another task's or another model's thread.
+    // In one automatic study the same coder writes the seed and revises it.
+    const series=purpose==='factor'&&fixed?.development?.rounds?.length>1&&
+      (skill==='factor-seed'||skill==='factor-improve');
+    const instructions=purpose==='factor'?
+      await skillInstructions('native-factor')+(series?
+        '\n\nFor repair input, preserve the native contract and skip both operators below.'+
+        '\n\nWithout parents (seed)\n'+await skillInstructions('factor-seed')+
+        '\n\nWith parents (revision)\n'+await skillInstructions('factor-improve'):
+        skill?'\n\n'+await skillInstructions(skill):''):
+      stage?await skillInstructions(stage):purpose==='translation'?translationInstructions:reviewInstructions;
+    const scopeId=purpose==='study-literature'&&!continuation?ownerId:api.taskId;
+    const scopeKey=scopeId+':'+(series?purpose:skill??purpose)+(generation?':'+Math.floor((generation-1)/3):'');
+    // Only explicit continuations may share a study thread. Repair turns inherit
+    // the same contract. Account isolation is handled by dispatchKey.
+    const models=routeCandidates(model).map(m=>[m.connection,m.model,m.effort,m.serviceTier]);
+    const sessionKey=study?scopeKey+':'+hash('sha256',JSON.stringify(
+      [instructions,models,continuation?fixed:[ownerId,id]]),'base64url'):scopeKey;
     const request:Request={taskId:api.taskId,ownerType:study?'study':purpose==='translation'?'translation':'review',ownerId,
       requestKey:id,sessionKey,purpose,model,instructions,prompt,...(study&&{continuation:Object.keys(continuation??{})}),tools:[]};
     const call=await api.transaction(tx=>reserveCall(tx,request,true),ctx);

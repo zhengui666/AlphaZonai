@@ -25,7 +25,7 @@ Example request shape (all values are placeholders, no actual token or market im
   "id": "00000000-0000-0000-0000-000000000001",
   "query": "intraday liquidity",
   "brief": "Test a causal mechanism and compare against the same baseline.",
-  "config": {"offset_ns":60000000000,"horizon_ns":300000000000,"max_age_ns":1000000000},
+  "config": {"offset_ns":0,"horizon_ns":1000000000,"max_age_ns":1000000000,"interval_ns":1000000000,"top":null},
   "target": "YOUR_TARGET",
   "start": "2026-01-02",
   "end": "2026-02-01",

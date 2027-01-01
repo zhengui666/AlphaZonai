@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from fractions import Fraction
 from math import isfinite
+from sys import maxsize
 from types import MappingProxyType
 
 from nautilus_trader.common.actor import Actor
@@ -65,6 +66,8 @@ class Factor(Actor):
                  interval_ns=0, end_buffer_ns=0, max_decisions_per_session=None,
                  component_id=None, topic="factor.decision"):
         super().__init__(ActorConfig(component_id=component_id))
+        if top is None:
+            top = maxsize  # Explicitly keep all scored names, including in an ensemble.
         if any(type(n) is not int for n in (offset_ns, horizon_ns, max_age_ns, top, min_names,
                                             interval_ns, end_buffer_ns)):
             raise ValueError("Expected integer nanoseconds and counts")

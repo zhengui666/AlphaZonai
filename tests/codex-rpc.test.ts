@@ -47,6 +47,9 @@ function simulator(t:any,fail=false){
         }
         emit('error',{...ids,willRetry:true,error:{codexErrorInfo:{httpConnectionFailed:{httpStatusCode:429}},message:'try again in 2s'}});
         if(threadId==='failed')emit('thread/tokenUsage/updated',{...ids,tokenUsage:{total:{totalTokens:32}}});
+        if(['two','failed'].includes(threadId))emit('item/completed',{...ids,item:{type:'contextCompaction',id:'compact'}});
+        if(['one','two'].includes(threadId))emit('thread/tokenUsage/updated',{...ids,
+          tokenUsage:{total:{totalTokens:250},last:{totalTokens:100},modelContextWindow:500}});
         if(['multiple','duplicate','conflict'].includes(threadId)){
           for(const item of finals(threadId))emit('item/completed',{...ids,item});
         }
@@ -81,7 +84,9 @@ test('Handshake, concurrent turns, early events, duplicate items, failures and i
   const results=await Promise.all([one,send('two')]);
   assert.deepEqual(results.map(r=>r.text),['one','two']);
   assert.deepEqual(results.map(r=>r.retryCount),[1,1]);
-  await assert.rejects(send('failed'),e=>e instanceof TurnError&&e.code==='rateLimitExceeded'&&e.usage?.totalTokens===32);
+  assert.deepEqual(results.map(r=>r.contextRemaining),[400,0]);
+  await assert.rejects(send('failed'),e=>e instanceof TurnError&&e.code==='rateLimitExceeded'&&
+    e.failedTurnId==='turn-failed'&&e.usage?.totalTokens===32);
   const interrupted=new Promise(resolve=>api.on('interrupted',resolve));
   await assert.rejects(send('waiting',()=>controller.abort()),{name:'AbortError'});
   assert.deepEqual(await interrupted,{threadId:'waiting',turnId:'turn-waiting'});

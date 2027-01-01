@@ -19,8 +19,11 @@ const start=arg('date','UTC start date, inclusive (YYYY-MM-DD).',true);
 const end=arg('date','UTC end date, exclusive (YYYY-MM-DD).',true);
 const file=arg('file','Read UTF-8 from a file or use - for stdin.');
 const query=arg('string','Public English keywords for papers and institutional reports.',true);
-const inputs={id:study,query,'literature-limit':integer('Primary paper limit (default 2).',1,12),'brief-file':{...file,required:true},'config-file':{...file,required:true}};
+const basis=arg('file','JSON with selectedBy replay IDs, externalEnd, incomplete and, for generation or research, contextReplays.');
+const inputs={id:study,query,'basis-file':basis,'literature-limit':integer('Primary paper limit (default 2).',1,12),'brief-file':{...file,required:true},'config-file':{...file,required:true}};
 const cashExecution=arg('boolean','Include the native historical cash strategy on the same decisions.');
+const calendar={target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
+  'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional additionalGroups (one-based), rankWeights, holdoutControls (members, leaveOneOut, equalWeight), stability, validationStart and holdoutStart.')};
 const output=arg('file','New file for the raw JSON export.');
 const waiting={'wait-ms':integer('Maximum wait in milliseconds (default 30000).',1,2147483647),
   'interval-ms':integer('Polling interval in milliseconds (default 1000).',1,2147483647)};
@@ -52,10 +55,14 @@ const commands={
   'literature search':{description:'Retrieve papers and institutional reports without starting research.',method:'POST',path:'/api/literature',auth:'strategy',
     options:{query,before:arg('date','Exclusive publication cutoff (YYYY-MM-DD).')}},
   'studies research':{description:'Search literature, generate and replay successive native factors on consecutive date windows.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{...inputs,'search-file':arg('file','Portfolio search JSON with objective, constraints, branches and optional additionalGroups (one-based), stability, validationStart and holdoutStart.'),target,start,end,execute:cashExecution,generations:integer('Maximum generations (default 3).'),
+    options:{...inputs,...calendar,
       'fixed-generations':arg('boolean','Run the requested number of generations even if the diagnosis recommends stopping.')}},
+  'studies schedule':{description:'Preview research windows from the target calendar without starting a study.',
+    method:'GET',path:'/api/strategy-targets',options:calendar},
   'studies generate':{description:'Generate one reusable Nautilus factor with Codex. No orders or replay.',method:'POST',path:'/api/studies',auth:'strategy',
-    options:{...inputs,parents:arg('string','Comma-separated parent factor UUIDs.'),
+    options:{...inputs,target:arg('string','Read target inputs and execution settings for code generation only.'),
+      'for-account':arg('boolean','Design for a later historical account replay. Does not run it.'),
+      parents:arg('string','Comma-separated parent factor UUIDs.'),
       feedback:arg('string','Comma-separated completed parent replay UUIDs to inform the child.'),
       'research-end':arg('date','Exclusive end of research inputs (YYYY-MM-DD).',true)}},
   'studies import':{description:'Save a trusted local Nautilus factor without calling a model. Requires server opt-in.',method:'POST',path:'/api/studies/import',auth:'strategy',
@@ -64,6 +71,7 @@ const commands={
   'studies replay':{description:'Replay saved Nautilus factors with a shared decision clock on a local historical target.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,factors:arg('string','Comma-separated factor UUIDs, one for each saved definition.',true),target,start,end,
       execute:cashExecution,'from-replay':fromReplay,'rank-weights':arg('string','Comma-separated positive integer signal weights.'),
+      'basis-file':basis,'paired-observation':arg('boolean','Observe two unweighted factors (baseline first) on the same QuoteTick clocks, without orders.'),
       retrospective:arg('boolean','Label previously examined dates and allow replay before the research cutoff.')}},
   'studies rerun':{description:'Read an existing replay and resubmit its factors, target, dates and modes under a new ID.',method:'POST',path:'/api/studies',auth:'strategy',
     options:{id:study,'from-replay':{...fromReplay,required:true}}},
@@ -71,7 +79,8 @@ const commands={
     options:{baseline:arg('uuid','Baseline replay UUID.',true),id:arg('uuid','Candidate replay UUID.',true),output}},
   'papers list':{description:'List saved papers and reports with research notes and linked factors.',method:'GET',path:'/api/papers',options:{}},
   'factors list':{description:'List ready Nautilus factors with generations, relatives and replay IDs.',method:'GET',path:'/api/factor-library',options:{}},
-  'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',options:{}},
+  'studies list':{description:'List native factor definitions and replay jobs.',method:'GET',path:'/api/studies',
+    options:{q:arg('string','Find a title, public query or ID.'),limit:integer('Page size.',1,500),before:integer('Previous page next cursor.')}},
   'studies get':{description:'Read the native definition or historical replay report.',method:'GET',path:'/api/studies/:id',options:{id:study,output}},
   'studies wait':{description:'Wait for a native factor or historical replay to finish.',method:'GET',path:'/api/studies/:id',options:{id:study,output,...waiting}},
   'strategies targets':{description:'Inspect local targets, schedules, input streams, fees, latency and strategy-write availability.',method:'GET',path:'/api/strategy-targets',
@@ -206,7 +215,7 @@ async function requestPlan(name,spec,raw){
     const common={id:raw.id,brief,config,query:raw.query,literatureLimit:raw['literature-limit']};
     body=name==='studies research'?
       {...common,action:'research',target:raw.target,start:raw.start,end:raw.end,generations:raw.generations??3,execute:!!raw.execute}:
-      {...common,action:'generate',researchEnd:raw['research-end']};
+      {...common,action:'generate',researchEnd:raw['research-end'],target:raw.target,execute:raw['for-account']};
     if(raw['search-file']){
       try{body.search=JSON.parse(await readText(raw,'search-file'));}
       catch{throw usage('--search-file must contain valid JSON.');}
@@ -225,6 +234,7 @@ async function requestPlan(name,spec,raw){
     const factors=ids('factors');
     body={action:'replay',id:raw.id,factors,target:raw.target,start:raw.start,end:raw.end,execute:!!raw.execute};
     if(raw['rank-weights'])body.rankWeights=raw['rank-weights'].split(',').map(Number);
+    if(raw['paired-observation'])body.pairedObservation=true;
     if(raw.retrospective)body.retrospective=true;
     if(raw['from-replay'])body.fromReplay=raw['from-replay'];
   }else if(name==='studies rerun'){
@@ -232,8 +242,8 @@ async function requestPlan(name,spec,raw){
     const fromReplay=raw['from-replay'];
     const {data}=await request({url:url+'/api/studies/'+fromReplay,method:'GET',timeout:raw['timeout-ms']??defaults.timeout},name,raw);
     if(data?.action!=='replay'||data.id!==fromReplay)throw usage('Choose an existing replay.','from-replay');
-    const {factors,target,start,end,execute,retrospective}=data;
-    body={action:'replay',id:raw.id,fromReplay,factors,target,start,end,execute,retrospective,...(data.rankWeights&&{rankWeights:data.rankWeights})};
+    const {factors,target,start,end,execute,retrospective,rankWeights,basis,pairedObservation}=data;
+    body={action:'replay',id:raw.id,fromReplay,factors,target,start,end,execute,retrospective,rankWeights,basis,pairedObservation};
   }else if(name==='performance import'||name==='settings set'){
     const flag=name==='performance import'?'report-file':'file';
     const contents=await readText(raw,flag);
@@ -257,11 +267,15 @@ async function requestPlan(name,spec,raw){
     for(const key of ['objective','language'])if(raw[key]!==undefined)body[key]=raw[key];
   }
   if(body && name.startsWith('studies ')){
+    if(raw['basis-file']){
+      const contents=await readText(raw,'basis-file');
+      try{body.basis=JSON.parse(contents);}catch{throw usage('--basis-file must contain valid JSON.');}
+    }
     const {request:input,invalidInput}=await import('../src/study-input.ts');
     const check=input.safeParse(body);
     if(!check.success){
       const {field,reason}=invalidInput(check.error);
-      const option={brief:'brief-file',source:'source-file',config:'config-file',researchEnd:'research-end'}[field]??field;
+      const option={basis:'basis-file',brief:'brief-file',source:'source-file',config:'config-file',researchEnd:'research-end'}[field]??field;
       const message={config:'Provide a JSON object.',brief:'Provide 1–8000 characters of nonblank text.',
         factors:'List each factor once.',parents:'List each parent once.',feedback:'List each replay once.'}[field];
       throw usage('--'+option+': '+(message??'Invalid value.'),option,reason);
@@ -295,6 +309,7 @@ function apiFailure(data,status){
     MODEL_CONNECTION_FAILED:'Could not reach Codex.',
     SANDBOX_UNAVAILABLE:'Could not start the sandbox. Check Bubblewrap and user namespace permissions.',
     STUDY_COMPARISON_MISMATCH:'Choose completed replays with the same window, environment and execution mode.',
+    STUDY_BASIS_INVALID:'Reference saved replays. Context examples need completed receipts.',
     STRATEGY_BACKTEST_DATES:'Check scheduled sessions. Ordered history requires every UTC date.',
     STUDY_LINEAGE_DATES:'Move --research-end beyond the parent and feedback dates.',
     STUDY_REPLAY_DATES:'Check the factor cutoff and exclusive --end date.',
@@ -404,13 +419,39 @@ async function execute({name,raw,spec,selected}){
     return {data:{origin,models:models.data.models,targets:targetList(targets.data.targets),strategyWritesEnabled:targets.data.enabled},meta:{}};
   }
   const req=await requestPlan(name,spec,raw);
-  if(name==='studies list'&&raw.format==='text')req.url+='?compact=1';
+  if(name==='studies list'){
+    const url=new URL(req.url);
+    for(const k of ['q','limit','before'])if(raw[k]!==undefined)url.searchParams.set(k,raw[k]);
+    if(raw.format==='text')url.searchParams.set('compact','1');
+    req.url=url.href;
+  }
   if(raw['dry-run']){
     const preview=name==='settings set'?{fields:Object.keys(req.body)}:{body:req.body};
     return {data:{method:req.method,url:req.url,...preview,auth:req.auth},meta:{dryRun:true}};
   }
   const {data,status}=name.endsWith(' wait')||name==='performance review-wait'?await waitForRecord(req,name,raw):await request(req,name,raw);
   let result=data;
+  if(name==='studies schedule'){
+    const {target,start,end,generations=3}=raw;
+    const env=data.targets.find(t=>t.id===target)?.summary;
+    if(!env||env.error)throw usage(env?.error??'STRATEGY_TARGET_MISSING','target');
+    const {windowError,scheduledWindows}=await import('../src/windows.ts');
+    const issue=windowError(env,start,end,!!raw.execute,generations);
+    if(issue)throw usage(issue,'start');
+    let search;
+    if(raw['search-file']){
+      const {portfolioSearch}=await import('../src/study-input.ts');
+      try{search=portfolioSearch.parse(JSON.parse(await readText(raw,'search-file')));}
+      catch{throw usage('Provide a portfolio search JSON object.','search-file');}
+      if(env.observationOnly||!env.inputs.includes('QuoteTick'))throw usage('STRATEGY_PLAN_INVALID','target');
+      if(search.stability&&!raw.execute)throw usage('Stability requires an account replay. Add --execute.','execute');
+      if(search.rankWeights&&search.rankWeights.length!==search.branches)throw usage('Supply one rank weight per branch.','search-file');
+    }
+    let windows;
+    try{windows=scheduledWindows(start,end,generations,env.dates,search);}
+    catch{throw usage('Check the split dates, sessions per round and minimum active days per block.','start');}
+    result={target,windows:windows.map((w,i)=>({...w,stage:i<generations?'development':i===generations?'validation':'holdout'}))};
+  }
   if(name==='strategies targets')result={...data,targets:raw.target?data.targets.filter(t=>t.id===raw.target):targetList(data.targets)};
   if(name==='settings get'&&raw.profile&&data.writable){
     const override=data.model.profiles?.[raw.profile];
@@ -453,8 +494,11 @@ function renderText(name,{data:d,meta}){
     if(name==='doctor')lines.push(d.origin,'Strategy writes: '+d.strategyWritesEnabled,'Models: '+d.models.length);
     for(const {id,label,summary:s} of d.targets)lines.push([id,label,s?.error??[
       s?.inputs?.join('/'),s?.first??s?.dates?.[0],s?.last??s?.dates?.at(-1),
-      (s?.sessions??s?.dates?.length??'—')+' scheduled',s?.fee].filter(Boolean).join(' · ')].join('  '));
+      (s?.sessions??s?.dates?.length??'—')+' scheduled',s?.barSpecs?.join('/'),s?.exitRule&&'exit '+s.exitRule,
+      s?.postOnlyEntry&&'post-only entry',s?.fee].filter(Boolean).join(' · ')].join('  '));
     if(!d.targets.length)lines.push('No targets found.');
+  }else if(name==='studies schedule'){
+    for(const w of d.windows)lines.push(w.stage+'  ['+w.start+', '+w.end+') UTC  '+w.sessions+' sessions');
   }else if(name==='studies compare'){
     const c=d.comparison;
     if(!d.environmentKnown)lines.push('Environment revision unknown');
@@ -464,11 +508,44 @@ function renderText(name,{data:d,meta}){
     for(const row of d.studies??[d]){
       lines.push([row.id,row.status,row.action,row.title??row.query,row.target,
         row.start&&'['+row.start+', '+row.end+') UTC',row.retrospective&&'retrospective',row.error].filter(Boolean).join('  '));
-      if(row.rounds)lines.push('Rounds '+row.rounds.length+'/'+row.generations);
-      if(row.diagnosis&&!d.studies)lines.push(row.diagnosis);
+      if(row.search)lines.push('Branches '+(row.branchIds?.length??0)+' · Validation groups '+(row.validationIds?.length??0));
+      else if(row.rounds)lines.push('Rounds '+row.rounds.length+'/'+row.generations);
+      const b=row.basisSummary;
+      if(b)lines.push([(row.action==='research'?'Initial inputs before ':'Known inputs before ')+b.end+' UTC',b.incomplete&&'incomplete',b.retrospective&&'retrospective',
+        b.contextReplays.length+' context',b.selectedBy.length+' used'].filter(Boolean).join(' · '));
+      if(row.diagnosis&&!d.studies)lines.push((row.search?'Validation · ':'')+row.diagnosis);
+      const short=row.environment?.optionStructure==='secured_put'||!!row.receipt?.metrics?.study?.rank?.bidToAsk;
+      const direction=short?'bidToAsk':'askToBid';
+      const metric=m=>!m?'':row.execute?' · Net USD '+(m.netPnl??'—')+' · Filled orders '+(m.filledOrders??'—'):
+        ' · '+direction+' Rank IC '+(m[direction]?.rankIC??'—');
+      if(row.holdoutReplay)lines.push('Holdout '+row.holdoutReplay+metric(row.holdoutMeasured));
+      const selected=row.holdoutBasis;
+      if(selected)lines.push(['Portfolio selected using inputs before '+selected.end+' UTC',selected.incomplete&&'incomplete',
+        selected.retrospective&&'retrospective',selected.selectedBy.length+' used'].filter(Boolean).join(' · '));
+      for(const [id,c] of Object.entries(row.holdoutComparisons??{})){
+        const delta=row.execute?'netDelta':short?'bidToAskICDelta':'rankICDelta';
+        const unit=row.execute?'net USD':direction+' Rank IC';
+        lines.push([id,c.roles.join(', ')+metric(c.measured),c.error??'Main minus control '+unit+' '+(c.comparison?.[delta]??'—')].join(' · '));
+      }
+      if(row.verdict&&!d.studies)lines.push('Holdout verdict · '+row.verdict.outcome+' · '+row.verdict.reason);
+      for(const u of row.usage??[]){
+        const inputs=u.measuredInputTokens??(u.measured===u.recorded?u.inputTokens:0);
+        const coverage=inputs?(100*u.cachedInputTokens/inputs).toFixed(1)+'%':'—';
+        lines.push([u.purpose,u.model,u.hits+'/'+u.measured+' cache hits',coverage+' input cached',
+          (inputs?inputs-u.cachedInputTokens:'—')+' uncached',u.attempts-u.measured+' unmeasured'].join(' · '));
+      }
       const m=row.receipt?.metrics?.study;
       if(m){
-        lines.push('Selected '+(m.factor?.selected??'—')+' · Rank IC '+(m.rank?.askToBid?.rankIC??'—'));
+        const {receiverMs,replayMs,reportMs}=row.receipt.metrics;
+        if(row.reusedReplay)lines.push('Reused receipt '+row.reusedReplay);
+        else if(receiverMs!=null)lines.push(['Receiver '+Math.round(receiverMs)+' ms',replayMs!=null&&'Replay '+Math.round(replayMs)+' ms',
+          reportMs!=null&&'Report '+Math.round(reportMs)+' ms'].filter(Boolean).join(' · '));
+        const p=m.factor?.pairedObservation;
+        const selectionOnly=p?.mark==='selectionOnly'||m.rank?.scope==='selection_only';
+        if(p)lines.push('Both '+p.both+' · Baseline only '+p.baselineOnly+' · Candidate only '+p.candidateOnly+
+          (selectionOnly?'':' · Priced pairs '+p.pairedPriced+' · Candidate minus baseline '+(p.meanDeltaBp??'—')+' bp'));
+        lines.push((p?'Candidate selected ':'Selected ')+(m.factor?.selected??'—')+
+          (selectionOnly?' · No joint credit spread return':' · '+direction+' Rank IC '+(m.rank?.[direction]?.rankIC??'—')));
         if(m.sessions)lines.push('Closing balance USD '+(m.sessions.sessions&&!m.sessions.invalidSessions?.length?m.sessions.latestBalance??'—':'—'));
       }
     }

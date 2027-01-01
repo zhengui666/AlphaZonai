@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {jsonOnlyField, signalFields, signalSettings, signalValue, templates} from '../web/src/ideas.ts'
-import {dayAfter, inWorkspace, parseSignalSettings, replayLabel, studyRequest} from '../web/src/BacktestsData.ts'
+import {dayAfter, inWorkspace, parseSignalSettings, replayLabel, studyRequest, planningStopped, scheduledWindows} from '../web/src/BacktestsData.ts'
 import {errorText, newId, translate} from '../web/src/client.ts'
 import {strategyId} from '../src/strategy.ts'
 
@@ -22,21 +22,65 @@ test('quick start keeps the same topics and measurement windows in both language
 test('signal settings describe the session clock and preserve custom parameters', () => {
   const config = {...signalSettings(15), offset_ns:-30*60e9, filters:[{active:false, limit:null}]}
   assert.deepEqual(parseSignalSettings(JSON.stringify(config)),config)
-  assert.deepEqual(signalFields('en').filter(f=>f.required).map(f=>f.key),Object.keys(signalSettings()))
+  assert.deepEqual(signalFields('en').filter(f=>f.required).map(f=>f.key),['offset_ns','horizon_ns','max_age_ns'])
+  assert.deepEqual(signalSettings(15),{...signalSettings(),horizon_ns:15*60e9})
+  assert.deepEqual(signalSettings(),{offset_ns:0,horizon_ns:1e9,max_age_ns:1e9,interval_ns:1e9,top:null})
+  assert.equal(signalSettings(undefined,true).interval_ns,60e9)
   assert.equal(signalValue('offset_ns', config.offset_ns, 'en'),'30 min before close')
   assert.equal(signalValue('offset_ns', 0, 'zh-CN'),'开盘时')
   assert.equal(signalValue('offset_ns', 500e6, 'zh-CN'),'开盘后 500 ms')
   assert.equal(signalValue('horizon_ns', config.horizon_ns, 'zh-CN'),'15 分钟')
   assert.equal(signalValue('interval_ns', 0, 'en'),'Once per session')
+  const interval=signalFields('en').find(f=>f.key==='interval_ns')
+  assert.equal(interval?.scale,1e9)
+  assert.equal(interval?.unit,'s')
+  assert.equal(signalValue('interval_ns',1e9,'zh-CN'),'1 秒')
   assert.equal(signalValue('max_age_ns', 1, 'en'),'1 ns')
   assert.equal(signalValue('top', 3, 'en'),'3')
+})
+
+test('scheduled sessions split into rounds only within development',()=>{
+  const days=['01','02','05','06','07','08','09','12','13','14'].map(d=>'2026-01-'+d)
+  const preview=(search?:Parameters<typeof scheduledWindows>[4])=>scheduledWindows(days[0],dayAfter(days[9]),3,days,search)
+  assert.deepEqual(preview().map(w=>w.sessions),[3,3,4])
+  assert.deepEqual(preview({}).map(w=>w.sessions),[2,2,2,2,2])
+  const stages=preview({validationStart:days[4],holdoutStart:days[7]})
+  assert.deepEqual(stages.map(w=>w.sessions),[1,1,2,3,3])
+  assert.deepEqual(stages.map(w=>w.end),[days[1],days[2],days[4],days[7],dayAfter(days[9])])
+  assert.throws(()=>preview({validationStart:days[2]}),/STUDY_RESEARCH_DATES/)
+  const stability={minActiveDaysPerBlock:1}
+  assert.throws(()=>preview({stability}),/STUDY_RESEARCH_DATES/)
+  assert.deepEqual(preview({validationStart:days[4],holdoutStart:days[7],stability}),stages)
+  assert.throws(()=>preview({validationStart:days[3],holdoutStart:days[8],stability}),/STUDY_RESEARCH_DATES/)
+})
+
+test('explicit research cases and selection history have separate roles',()=>{
+  const form=new FormData()
+  for(const [key,value] of Object.entries({config:'{}',query:'prices',contextReplays:'case, other，case',
+    selectedBy:'case\n rejected',externalEnd:'2024-02-29',incomplete:'on'})) form.set(key,value)
+  const basis={selectedBy:['case','rejected'],externalEnd:'2024-03-01',incomplete:true}
+  for(const action of ['research','generate'])assert.partialDeepStrictEqual(studyRequest(action,'id',form,[]),
+    {basis:{...basis,contextReplays:['case','other']}})
+  form.set('target','quotes')
+  form.set('execute','on')
+  assert.partialDeepStrictEqual(studyRequest('generate','id',form,[]),{target:'quotes',execute:true})
+  assert.deepEqual(studyRequest('replay','id',form,[]).basis,basis)
+  assert.equal('basis' in studyRequest('import','id',form,[]),false)
+})
+
+test('only an explicit stop before the first replay counts as a planning conclusion',()=>{
+  const round={factor:'placeholder',decision:'stop' as const}
+  const study={id:'root',status:'completed',action:'research',createdAt:1,config:{},researchEnd:'2024-01-01'} as const
+  assert.equal(planningStopped({...study,rounds:[round]}),true)
+  assert.equal(planningStopped({...study,status:'failed',rounds:[round]}),false)
+  assert.equal(planningStopped({...study,rounds:[{...round,replay:'run'}]}),false)
 })
 
 test('only switch to numeric inputs when they can represent the JSON settings', () => {
   const fields = signalFields('en')
   const config = {...signalSettings(), interval_ns:0, max_decisions_per_session:null, filters:[{top:null}]}
   assert.equal(jsonOnlyField(config,fields),undefined)
-  assert.equal(jsonOnlyField({...config,top:null},fields),'top')
+  assert.equal(jsonOnlyField({...config,top:null},fields),undefined)
   assert.equal(jsonOnlyField({...config,interval_ns:'0'},fields),'interval_ns')
   const form = new FormData()
   form.set('config',JSON.stringify({...config,top:null}))

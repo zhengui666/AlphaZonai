@@ -15,7 +15,7 @@ from nautilus_trader.test_kit.stubs.data import TestDataStubs
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "quant"))
 from nautilus_ext.factor import Factor, fresh_quote
-from strategy_backtest import SessionSchedule
+from strategy_backtest import SessionSchedule, report_number
 
 T = 1_700_000_000_000_000_000
 DAY = 86_400_000_000_000
@@ -32,6 +32,11 @@ class Signal(Factor):
 
 
 class FactorTest(unittest.TestCase):
+    def test_exact_decimal_diagnostics(self):
+        self.assertEqual(report_number(Decimal("0.0012345678901234567890")), "0.0012345678901234567890")
+        with self.assertRaises(TypeError):
+            report_number(Decimal("NaN"))
+
     def replay(self, factor, ticks, sessions=((100, (A, B)),), others=()):
         engine = BacktestEngine(BacktestEngineConfig(logging=LoggingConfig(bypass_logging=True)))
         self.addCleanup(engine.dispose)

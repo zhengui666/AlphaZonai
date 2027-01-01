@@ -92,12 +92,15 @@ test('model settings report persisted per-connection usage across turns to autho
         const attempt=beginDispatch(tx,call.id,key,0,Date.now());
         const [pending]=studyUsage(tx,key);
         assert.equal(pending.recorded,0);
+        assert.equal(pending.measuredInputTokens,0);
         accept(tx,call.id,key,attempt,{turnId:key,text:'private',usage:usage(units),retryCount:0});
         const [row]=studyUsage(tx,key);
         assert.equal(row.totalTokens,usage(units).totalTokens);
         assert.equal(row.inputTokens,usage(units).inputTokens);
         assert.equal(row.outputTokens,usage(units).outputTokens);
         assert.equal(row.cachedInputTokens,usage(units).cachedInputTokens);
+        assert.equal(row.measuredInputTokens,usage(units).inputTokens);
+        assert.equal(row.hits,1);
         assert.equal(row.attempts,1);
         assert.equal(row.recorded,1);
       }
