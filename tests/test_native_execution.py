@@ -27,7 +27,7 @@ from nautilus_ext.sessions import TradingSessions
 from nautilus_ext.fees import (AlpacaRetailNmsFeeModel, AlpacaRetailOptionsFeeModel, AlpacaRetailOptionsRule,
                                 DailyEquityAssessment, PerShareBaseFeeModel, WeatherTakerFeeModel)
 from nautilus_ext.opening_book import OpeningBooks
-from strategy_backtest import SessionSchedule, VenueClock
+from strategy_backtest import SessionSchedule, VenueClock, order_counts
 
 S = 1_000_000_000
 DAY = 86_400 * S
@@ -113,6 +113,9 @@ class CashExecutionTest(unittest.TestCase):
         engine.run(start=start, end=end)
         check_callbacks()
         orders = sorted(engine.cache.orders(), key=lambda o: (o.ts_init, str(o.instrument_id)))
+        filled, invalid = order_counts(engine.cache)
+        self.assertEqual(filled, sum(float(o.filled_qty) > 0 for o in orders))
+        self.assertEqual(invalid, any(not o.is_closed or o.status.name in ("DENIED", "REJECTED") for o in orders))
         report = strategy.report()
         if observe:
             report.update(sessionReport=sessions.report(), costReport=costs.report())

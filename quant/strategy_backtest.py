@@ -47,10 +47,9 @@ class VenueClock(Actor):
             when = event.ts_event + delay
             if when <= self.end_ns and when not in self.pending:
                 self.pending.add(when)
-                self.clock.set_time_alert_ns(f"arrival-{when}", when, self._wake, allow_past=False)
+                self.clock.set_time_alert_ns(f"arrival-{when}", when, allow_past=False)
 
-    @callback
-    def _wake(self, event):
+    def on_time_event(self, event):
         self.pending.remove(event.ts_event)
 
 
@@ -149,6 +148,17 @@ def add_market(engine, raw, execute):
     return venue, delays, sizing
 
 
+def order_counts(cache):
+    # cache.orders() clones every order and its event history into Python at once.
+    filled = 0
+    invalid = False
+    for key in cache.client_order_ids():
+        order = cache.order(key)
+        filled += float(order.filled_qty) > 0
+        invalid = invalid or not order.is_closed or order.status.name in ("DENIED", "REJECTED")
+    return filled, invalid
+
+
 def main():
     from nautilus_ext.catalog_window import add_instruments, replay_data, select_data
     from nautilus_ext.study import register, results
@@ -215,15 +225,13 @@ def main():
         finally:
             check_callbacks()
         report = engine.get_result()
-        orders = engine.cache.orders()
-        filled = sum(float(o.filled_qty) > 0 for o in orders)
+        filled, invalid = order_counts(engine.cache)
         metrics = {"orders": report.total_orders, "filledOrders": filled, "positions": report.total_positions,
                    "iterations": report.iterations, "first": start.isoformat(), "endExclusive": end.isoformat()}
         if filled == 0:
             # A successful native report alone does not distinguish empty input,
             # unfinished orders, or a rejected request from a zero-fill replay.
-            if (report.iterations <= 0 or engine.cache.positions_open() or
-                    any(not o.is_closed or o.status.name in ("DENIED", "REJECTED") for o in orders)):
+            if report.iterations <= 0 or engine.cache.positions_open() or invalid:
                 raise ValueError("Zero-fill replay did not complete with populated input and terminal state")
             metrics["disposition"] = "completed_no_fills"
         if report.run_started is not None and report.run_finished is not None:

@@ -2,7 +2,7 @@
 from collections import defaultdict
 from decimal import Decimal, InvalidOperation
 
-from nautilus_trader.model import (BinaryOption, CashAccount, Equity, MarginAccount, OptionContract,
+from nautilus_trader.model import (BinaryOption, CashAccount, ClientOrderId, Equity, MarginAccount, OptionContract,
                                    OrderDenied, OrderRejected, OrderSide, TimeInForce)
 from nautilus_trader.trading import Strategy
 
@@ -406,10 +406,13 @@ class CashExecution(Callbacks, Strategy):
         if passive:
             # A sparse L1 feed may match the next tick before checking native GTD expiry.
             at_ns = order.expire_time_ns - self._cancel_delay - 1
-            self.clock.set_time_alert_ns(str(order.client_order_id), at_ns,
-                                         lambda _: self._cancel_bid(order), allow_past=False)
+            # A per-alert callback keeps its captured order alive after expiry in rc12.
+            self.clock.set_time_alert_ns(str(order.client_order_id), at_ns, allow_past=False)
 
-    @callback
+    def on_time_event(self, event):
+        if pending := self._pending.get(ClientOrderId(event.name)):
+            self._cancel_bid(pending[0])
+
     def _cancel_bid(self, order):
         latest = self.cache.order(order.client_order_id)
         if latest.is_open and not latest.is_pending_cancel:

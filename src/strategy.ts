@@ -91,7 +91,8 @@ export async function targetSummary(settings:ReceiverSettings,id:string):Promise
 type Request={id:string;profileRevision?:string;study:JsonValue;start:string;end:string;research_end:string};
 const reasons=new Set(['STRATEGY_RECEIVER_TIMEOUT','STRATEGY_CONFIG_MISMATCH','STRATEGY_BACKTEST_DATES',
   'STRATEGY_TITLE_TOO_LONG','STRATEGY_SOURCE_TOO_LARGE','STRATEGY_CONFIG_TOO_LARGE',
-  'STRATEGY_PLAN_INVALID','STRATEGY_FACTOR_ERROR','STRATEGY_RECEIPT_INVALID','STRATEGY_TARGET_MISSING','STRATEGY_TARGET_CHANGED','STRATEGY_BACKTEST_FAILED']);
+  'STRATEGY_PLAN_INVALID','STRATEGY_FACTOR_ERROR','STRATEGY_RECEIPT_INVALID','STRATEGY_RECEIPT_TOO_LARGE',
+  'STRATEGY_TARGET_MISSING','STRATEGY_TARGET_CHANGED','STRATEGY_BACKTEST_FAILED']);
 
 export function receiverProblem(stderr:string){
   try{
@@ -114,8 +115,13 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,reque
     const p=spawn(settings.python,[receiver,'--profile',target.profile],{signal,stdio:['pipe','pipe','pipe'],
       env:{PATH:process.env.PATH,HOME:process.env.HOME,LANG:'C.UTF-8',OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1',
         ALPHA_BACKTEST_TIMEOUT_SECONDS:String(seconds)}});
-    const fail=(code:string)=>reject(Error(code)); const out:Buffer[]=[]; let n=0, stderr='';
-    p.stdout.on('data',d=>{n+=d.length; if(n>64*1024*1024){p.kill();fail('STRATEGY_RECEIPT_INVALID');} else out.push(d);});
+    const fail=(code:string)=>reject(Error(code));
+    let bytes=0, out='', stderr='';
+    p.stdout.setEncoding('utf8').on('data',(chunk:string)=>{
+      bytes+=Buffer.byteLength(chunk);
+      if(bytes>256*1024*1024){p.kill();fail('STRATEGY_RECEIPT_TOO_LARGE');}
+      else out+=chunk;
+    });
     p.stderr.on('data',d=>{stderr=(stderr+d.toString()).slice(-4096);});
     p.on('error',()=>fail(timeout.aborted?'STRATEGY_RECEIVER_TIMEOUT':'STRATEGY_BACKTEST_FAILED'));
     p.stdin.on('error',()=>{});
@@ -129,7 +135,7 @@ export async function callTarget(settings:ReceiverSettings,targetId:string,reque
         return fail(problem);
       }
       try{
-        const report=studyReceipt.parse(JSON.parse(Buffer.concat(out).toString('utf8')));
+        const report=studyReceipt.parse(JSON.parse(out));
         if(report.id!==request.id)return fail('STRATEGY_RECEIPT_INVALID');
         report.metrics.receiverMs=performance.now()-started;
         resolve(report);

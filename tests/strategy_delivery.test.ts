@@ -34,6 +34,7 @@ test('receiver issues are limited to structured codes for the expected operation
   assert.equal(receiverProblem('No executed orders in backtest'),'STRATEGY_BACKTEST_FAILED');
   const code='STRATEGY_RECEIVER_TIMEOUT';
   assert.equal(receiverProblem(JSON.stringify({stage:'backtest',code})),code);
+  assert.equal(receiverProblem('{"stage":"backtest","code":"STRATEGY_RECEIPT_TOO_LARGE"}'),'STRATEGY_RECEIPT_TOO_LARGE');
   assert.equal(receiverProblem(JSON.stringify({stage:'stage',code})),'STRATEGY_BACKTEST_FAILED');
   assert.equal(receiverProblem('{"stage":"backtest","code":"secret"}'),'STRATEGY_BACKTEST_FAILED');
 });

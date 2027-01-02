@@ -48,6 +48,7 @@ const errors: Record<string, [string,string]> = {
   STRATEGY_RECEIVER_TIMEOUT:['回测超时','Backtest timed out'],
   STRATEGY_BACKTEST_DATES:['回测日期有误','Invalid backtest dates'],
   STRATEGY_RECEIPT_INVALID:['回测结果无效','Invalid backtest result'],
+  STRATEGY_RECEIPT_TOO_LARGE:['回测回执超过 256 MiB','Backtest receipt exceeds 256 MiB'],
   STRATEGY_CONFIG_MISMATCH:['回测配置不一致','Backtest settings do not match'],
   STRATEGY_FACTOR_ERROR:['因子代码执行失败','Factor code failed'],
   STRATEGY_PLAN_INVALID:['回测计划无效','Invalid backtest plan'],

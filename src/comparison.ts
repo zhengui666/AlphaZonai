@@ -31,7 +31,12 @@ export async function compareReceipts(python:string,baseline:StudyReceipt,candid
   const a=baseline.metrics,b=candidate.metrics;
   if(baseline.nautilus!==candidate.nautilus||a.first!==b.first||a.endExclusive!==b.endExclusive)
     throw Error('STUDY_COMPARISON_MISMATCH');
-  return nativeComparison<Comparison>(python,[],[a.study,b.study],signal);
+  const pair=[a.study,b.study].map(study=>{
+    if(!study.costs?.incompleteOrders)return study;
+    const {incompleteOrders,...costs}=study.costs;
+    return {...study,costs};
+  });
+  return nativeComparison<Comparison>(python,[],pair,signal);
 }
 
 export function controlMask(python:string,metric:string,rows:unknown[],signal:AbortSignal){
