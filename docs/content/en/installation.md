@@ -11,7 +11,7 @@ git checkout {{REVISION}}
 docker build -t alphazonai:local .
 ```
 
-For a published release, choose a tag from [GitHub Releases](https://github.com/zhengui666/AlphaZonai/releases) and pull `ghcr.io/zhengui666/alphazonai:<tag>`. Use the image and documentation for the same revision.
+**Main vs. release:** This guide targets main at `{{REVISION}}`. The published v0.13.0 tag uses NautilusTrader 1.231.0 and predates the portfolio library and provider routing. Build from the source above for these features. For a published release, choose a tag from [GitHub Releases](https://github.com/zhengui666/AlphaZonai/releases) and pull `ghcr.io/zhengui666/alphazonai:<tag>` using its matching documentation.
 
 ## Start
 

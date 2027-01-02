@@ -4,7 +4,14 @@
 
 ## 1. 检查实例
 
-完成[安装](/zh/installation/)和[配置](/zh/configuration/)。在宿主 CLI（Node.js 24+）或容器内运行：
+完成[安装](/zh/installation/)和[配置](/zh/configuration/)。Docker 镜像内已安装 CLI。在宿主机使用匹配版本的源码目录（Node.js 24+），可先定义 shell 函数以执行下文示例：
+
+```sh
+node ./cli/alphazonai.mjs doctor --format text
+alphazonai() { node ./cli/alphazonai.mjs "$@"; }
+```
+
+也可用 `docker exec alphazonai alphazonai` 调用容器内 CLI。检查实例：
 
 ```sh
 alphazonai doctor --format text

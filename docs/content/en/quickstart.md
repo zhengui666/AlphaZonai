@@ -4,7 +4,14 @@ Run an observation-only study on a configured L1 quote catalog. This example exa
 
 ## 1. Check the instance
 
-Follow [installation](/installation/) and [configuration](/configuration/). From the host CLI (Node.js 24+) or inside the container, run:
+Follow [installation](/installation/) and [configuration](/configuration/). The image bundles the CLI inside the container. From the matching source checkout on the host (Node.js 24+), define a shell function to use the examples below:
+
+```sh
+node ./cli/alphazonai.mjs doctor --format text
+alphazonai() { node ./cli/alphazonai.mjs "$@"; }
+```
+
+Or use the packaged CLI through `docker exec alphazonai alphazonai`. Check the instance:
 
 ```sh
 alphazonai doctor --format text

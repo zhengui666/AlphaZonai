@@ -11,7 +11,7 @@ git checkout {{REVISION}}
 docker build -t alphazonai:local .
 ```
 
-如使用正式版，前往 [GitHub Releases](https://github.com/zhengui666/AlphaZonai/releases) 选择版本，拉取 `ghcr.io/zhengui666/alphazonai:<tag>`。选用与运行镜像一致的文档版本。
+**主分支与正式版：** 本文档对应 main 的 `{{REVISION}}`。已发布的 v0.13.0 标签使用 NautilusTrader 1.231.0，尚未包含组合库和模型供应商路由。需要这些功能请按上文构建。使用正式版时，在 [GitHub Releases](https://github.com/zhengui666/AlphaZonai/releases) 选择标签，拉取 `ghcr.io/zhengui666/alphazonai:<tag>` 并查阅对应版本文档。
 
 ## 启动
 
