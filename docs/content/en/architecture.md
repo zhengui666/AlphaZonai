@@ -1,47 +1,48 @@
 # Architecture
-AlphaZonai deliberately stays small: the web/CLI/API use one durable workflow, Codex makes research decisions, and NautilusTrader owns the quantitative computation.
 
-## Components and ownership
+AlphaZonai coordinates the research workflow. Codex and configured model providers make research decisions; NautilusTrader performs quantitative computation.
 
-| Layer | Responsibility | Implementation |
-|---|---|---|
-| Interface | Research lists, factor library, backtests, performance, settings & language | React/Vite (`web/`), `cli/alphazonai.mjs`, HTTP server (`src/server.ts`) |
-| Orchestration | Validate inputs, persist jobs and lineage, resume work, route model roles | `src/store.ts`, `src/studies.ts`, `src/study-input.ts`, `src/extension.ts` |
-| Codex | Account connection, role prompts, model turns, research and diagnosis | `src/codex/`, `src/model-*`, `skills/` |
-| Literature | Retrieval, publication cutoffs, document extraction and paper notes | `src/literature.ts`, `src/papers.ts`, `src/arxiv*`, `src/pdf.ts` |
-| Historical receiver | Prepare native replay, inspect target, isolate code, validate receipt | `quant/strategy_receiver.py`, `quant/strategy_backtest.py` |
-| Native computation | Actors, rank observation, cash execution, fees, settlement, comparison and performance | `quant/nautilus_ext/` and native Rust ranking in `native/` |
+```text
+                Web · CLI · HTTP
+                       |
+                   AlphaZonai
+        settings · jobs · evidence · SQLite
+              /                   \
+     Codex / direct API       isolated receiver
+     plans, code, review      NautilusTrader
+                                 |
+                        catalog · native account
+```
 
-## A research job's lifecycle
+## Source map
 
-1. **Admission:** request UUID, dates, target, configuration and (where necessary) model/account settings are checked. The job is persisted; an accepted request resumes the durable scheduler.
-2. **Evidence:** public English keywords locate papers. The planner receives the current brief and dated source material, not hidden future results.
-3. **Definition:** coder returns self-contained factor source/config, hypothesis and references, saved as a factor.
-4. **Replay:** an isolated Python receiver opens only the configured local profile and native data inputs. The factor uses the native clock, actor subscriptions and cache; replay results are stored with receipts.
-5. **Diagnosis:** compare a candidate to baseline on the same round window; retain, improve or stop. Portfolio mode separates branch development, validation and a final holdout.
-6. **Record:** result, relevant model calls, usage, parent factors, data profile identity and links are saved. The UI and CLI read the same IDs and receipts.
-
-Resuming work reuses completed calls/receipts instead of restarting the entire study. An unknown model-call outcome may require explicit resolution. See [Operations](/operations/).
-
-## Model roles
-
-| Role | Typical task |
+| Component | Files |
 |---|---|
-| `lead` | Plan hypothesis, experimental structure and objective |
-| `research` | Read literature and extract methods |
-| `coder` | Author or repair standalone Python factors |
-| `diagnostician` | Examine causal evidence and round/portfolio results |
-| `reviewer` | Interpret imported paper or live performance reports |
-| `translator` | Translate selected text in the web interface |
+| UI and endpoints | `web/src/`, `cli/alphazonai.mjs`, `src/server.ts` |
+| Persistent workflow | `src/store.ts`, `src/studies.ts`, `src/study-input.ts`, `src/study-basis.ts` |
+| Model connections | `src/codex/`, `src/model-settings.ts`, `src/model-turn.ts`, `src/direct-provider.ts` |
+| Literature | `src/literature.ts`, `src/arxiv*.ts`, `src/papers.ts`, `src/pdf.ts` |
+| Native process | `quant/strategy_receiver.py`, `quant/strategy_backtest.py` |
+| Quantitative computation | `quant/nautilus_ext/`, `native/` |
+| Research instructions | `skills/` |
 
-Each role may inherit the default model or override it. Different roles can use the same model. Model selection is configuration, not hard-coded research logic.
+## Lifecycle
 
-## Data and clock boundaries
+Admission fixes the input and request UUID. Literature establishes dated sources. A coder writes a factor; the isolated receiver executes that definition against the target. Diagnosis reads the receipt and proposes keep, improve or stop. The scheduler saves dependencies and work completed so far. Following a restart it can reuse completed calls and receipts. Uncertain calls enter reconciliation.
 
-A data record's `ts_event` represents event time; `ts_init` represents availability/receipt time as recorded by the provider. The session schedule defines dated release, open, close and settlement. A factor acts at a native decision timestamp. Modeled order arrival and exit are separate clocks. Source timestamps must not be promoted into publication/receipt times without evidence.
+## Roles
 
-The receiver admits a time window and the configured data streams; a trusted data owner must still establish point-in-time provenance. Sealed windows and read-only mounts do not mathematically prove that arbitrary Python code cannot inspect later events. Review factor code and input provenance, not only the scheduler's timestamps.
+| Role | Task |
+|---|---|
+| `lead` | Hypothesis and experiment plan |
+| `research` | Literature evidence |
+| `coder` | Factor implementation and repair |
+| `diagnostician` | Native comparison and explanation |
+| `reviewer` | Performance snapshot review |
+| `translator` | Text translation in the UI |
 
-## Boundaries with external systems
+Roles inherit defaults or have independent model settings. The same model can serve several roles. Model routing is described in [configuration](/configuration/).
 
-AlphaZonai research is historical replay only. The dashboard's performance tools import read-only snapshots of a separately operated Nautilus paper or live node. AlphaZonai does not expose a general live broker order API. Data providers, broker accounts, trading credentials, model usage and third-party access arrangements remain the operator's responsibility.
+## Clocks and ownership
+
+`ts_event` is source event time; `ts_init` is recorded availability time. The owner supplies credible point-in-time provenance. Separate clocks identify session release, decision, order arrival, close and cash settlement. One native engine carries account state across streamed days; its receipt records the actual Nautilus version. The UI renders these records through the same HTTP contract as the CLI.

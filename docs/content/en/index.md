@@ -1,45 +1,37 @@
-# Research with evidence, not just ideas.
-AlphaZonai is an open-source, self-hosted quantitative research workbench. It connects Codex App Server's research and code generation to NautilusTrader's native historical replay, preserving the lineage, data assumptions and evidence behind every factor.
+# AlphaZonai
 
-**Release: v{{VERSION}} · CLI contract 4 · MIT.** This documentation describes the released implementation, not a hosted trading service.
+Self-hosted quantitative research with Codex and NautilusTrader. Develop factors, measure signals, run native historical accounts and review existing trading performance from one workbench.
 
-[Get started →](/quickstart/) · [Install with Docker](/installation/) · [Source on GitHub](https://github.com/zhengui666/AlphaZonai)
+**Source edition:** `{{REVISION}}` · **Package:** v{{VERSION}} · **License:** MIT
 
-## What you can do
+[Quickstart](/quickstart/) · [Docker installation](/installation/) · [GitHub](https://github.com/zhengui666/AlphaZonai)
 
-| Workflow | Output |
+## Workbench
+
+| Page | Work |
 |---|---|
-| Literature-driven research | Dated papers, sources and falsifiable hypotheses |
-| Generate or import factors | Reusable Python definitions, configuration, references and lineage |
-| Historical signal replay | Native decision counts, coverage, executable-side quote marks, rank IC |
-| Historical account replay | Native orders, fills, commissions, cash, positions and performance statistics |
-| Portfolio research | Independent branches, validation controls, ranked combinations and a sealed holdout |
-| Performance review | Read-only snapshots of existing paper or live accounts and structured AI review |
+| Workspace | Literature search, factor generation, iterative experiments and evidence |
+| Signals | Saved Python actors, source, ancestry and replay history |
+| Portfolios | Combinations grouped by member IDs and rank weights; each backtest retains its own metrics |
+| Backtests | Signal observation, paired comparisons, historical cash accounts and native receipts |
+| Library | Papers, excerpts and source references |
+| Performance | Imported paper/live account snapshots |
+| Reviews | Scheduled or on-demand review of imported accounts |
+| Settings | Model connections, role configuration, fallback priority and native targets |
 
-## The division of responsibilities
+## Research pipeline
 
-```text
-                 Web / CLI / HTTP API
-                          |
-                     AlphaZonai
-      settings · literature · scheduler · durable evidence
-                       /       \\
-             Codex App Server   Native NautilusTrader receiver
-              plans and code    data → clock → signal → orders → account
-                       \\       /
-                     SQLite records
-```
+1. Define an observable mechanism, a dated universe and a comparison.
+2. Search publications available before the research cutoff.
+3. Generate or import a standalone Nautilus actor.
+4. Replay development sessions; inspect coverage, executable-side marks and account cash.
+5. Compare controls and freeze the selected definition before holdout.
+6. Retain the source, inputs, model calls and native receipts for subsequent experiments.
 
-AlphaZonai is orchestration and presentation. Codex reasons about the research; NautilusTrader computes the result. The platform does not implement a competing backtest engine or automatically convert a promising paper into a profitable trade. Historical replay is the research boundary. Performance import does not start a live strategy.
+See [research](/research/), [factor authoring](/factors/), [portfolio experiments](/portfolio/) and [execution](/backtesting/).
 
-## Choose your path
+## Requirements and scope
 
-- **First-time user:** [Install](/installation/), [configure a connection](/configuration/), and follow the [quickstart](/quickstart/).
-- **Quant researcher:** understand [data contracts](/data/), [research](/research/), [factor lineage](/factors/), [portfolios](/portfolio/) and [native execution](/backtesting/).
-- **Operator or developer:** use the [CLI reference](/cli/), [HTTP API](/api/), [operations](/operations/) and [contribution guide](/contributing/).
+Bring a Linux Docker host, model credentials, historical Nautilus catalogs and dated instrument/venue metadata. Supported inputs include original L1 quotes, trades, selected bar inputs, sampled quotes and ordered L2 observation. Compatible historical targets cover equities, options and pUSD binary contracts. Research runs are historical. Performance imports read existing paper or live nodes; there is no general-purpose live order endpoint.
 
-## Scope of the current release
-
-The application runs locally or on your own server (Docker image recommended). You provide a compatible historical Nautilus catalog, dated market metadata, model access and any broker-specific fee assumptions. The release includes optional historical equity, option and pUSD binary-option execution paths subject to compatible input and venue profiles, plus trade-only and ordered L2 observation modes. No universal market data feed, brokerage account, or guaranteed live execution is included.
-
-The documentation is pinned to release source `{{REVISION}}`; model availability is discovered from the connected account at runtime. A result is only as good as the historical data, clocks, execution assumptions and test window used to produce it.
+The source edition follows the main branch. Published Docker tags may lag development features; consult [installation](/installation/) for the matching build.

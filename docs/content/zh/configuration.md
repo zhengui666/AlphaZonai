@@ -1,9 +1,18 @@
 # 实例配置
-设置页和 CLI 使用同一接口。区别模型连接、策略写入授权、历史目标配置与进程资源，操作对应部分即可。
 
-## 模型连接及角色
+打开本地实例的设置页，分别配置模型连接、策略 Token、回测目标、复盘及运行资源。
 
-在本地 Settings 通过官方 ChatGPT 设备登录或 OpenAI API Key 连接 Codex App Server。选择由实际连接返回的默认模型、推理力度和服务档位，可覆盖 `lead`、`research`、`coder`、`diagnostician`、`reviewer`、`translator` 各角色。
+## 模型连接
+
+| 连接 | 认证 | 模型选择 |
+|---|---|---|
+| ChatGPT | Codex 官方设备登录 | 账号返回的模型目录 |
+| API Key | Codex API Key 连接 | 原生模型目录 |
+| 第三方供应商 | OpenAI 兼容接口和密钥 | 自由填写模型 ID |
+
+添加第三方供应商时，填写名称、API Key、Base URL（默认 `https://api.openai.com/v1`）、协议（`responses` 或 `chat-completions`）、结构化输出（`json-schema`、`json-object`、`prompt`）。Base URL 填基础地址；客户端自动拼接接口路径。支持 HTTPS 公网及明确指定的 HTTP 回环地址，拒绝其他内网地址。
+
+第三方无需预设支持的模型列表。设置默认或角色模型时，直接输入供应商的实际模型 ID。直连请求使用标准服务档位，输出由本地校验。变更接口地址时重新输入密钥。
 
 ```sh
 alphazonai models list --format text
@@ -11,76 +20,64 @@ alphazonai settings get --format text
 alphazonai settings get --profile coder --format text
 ```
 
-设置默认模型的 JSON 示例（`MODEL_ID` 必须替换成实际返回值）：
+`alphazonai settings set --section model --file model.json` 示例：
 
 ```json
 {"action":"set-default","connection":"chatgpt","model":"MODEL_ID"}
 ```
 
-```sh
-alphazonai settings set --section model --file model.json
-```
+单独设置角色使用 `set-profile`，传入 `profile`、`connection`、`model`，可选 `effort`、`serviceTier`；`clear-profile` 恢复继承。原生模型必须支持指定的推理强度与服务档位。翻译角色可继承支持的 low 强度。
 
-`set-profile` 需要 `profile`、`connection`、`model`，可选 `effort`、`serviceTier`；`clear-profile` 恢复继承。API Key 连接与设备登录是独立操作。翻译角色继承时可选支持的 `low` effort。不同账户的实际账单和权限不同，切换模型账户后不可把先前未知调用直接当作未执行并重发。
+## 优先级和自动切换
 
-## 服务商优先级与自动切换
+设置 → 模型 → 自动故障切换。把已配置连接加入队列，按优先级排序，再启用并保存。默认关闭。
 
-设置 → 模型 → 第三方服务商支持自定义 OpenAI 兼容 API 的 Base URL、私有 API Key、Responses / Chat Completions 协议及 JSON Schema / JSON Object / 仅提示词格式。Base URL 默认 `https://api.openai.com/v1`，支持更改；不需要登记支持的模型 ID，在默认模型或任务模型配置中自由填写。服务商自行判断是否支持请求的 ID。所有输出仍经过本地校验；更换 API 地址必须重新填写密钥。直接 OpenAI Responses API 与 Codex API Key 登录不是同一计费路径，请核对 OpenAI 当前抵扣规则。第三方将收到所分配的研究请求内容，只使用可信服务。
+| 情况 | 行为 |
+|---|---|
+| ChatGPT 官方 5 小时额度达到 95% 或周额度达到 98% | 暂时跳过；阈值可修改 |
+| 明确的额度耗尽或限流拒绝 | 冷却，尝试下一个兼容连接 |
+| 高优先级连接恢复 | 后续符合条件的请求优先使用 |
+| 网络中断、远程结果未知 | 停止自动重发，核实原调用 |
+| 已绑定账号凭据发生变化 | 核实既有授权 |
 
-在自动故障切换区加入已授权服务商、调整从上到下优先级，并明确启用、保存。默认关闭。原生连接匹配模型、思考强度和服务档位；自定义服务商无需模型白名单，使用任务所选 ID，或在切换至该服务商时应用明确配置的替代模型和强度。直连 API 使用标准服务档位，不兼容的思考强度仍跳过。ChatGPT 五小时/每周额度默认阈值 95%/98%，参考 [CC Switch 额度保护](https://github.com/farion1231/cc-switch/blob/main/src-tauri/src/proxy/codex_quota_protection.rs)。已知达到阈值时暂停使用该连接，确定的额度或限流拒绝触发下一兼容路由，冷却/刷新后恢复优先路由。网络中断、结果未知、账单状态不确定以及账户授权变更不自动换账号重发。直接第三方请求没有通用历史查询协议可以恢复未知结果。
+原生连接切换要求模型、推理强度及档位兼容。第三方可沿用选定模型 ID，也可配置切入时使用的替代模型和强度。新研究固定候选连接及账号引用。启用付费后备连接前检查计费；直连 API 与 Codex API Key 适用的赠送额度可能不同。
 
-新研究冻结可用路由、模型及账户引用，既有研究保留之前配置；变更凭证须重新授权。每次尝试分别记录实际服务商和模型，包括已确定失败的请求。付费备用可能产生独立费用，替代模型也可能改变研究结果，默认不启用。
+CLI 动作：`save-provider`、`delete-provider`、`set-routing`。供应商连接标识为 `provider:<id>`；路由字段为 `enabled`、`order`、`fiveHourThreshold`、`weeklyThreshold`。密钥建议在设置页填写。
 
-CLI 支持 `save-provider`（id、name、apiKey、protocol；可选 baseUrl/structuredOutput/fallbackModel/fallbackEffort）、`delete-provider`（id）、`set-routing`（enabled、order、fiveHourThreshold、weeklyThreshold）；第三方连接标识为 `provider:<id>`。不要将密钥写入命令历史或仓库。
+## 历史回测目标
 
-## Nautilus 设置
-
-`python` 为接收器 Python 路径，`targets` 为本地目标列表，`targetsRevision` 为列表修订版本、`strategyToken` 为策略写入令牌。令牌不是模型密钥，用于文献/研究/复盘等写入、模型调用查询及处理。设置读取只显示它是否已经配置。
-
-单个目标项示例（并非完整 Profile）：
+设置策略 Token，用于研究提交和模型调用检查等操作，与模型密钥分开。注册本地 Nautilus profile：
 
 ```json
 {
-  "id":"example-l1",
-  "label":"Example L1 quotes",
+  "id":"equity-l1",
+  "label":"Equity L1",
   "kind":"local",
   "roles":["backtest"],
-  "profile":"/catalog/profiles/example.json",
-  "marketContext":"USD equities, dated L1, actual quote units."
+  "profile":"/catalog/profiles/equity.json",
+  "marketContext":"USD equity quotes"
 }
 ```
 
-目标 ID 唯一，须符合 `[A-Za-z0-9][A-Za-z0-9_.-]{0,79}`；Profile 是容器可见的绝对路径。提交新目标列表时需携带读取到的 `targetsRevision`。如并发修改，不要覆盖别人的目标，重新读取后合并。
+路径必须为容器内可见的绝对路径。ID 由 1–80 个字母、数字、点、下划线或连字符组成，首字符为字母或数字。更新目标清单须携带最新 `targetsRevision`，保留其他目标。参见[数据配置](/zh/data/)。
 
 ```sh
-alphazonai strategies targets --format text
-alphazonai strategies targets --target example-l1 --format text
+alphazonai strategies targets --target equity-l1 --format text
 ```
 
-检查日期、输入类型、标的数、费用、延迟、Profile 修订版本和错误，确保实际资料与目标说明相符。配置方法详见[数据指南](/zh/data/)。
+## 其他设置
 
-## Data 与 Review
-
-| 字段 | 默认/作用 |
+| 设置 | 默认值或作用 |
 |---|---|
-| `catalog` | `/catalog`，界面默认目录；实际输入由 Profile 指定 |
-| `stateDir` | Docker `/state`，源码 `state`，持久状态 |
-| `host` | Docker `0.0.0.0`，源码 `127.0.0.1` |
-| `port` | 8787 |
-| `accessTeam` / `accessAud` | 可选 Cloudflare Access team 和应用 audience，控制远程设置写入 |
-| Review `enabled` | 默认 false，不做每日复盘 |
-| Review `time` / `language` / `objective` | 默认 08:00、`zh-CN`、空目标，复盘已经导入的绩效 |
+| `host`、`port` | 容器 `0.0.0.0`，源码回环；8787 |
+| `stateDir`、`catalog` | 容器 `/state`、`/catalog` |
+| `accessTeam`、`accessAud` | 可选的远程设置 Cloudflare Access JWT |
+| 复盘 | 默认关闭；08:00，可配置语言和目标 |
+| `ALPHA_MODEL_CONCURRENCY` | 每连接队列 4 |
+| `ALPHA_BACKTEST_CONCURRENCY` | 1–4，按 CPU 和每槽约 3 GiB 可用内存估算 |
+| `ALPHA_SCREEN_CONCURRENCY` | 可选 `screen-*` 独立队列 |
+| `ALPHA_BACKTEST_TIMEOUT_SECONDS` | 900 秒 |
+| `ALPHA_UNPAYWALL_EMAIL` | 可选文献检索联系邮箱 |
+| `ALPHAZONAI_TRUSTED_FACTOR_IMPORT` | 默认未设置；1 启用可信回环导入 |
 
-## 运行参数
-
-| 环境变量 | 默认/用途 |
-|---|---|
-| `ALPHA_MODEL_CONCURRENCY` | 4，按连接的模型调用并发 |
-| `ALPHA_BACKTEST_CONCURRENCY` | 默认1–4，根据实际资源估计每个约3 GiB |
-| `ALPHA_SCREEN_CONCURRENCY` | 可选的本地 `screen-*` 目标独立运行容量 |
-| `ALPHA_BACKTEST_TIMEOUT_SECONDS` | 900 秒，单次隔离回放时限 |
-| `ALPHA_UNPAYWALL_EMAIL` | 可选的 Unpaywall 文献联系邮箱 |
-| `ALPHAZONAI_TRUSTED_FACTOR_IMPORT` | `1` 显式开启仅 loopback 的可信因子导入 |
-| `ALPHA_PDF_FAKE_IP` | 默认不开启，仅适用于可信透明代理的 198.18.0.0/15 假 IP DNS |
-
-环境变量在进程层配置，修改通常需要维护性重启。先用代表性真实行情测量内存和 I/O 再调并发，不要盲目扩大并行或修改正在工作的实例。秘密与账户数据不得上传到文档站。
+启动参数或环境变量变更需重启。根据实际内存、I/O 和回放耗时调整并发。

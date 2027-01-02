@@ -1,43 +1,48 @@
 # 系统架构
-AlphaZonai 只做胶水：平台保存配置、研究状态和证据，Codex App Server 负责研究判断，NautilusTrader 负责计算与历史执行。
 
-## 模块职责
+AlphaZonai 负责编排研究流程；Codex 及配置的模型供应商负责研究判断，NautilusTrader 负责量化计算。
 
-| 模块 | 职责 | 源文件 |
-|---|---|---|
-| Web/CLI/API | 研究列表、因子库、回测、绩效、设置、语言 | `web/`、`cli/alphazonai.mjs`、`src/server.ts` |
-| 任务编排 | 结构校验、持久工作流、恢复、分支与血缘 | `src/store.ts`、`src/studies.ts`、`src/study-input.ts`、`src/extension.ts` |
-| Codex | 账户连接、角色配置、模型调用、研究及诊断 | `src/codex/`、`src/model-*`、`skills/` |
-| 文献 | 文献检索、时间截止、PDF/文本提取及笔记 | `src/literature.ts`、`src/papers.ts`、`src/arxiv*`、`src/pdf.ts` |
-| 原生接收器 | 目标描述、隔离执行与回执校验 | `quant/strategy_receiver.py`、`quant/strategy_backtest.py` |
-| Nautilus 原生扩展 | 时钟、Actor、排名、组合、费用、订单、账户 | `quant/nautilus_ext/`、`native/` |
+```text
+                Web · CLI · HTTP
+                       |
+                   AlphaZonai
+         设置 · 任务 · 研究记录 · SQLite
+              /                   \
+     Codex / 直连 API         隔离接收器
+     规划、代码、复盘         NautilusTrader
+                                 |
+                         行情 · 原生账户
+```
 
-## 一次研究任务如何运转
+## 源码分布
 
-1. 接收 UUID、时间、目标、配置和相应模型设置，持久化请求并进入调度队列。
-2. 通过公开英文关键词获取可读取、时间符合的文献，由研究角色提炼机制，规划角色形成实验方案。
-3. 编写角色输出独立可复用的因子源码、配置、假设和引用。
-4. 由隔离的 Python 接收器使用本地 Profile、原生数据和时钟回放。因子以原生 Actor 的方式获取行情与决策事件。
-5. 诊断角色在相同时间窗内比较候选和基准，决定继续、保留或停止；组合研究具有独立分支、验证集和盲测。
-6. 保存各因子、回放、模型调用及用量、资料与血缘。Web 与 CLI 通过相同 ID 读取记录。
+| 组件 | 文件 |
+|---|---|
+| 界面与接口 | `web/src/`、`cli/alphazonai.mjs`、`src/server.ts` |
+| 持久化流程 | `src/store.ts`、`src/studies.ts`、`src/study-input.ts`、`src/study-basis.ts` |
+| 模型连接 | `src/codex/`、`src/model-settings.ts`、`src/model-turn.ts`、`src/direct-provider.ts` |
+| 文献 | `src/literature.ts`、`src/arxiv*.ts`、`src/papers.ts`、`src/pdf.ts` |
+| 原生进程 | `quant/strategy_receiver.py`、`quant/strategy_backtest.py` |
+| 量化计算 | `quant/nautilus_ext/`、`native/` |
+| 研究指令 | `skills/` |
 
-任务恢复复用此前已完成的调用与回执；出现不确定的模型调用结果时可能需要显式处理，不能无限重发。
+## 任务生命周期
+
+提交时固定请求 UUID 和输入；文献检索记录可用日期；编写因子后，由隔离接收器执行回放。诊断角色读取回执，提出保留、改进或停止。调度器保存依赖和已完成步骤，重启后复用已完成的调用与回执。结果未知的模型调用进入待核实状态。
 
 ## 模型角色
 
-| 角色 | 职责 |
+| 角色 | 任务 |
 |---|---|
-| `lead` | 假设、计划、实验结构与目标 |
-| `research` | 文献阅读与证据归纳 |
-| `coder` | 编写或修复独立因子代码 |
-| `diagnostician` | 回测轮次及组合的证据诊断 |
-| `reviewer` | 模拟/实盘绩效复盘 |
-| `translator` | 网页选中文本翻译 |
+| `lead` | 假设与实验规划 |
+| `research` | 文献依据 |
+| `coder` | 因子实现和修复 |
+| `diagnostician` | 原生结果对照与解释 |
+| `reviewer` | 绩效快照复盘 |
+| `translator` | 界面文本翻译 |
 
-角色不等于指定模型。可以共用模型，也可分别配置连接、模型、推理力度及服务档位。
+角色可继承默认模型，也可独立设定多个角色使用的同一模型。详见[配置](/zh/configuration/)。
 
-## 时钟与数据边界
+## 时间与数据
 
-`ts_event` 是事件时间，`ts_init` 是数据记录的可用/接收时间。交易日历划分发布、开盘、收盘、结算；决策、订单到达和退出时钟不能混为一谈。时间划分和只读数据视图并不能凭空证明数据真实发布时间或所有 Python 源码都不存在前视。必须使用可信的数据、检查因子，并独立衡量样本。
-
-AlphaZonai 不另建一套回测引擎，不因研究自动启动纸面或实盘策略。绩效复盘读取用户现有 Nautilus 节点上传的只读快照。市场数据、券商账户和使用费用由实例运营者决定。
+`ts_event` 为事件时间，`ts_init` 为数据记录中的可用时间。数据所有者负责核实历史可用性。场次发布、决策、订单到达、收盘、资金结算分别有独立时钟。分日流式读取维持同一个原生引擎与账户；每份回执记录实际运行的 Nautilus 版本。网页和 CLI 共用接口及持久化记录。

@@ -1,9 +1,10 @@
-# Factor authoring & lineage
-A factor is a standalone Nautilus Actor with a stable configuration and a score function. Write the mechanism, not a separate backtest engine. Native ranking, decisions, execution and reporting remain in NautilusTrader and the receiver's native extensions.
+# Factor authoring
 
-## Minimal signal module
+A factor subclasses a native Actor supplied by AlphaZonai's Nautilus extension. Implement the signal mechanism; the receiver owns ranking, clocks, execution and reports.
 
-Save this as `signal.py`. It demonstrates a simple book-size imbalance, not an investment recommendation or validated strategy.
+## Minimal L1 signal
+
+Save as `signal.py`:
 
 ```python
 from nautilus_ext.factor import Factor
@@ -11,67 +12,59 @@ from nautilus_ext.factor import Factor
 class Signal(Factor):
     def score(self, quotes):
         scores = {}
-        for instrument_id, quote in quotes.items():
-            bid = quote.bid_size.as_decimal()
-            ask = quote.ask_size.as_decimal()
+        for instrument_id, q in quotes.items():
+            bid, ask = q.bid_size.as_decimal(), q.ask_size.as_decimal()
             total = bid + ask
             if total > 0:
                 scores[instrument_id] = (bid - ask) / total
         return scores
 ```
 
-The mapping is read-only and keyed by `InstrumentId`. Return a dict keyed by those exact IDs, with finite values. Larger signed scores rank first; negative scores are valid when the mechanism calls for them. Omit a name if its score is undefined. The receiver retains selection-boundary ties. A factor must not place orders, manage its own decision timer, import parent modules, or read external files/network. Keep rolling state scoped to the session and preserve native callbacks.
+The dictionary is keyed by native `InstrumentId`. Return finite scores for eligible names; signed scores and selection-boundary ties are supported. Omit undefined values. Keep state scoped to the session. Avoid orders, independent timers, imports of parent modules and outside I/O.
+
+When reading additional cached quotes, reuse `fresh_quote` / `fresh_prices` (from `nautilus_ext.factor`) and native exact conversions such as `as_decimal()`. Verify quote age, session-open boundary and locked/crossed behavior. The actor-provided mapping is the decision input. See [native factor skill](https://github.com/zhengui666/AlphaZonai/blob/{{SOURCE_REVISION}}/skills/native-factor/SKILL.md).
 
 ## Actor configuration
 
-| Field | Rule |
+| Field | Meaning |
 |---|---|
-| `offset_ns` | Signed integer offset from session open; negative counts from close |
-| `horizon_ns` | Positive observation duration in ns. Limits the last decision that can be observed within the session |
-| `max_age_ns` | Nonnegative freshness bound |
-| `top` | Positive count, default 1. Include ties or use `null` to keep every scored name |
-| `min_names` | Positive minimum coverage, default 1 |
-| `interval_ns` | 0 default for a single decision; positive for repeated native decisions |
-| `end_buffer_ns` | Nonnegative pre-close buffer, default 0 |
+| `offset_ns` | Integer offset from open; negative from close |
+| `horizon_ns` | Positive observation horizon, bounded by session |
+| `max_age_ns` | Nonnegative quote age |
+| `top` | Positive rank selection count (default 1); null keeps all |
+| `min_names` | Required minimum coverage, default 1 |
+| `interval_ns` | 0 single decision; positive repeated decision interval |
+| `end_buffer_ns` | Nonnegative buffer before close |
 
-Check `alphazonai strategies targets` for account behavior. Choose `exitRule` of `deselection` for signal-driven exits and an intraday close. In this mode the horizon sets no holding period. Legacy targets exit in close windows only (`close`) or schedule exits at the horizon (`horizon`). With `postOnlyEntry`, resting orders may go unfilled.
+Session metadata lives in `self.session` including timestamps and optional causal `signal_inputs`. Use native indicator registration and observation callbacks. `SampledQuoteFactor` supplies `on_sampled_quote` for minute observations. Trade-only and ordered L2 use their input-specific callbacks.
 
-Do not choose the horizon based on future results. For an account study, sizing can optionally implement `entry_weights(self, selected, quotes, scores)` to return fractions of remaining settled cash. Reset per-decision sizing inputs before any early return. `entry_cash_available_usd()` and `entry_buy_cost_usd(quote, quantity)` are account-replay helpers. Long option structures and short-put collateral have distinct economics. In observation-only mode return `None` if cash helpers are unavailable.
+For account sizing implement optional `entry_weights(self, selected, quotes, scores)` (fractions of available settled cash). `entry_cash_available_usd()` and `entry_buy_cost_usd(quote, quantity)` provide account context; clear per-decision sizing state before early return. Use the target's `exitRule` to distinguish deselection, close and horizon exits. The observation horizon does not set the hold duration for deselection mode.
 
-Native session metadata is `self.session`, a dict; use `int(self.session["open_ns"])` / `close_ns`. `signal_inputs` is an optional release-time payload whose availability is validated against the session clock. For original L1, use native quote callbacks where needed; for sampled quotes inherit `SampledQuoteFactor` and consume `on_sampled_quote`. For trade/ordered L2 observation, follow the target's documented input callback contract rather than assuming quote ranks exist. See [data modes](/data/) and the [native-factor skill](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/skills/native-factor/SKILL.md).
+## Local import
 
-## Trusted local import
-
-A manually written factor can be saved without invoking a model or replay. The server must explicitly enable `ALPHAZONAI_TRUSTED_FACTOR_IMPORT=1`, the request must come via loopback, and it needs a strategy token. Do not import untrusted code; an import stores code, and replay later executes it in the native receiver.
+Enable `ALPHAZONAI_TRUSTED_FACTOR_IMPORT=1` on a trusted instance. Import from loopback with the strategy token:
 
 ```sh
 FACTOR=$(alphazonai id --format text)
-alphazonai studies import --id "$FACTOR" --title "Book imbalance example" \
+alphazonai studies import --id "$FACTOR" --title "Book imbalance" \
   --source-file signal.py --config-file factor-config.json \
-  --research-end 2026-01-02 --token-file "$TOKEN_FILE"
-alphazonai studies get --id "$FACTOR"
+  --research-end 2026-02-01 --token-file "$TOKEN_FILE"
 ```
 
-Import source is limited to 256,000 bytes, title to 96 characters; the first generation has no parents. Reusing an ID is allowed only for the same definition. A factor can be reused across independent replay IDs.
+The source limit is 256,000 bytes; title limit 96 characters. Imported code runs during a subsequent replay. Review any externally supplied code before import. Reusing a UUID requires identical definition.
 
-## Evolve, cross over and inspect lineage
-
-For manual generation, use `--target "$TARGET"` to share the input streams, external bar specifications, fees and latency with the model. Add `--for-account` to design for a historical account comparison. The signal environment and account options in the web form send the same information. Generation only writes code. Choose the dates when submitting a replay.
+## Lineage and improvement
 
 ```sh
 CHILD=$(alphazonai id --format text)
-alphazonai studies generate --id "$CHILD" \
-  --brief-file followup.md --config-file factor-config.json \
-  --parents "$FACTOR" --feedback "$REPLAY" \
-  --research-end 2026-03-01 --query "order flow liquidity" \
-  --token-file "$TOKEN_FILE"
+alphazonai studies generate --id "$CHILD" --brief-file followup.md \
+  --config-file factor-config.json --parents "$FACTOR" --feedback "$REPLAY" \
+  --research-end 2026-03-01 --query "order flow liquidity" --token-file "$TOKEN_FILE"
 alphazonai factors list --format text
 ```
 
-One or more parent UUIDs are accepted, with optional completed replay feedback. The child is a self-contained definition at one generation above its latest parent. Use the compatible parent's configuration and a cutoff covering all feedback inputs. Keep alternative hypotheses on distinct branches and replay them on fresh dates. Diagnose selection, quotes, clock and fillability before changing formulas. Do not fit constants to a previously observed result and call it independent evidence.
+Seed: no parents. Mutate: one parent. Improve: parent plus feedback. Crossover: multiple parents. Every child is self-contained and one generation above the latest parent. The Signals library links ancestors, children and replays. Record all results that influenced selection; evaluate revisions on independent dates.
 
-## Options and conditions
+## Specialized instruments
 
-Option quote factors score quoted `OptionContract` IDs; use the instrument multiplier for dollar premium and depth. Native `option_chains()` groups by underlying, expiry, multiplier and kind. When the profile supplies dated `option_trades`, `option_prints()` consumes new prints strictly before the decision from the admitted tape. A print is unsigned and its event time may only approximate availability; do not infer implied volatility or underlying information from option quotes alone.
-
-For binary options, preserve exact market position identity, quote currency, tick/lot size and settlement rule. A native pUSD fee/execution profile is a historical replay model, not proof of actual CLOB fills or an atomic multi-leg trade. Validate full market coverage and available-at data before making probability claims.
+Option factors receive native option IDs. `option_chains()` groups contracts by underlying, expiry, multiplier and kind. `option_prints()` supplies new eligible prints preceding a decision when the profile includes dated `option_trades`. Use contract multipliers for premium and depth; prints are unsigned. For binary contracts retain venue position identity, tick/lot rules, currency and settlement.

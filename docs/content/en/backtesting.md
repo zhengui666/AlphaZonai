@@ -1,67 +1,65 @@
-# Native replay & execution
-Observe the signal on received bid and ask quotes. Use the native account balance after fills and fees to evaluate returns.
+# Native backtesting and execution
 
-## Replay and compare
+Replay saved factors against recorded market events. Signal observation measures price-side marks and coverage; account mode executes the same decisions in NautilusTrader.
+
+## Start or repeat a replay
 
 ```sh
 REPLAY=$(alphazonai id --format text)
 alphazonai studies replay --id "$REPLAY" --factors "$FACTOR" \
-  --target "$TARGET" --start 2026-02-02 --end 2026-03-01 \
-  --token-file "$TOKEN_FILE"
+  --target "$TARGET" --start 2026-02-02 --end 2026-03-01 --token-file "$TOKEN_FILE"
 alphazonai studies wait --id "$REPLAY" --output receipt.json
 ```
 
-Signal observation is the default. Use `--execute` for historical account replay. Matching uses the displayed sides and quantities available at order arrival under the configured latency and fee models.
-
-To rerun or compare, retain original UUIDs and use new IDs for writes:
+Add `--execute` to use an eligible historical account. Repeat an experiment with:
 
 ```sh
 NEW=$(alphazonai id --format text)
-alphazonai studies rerun --id "$NEW" --from-replay "$REPLAY" \
-  --token-file "$TOKEN_FILE"
-alphazonai studies compare --baseline "$BASELINE" --id "$CANDIDATE" \
-  --format text
+alphazonai studies rerun --id "$NEW" --from-replay "$REPLAY" --token-file "$TOKEN_FILE"
+alphazonai studies compare --baseline "$BASELINE" --id "$CANDIDATE" --format text
 ```
 
-Comparison reads existing completed receipts on the same target, date interval and execution mode, rejects known mismatched environments, and reports `environmentKnown`, `sameConfig` and comparison metrics. Use `--from-replay` with explicit replay arguments when changing the experiment; `--retrospective` is required for a date before the saved research cutoff.
+Compares completed runs on matching target, dates, mode and known engine/environment. Inspect `sameConfig`, `environmentKnown` and actual `receipt.nautilus`. Upgrading the service leaves earlier receipts on their original engine version. Label examined dates using `--retrospective`.
 
-Pass `--factors "$BASE,$CANDIDATE" --paired-observation` to `studies replay` for two independent selections on one clock. Omit ranking weights and execution. Inspect `factor.pairedObservation` for joint, one-sided and empty selections, missing quotes and candidate minus baseline in bp on fully priced pairs. For account questions run separate `--execute` replays. Compare shared loss days in `risk` and actual fills grouped by submission and fill time in `fillOverlap`.
+## Paired observation
 
-For complete equity fill ledgers, `fillOverlap.equityBuys` reports cumulative buy turnover and the subset filled on both sides for the same instrument and submission time. Turnover counts reused cash each time. See `sessions.maxFillExposure` for peak exposure. Paired observations mark secured puts from bid to ask. Vertical credit spreads compare selections only. Assess their cash result on actual fills for both legs.
+For two unweighted factors use `--factors "$BASE,$CANDIDATE" --paired-observation`, baseline first, without `--execute`. Inspect `factor.pairedObservation` for both/one-sided/empty decisions, missing quotes and bp deltas on fully priced pairs. For separate account runs, `risk` reports common loss dates and `fillOverlap` groups fills by instrument and submission/fill time. `fillOverlap.equityBuys` is cumulative matched turnover; `sessions.maxFillExposure` tracks peak exposure. Turnover can exceed initial capital as cash is reused. Secured puts use bid-to-ask marks; vertical credit selections use account legs for cash evaluation.
 
-## Cash execution mechanics
+## Native account
 
-The native default marketable IOC buys against available offers, exits against bids, and respects whole-unit constraints, cash, reservations, fees, recorded displayed depth and configured latency. Overlapping selected decisions are sized with remaining settled cash; pending buy reservations are unavailable. A sale may not make its cash available for another purchase until settlement according to the configured release rule (`after` default, `open` if broker funds are released before the session).
+Marketable IOC entries buy at available asks and exits sell at bids, under configured latency and displayed liquidity. Model order arrival independently of decision time. Whole-unit quantity, fees and pending reservations constrain purchases. Cash account sale proceeds release by dated settlement (`release:after` default, `open` where supported). Compatible USD equity margin profiles use native free balance and leverage; check `accountType`, `leverage` and `peakBuyingPowerUsd`. Margin availability depends on native account type and configuration.
 
-Optional execution fields are profile-specific: `retry_ns` (normally 60 seconds), `release`, `close_slots_ns`, `exit_on_deselection`, `post_only_entry`, and sizing controls. `close_slots_ns` supplies disjoint pairs of nanosecond offsets from session close; quote-driven reduce-only IOC liquidation may use each window and must arrive before close. Unresolved close invalidates a session.
+Execution fields include `retry_ns`, `release`, `close_slots_ns`, `exit_on_deselection`, `post_only_entry` and optional sizing settings. Close windows are disjoint nanosecond offsets from session close, ordered chronologically. Each window can submit a reduce-only IOC up to the remaining position and bid depth; orders must arrive before close. Unresolved positions invalidate the session.
 
-For a controlled passive comparison set `post_only_entry: true` with `exit_on_deselection` and `close_slots_ns` on a compatible equity quote profile. It uses a resting post-only GTD bid and reserves cash until terminal status; sales remain reduce-only IOC. This is a historical inference, not an estimate of actual queue position. Report missed entries and adverse moves against an identical IOC simulation; do not treat every touch as a guaranteed passive fill. [Detailed cash execution contract](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/quant/historical-cash-slots.md).
+For passive comparison choose `post_only_entry:true` with `exit_on_deselection` and close windows. A resting GTD bid expires at its freshness deadline or the start of liquidation. Pending cash remains reserved through terminal state. Sales stay reduce-only IOC. Assess missed entries and adverse moves; L1 cannot establish actual queue position.
 
-## Fees and venue types (v{{VERSION}})
+## Costs and contracts
 
-| Native model | Purpose / constraints |
+| Native fee model | Application |
 |---|---|
-| `FixedFeeModel` (Nautilus) | Supported fixed USD commission, once per order configuration |
-| `nautilus_ext.fees:PerShareBaseFeeModel` | USD equities; `rate`, `minimum`, `cap_fraction` decimal strings; accrues a single order minimum/cap across partial fills |
-| `nautilus_ext.fees:AlpacaRetailNmsFeeModel` | Versioned historical Alpaca retail NMS rule; includes modeled regulatory fees, not every possible broker/route expense |
-| `nautilus_ext.fees:AlpacaRetailOptionsFeeModel` | Versioned US option per-contract regulatory/clearing fees; check date and contract assumptions |
-| `nautilus_ext.fees:WeatherTakerFeeModel` | pUSD native BinaryOption, historical Polymarket V2 weather taker schedule (rate 0.01, exponent 1), no post-only entry/option structure |
+| `FixedFeeModel` | Native fixed USD commission |
+| `nautilus_ext.fees:PerShareBaseFeeModel` | Decimal rate, minimum and cap fraction; accrues across partial fills |
+| `AlpacaRetailNmsFeeModel` | Versioned dated US retail equity regulatory fees |
+| `AlpacaRetailOptionsFeeModel` | US options per-contract fees |
+| `WeatherTakerFeeModel` | pUSD native BinaryOption weather taker schedule, rate 0.01, exponent 1 |
 
-Match each model with the corresponding `config_path` class in `quant/nautilus_ext/fees.py`, data type, quote currency, historical dated fee schedule, and native venue. Do not double-charge regulatory fees by combining the built-in applicable Alpaca model with the separate `daily_equity_assessments` option. For a generic per-share model with zero base rate/minimum, a dated `daily_equity_assessments` mapping can describe actual sale-notional and share assessment rates by session, aggregated per USD account and rounded by component. Missing required dates fail rather than silently assume zero. Validate broker fees as of the dates in your own replay.
+The last three extension classes live in `nautilus_ext.fees`. Use the matching configuration class from [fees.py](https://github.com/zhengui666/AlphaZonai/blob/{{SOURCE_REVISION}}/quant/nautilus_ext/fees.py). For separate assessments, `execution.daily_equity_assessments` maps each date to decimal `sale_notional_rate` and `share_rate`. Missing dates fail; components round upward per session. Avoid double charging with the built-in applicable Alpaca model.
 
-The release also includes optional `execution.option_structure` values `straddle` (long call and put), `vertical_credit`, `secured_put` on compatible native option quotes and profiles. A historical simulation of leg execution and collateral is not an atomic real spread order or proof of real venue liquidity. Inspect leg pairing, multiplier, expiry/settlement, residual exposure, collateral and actual cash rather than inferring leverage from premium alone. [Native implementation](https://github.com/zhengui666/AlphaZonai/tree/v{{VERSION}}/quant/nautilus_ext).
+Compatible option profiles may use `execution.option_structure`: long `straddle`, `vertical_credit` or `secured_put`. Review individual legs, multiplier, collateral, expiry and liquidation. Weather taker mode lacks post-only and option structures. Full details: [native cash slots](https://github.com/zhengui666/AlphaZonai/blob/{{SOURCE_REVISION}}/quant/historical-cash-slots.md).
 
-## How to read a receipt
+## Read the receipt
 
-| Field | Meaning |
+Under `metrics.study`:
+
+| Field | Inspect |
 |---|---|
-| `metrics.study.coverage` | Scheduled, quoted/assigned and observed counts; check denominator |
-| `metrics.study.factor` | Decisions, selected names, insufficient counts and selection ties |
-| `metrics.study.rank.askToBid` | Quote-mark ask-to-bid diagnostic, not actual fill cash |
-| `metrics.study.execution` | Native order/position counters, modeled execution and remaining positions |
-| `metrics.study.costs` | Native fill-based economic attribution; read reconciliation status |
-| `metrics.study.sessions` | Daily cash observations, net P&L, return, drawdown, Sharpe, idle/invalid sessions when available |
+| `coverage` | Scheduled, quoted, assigned and observed counts |
+| `factor` | Decisions, selected names, ties, insufficient coverage |
+| `rank.askToBid`, `rank.bidToAsk` | Executable-side quote marks; paired/selected counts |
+| `execution` | Orders, fills, remaining positions and account type |
+| `costs` | Fill-based economic attribution and reconciliation |
+| `sessions` | Daily observations, net cash, idle/invalid sessions, return, Sharpe, drawdown and benchmark |
 
-Start with data coverage and mode. Then identify actual filled orders, complete liquidation, costs and cash reconciliation. Compare `costs.bySelection.fullyPriced.paidMarkUsd` with before-fees and net cash on the same funded selections; incomplete planned marks do not erase later real simulated liquidation cash. `costs.missingMarkExamples` helps identify stale/missing planned reference exits. Spread and commission already affect net cash; diagnostic cost attributions do not get subtracted again.
+Read coverage first, then filled positions and flat-account validity. Compare `costs.bySelection.fullyPriced.paidMarkUsd` with pre-fee/net cash; investigate `missingMarkExamples`. Net cash incorporates spread and fees already. Sessions include idle days; invalid accounts may omit aggregate metrics. Actual sampled daily cash drives Sharpe. Compare benchmark excess return on the same calendar.
 
-For a valid flat historical account, sessions include idle dates. Invalid sessions can suppress aggregate statistics. Sharpe is computed from its actual sampled daily account cash observations, not a string of independently reset studies. Use a compatible native benchmark and examine the worst blocks, tail losses, concentration, and real quote coverage; no backtest is a guaranteed future return.
+Long runs maintain one engine/account and preserve complete order histories without cloning the entire cache. The receipt limit is 256 MiB; see [operations](/operations/) if exceeded.

@@ -1,11 +1,10 @@
-# Performance & review
-Import and review read-only snapshots from a separate running NautilusTrader paper or live node. This workflow does not launch that node, create orders, or treat historical studies as live profit.
+# Performance review
 
-## Snapshot integration
+Import snapshots of an existing NautilusTrader paper or live account. Review native balances, fills, positions, realized P&L, fees and strategy scope without launching or controlling the trading node.
 
-The release supplies `quant/performance.py`, built on `quant/nautilus_ext/performance.py`. Call the native snapshot function from the existing strategy runtime, on the node/engine thread. A snapshot identifies one account and strategy, capture session, currency-level performance, fills, positions and balances. The optional publishing coroutine captures on attachment and at 00:05 Asia/Shanghai, sending through the packaged CLI; pending captures retry independently for up to a week. Keep your existing node lifecycle unchanged.
+## Capture
 
-A minimal integration outline (your project owns `node`, account ID and strategy ID):
+Use `quant/performance.py` and its native builder on the node/engine thread:
 
 ```python
 from quant.performance import performance_report
@@ -16,12 +15,11 @@ report = performance_report(
     account_id="YOUR_ACCOUNT_ID",
     strategy_id="YOUR_STRATEGY_ID",
 )
-# Save the returned JSON or use the supplied publishing helper in your node.
 ```
 
-Use the exact function arguments from the released [snapshot module](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/quant/performance.py) and [native builder](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/quant/nautilus_ext/performance.py). Pass `mode="live"` only when the source is an actual live node. Do not merge different account/strategy reports into a single equity curve.
+See the [source module](https://github.com/zhengui666/AlphaZonai/blob/{{SOURCE_REVISION}}/quant/performance.py) for the publishing helper and arguments. It optionally captures on attachment and at 00:05 Asia/Shanghai and retries pending captures independently for up to one week. Keep the existing node lifecycle unchanged. The mode reflects the source account.
 
-## Import and read
+## Import
 
 ```sh
 alphazonai performance import --report-file report.json --token-file "$TOKEN_FILE"
@@ -29,9 +27,9 @@ alphazonai performance list --format text
 alphazonai performance show --id "$REPORT_ID"
 ```
 
-A report's `id` and `sessionId` are UUIDs; `mode` is `paper` or `live`; `accountId`, `strategyId`, `asOf`, optional `coverageStart`, and `parameters` identify scope. `currencies` carries per-currency realized P&L, fees, closed count, optional win rate/profit factor and chronological P&L curve. `balances`, `fills` and `positions` retain units and identifiers. Monetary values are decimal strings where prescribed. Reports are capped at 32 MiB by the server. A repeated identical ID is idempotent; changed content under an existing ID is a conflict. Use source-native captures instead of constructing synthetic account data to fill missing fields.
+Reports contain UUID `id` and `sessionId`, `mode`, `accountId`, `strategyId`, `asOf`, optional `coverageStart`, parameters, currencies, balances, fills and positions. Preserve native IDs and units. Per-currency records include realized P&L, fees, closed count and chronological curve, plus win rate and profit factor when available. Monetary fields use decimal strings where specified. Maximum report size is 32 MiB. Identical repeats of a report ID are idempotent; changed contents conflict. Respect currency/account scope when comparing.
 
-## Review an imported account
+## Analyze
 
 ```sh
 REVIEW=$(alphazonai id --format text)
@@ -40,6 +38,4 @@ alphazonai performance review --id "$REPORT_ID" --review "$REVIEW" \
 alphazonai performance review-wait --review "$REVIEW" --format text
 ```
 
-`--kind fees` reads native fee totals without a model. `--kind question` is a focused review and `--kind full` is a broader analysis; choose actual report IDs and objective. Up to eight distinct reports can be reviewed together without pretending different currencies or accounts are a single account. See CLI schema for exact `--with` and `--date` semantics. A missing native total is unavailable, not zero.
-
-In Settings → Review, configure schedule time, language and objective if you want a daily review. By default it is disabled. It consumes saved performance input, not historical generated strategies. Connect the reviewer model when AI review is desired. Inspect `performance review-list` for next schedule status, then `performance review-show` for actual findings.
+`fees` reads native totals without a model; optional `--date` selects a Shanghai trading day. `question` and `full` use the reviewer model; use `--objective`, `--language`, and `--with` for up to seven other distinct reports (eight total). An absent total is displayed as unavailable. In Settings → Review configure the time, language and objective and enable the daily review; disabled initially. Read scheduling and review history through `performance review-list` and `performance review-show`. The Performance screen displays imported accounts separately from historical backtests.

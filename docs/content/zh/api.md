@@ -1,53 +1,50 @@
 # HTTP API 参考
-网页与 CLI 调用同一个 AlphaZonai HTTP 服务。本静态文档站不代理任何私人运行实例；以下端点对应 v{{VERSION}} 实际契约和服务路由。
 
-## 只读请求
+网页与 CLI 使用相同 HTTP 服务。服务端返回原始 JSON，CLI 附加带协议版本的外层结构。
+
+## 读取示例
 
 ```sh
 curl -fsS http://127.0.0.1:8787/api/strategy-targets
-curl -fsS 'http://127.0.0.1:8787/api/strategy-targets?target=example-l1'
+curl -fsS 'http://127.0.0.1:8787/api/strategy-targets?target=equity-l1'
 curl -fsS 'http://127.0.0.1:8787/api/studies?limit=20&compact=1'
+curl -fsS http://127.0.0.1:8787/api/portfolio-library
 ```
 
-原始 HTTP 返回 JSON；CLI 包装为标准契约对象。研究列表支持 `limit`（1–500）、`before`（上页 `next`）、`q`（标题/关键词/ID 查询）、`compact=1`；研究列表和详情可使用 ETag 重新验证。CLI 不一定提供所有原始服务选项。
+研究列表支持 `limit`（1–500）、前次 `next` 游标作为 `before`、按标题/查询/ID 过滤的 `q` 及 `compact=1`。ETag 支持条件读取。组合库返回分组数组，含 `signals`（ID、权重、标题）与 `runs`（回测摘要、来源研究及角色、可用的有效原生账户结果）。
 
-## 请求体和鉴权
-
-- JSON POST 应使用 `Content-Type: application/json`，如果有 Origin 必须与服务 host 匹配；远程设置还需符合 HTTPS 来源。
-- 文献、研究写入、模型调用查看/处理以及绩效导入使用 `Authorization: Bearer <策略令牌>`。模型/设置通过本地 loopback 或配置且有效的 `Cf-Access-Jwt-Assertion` 认证。
-- 本地 Web 复盘受本地来源规则控制；非浏览器 CLI 复盘使用策略令牌。
-- 某些只读端点没有单独认证。保护整个自己的服务，不应把研究记录或账户绩效公开到互联网。
-
-研究请求结构示例（目标、日期等自行替换，提交用新 UUID）：
+## 写入示例
 
 ```json
 {
   "action":"research",
   "id":"00000000-0000-0000-0000-000000000001",
-  "query":"intraday liquidity",
-  "brief":"Test a causal mechanism with a baseline.",
+  "query":"quoted liquidity",
+  "brief":"Compare recorded quote-side outcomes.",
   "config":{"offset_ns":0,"horizon_ns":1000000000,"max_age_ns":1000000000,"interval_ns":1000000000,"top":null},
-  "target":"YOUR_TARGET",
+  "target":"equity-l1",
   "start":"2026-01-02","end":"2026-02-01",
   "execute":false,"generations":3
 }
 ```
 
-`/api/studies` 接受 research/generate/replay；可信本地因子 import 有独立端点并要求 opt-in；`POST /api/literature` 接受 `{query,before?,source?}` 或 `{doi,before?}`。配置按 section 独立写入。先用 CLI `--dry-run` 检查请求，再提交一次。
+`POST /api/studies` 接受 research、generate、replay，实际写入使用新 UUID。可信导入走 `POST /api/studies/import`，需明确启用回环导入。`POST /api/literature` 接受 query/before/source 或 doi/before。
 
-## 状态解释
+JSON 写入需设置 Content-Type。策略写入及模型调用检查、处理使用 `Authorization: Bearer`；携带 Origin 时须匹配主机。本地设置校验访问条件，已配置的远程设置需要有效的 Cloudflare Access JWT 及 HTTPS origin。CLI 绩效复盘需要策略授权。多个读取接口无单独认证，整个实例需处于私网或认证代理后。
 
-| 状态码 | 含义 |
+## 响应处理
+
+| HTTP | 含义 |
 |---|---|
-| 200 | 已返回资源、已有同内容记录等 |
-| 201 | 新绩效报告已导入 |
-| 202 | 任务或调用处理已受理，不代表完成 |
-| 304 | 条件查询内容未变化 |
-| 400 | 请求、模型、日期、配置等无效 |
-| 401/403 | 鉴权、来源或权限问题 |
-| 404 | 资源或所需记录不存在 |
-| 409 | UUID冲突、目标修订变化、比较不一致、调用状态冲突 |
+| 200 | 读取或重复的兼容操作 |
+| 201 | 已导入绩效报告 |
+| 202 | 已受理任务或调用处理 |
+| 304 | 条件读取未变化 |
+| 400 | 请求或配置无效 |
+| 401/403 | 缺失授权或路由、来源访问条件未满足 |
+| 404 | 资源不存在 |
+| 409 | ID 冲突、目标版本过期、比较不兼容或调用已失效 |
 | 413 | 绩效报告过大 |
-| 502/503 | 工作流、提供方或隔离/文献服务不可用 |
+| 502/503 | 供应商或外部依赖不可用 |
 
-网络超时后使用原 UUID 向原服务查询，不能假定没有受理而重复产生新任务。`GET /api/settings/model/quota`、`GET /api/settings/model/usage`、`POST /api/translate` 也是服务端设置授权下的功能。完整字段参阅[路由源码](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/src/server.ts)、[研究输入](https://github.com/zhengui666/AlphaZonai/blob/v{{VERSION}}/src/study-input.ts)及[机器可读契约](/contract.json)。
+写入超时后先按原 UUID 查询，再决定是否重试。其他设置接口包括 `GET /api/settings/model/quota`、`GET /api/settings/model/usage` 与 `POST /api/translate`。参阅[服务路由](https://github.com/zhengui666/AlphaZonai/blob/{{SOURCE_REVISION}}/src/server.ts)、[研究 schema](https://github.com/zhengui666/AlphaZonai/blob/{{SOURCE_REVISION}}/src/study-input.ts) 和 [contract.json](/contract.json)。下表由 CLI 自动生成；仅网页使用的接口见上文。

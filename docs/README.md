@@ -24,4 +24,4 @@ npx wrangler pages project create alphazonai --production-branch main
 npx wrangler pages deploy docs/dist --project-name alphazonai --branch main
 ```
 
-Create the project only once. For a pre-existing project, confirm it belongs to the intended account before publishing. The production URL is `https://alphazonai.pages.dev` if Cloudflare assigns that name. See [Cloudflare Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/). After a source release or CLI contract change, rebuild, check, and deploy the new generated output.
+Create the project only once. For a pre-existing project, confirm it belongs to the intended account before publishing. The production URL is `https://alphazonai.pages.dev` if Cloudflare assigns that name. See [Cloudflare Direct Upload](https://developers.cloudflare.com/pages/get-started/direct-upload/). The build records the checked-out main revision, not the last release tag. Rebuild and check on the exact committed revision before publishing. The package version and source revision are displayed separately. After any source or CLI contract change, revisit the articles and deploy the validated output.

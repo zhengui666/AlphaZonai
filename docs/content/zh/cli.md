@@ -1,7 +1,8 @@
 # CLI 命令参考
-下方完整参数表直接从 v{{VERSION}} 的 CLI 契约自动生成，保留英文原始参数说明，避免手工复制导致版本对不上。文档构建不连接个人实例或账户。
 
-## 使用方法
+协议版本 4。下列命令及参数表由当前源码 CLI 自动生成。
+
+## 调用
 
 ```sh
 alphazonai --help --format text
@@ -11,6 +12,8 @@ alphazonai schema studies research
 alphazonai studies research --help --format text
 ```
 
-默认为 `http://127.0.0.1:8787`。访问自己配置的受保护远端用 `--url`。默认 `--format json`：成功 stdout 一个 JSON 对象、退出0；失败 stderr 一个 JSON 对象、退出非零。`--pretty` 缩进 JSON；`--format text` 便于阅读，但可能省略细节。`--dry-run` 只预览本地请求，不会验证远端数据或提交任务。支持 stdin 的文件选项可填 `-`，一次请求勿把两个输入都设为同一 stdin。策略令牌用私密文件；远程设置按配置用 Cloudflare Access JWT。
+默认地址为 `http://127.0.0.1:8787`，通过 `--url` 修改。JSON 模式成功时 stdout 输出一个结果（退出码 0），失败时 stderr 输出一个错误（非零退出码）。`--pretty` 格式化 JSON，`--format text` 输出摘要，`--output` 保存结果。私有策略凭据通过 `--token-file` 传入。支持时可通过 `-` 使用 stdin 作为单个输入文件。`--dry-run` 预览本地请求，正式提交后服务端校验。
 
-[下载机器可读 CLI 契约](/contract.json) · [HTTP API](/zh/api/)。应使用与服务发行版本匹配的 CLI；version 输出契约版本，而非证明服务器镜像标签。
+## 接口合同
+
+[下载 contract.json](/contract.json) · [HTTP API](/zh/api/)。CLI 与运行实例使用匹配源码版本。

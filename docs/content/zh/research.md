@@ -1,40 +1,40 @@
 # 研究工作流
-自动研究从公开文献出发，记录研究问题、因子版本和原生回放。
 
-## 提出研究问题
+每项研究关联决策机制、历史输入、因子源码、原生回执和模型调用。研究页可发起因子生成、自动迭代或历史回放。
 
-先写清想改变的决策、可见数据、市场、时钟、成本和主要结果。公开检索词与私有简报分开。开放任务默认最多三轮，使用 `--generations N` 修改上限。`--fixed-generations` 显式要求跑完指定轮次。
+## 设计实验
 
-开放题由规划者提出可互相区分的解释，复现任务保留指定表达式。用 `studies schedule` 预览各轮实际交易日期。若缺必要输入，规划可以直接结束。第一轮 `decision=stop` 且无回放时查看计划中的原因。需要核查实现时，诊断可回读该轮对应的源码。
-
-用 `--basis-file` 传 JSON。`contextReplays` 列出可供研究参考的早期回放 ID。`selectedBy` 列出影响本次选择的全部回放 ID。`externalEnd` 是外部资料的 UTC 日期上界，不含当日。`incomplete` 表示历史不完整。手工回放支持后三项。同题修订仍使用 `--parents` 和 `--feedback`。详情中的 `basisSummary` 只追溯本次决策输入。已用于选题的时段按回顾性解释，缺少历史时无法确认独立性。
-
-## 文献服务
+明确决策时刻可获取的信息、标的范围、时钟、基线、期望结果和成交条件。另填公开检索关键词。预览日期分配：
 
 ```sh
-alphazonai literature search --query "intraday equity quote liquidity" \
-  --before 2026-01-01 --token-file "$TOKEN_FILE" --format text
-alphazonai literature arxiv --query "market microstructure" \
-  --before 2026-01-01 --token-file "$TOKEN_FILE"
-alphazonai literature doi --doi "10.XXXX/EXAMPLE" \
-  --before 2026-01-01 --token-file "$TOKEN_FILE"
+alphazonai studies schedule --target "$TARGET" --start 2026-02-01 \
+  --end 2026-03-01 --generations 3 --format text
+```
+
+自动研究默认三个连续开发轮次；`--generations` 指定上限，`--fixed-generations` 要求在建议停止的情况下仍完成指定轮次。规划阶段发现缺少关键观测时，可以在回放前停止。
+
+## 文献与截止日期
+
+```sh
+alphazonai literature search --query "intraday liquidity" --before 2026-01-01 --token-file "$TOKEN_FILE"
+alphazonai literature arxiv --query "market microstructure" --before 2026-01-01 --token-file "$TOKEN_FILE"
+alphazonai literature doi --doi "10.XXXX/EXAMPLE" --before 2026-01-01 --token-file "$TOKEN_FILE"
 alphazonai papers list --format text
 ```
 
-DOI 请换成真实值。来源包括 arXiv、Crossref、OpenAlex、机构报告及可选 Unpaywall。历史研究的截止日期约束论文的发布与版本，无法确证的版本不当成事前资料。生成至少需一份可读取论文；只读摘要要标注，PDF 引用使用真实原文页码。`--literature-limit` 仅规定主要论文数量（1–12，默认2），不改变发表截止或机构报告限制。
+填写真实 DOI。资料来自 arXiv、Crossref、OpenAlex、机构文献和可选的 Unpaywall。按排除结束日的截止时间核对公开日期与版本。因子生成至少需要一篇可读文献。查阅摘要、正文摘录、页码与文献标识。`--literature-limit` 控制主要文献 1–12 篇，默认 2 篇。公开检索词避免包含私有研究信息。
 
-## 生成一个因子
+## 单独生成因子
 
 ```sh
 FACTOR=$(alphazonai id --format text)
-alphazonai studies generate --id "$FACTOR" \
-  --brief-file brief.md --config-file factor-config.json \
-  --research-end 2026-01-02 --query "relative book imbalance" \
-  --token-file "$TOKEN_FILE"
-alphazonai studies wait --id "$FACTOR" --format text
+alphazonai studies generate --id "$FACTOR" --brief-file brief.md \
+  --config-file factor-config.json --research-end 2026-02-01 \
+  --query "quoted liquidity imbalance" --token-file "$TOKEN_FILE"
+alphazonai studies wait --id "$FACTOR"
 ```
 
-`research-end` 是所有研究输入之后第一日，不能用早于研究截止的时间作真正样本外结果。生成只保存定义，**不启动回测，也不下订单**。从因子库选择定义在新的时间区间独立回放。
+保存定义、配置及参考资料。`--target` 提供行情上下文，`--for-account` 指定账户回测设计。生成后单独提交回放进行评价。
 
 ## 自动迭代
 
@@ -42,20 +42,32 @@ alphazonai studies wait --id "$FACTOR" --format text
 ID=$(alphazonai id --format text)
 alphazonai studies research --id "$ID" --brief-file brief.md \
   --config-file factor-config.json --target "$TARGET" \
-  --start 2026-02-01 --end 2026-03-01 \
-  --query "intraday quote imbalance" --generations 3 \
-  --token-file "$TOKEN_FILE"
-alphazonai studies wait --id "$ID" --format text
+  --start 2026-02-01 --end 2026-03-01 --generations 3 \
+  --query "quoted liquidity imbalance" --token-file "$TOKEN_FILE"
 ```
 
-默认只观察信号。需要账户结果时，选择支持成交的历史报价目标并加 `--execute`。多分支用 `--search-file`，见[组合研究](/zh/portfolio/)。
+默认仅测信号；兼容账户目标可增加 `--execute`。典型三轮实验有五次回放：首轮候选；后续每轮各有基线和候选。轮次保存因子、回放、可选 `baselineReplay`、决策与保留因子。诊断可调取新旧源码并查看原生对照，得出保留、改进或停止的结论。
 
-三个完整单因子轮次通常产生五次原生回放：首轮一份，之后每轮相同窗口的候选/基准两份。读取 `rounds`、`baselineReplay`、`selectedFactor`、诊断与每份实际回执；improve 保留候选，keep 保留基准，stop 可无获胜因子。对保留因子安排此前未查看的时间窗测试，不将连续分轮独立资金账户曲线直接拼接。
+## 记录选择依据
 
-## 恢复与成本
+用 basis 文件记录选因子时已用过的信息：
 
-受理 HTTP202 不是完成。`studies get` 或 `studies wait` 始终沿用原始 ID；本地等待超时不停止后台研究。恢复时复用已完成记录。模型调用不确定需按[运维](/zh/operations/)检查，不因网络错误盲重试。
+```json
+{
+  "contextReplays":["REPLACE_WITH_REPLAY_UUID"],
+  "selectedBy":["REPLACE_WITH_REPLAY_UUID"],
+  "externalEnd":"2026-02-01",
+  "incomplete":false
+}
+```
 
-在根任务读取一次 `usage`。按有计量的输入汇总，缓存占比为 `sum(cachedInputTokens) / sum(measuredInputTokens)`，请求命中率为 `sum(hits) / sum(measured)`。同时比较未缓存输入、输出与缺失次数。
+通过 `--basis-file basis.json` 传入。`contextReplays` 为讨论引用的已有回放；`selectedBy` 为影响选择的回放；`externalEnd` 为外部结果 UTC 排除结束日；`incomplete` 标记缺失历史。手工回放也支持选择依据。父因子、反馈、修复和此前轮次递归纳入 `basisSummary`。根据其日期、完整性和回顾性标记解释结果。使用相同区间比较，并在新日期验证保留方案。
 
-新回执的 `receipt.metrics.receiverMs` 是接收器总耗时，含原生回放 `replayMs` 和报告 `reportMs`，不含排队。复用同一回执时按 `reusedReplay` 找到原任务，耗时只计一次。
+## 观察和恢复
+
+```sh
+alphazonai studies wait --id "$ID" --wait-ms 60000 --format text
+alphazonai studies get --id "$ID" --output study.json
+```
+
+超时后继续使用原 ID。Codex 可复用同项研究的上下文，完整请求和回执用于恢复。缓存输入比例为累计 `cachedInputTokens / measuredInputTokens`，已测调用命中率为累计 `hits / measured`。同时查看缺失统计及实际供应商、模型。回执 `receiverMs` 含 `replayMs` 与 `reportMs`，排除排队时间。计算耗时合计时沿 `reusedReplay` 追溯至初始回执。

@@ -1,75 +1,54 @@
 # 快速上手
-从本地实例开始，完成一次可复现的原生历史研究。以下先演示信号观察，再独立测试历史资金账户；示例参数不是经过验证的交易策略。
 
-## 1. 启动和检查
+使用已配置的 L1 报价目录运行一次信号研究。先验证盘口假设，再进行历史账户成交回测。
 
-按[安装指南](/zh/installation/)启动容器，浏览器打开 `http://127.0.0.1:8787`。用实例对应版本的 CLI 检查服务状态：
+## 1. 检查实例
+
+完成[安装](/zh/installation/)和[配置](/zh/configuration/)。在宿主 CLI（Node.js 24+）或容器内运行：
 
 ```sh
-alphazonai version --format text
 alphazonai doctor --format text
-alphazonai runtime --format text
-```
-
-也可在同版本源码目录用 `node cli/alphazonai.mjs` 代替 `alphazonai`。检查的是契约和运行状态，还没有完成研究。
-
-## 2. 连接模型并登记历史目标
-
-在设置页连接 ChatGPT 官方设备登录或 OpenAI API Key，选择真实可用模型、推理力度、服务档位。各研究角色可分别覆盖默认配置。
-
-在 Nautilus 设置中生成私有策略令牌（与模型 API Key 不同），登记一个指向真实本地历史数据的目标。完整 Profile 格式看[历史数据与目标](/zh/data/)。
-
-```sh
 alphazonai models list --format text
 alphazonai strategies targets --format text
-alphazonai strategies targets --target YOUR_TARGET --format text
 ```
 
-选择日期范围和输入类型合适的目标。自动研究默认三个连续轮次，因此至少需要三个有效日程会话。把策略令牌保存在私有文件中，不要放进公开文档或截图。
+选择包含至少三个交易场次、具备原始买卖价和数量的目标。将策略 Token 存在私有文件中。使用 `docker exec` 时，输入文件路径需在容器内可见。
 
-## 3. 写研究 Brief 和配置
+## 2. 准备实验
 
-`brief.md`：
+新建 `brief.md`：
 
 ```text
-在卖一不变时，挂量下降和挂量恢复对下一秒买一报价有何不同？
-每秒用已收到且有深度的真实报价决定是否入选。缺失时放弃。
-同股同刻从当前卖一到下一秒买一计量，另报两组覆盖率和缺失退出。
-仅做历史观察，报价差不代表成交。
+在卖一价不变时，比较卖一挂单量减少后与补充后下一秒的买一价。
+每秒根据已收到的报价采样。排除缺失或陈旧报价。
+在相同标的、相同决策时钟下比较，报告覆盖率、报价侧收益与缺失退出。
 ```
 
-`factor-config.json`：
+新建 `factor-config.json`：
 
 ```json
-{
-  "offset_ns": 0,
-  "horizon_ns": 1000000000,
-  "max_age_ns": 1000000000,
-  "top": null,
-  "interval_ns": 1000000000
-}
+{"offset_ns":0,"horizon_ns":1000000000,"max_age_ns":1000000000,"interval_ns":1000000000,"top":null}
 ```
 
-时长使用整数纳秒。此例从开盘起每秒决策，观察一秒，报价新鲜度上限一秒，保留所有有分数的标的。
+每秒决策一次，观察下一秒的报价；报价最大允许年龄为 1 秒。`top:null` 保留所有已评分标的。
 
-## 4. 提交研究
+## 3. 提交研究
 
-设置真实目标与 UTC 日期，结束日期不包含在研究窗口中。先用 `--dry-run` 检查请求结构；它不会向服务提交或证明历史数据可用。
+替换为实际目标与数据范围。结束日期采用 UTC，不含当天。
 
 ```sh
-export TARGET=YOUR_TARGET
-export TOKEN_FILE=/path/to/private/strategy-token
-export START=2026-01-02
-export END=2026-02-01
+TARGET=equity-l1
+TOKEN_FILE=/path/to/private/strategy-token
+START=2026-01-02
+END=2026-02-01
 ID=$(alphazonai id --format text)
-alphazonai studies research --id "$ID" \
-  --brief-file brief.md --config-file factor-config.json \
-  --target "$TARGET" --start "$START" --end "$END" \
-  --query "order book imbalance trading" \
+alphazonai studies research --id "$ID" --brief-file brief.md \
+  --config-file factor-config.json --target "$TARGET" \
+  --start "$START" --end "$END" --query "quoted liquidity imbalance" \
   --token-file "$TOKEN_FILE" --dry-run
 ```
 
-确认后去掉 `--dry-run` 提交。HTTP 202 只是任务受理，原始 UUID 是持久任务识别码。可以在网页研究列表或 CLI 中查看。
+删除 `--dry-run` 后正式提交，保存任务 ID。网页亦可从研究台 → 新建研究填写 brief、关键词、目标、日期与因子配置，选择仅信号模式。
 
 ```sh
 alphazonai studies wait --id "$ID" --wait-ms 60000 --format text
@@ -77,13 +56,11 @@ alphazonai studies get --id "$ID" --output study.json
 alphazonai factors list --format text
 ```
 
-等待超时只结束本次 CLI 轮询，不会自动取消后台任务。用同一个 ID 查询，不能因为超时就重复发起新研究。
+轮询超时时，继续用原 ID 读取或等待。查阅覆盖率、候选与基线、最终保留的因子；打开关联回测查看原生回执。
 
-## 5. 判断结果并独立回测
+## 4. 回测已保存因子
 
-先看 `metrics.study.coverage`、`factor` 和 `rank.askToBid`，再看本轮候选、基准和诊断。账户净额以含费用的实际回放成交为准。
-
-审核保存的因子源码，选择研究截止日期之后、此前未查看的时间窗。兼容资金账户目标还需要真实报价、手续费、延迟、交易与结算日历。
+选择尚未用于研究的历史区间。如需原生账户回测，增加 `--execute`。
 
 ```sh
 FACTOR=REPLACE_WITH_SAVED_FACTOR_UUID
@@ -94,4 +71,4 @@ alphazonai studies replay --id "$REPLAY" --factors "$FACTOR" \
 alphazonai studies wait --id "$REPLAY" --format text
 ```
 
-审阅真实模拟成交、资金余额、未平仓位、费用、无成交日及无效会话。如果之前已经研究过同一日期，使用 `--retrospective` 标注。组合与封存盲测请见[组合研究](/zh/portfolio/)。
+检查成交、费用、空闲及无效场次、账户现金对账。账户回测要求兼容的交易所、费用、延迟和结算配置。复用已观察区间时增加 `--retrospective`。多个假设的实验见[组合研究](/zh/portfolio/)。

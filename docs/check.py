@@ -49,5 +49,5 @@ for lang in ('en','zh'):
     for name in s['commands']:assert name in cli['text'],('missing CLI command',lang,name)
     assert sum(x['lang']==lang for x in index)==15
 assert 'alphazonai.pages.dev' in (root/'sitemap.xml').read_text()
-assert not any('{{VERSION}}' in p.read_text() or '{{REVISION}}' in p.read_text() for p in files)
+assert not any('{{VERSION}}' in p.read_text() or '{{REVISION}}' in p.read_text() or '{{SOURCE_REVISION}}' in p.read_text() for p in files)
 print(f'PASS · {len(files)-1} docs pages, {len(s["commands"])} CLI commands, bilingual navigation, static assets and anchors.')

@@ -1,71 +1,73 @@
 # Research workflow
-Automatic research starts with public sources and links the research question to each saved definition and native replay.
 
-## Before running a study
+A study links a decision mechanism to dated inputs, factor source, native receipts and model calls. Choose generation, automatic iteration or replay from the Research page.
 
-Describe the decision, available inputs, clock, primary outcome, baseline and costs. Keep public keywords separate from private instructions and account results.
+## Design the experiment
 
-The default automatic study has three consecutive development rounds, each with a scheduled session. Use `--generations N` for a different limit. `--fixed-generations` explicitly requests all rounds despite a stop recommendation. A longer run is not automatically more convincing.
-
-For open studies the planner looks for competing explanations that lead to different decisions. Replications preserve the specified expression. Preview dates with `studies schedule`. A planning conclusion can end the first round with `decision=stop` and no replay if a necessary input is missing. A diagnosis may request the precise code of either version under review.
-
-Pass JSON via `--basis-file`. Set `contextReplays` to earlier replay IDs for discussion, `selectedBy` to all replay IDs that informed the choice, `externalEnd` to the exclusive UTC date bound of external results and `incomplete` for gaps. Manual replays support the last three fields. Use `--parents` and `--feedback` for genuine revisions. Inspect `basisSummary` on the detail page. Overlap with previous choices makes results retrospective. Missing history leaves independence unknown.
-
-## Literature
+Specify the information available at decision time, eligible instruments, clock, baseline, expected outcome and execution assumptions. Use a separate public search query. Preview the schedule:
 
 ```sh
-alphazonai literature search --query "intraday equity quote liquidity" \
-  --before 2026-01-01 --token-file "$TOKEN_FILE" --format text
-alphazonai literature arxiv --query "market microstructure" \
-  --before 2026-01-01 --token-file "$TOKEN_FILE"
-alphazonai literature doi --doi "10.XXXX/EXAMPLE" \
-  --before 2026-01-01 --token-file "$TOKEN_FILE"
+alphazonai studies schedule --target "$TARGET" --start 2026-02-01 \
+  --end 2026-03-01 --generations 3 --format text
+```
+
+Default automatic research has three consecutive development rounds; `--generations` sets the limit. `--fixed-generations` requests all rounds even after a stop recommendation. Planning can stop before replay if essential evidence is unavailable.
+
+## Literature and cutoff
+
+```sh
+alphazonai literature search --query "intraday liquidity" --before 2026-01-01 --token-file "$TOKEN_FILE"
+alphazonai literature arxiv --query "market microstructure" --before 2026-01-01 --token-file "$TOKEN_FILE"
+alphazonai literature doi --doi "10.XXXX/EXAMPLE" --before 2026-01-01 --token-file "$TOKEN_FILE"
 alphazonai papers list --format text
 ```
 
-Replace the example DOI with a real one. Sources include arXiv, Crossref, OpenAlex, institutional reports and optionally Unpaywall. The strict cutoff excludes unverifiable or later versions; arXiv's initial publication and version update matter. At least one readable paper is required for generation. Abstract-only evidence is weaker: distinguish it from text or a PDF with page references.
+Supply a real DOI. Search uses arXiv, Crossref, OpenAlex, institutional sources and optional Unpaywall. Validate publication/version dates against the exclusive cutoff. Generation requires at least one readable paper. Inspect evidence type, excerpts, page references and identifiers. `--literature-limit` selects 1–12 primary papers (default 2). Use public keywords without private research data.
 
-The `--literature-limit` parameter controls primary paper count (1–12, default 2), not the publication cutoff or institutional report limit. Paper records retain identifiers, excerpts, notes and links to factor definitions. Search keywords should be shareable public terms.
-
-## Generate alone or iterate automatically
-
-For a single reusable factor without a replay:
+## Generate a definition
 
 ```sh
 FACTOR=$(alphazonai id --format text)
-alphazonai studies generate --id "$FACTOR" \
-  --brief-file brief.md --config-file factor-config.json \
-  --research-end 2026-01-02 --query "relative book imbalance" \
-  --token-file "$TOKEN_FILE"
-alphazonai studies wait --id "$FACTOR" --format text
+alphazonai studies generate --id "$FACTOR" --brief-file brief.md \
+  --config-file factor-config.json --research-end 2026-02-01 \
+  --query "quoted liquidity imbalance" --token-file "$TOKEN_FILE"
+alphazonai studies wait --id "$FACTOR"
 ```
 
-`research-end` is the first day after all research input dates; a replay before it requires a retrospective label. Inspect the stored source and configuration. The generator does not submit a trade or automatically start a separate replay.
+The factor is saved with its configuration and references. `--target` supplies market context; `--for-account` requests account-aware design. Submit a separate replay to evaluate it.
 
-For automatic iteration:
+## Iterate
 
 ```sh
 ID=$(alphazonai id --format text)
 alphazonai studies research --id "$ID" --brief-file brief.md \
   --config-file factor-config.json --target "$TARGET" \
-  --start 2026-02-01 --end 2026-03-01 \
-  --query "intraday quote imbalance" --generations 3 \
-  --token-file "$TOKEN_FILE"
-alphazonai studies wait --id "$ID" --format text
+  --start 2026-02-01 --end 2026-03-01 --generations 3 \
+  --query "quoted liquidity imbalance" --token-file "$TOKEN_FILE"
 ```
 
-Default is signal measurement; add `--execute` only for a compatible native historical cash target and an intended execution outcome. Use `--search-file` for [multi-branch portfolio research](/portfolio/), not to simulate several separately funded accounts as a single portfolio.
+Default mode measures signals. Add `--execute` if the target supports historical accounts. A typical three-round experiment has five replays: first candidate, then baseline and candidate on each subsequent round. Each round records factor, replay, optional `baselineReplay`, decision and retained factor. The diagnostic can request exact old/new factor code and inspect the native comparison. Keep, improve or stop is an explicit result.
 
-## Reading the rounds
+## Record selection history
 
-A three-round single workflow normally produces five native replays: one first-round factor, then a baseline and candidate on each later round. Each round's records link factor, replay, optional `baselineReplay`, decision and selected factor. Improvement retains the new candidate; keep retains the baseline; stop means the workflow may find no winner. Diagnostics are interpretation, not additional executions.
+Use a basis file to describe information already used when choosing the factor:
 
-Compare on the same window. Read the complete child receipts, not just the top-line research text. A separate out-of-sample replay of the retained factor is needed for a meaningful validation claim; mark previously inspected windows as retrospective.
+```json
+{
+  "contextReplays":["REPLACE_WITH_REPLAY_UUID"],
+  "selectedBy":["REPLACE_WITH_REPLAY_UUID"],
+  "externalEnd":"2026-02-01",
+  "incomplete":false
+}
+```
 
-## Recovery and model usage
+Pass `--basis-file basis.json`. `contextReplays` supplies previous results for discussion; `selectedBy` records results used for choice; `externalEnd` is the exclusive UTC date; `incomplete` records missing history. Manual replay supports selection history too. Parent factors, feedback, repairs and prior rounds contribute recursively to `basisSummary`. Its date, completeness and retrospective flag guide interpretation. Compare on identical windows and use new dates for independent evaluation.
 
-`studies get` and `studies wait` retrieve the original ID. An accepted 202 only means the job was admitted. A timeout from a CLI wait does not cancel work. Jobs can persist and resume after service restart. For a blocked model call use `calls list`, `calls show`, and intentionally resolve only the specified one. See [Operations](/operations/).
+## Monitor and resume
 
-Read root `usage` once. Divide summed `cachedInputTokens` by summed `measuredInputTokens` for the cached share of input. Divide summed `hits` by summed `measured` for the request hit rate. Also compare uncached inputs, outputs and missing measurements.
+```sh
+alphazonai studies wait --id "$ID" --wait-ms 60000 --format text
+alphazonai studies get --id "$ID" --output study.json
+```
 
-On new replays, `receipt.metrics.receiverMs` includes native `replayMs` and `reportMs`. It excludes queue time. Follow `reusedReplay` to the original receipt and count its elapsed time once.
+Read the original ID after a timeout. Codex can reuse context within a study; complete requests and receipts are persisted for recovery. Summed `cachedInputTokens / measuredInputTokens` gives cached input share; `hits / measured` gives measured request hit rate. Review missing measurements and actual provider/model. A receipt's `receiverMs` includes `replayMs` and `reportMs`; it excludes queue time. Follow `reusedReplay` to the first receipt when totaling timings.
